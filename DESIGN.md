@@ -32,6 +32,8 @@ Status: **draft**. Open decisions are listed in [§12](#12-open-decisions).
 
 One binary, `agm`, is used on both sides.
 
+The exact formats and rules for everything that crosses the gap are specified in [`docs/protocol.md`](docs/protocol.md). This document explains the model; the protocol spec takes precedence on details.
+
 ## 3. Data model
 
 ### 3.1 Blob store
@@ -79,50 +81,44 @@ What one snapshot covers, per source:
 
 ### 3.3 State (offline → online)
 
-The state says **what the offline side holds**, not which bundles it received. The online side needs no record of past exports. A lost record, a different online machine, or a disk lost in transit are all handled the same way: the next state shows exactly what is missing.
+The offline store is kept **fully determined by a small set of snapshot roots**, so the whole offline state reduces to one hash:
 
-The state is a directory of two files:
+- **Kept set:** the snapshot roots the offline site keeps (live plus retained). The main store holds exactly the blobs those roots reach; this is the store invariant.
+- **Site fingerprint:** `F = H(site id + sorted kept set)`.
+- **Volumes are links in a chain.** Each volume carries:
+  - the fingerprint it applies to (`base`);
+  - the fingerprint it produces (`result`);
+  - the complete kept set after it is applied. The online side decides retention.
 
-- **`have.sha256`:** the full list of SHA-256 hashes in the offline blob store. It covers files (packages, LFS objects, raw upstream indexes) and snapshot nodes, but not derived (filtered) indexes. Format: a small header (format version, count), then the raw 32-byte hashes in sorted order. `agm status --show` prints it as hex.
-- **`state.json`:** small and human-readable:
-  - the format version and the `agm` version;
-  - the live and retained snapshot root of each source;
-  - the git ref tips of each repo (git objects are not in the blob store, so `have.sha256` does not cover them);
-  - the **wishlist**: URLs that offline clients requested and got a 404 on (logged by `agm serve`), and missing LFS oids;
-  - optionally, names and versions collected by `agm status --scan <dir>` from `Cargo.lock`, `uv.lock`, `requirements*.txt`, `rust-toolchain.toml` and similar files;
-  - the import log: bundles applied or rejected, with errors (for information only; planning never depends on it).
+  The offline side applies a volume only from its exact `base`. So the offline side is always in a state the online side predicted when it prepared the volumes.
 
-**Planning matches on hashes.** Upstream metadata carries a SHA-256 for every file: crates.io `cksum`, PyPI `sha256`, the `SHA256` field in Debian's `Packages`, rustup manifests, LFS oids. A package version is offline exactly when its file hashes are in `have.sha256`. For files without an upstream hash (generic URLs, release assets), the online side keeps a cache mapping URL to hash.
+**The return message is therefore just a state code:** 80 bits of `F` in base32 with a check character, for example `7QXM-2K9D-HV4R-T8WN-Z`. An operator copies it onto paper. **No device has to leave the air gap.**
 
-**Rejecting unknown hashes.** Every hash in `have.sha256` must be one the online side knows, either from upstream metadata or from its own cache. An unknown hash means corruption or an attempt to smuggle data out; the whole state is rejected.
+| Tier | What goes back | Device? | When |
+|---|---|---|---|
+| 0 | state code | no | every round |
+| 1 | `report.json`: wishlist, lockfile scan, import errors | yes, or a printout | when the offline side wants something |
+| 2 | `have.sha256`: the full list of blob hashes, plus the report | yes | recovery, when the online side doesn't recognise the code |
 
-**Size:** 32 bytes per blob, and hashes don't compress, so about 32 MB per million blobs. This is fine on a USB disk. If the outbound channel turns out to be narrow (paper or QR codes), a short form could be added later: the hashes added and removed since the last state, plus a digest of the full set.
+- **Planning:** the online side looks the code up among the fingerprints it predicted for that site. From the matching kept set, it knows the exact blob set offline.
+- **Matching on hashes:** upstream metadata carries a SHA-256 for every file (crates.io `cksum`, PyPI `sha256`, Debian `SHA256`, rustup manifests, LFS oids), so "is this version offline?" is a set lookup.
+- **Narrow return path:** the code can only name a state the online side itself predicted. In recovery, unknown hashes are rejected. Either way, very little can leak out.
+- **Lost volumes and lost online records:** they only cost efficiency, never correctness. A lost volume leaves later ones waiting offline until it is resent. A lost online record triggers recovery.
 
-This is the only data path out of the air gap, so it carries hashes, names and versions only, never file contents. `state.json` stays reviewable by a human.
+Details: [`docs/protocol.md`](docs/protocol.md) §4–§8.
 
 ### 3.4 Bundle (online → offline)
 
 A bundle is **every blob the offline side lacks, plus the new snapshot roots, signed**.
 
-- Snapshot changes need no diff format. A subtree that didn't change keeps its hash, which is already in `have.sha256`, so only the changed files and the nodes above them are sent.
-- Git is the exception: its objects live in git repos. They go as `git bundle` files, made incrementally from the ref tips in `state.json`.
+- **No diff format:** a subtree that didn't change keeps its hash, which the online side already knows the offline side holds, so only the changed files and the nodes above them are sent.
+- **Git is the exception:** its objects travel as `git bundle` files, made incrementally from the tips in the live git snapshots.
+- **Volumes:** a bundle is split into **volumes**, one per disk. Each volume is self-contained and signed, so it can be checked and imported on its own. All volumes list the bundle's new roots, and a snapshot goes live only when everything it references has arrived.
+- **Packs:** blobs travel in large **pack files** (about 1 GiB each), not one file per blob, so copying to removable media stays fast and can resume.
+- **Rollback protection:** import is idempotent and order-independent. An older snapshot never replaces a newer one automatically, so a replayed old volume can't roll a source back.
+- **The online side is mostly a cache.** Given the state and upstream metadata, it can compute what is missing and stream it straight to the disk.
 
-```
-bundle-<id>/
-  manifest.json        # format version, bundle id, new roots per source, git bundles, blob count/size
-  manifest.json.sig    # OpenPGP v6 detached signature (ML-DSA-65+Ed25519) over manifest.json
-  objects/…            # missing blobs: files and snapshot nodes (packed layout still open, §13)
-  git/<host>/<owner>/<repo>.bundle
-```
-
-- **Signed once:** only `manifest.json` is signed. Everything else is reached by hash from the roots it lists, so one signature covers the whole bundle (§4).
-- **Import:**
-  1. verify the signature;
-  2. store each blob and check its hash on arrival;
-  3. apply the git bundles;
-  4. activate every new root that is now complete.
-  Importing the same bundle twice is harmless.
-- **The online side is mostly a cache.** Given the state and upstream metadata, it can compute what is missing and stream it straight to the disk, so it does not need to hold the whole mirror.
+See [`docs/protocol.md`](docs/protocol.md) §5–§8 for the volume layout, the pack format, import, activation and in-flight rounds.
 
 ## 4. Trust and integrity
 
@@ -130,18 +126,19 @@ bundle-<id>/
 - **Hashes catch corruption.** Every blob is checked against its SHA-256, and every node against the hash its parent records.
 - **Hashes don't catch forgery.** Someone with access to the disk in transit could build their own files, nodes and roots with consistent hashes. Most upstream content has no signature to fall back on: the crates.io index, PyPI pages, git refs, LFS, release assets, generic URLs, and in practice rustup (it only checks a `.sha256` file from the same server). And the mirror serves all of it under real domains, with a CA that every offline client trusts.
 - **So the snapshot roots are authenticated:**
-  - **By default:** a detached **OpenPGP v6 signature** (RFC 9580) over `manifest.json`. It uses the post-quantum hybrid **ML-DSA-65+Ed25519** (algorithm 30, RFC 9980), which is valid only if both halves verify.
+  - **By default:** a detached **OpenPGP v6 signature** (RFC 9580) over each volume's `volume.json`. It uses the post-quantum hybrid **ML-DSA-65+Ed25519** (algorithm 30, RFC 9980), which is valid only if both halves verify.
     - The online side holds the secret key. The offline side gets the certificate on the first disk and confirms its v6 fingerprint (a SHA-256) by hand.
     - **Anyone can verify a bundle without `agm`,** using any tool that supports RFC 9980, for example a current Sequoia `sqv`:
-      `sqv --keyring agm-signer.pgp manifest.json.sig manifest.json`.
+      `sqv --keyring agm-signer.pgp volume.json.sig volume.json`.
     - **Library:** `pgp` (rPGP) ≥ 0.22 with only the `pqc` feature: pure Rust, built on RustCrypto `ml-dsa` / `slh-dsa`.
     - **Tested 2026-12-08:** rPGP 0.22.0 made a v6 ML-DSA-65+Ed25519 key and signature (3.4 KB signature, 8.9 KB certificate, ~4 ms to sign).
       - Sequoia 2.6.0 (pure-Rust backend) verified it and rejected a tampered file.
       - Debian 13's packaged `sqv` 1.3 (Sequoia 2.0, Nettle) is too old to know algorithm 30. GnuPG can't import v6 keys at all.
     - **Optional:** a second signature with SLH-DSA-SHAKE-128s (hash-based only) in the same `.sig` file. `agm` would require both; third-party tools usually accept either.
-  - **Optional, no keys:** an operator confirms a short digest of `manifest.json`, read out on the online side (on paper or by phone), before import.
+  - **Optional, no keys:** an operator confirms a short digest of `volume.json`, written on paper on the online side, before import.
 - **Not covered:** a compromised online machine. It signs whatever it fetched; the signature authenticates the channel, not upstream.
 - **The returned state is not signed.** The online side rejects unknown hashes (§3.3), so a tampered state can only make the next export larger or smaller.
+- **Key rotation, bootstrap and verification time** are specified in [`docs/protocol.md`](docs/protocol.md) §9.
 - **Derived files are generated offline.** The filtered indexes (§7) are computed by the offline side from the raw upstream indexes in its own store.
 
 ## 5. Serving on the air-gapped side
@@ -200,7 +197,7 @@ plan(upstream metadata, popularity data, offline state, config) -> Plan + Report
 ### 6.2 Budget: greedy by marginal cost
 
 ```
-selected   = pins ∪ lockfile entries ∪ wishlist ∪ closure(have.sha256)      # mandatory
+selected   = pins ∪ lockfile entries ∪ wishlist ∪ closure(offline kept set) # mandatory
 candidates = ranked roots with score (weighted all-time / recent downloads)
 loop:
     for each candidate: cost = size(closure(candidate) − selected)          # marginal
@@ -496,13 +493,14 @@ Decided 2026-12-08:
 4. **Git implementation:** system `git` for transfer, serving and the viewer. gix was ruled out: it has no server side, no bundle support and no delta compression (gitoxide `crate-status.md`, checked 2026-12).
 5. **Git history:** full history.
 6. **DNS:** both a built-in responder and generated configs for external DNS servers (§5.2).
-7. **State returned to the online side:** the full list of blob SHA-256s, not bundle ids (§3.3).
+7. **State returned to the online side:** a site fingerprint over the kept snapshot roots. Volumes are chained, so the normal return is a 17-character state code that needs no device. The full blob list is for recovery only (§3.3).
 8. **Snapshots:** content-addressed trees in the blob store, identified by root hash (§3.2). Bundles are simply the missing blobs plus the new roots.
 9. **Bundle authentication:** post-quantum hybrid, kept OpenPGP-compatible so third parties can verify: a v6 ML-DSA-65+Ed25519 signature (RFC 9980) made with rPGP. Manual digest check as an option (§4).
-10. **Ecosystems on day one:** Debian, Ubuntu, crates.io, PyPI, Git with LFS, rustup toolchains, uv and its Python toolchains, plus GitHub release assets.
+10. **Online/offline interface:** specified in [`docs/protocol.md`](docs/protocol.md) v1 (draft).
+11. **Ecosystems on day one:** Debian, Ubuntu, crates.io, PyPI, Git with LFS, rustup toolchains, uv and its Python toolchains, plus GitHub release assets.
 
 ## 13. Open questions
 
-- Online/offline interface details still to specify: exact encodings (root, tree node, manifest, `have.sha256`) and format versioning, in-flight rounds, splitting across disks, pack files instead of one file per blob on the transfer disk, keys and getting started, a review step and redaction for the return path.
+- Unconfirmed assumption in `docs/protocol.md` §0: there may be several offline sites.
 - rPGP: read its security status (`docs/SECURITY_STATUS.md`, which mentions an audit by Radically Open Security) and check the `ml-dsa` advisory it once ignored in `cargo-deny`, before relying on it.
 - Is the uv download metadata embedded in the binary, or fetched at run time (§9.3)? To verify during implementation.
