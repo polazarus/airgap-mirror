@@ -37,7 +37,7 @@ The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 |---|---|---|---|
 | — | nothing | — | channel subscribers (§5.6) |
 | 0 | repository state lines, optionally repair lines | no: paper | when a site is behind, or wants a repair |
-| 1 | `report.json`: wishlist, scan results, repairs, import errors | yes (or a printout) | when the offline side wants something, or after an error |
+| 1 | `report.json`: wishlist, scan results, repairs, import errors | yes: outbound media, write-once preferably | when the offline side wants something, or after an error |
 | 2 | a have list for one repository + `report.json` | yes | recovery, when the online side doesn't recognise a repository state (§4.5) |
 
 ### Sites
@@ -91,7 +91,7 @@ There are several offline sites, and **the protocol carries no site identity**, 
   - the offline CA and the leaf certificates it issues;
   - overlay trees: derived files stored as sha256-named blobs, with tree nodes in the §3.2 format, one overlay root per repository (§12);
   - the live pointers `live/<repository>` (§7.3).
-- **On-disk layout** (informative): `store/objects/<hex[0..2]>/<hex[2..]>`, and the same under `staging/`. Blobs are written to a temporary file, checked against their hash, then renamed into place.
+- **On-disk layout** (informative, DESIGN.md §3.1): small blobs and all offline state in a `redb` database; large blobs as files under `objects/<hex[0..2]>/<hex[2..]>`, written to a temporary file, checked against their hash, then renamed into place. Staging uses the same scheme. Nothing in this protocol depends on the layout.
 - **Git objects** are not blobs. They live in bare repositories under `git/<host>/<path>.git` (§3.4).
 
 ## 3. Snapshots
@@ -262,6 +262,8 @@ crates-top5000 42 7KQ2M9XA A: 118, 4021-4023 /K7
 - **Limit:** at most 50 lines and 500 indices in total. Beyond that, `agm status` asks for tier 1.
 
 ### 4.3 `report.json` (tier 1, optional)
+
+It leaves the air gap only on outbound media, preferably write-once, as the only file (`modes.md` mode 2). There is no paper encoding: paper carries state and repair lines only (§4.2).
 
 ```json
 {
@@ -610,6 +612,10 @@ Volumes are written for **exFAT**, **NTFS** and **ISO 9660 images** (optical med
 | characters | NTFS/exFAT forbidden characters and reserved names; case-insensitive file systems | ASCII `[A-Za-z0-9._+-]`, no trailing dot or space, reserved names prefixed. Hashes in names are lowercase, and names are unique ignoring case. |
 | links and permissions | not available on all media | never used. Import never relies on symlinks, hardlinks, executable bits or timestamps. |
 
+**Destination:** `agm export --to <path>` writes either straight to a mounted transfer medium or to a local directory. Both are supported:
+- **straight to the medium:** no extra disk space or copy step. Archives are written as `*.tmp` and renamed when complete (§5.5), so an interrupted export resumes, and a medium never holds a half-written archive under its final name. After writing, `agm export` re-reads and checks the medium unless `--no-verify` is given;
+- **to a directory:** for several copies of the same volume, for ISO images, or for a diode. `agm copy <volume dir> <medium>` copies a volume and checks it.
+
 **Media profiles:** `agm export --media <profile>` sets the volume size:
 - `exfat` and `ntfs`: up to the free space, minus a margin;
 - `iso` with a capacity: `cd` (700 MB), `dvd` (4.7 GB), `dvd-dl` (8.5 GB), `bd25`, `bd50`, `bd100`, or an explicit size.
@@ -718,7 +724,7 @@ A usable root is **complete** if no blob it reaches is in `M`, and **partial** o
 For each repository to activate:
 1. Build the repository's overlay tree for the new root (derived indexes) in the local store. This MUST complete before step 3, so a filtered path (§3.3) is never live without its overlay.
 2. For git, apply each git repo's `.agm-refs` to its bare repo in one transaction (`git update-ref --stdin`), and prune refs that are gone. The refs of the other kept roots stay under `refs/agm/kept/` (§3.4).
-3. Replace the repository's live pointer (`live/<repository>`, containing the root id and the overlay root id) by writing a new file and renaming it into place. The server picks up the new root on its next lookup.
+3. Replace the repository's live pointer (`live/<repository>`: the root id and the overlay root id), atomically, in the same store transaction as the repository state (§6.3). The server picks up the new root on its next lookup.
 
 Nothing is laid out by path. All content is served from sha256-named blobs (§12).
 
@@ -928,12 +934,11 @@ candidate-<id>/
 
   The first leaf found wins.
   - Its hash in the missing set → `410 Gone`.
-  - Otherwise the server streams `objects/<hh>/<hex>` from the main or local store.
+  - Otherwise the server streams the blob from the main or local store.
   - No leaf anywhere → `404`, logged to the wishlist.
 - **Handlers before lookup:** git smart HTTP, the LFS batch API and the git web viewer are matched by URL pattern first.
 - **Node cache:** decoded tree nodes are kept in an in-memory LRU cache keyed by hash. Nodes never change, so the cache needs no invalidation.
 
 ## 13. Open points
 
-- Whether `agm export` writes volumes straight to removable media, or to a staging directory first (both will work; the CLI ergonomics are undecided).
-- The tier-1 report on paper: its size is bounded by the wishlist and scan limits. A printed or multi-QR encoding is not specified yet.
+None at the moment.

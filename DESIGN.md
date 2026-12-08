@@ -42,7 +42,16 @@ How to run it for a given security level (one-way, paper feedback, reviewed repo
 
 ### 3.1 Blob store
 
-- Every file is stored by its content address: `objects/ab/cdef…` keyed by **SHA-256**.
+- Every file is stored by its content address, keyed by **SHA-256**.
+- **Hybrid storage** (the same on both sides):
+  - **small blobs** (under `inline_max`, default 64 KiB) live in a **`redb` database**, `store.redb`. They are mostly tree nodes, roots, index files and ref lists: millions of tiny files that would each cost an inode, a 4 KiB block, and an `fsync` and rename on write;
+  - **large blobs** stay plain files, `objects/<hh>/<hex>`, streamed to clients and written by temp file, hash check and rename.
+- **Metadata** is in the same database: repository state, kept roots, the missing set `M`, live pointers, staging state, histories and the fetch index online.
+  - Applying a transition (protocol §6.3) commits blobs, `M`, kept roots, state and the live pointer **in one transaction**, so a crash can't leave them inconsistent.
+  - Thousands of small blobs share one commit and one `fsync`.
+  - GC marks reachable hashes in a table and deletes the rest, rather than walking millions of directory entries.
+- **Cost:** the store can't be checked with `ls` and `sha256sum`, only with `agm verify`. Backups must copy `store.redb` consistently, with `agm backup` or with `agm` stopped.
+- The layout is local only. Nothing that crosses the gap changes: blobs keep their SHA-256 identity.
 - SHA-256 is the hash Debian, crates.io and PyPI already publish, so every blob can be checked against upstream metadata, and duplicates are stored once.
 
 ### 3.2 Snapshots
@@ -113,7 +122,7 @@ Each line is the repository, the snapshot number and a two-character check bound
 |---|---|---|---|
 | — | nothing | — | channel subscribers |
 | 0 | state lines, optionally repair lines | no, paper | a site is behind, or wants a repair |
-| 1 | `report.json`: wishlist, lockfile scan, repairs, import errors | yes, or a printout | when the offline side wants something |
+| 1 | `report.json`: wishlist, lockfile scan, repairs, import errors | yes: outbound media, write-once preferably | when the offline side wants something |
 | 2 | a have list for one repository, plus the report | yes | recovery, when a state is older than the history |
 
 - **Online memory:** per-repository histories only: snapshot roots, and the release and seed transitions with their file lists (180 days by default). Catch-ups aren't kept, since their base would show that some site was at that snapshot. Everything a site sends (state lines, reports, repairs, have lists) is used for one planning run, then deleted. Volume compositions, i.e. which repositories travelled together, are not kept either.
@@ -161,13 +170,13 @@ See [`docs/protocol.md`](docs/protocol.md) §5–§8 for the volume layout, tran
 
 The online side uses the same sha256-named blob store as the offline side.
 
-- **Downloads:** each file is streamed to `tmp/`, hashed on the fly, then renamed into `objects/<hh>/<hex>`. Interrupted downloads resume with HTTP `Range`.
+- **Downloads:** each file is streamed to `tmp/`, hashed on the fly, then stored (§3.1): renamed into `objects/<hh>/<hex>`, or inserted into the database if small. Interrupted downloads resume with HTTP `Range`.
 - **Skip what is known:** when upstream metadata gives the SHA-256 in advance (crates.io `cksum`, PyPI `sha256`, Debian `SHA256`, rustup manifests, LFS oids), a blob already in the store is never downloaded again, whatever its URL or site.
 - **Check on arrival:** a download whose hash differs from the upstream metadata is rejected and never stored.
 - **Fetch index:** a small table mapping URL → hash, ETag, Last-Modified and fetch time. It serves two purposes:
   - conditional revalidation of indexes and other mutable URLs;
   - naming the hash of files without upstream hashes (generic URLs, release assets), which lets recovery states be checked (protocol §4.5).
-- **Snapshots and export:** tree nodes and roots are built as blobs in the same store. Export reads archive entries straight from `objects/`, taking logical paths from the trees.
+- **Snapshots and export:** tree nodes and roots are built as blobs in the same store. Export reads archive entries straight from the store, taking logical paths from the trees.
 - **No eviction, only GC of history.** There are several offline sites. A new site needs every current blob, a site that falls behind needs older ones, and upstream may delete or change files. So a blob is never dropped just because it was delivered. GC removes only **payload** blobs unreachable from:
 
   ```
@@ -229,7 +238,7 @@ The usual setup is one Linux mirror host serving a LAN, but nothing assumes a si
 ### 5.3 HTTP
 
 - **Everything is served straight from the sha256-named blob store.** There is no tree of files laid out by path.
-  - For each request, the server walks the live snapshot's tree nodes, `host → path segments → leaf hash`, and streams `objects/<hh>/<hex>`.
+  - For each request, the server walks the live snapshot's tree nodes, `host → path segments → leaf hash`, and streams the blob from the database or `objects/<hh>/<hex>`.
   - Hot nodes are cached in memory, and a walk is a few binary searches.
   - The hash is the `ETag`. Files are streamed from the store; zero-copy `sendfile` isn't possible through rustls (kTLS could add it later).
 - **Derived files** (filtered cargo/PyPI indexes, re-signed apt indexes) are sha256-named blobs too, in the local store. Each repository has an **overlay tree** in the same node format, checked before the upstream snapshot.
@@ -562,11 +571,11 @@ keep_catchups      = false    # protocol §4.0
 | formats | `serde`, `serde_json`, `toml` | |
 | decompression | `flate2` (miniz_oxide backend) | Debian ships `.gz` indexes; rustup `.tar.xz` and Python archives are stored as-is, never unpacked |
 | transport archives | `zip` with only pure-Rust deflate (about 20 crates); `tar` for reading (about 5) | ZIP is the default; entries are stored or deflated at level 1, decided per entry |
-| CLI | `lexopt` (or `clap`) | |
+| CLI | `clap` (derive) + `clap_complete` | `--help` everywhere, and shell completions (bash, zsh, fish, PowerShell) from `agm completions <shell>` |
 | ISO images | external `xorriso`, optional | only for `agm iso`; volumes are laid out for ISO 9660 + Joliet anyway (protocol §5.8) |
 | Git | system `git` binary | transfer (bundles), serving (`http-backend`) and viewer (`cat-file --batch`) |
 | Git LFS | own batch-API client and server | no `git-lfs` binary needed on the mirror |
-| metadata store | JSON manifests + filesystem | `redb` (pure Rust) if full-scale crates.io makes this slow |
+| store database | `redb` | pure Rust, 3 crates in total, transactional, single file; readers never block the writer, so serving continues during import. Small blobs and all metadata (§3.1). SQLite was ruled out: `rusqlite` bundles C code (15 crates). |
 
 The only external runtime dependency is `git`, plus `xorriso` if ISO images are produced by `agm` itself.
 
@@ -598,7 +607,7 @@ crates/
 **Phase 1a: the core loop, feedback-free, with the generic URL source.** The goal is one machine with an online store and two offline stores, exchanging channel releases end to end.
 
 - **`agm-core`:**
-  - blob store: atomic writes, verification on write;
+  - hybrid blob store: `redb` for small blobs and metadata, files for large blobs, verification on write, one transaction per applied transition;
   - CJSON; snapshot root and tree-node encoding, including bucket nodes;
   - repository histories, and transitions with several allowed bases (carried set against base roots);
   - deterministic outputs from a declared reference time (protocol §1), deterministic bundle ids;
@@ -617,7 +626,8 @@ crates/
   - hosts and DNS snippets.
 - **CLI:**
   - online: `sync`, `plan`, `export --channel <c> | --seed`, `sign`;
-  - offline: `init`, `trust add|list|revoke`, `subscribe`, `unsubscribe`, `import`, `status`, `holes`, `activate`, `serve`, `verify`.
+  - offline: `init`, `trust add|list|revoke`, `subscribe`, `unsubscribe`, `import`, `status`, `holes`, `activate`, `serve`, `verify`;
+  - both: `completions <shell>`, and `--help` on every command.
 
 **Phase 1a tests:**
 - golden tests for every binary and JSON format against the spec;
@@ -666,6 +676,10 @@ Decided 2026-12-08:
 14. **Stable selection:** selected versions stay for at least `stick` after they stop being chosen. There is no transfer budget: oversized transitions are split across volumes, never cut (§6).
 15. **Determinism:** online outputs are pure functions of inputs, configuration, histories and a declared reference time, so independent sign hosts can rebuild and co-sign them (protocol §1, §9.5).
 16. **Transfer media:** exFAT, NTFS and ISO 9660 + Joliet. Every file has one readable name with a familiar extension (protocol §5.2, §5.8).
+17. **Export destination:** `agm export` writes either straight to a mounted transfer medium or to a local directory; both are supported (protocol §5.8).
+18. **Tier-1 report:** leaves only on outbound media, write-once preferably. There is no paper encoding; paper is for state and repair lines.
+19. **CLI:** `clap` with `clap_complete`, for help on every command and shell completions.
+20. **Store:** hybrid. Small blobs (under 64 KiB) and all metadata live in a `redb` database; large blobs stay plain files. Local only: the protocol is unchanged (§3.1).
 
 ## 13. Open questions
 

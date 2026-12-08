@@ -1,0 +1,32 @@
+# AGENT.md
+
+`agm`: a Rust tool that mirrors package repositories, toolchains and git for air-gapped networks.
+
+## Read first
+
+- `docs/protocol.md`: normative spec for everything that crosses the gap. It wins over `DESIGN.md` on details.
+- `DESIGN.md`: model, reasons, phases (§11.3), decisions (§12), open questions (§13).
+- `docs/modes.md`: operating modes by security level.
+
+## Rules
+
+- **Docs first:** a design or format change goes into the docs, in the same change as the code.
+- **Minimal dependencies:** pure Rust, no C. Discuss every new crate (DESIGN §11.1). The only external binaries are `git` and, optionally, `xorriso`.
+- **Determinism:** online outputs depend only on inputs, configuration, histories and the reference time. No clock reads, no randomness, sorted iteration.
+- **No site state online:** never store or log what a site sends after its planning run.
+- **Strict parsing:** unknown fields are errors. Bound every read from transfer media.
+- **Tests:** golden tests for every format, against the spec.
+- **Lints:** clippy `pedantic` is on for the whole workspace. Every crate sets `[lints] workspace = true`. Allow a lint locally, with a reason, rather than globally.
+
+## Commands
+
+```
+cargo build
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+## Git
+
+Commit only when asked.
