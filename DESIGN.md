@@ -34,6 +34,8 @@ One binary, `agm`, is used on both sides.
 
 The exact formats and rules for everything that crosses the gap are specified in [`docs/protocol.md`](docs/protocol.md). This document explains the model; the protocol spec takes precedence on details.
 
+How to run it for a given security level (one-way, paper feedback, reviewed reports, recovery, and hardening options) is in [`docs/modes.md`](docs/modes.md).
+
 ## 3. Data model
 
 ### 3.1 Blob store
@@ -195,7 +197,10 @@ The online side uses the same sha256-named blob store as the offline side.
       - Debian 13's packaged `sqv` 1.3 (Sequoia 2.0, Nettle) is too old to know algorithm 30. GnuPG can't import v6 keys at all.
     - **Optional:** a second signature with SLH-DSA-SHAKE-128s (hash-based only) in the same `.sig` file. `agm` would require both; third-party tools usually accept either.
   - **Optional, no keys:** an operator confirms a short digest of `volume.json`, written on paper on the online side, before import.
-- **Not covered:** a compromised online machine. It signs whatever it fetched; the signature authenticates the channel, not upstream.
+- **Not covered by a single host:** a compromised online machine signs whatever it fetched; the signature authenticates the channel, not upstream. Hardening, specified in protocol §9.2–§9.5 and `docs/modes.md` §3:
+  - **split hosts:** an internet-connected fetch host, and offline sign hosts that rebuild the selection and transitions from raw inputs, check upstream signatures, refuse extra blobs, and write the volumes themselves;
+  - **independent fetches** over a second network path, for sources without upstream signatures;
+  - **several signers:** a trust policy with groups and quorums (e.g. two distinct signers), applied to trust changes too.
 - **The returned state is not signed.** The online side rejects unknown hashes (§3.3), so a tampered state can only make the next export larger or smaller.
 - **Key rotation, bootstrap and verification time** are specified in [`docs/protocol.md`](docs/protocol.md) §9.
 - **Derived files are generated offline.** The filtered indexes (§7) are computed by the offline side from the raw upstream indexes in its own store.

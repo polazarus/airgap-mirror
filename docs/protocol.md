@@ -565,6 +565,24 @@ seed    = "yearly"
 - **Retention:** each release transition's `keep` holds the result and the newest base, as for any transition. A subscriber's store therefore stays at two snapshots per repository.
 - **Online memory:** the channels' release lists: the snapshot per repository of each release, within the history window. This is global information, not site state.
 
+### 5.7 Unidirectional transfer (data diode)
+
+Volumes can travel over a **hardware data diode**: a one-way network link with no acknowledgement. Volumes are plain directories of files, so any diode file-transfer tool can carry them. This profile adds the rules for a link that can lose files and never answers.
+
+**Sender (`agm send --diode <tool command>`):**
+- **File size:** archives are cut at `archive_size` (default 1 GiB; set it lower if the diode tool needs smaller files).
+- **Names:** every file keeps its path relative to the medium, `agm-<bundle>-v<k>/…`, so files of different volumes never collide.
+- **Order:** for each volume, send `volume.json` and `volume.json.sig` first, then the `meta/` archives, then the `payload/` archives in planner priority order.
+- **Repetition (carousel):** there is no retransmission on request. Each volume is sent `repeat` times (default 2), and the passes are spread over the channel's cadence. The link's bandwidth must therefore cover `repeat × release size` per cadence period; `agm send` refuses a schedule that can't.
+- **Forward error correction** is left to the diode tool, if it has one.
+
+**Receiver (`agm import --watch <landing dir>`):**
+- **Any order:** files may arrive in any order and more than once. Every file is checked by hash, so a duplicate is harmless and a damaged copy is ignored.
+- **Settling:** a volume is **settled** when its `volume.json` and signatures verify and either every listed file has arrived intact, or the `settle` timeout (default: one cadence period) has expired. Transitions are applied only once a volume settles, so a file still coming on the next pass isn't counted as a hole too early.
+- **Late arrivals:** a payload file arriving **after** settling is still accepted. If it fills a hole, the blob is stored and removed from `M`, and the overlay indexes are refreshed. A structural blob arriving late completes a transition left `structural-missing`.
+- **Losses:** a file missing after settling is a hole (`payload-missing`). A missing `meta` archive leaves its transitions waiting. A later pass, the next release within the overlap, or a seed repairs either. No feedback is needed.
+- **Scanning** can sit on the receiving side, between the landing directory and import, exactly as with removable media.
+
 ## 6. Import
 
 `agm import <path>` processes every volume directory found under `<path>`. Volumes may arrive in any order.
@@ -574,7 +592,7 @@ seed    = "yearly"
 All of these MUST pass, otherwise the volume is rejected:
 
 1. `volume.json` passes strict parsing, and its versions are supported;
-2. `volume.json.sig` is a valid signature over the exact bytes of `volume.json`, by a trusted signer, under the policy of §9.2;
+2. the signatures in `volume.json.sig` over the exact bytes of `volume.json` satisfy the trust policy (§9.2): enough distinct trusted signers, with every required algorithm;
 3. in each transition, `result.root` is in `keep`, and the `seq` values are consistent: `result.seq` is greater than the `seq` of every allowed base, or equal to it for a carry transition (single base);
 4. (none for structural data) Structural blobs are collected from whatever `meta` archives or extracted files arrive. Each is stored only if its content hash equals the hash in its logical path. Whether all needed ones arrived is checked when the volume is applied (§6.3, step 4).
 
@@ -592,7 +610,8 @@ A candidate matches a `files` element of any transition when the candidate's pat
 
 ### 6.2 Staging
 
-- A verified volume is copied into **staging**: its blobs, after each entry's hash is checked, its git bundles, and its list of holes.
+- A verified volume is copied into **staging**: its blobs, after each entry's hash is checked, its git bundles, and its list of holes. With `--watch`, staging continues as files arrive, and transitions apply once the volume settles (§5.7).
+- **Filling holes later:** a payload file of an already applied volume that turns up later, intact (a second copy, a later diode pass), is stored and removed from `M`.
 - Importing a volume that is already staged or applied is a no-op.
 
 ### 6.3 Applying transitions
@@ -629,7 +648,7 @@ If several match (from different channels, a seed, or a catch-up), it takes the 
 
 ### 6.5 Error codes
 
-`bad-signature`, `untrusted-signer`, `policy-algorithm`, `unsupported-format`, `parse-error`, `structural-missing`, `file-hash-mismatch`, `seq-mismatch`, `payload-missing`, `payload-modified`, `missing-prerequisites`, `git-error`, `incomplete-snapshot`, `totals-mismatch`, `waiting-for-base`, `repository-held`, `not-subscribed`.
+`bad-signature`, `untrusted-signer`, `policy-not-met`, `policy-loosening-unconfirmed`, `unsupported-format`, `parse-error`, `structural-missing`, `file-hash-mismatch`, `seq-mismatch`, `payload-missing`, `payload-modified`, `missing-prerequisites`, `git-error`, `incomplete-snapshot`, `totals-mismatch`, `waiting-for-base`, `repository-held`, `not-subscribed`.
 
 ## 7. Activation
 
@@ -689,24 +708,46 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
 
 ## 9. Trust and keys
 
-### 9.1 Signer
+### 9.1 Signers
 
-- Online, the bundle signer is an OpenPGP v6 key (RFC 9580). Its primary key is algorithm 30, **ML-DSA-65+Ed25519** (RFC 9980), and is used for signing.
+- Online, a **signer** is an OpenPGP v6 key (RFC 9580). Its primary key is algorithm 30, **ML-DSA-65+Ed25519** (RFC 9980), and is used for signing. A signer may also hold an SLH-DSA-SHAKE-128s signing subkey (algorithm 32) for the hash-only hedge.
 - Implementation: `pgp` (rPGP) with the `pqc` feature.
-- The secret key never leaves the online signing host.
+- A secret key never leaves its signing host, and ideally lives in a hardware module there.
+- **Several signers:** `volume.json.sig` holds **one or more** detached OpenPGP signatures over the same `volume.json`, concatenated (a standard OpenPGP signature file can hold several signature packets).
+  - `agm sign` writes the first signature; `agm cosign` appends one.
+  - Each signer SHOULD sign only after its own verification of the volume (§9.5).
+  - Third parties check the count with `sqv --signatures <N> --keyring signers.pgp --signature-file volume.json.sig volume.json`. `sqv` counts distinct certificates, not signatures.
 
 ### 9.2 Verification policy
 
-- **Trust store:** `trust/signers/<fingerprint>.pgp` on the offline side.
+- **Trust store:** `trust/signers/<fingerprint>.pgp` on the offline side. Each signer may belong to named **groups**, recorded in `trust/groups.json`:
+
+  ```json
+  { "agm": "trust-groups/1", "groups": { "build": ["<fp>", "<fp>"], "security": ["<fp>"] } }
+  ```
+
 - **Policy file:** `trust/policy.json`:
 
   ```json
-  { "agm": "trust-policy/1", "require": [[30]] }
+  {
+    "agm": "trust-policy/1",
+    "accept": [
+      { "all": [ { "group": "build", "signers": 1, "algorithms": [30] },
+                 { "group": "security", "signers": 1, "algorithms": [30] } ] }
+    ]
+  }
   ```
 
-  `require` is a list of acceptable algorithm sets. A volume is accepted if, for at least one set, every algorithm in it has a valid signature from a trusted signer. For example, `[[30, 32]]` would require both ML-DSA-65+Ed25519 and SLH-DSA-SHAKE-128s. The algorithm a signature file declares never relaxes this policy.
+  - A **clause** `{ group?, signers, algorithms }` is satisfied when at least `signers` **distinct** trusted signers (from `group`, if given) each have a valid signature over `volume.json` **for every algorithm** in `algorithms`. "Distinct" means distinct primary-key fingerprints.
+  - An **`accept` entry** is satisfied when all of its clauses are. The volume is accepted if **any** `accept` entry is satisfied.
+  - **A signer counts once per clause.** The same signer can satisfy two clauses only if it belongs to both groups. A deployment wanting strictly separate people uses disjoint groups.
+  - **Examples:**
+    - default: `[{ "all": [{ "signers": 1, "algorithms": [30] }] }]`;
+    - hash-only hedge: `"algorithms": [30, 32]`;
+    - two-person rule: `{ "signers": 2, "algorithms": [30] }`.
+  - The algorithm a signature file declares never relaxes this policy.
 - **Reference time:**
-  - Verification uses the **signature creation time**, not the offline clock.
+  - Each signature is checked at **its own creation time**, not the offline clock.
   - At that time, the key must be valid (created before it, not expired) and not revoked in the trust store.
   - If the offline clock is earlier than `volume.json.created`, `agm import` warns, because TLS leaf certificates issued offline depend on that clock.
 
@@ -715,12 +756,20 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
 - A volume may carry `trust` entries:
 
   ```json
-  { "action": "add" | "revoke", "cert": "<base64 OpenPGP cert or revocation>", "sig": "<base64 detached sig>" }
+  {
+    "action": "add" | "revoke" | "set-groups" | "set-policy",
+    "cert": "<base64 OpenPGP cert or revocation>",
+    "groups": { "…": ["<fp>"] },
+    "policy": { "…": "…" },
+    "sigs": "<base64 OpenPGP signature file>"
+  }
   ```
 
-- `sig` is made by a **currently trusted** signer, over CJSON `{"agm":"trust-statement/1","action":…,"fingerprint":…}`.
-- Statements are applied **after** the volume's own signature has been checked against the trust store as it was *before* the volume.
-- Rotation therefore takes two steps: add the new key with the old one, then revoke the old key with the new one.
+- `sigs` holds signatures over CJSON `{"agm":"trust-statement/1","action":…,"fingerprint":…,"groups":…,"policy":…}`, with only the fields the action uses.
+- **A trust statement must satisfy the policy currently in force,** exactly as a volume does. Otherwise a single key could add a rogue signer and get around a multi-signer policy.
+- Statements are applied **after** the volume's own signatures have been checked against the trust store as it was *before* the volume.
+- **Tightening is immediate; loosening is deliberate:** `set-policy` may make the policy stricter in one step. Making it looser also requires an operator to confirm offline (`agm trust accept-policy`), since a looser policy is what an attacker would want.
+- Rotation takes two steps: add the new key while the old one is trusted, then revoke the old one.
 - Revocation can also be done by hand: `agm trust revoke`.
 
 ### 9.4 Bootstrap
@@ -735,6 +784,48 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
   2. Run `agm init --site <label>`. It creates the store, the local CA (DESIGN.md §5.1) and the trust store. The label is local only and never leaves the site.
   3. Run `agm trust add bootstrap/signer.pgp`. It shows the v6 fingerprint, which the operator confirms out of band.
 - **Updates of `agm`:** later versions travel as an ordinary `http`-kind source named `agm`. `agm self-update` installs a binary from that live snapshot.
+
+### 9.5 Split fetch and sign hosts
+
+In the split layout (`modes.md` §3.2), the **fetch host** is internet-connected and untrusted beyond availability. **Sign hosts** have no internet access and hold the signing keys. A sign host signs only what it has rebuilt and checked itself; it never signs the fetch host's output as is.
+
+**What the fetch host hands over:** a **candidate** directory, by one-way media or an isolated link:
+
+```
+candidate-<id>/
+  candidate.json     the planning run: config digest, inputs, proposed transitions (bases, results)
+  inputs/            planning inputs as blobs: raw upstream indexes and their signatures,
+                     popularity data (db-dumps, popcon), feedback-mode inputs if any
+  blobs/             every blob the proposed transitions would carry, named by hash
+  git/               proposed git bundles
+```
+
+`candidate.json` is a proposal, not a trusted document.
+
+**What a sign host keeps:**
+- **its own copy of the configuration:** repositories, selections, channels, retention;
+- **upstream trust anchors:** the Debian and Ubuntu archive keyrings, the rustup signing key, and any others available;
+- **the roots and nodes of every snapshot it has signed:** global, not site, data.
+
+**Procedure:** a sign host MUST do all of the following, and refuse to sign on any failure:
+
+1. **Same configuration:** the candidate's config digest equals the sign host's own.
+2. **Upstream authenticity,** wherever upstream signs:
+   - apt: `InRelease` signature against the archive keyring, then `Release` → index hashes → package hashes;
+   - rustup: the manifest `.asc` signature, then component hashes;
+   - other sources (crates.io index, PyPI JSON, git refs, release assets) carry no upstream signature. For them, check **consistency**: every file matches the hash its own index states. Optionally, add **independent fetches** below.
+3. **Rebuild the selection:** run the planner itself on `inputs/`. Planning is deterministic: the same inputs and configuration give the same snapshots, with sorted iteration, no clock, no randomness. It must produce exactly the proposed `result` roots, byte for byte.
+4. **Rebuild every transition:** check that each `bases` root is one it signed before, and compute the carried set (§5.1) itself.
+   - The candidate's `blobs/` must contain exactly that set, every blob matching its hash.
+   - An unreferenced extra blob is a failure: it is either a bug or a smuggling attempt.
+5. **Write the volumes itself:** archives, `volume.json` and the signature. Only blobs it has checked go in. The candidate's archive bytes are never reused.
+6. **Sign** (`agm sign`), or **co-sign** (`agm cosign`) a volume written by another sign host. A co-signer runs steps 1–4 on the same candidate and checks that the volume's transitions and file lists match its own rebuild.
+
+**Independent fetches (optional):** for sources without upstream signatures, a **second fetch host**, on a different network path, fetches the same indexes and files. The sign host requires the two candidates to agree on every hash. A targeted man-in-the-middle would then have to control both paths.
+
+**Several sign hosts:** run by different people, possibly with different builds of `agm`, and combined with a two-signer policy (§9.2). No single host or operator can then authorise a volume.
+
+**Feedback-mode inputs** (state lines, repairs, wishlists) reach the sign hosts in `inputs/` as well, and are deleted with the candidate after signing.
 
 ## 10. Wishlist
 
