@@ -21,13 +21,17 @@ The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
   - The online side therefore knows in advance every state the offline side can be in.
   - The normal return message is just the **state code**: 80 bits of the fingerprint, written down on paper. No device crosses the gap outward (§4.2).
 - **Bundle:** the volumes produced by one export run.
+- **Holes:** a scanner or security policy on the way may remove or alter payload files.
+  - The offline side records them as the **missing set** and still activates the snapshots: they are **partial snapshots**.
+  - Missing files answer `410 Gone`. Everything that doesn't depend on them keeps working.
+  - New holes go back on paper as a short **hole list** next to the state code (§4.2.1).
 - **Rules:** import and chain application (§6), activation (§7), in-flight rounds (§8), trust and keys (§9), wishlist handling (§10), review of the return path (§11).
 
 ### Return path tiers
 
 | Tier | What crosses | Needs a device? | When |
 |---|---|---|---|
-| 0 | the state code (17 characters) | no: paper | every round |
+| 0 | the state code (17 characters), plus a short hole list if files were removed in transit | no: paper | every round |
 | 1 | `report.json`: wishlist, scan results, import errors | yes (or a printout) | when the offline side wants something, or after an error |
 | 2 | `have.sha256` + `report.json` | yes | recovery, when the online side doesn't recognise the state code (§4.5) |
 
@@ -65,7 +69,9 @@ The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
   - **leaves:** upstream files, LFS objects, git ref lists;
   - **tree nodes** (§3.2);
   - **snapshot roots** (§3.1).
-- **Main store** (offline): holds exactly the blobs reachable from the **kept roots** (§4.1). This is the **store invariant**.
+- **Structural blobs:** snapshot roots, tree nodes, `.agm-refs` and the raw upstream index files a source declares structural (e.g. `InRelease`, `Packages*`, crates.io index files, PyPI pages, rustup manifests). They MUST all be present for a snapshot to be used.
+- **Payload blobs:** everything else (packages, archives, LFS objects, release assets). They MAY be missing (holes, §4.1).
+- **Main store** (offline): holds exactly the blobs reachable from the **kept roots**, minus the **missing set** (§4.1). This is the **store invariant**.
   - `agm import` and `agm gc` maintain it.
   - `agm verify` checks it, by walking every kept root and checking every blob's presence and hash.
 - **Staging area** (offline): holds blobs from volumes that verified but can't be applied yet (§6.3). Staging isn't part of the fingerprint. Its blobs move to the main store when the volume that brought them is applied.
@@ -180,21 +186,27 @@ count × entry, sorted by name bytes, strictly increasing:
 
 ## 4. State (offline → online)
 
-### 4.1 Site fingerprint
+### 4.1 Fingerprints and the missing set
 
 - The **kept set** `K` is the set of snapshot root ids the offline site keeps: the live roots plus the retained ones. `K` is always the `keep` list of the last applied volume (§5.3).
-- The **site fingerprint** is:
+- The **missing set** `M` holds the payload blobs reachable from `K` that never arrived intact: removed or altered in transit (§6.1).
+  - Blobs leave `M` when they are no longer reachable from `K`, or when a later volume delivers them.
+- **Two fingerprints:**
 
   ```
-  F = H( CJSON { "agm": "site/1", "site": <site id>, "keep": [ <root ids of K, sorted ascending> ] } )
+  chain fingerprint  C = H( CJSON { "agm": "chain/1", "site": <site id>, "keep": [ <K, sorted> ] } )
+  site fingerprint   F = H( CJSON { "agm": "site/1",  "site": <site id>, "keep": [ <K, sorted> ],
+                                    "missing": [ <M, sorted> ] } )
   ```
 
-- **F determines the main store exactly.** By the store invariant (§2), the main store is the set of blobs reachable from `K`. The git objects needed are those reachable from the tips in the `.agm-refs` of `K`'s git snapshots.
-- **Not part of F:**
-  - **which root of a source is live:** `agm activate` can switch among kept roots (rollback) without changing F;
+  - **`C` is what the online side decides.** Volumes chain on it (`base`, `result`), so in-flight volumes still apply when holes appear.
+  - **`F` is what the offline side actually holds.** The state code is taken from it.
+- **F determines the main store exactly:** the blobs reachable from `K`, minus `M`. The git objects are those reachable from the tips in the `.agm-refs` of `K`'s git snapshots, except snapshots whose git bundle was a hole.
+- **Not part of either fingerprint:**
+  - **which root of a source is live:** `agm activate` can switch among kept roots (rollback) without changing them;
   - **staging contents;**
   - **the local store.**
-- **Before a site has applied any volume,** `K` is empty. The fingerprint of that empty state is `F0(site)`.
+- **Before a site has applied any volume,** `K` and `M` are empty.
 
 ### 4.2 State code (tier 0)
 
@@ -204,6 +216,18 @@ count × entry, sorted by name bytes, strictly increasing:
 - **Input:** `agm plan --site lab-a --code 7QXM-…` takes it.
 - **Reading:** input is case-insensitive, and Crockford's look-alike characters are accepted (`O`→`0`, `I`/`L`→`1`). The check character catches a single wrong or swapped character.
 - **Why 80 bits is enough:** the online side only has to tell apart the fingerprints *it itself predicted* for that site, typically a few dozen. Matching needs no secrecy and no resistance to search.
+
+#### 4.2.1 Hole list (on paper)
+
+- **When:** only if new holes appeared since the last state code the online side accepted. `agm status` prints it under the state code.
+- **What:** one line per volume with new holes. Each line gives the volume, then the **indices** of the missing files in that volume's signed `files` list (§5.3), with ranges:
+
+  ```
+  20261208T1947Z-3f2a9c1e v2: 118, 4021-4023
+  ```
+
+- **Checking:** the online side rebuilds `M` from these lines and recomputes `F`. A copying error therefore shows up as a state-code mismatch.
+- **Limit:** at most 50 lines and 500 indices in total. Beyond that, `agm status` asks for tier 1, and `report.json` carries the full list.
 
 ### 4.3 `report.json` (tier 1, optional)
 
@@ -220,6 +244,8 @@ count × entry, sorted by name bytes, strictly increasing:
     { "bundle": "20261205T1010Z-3f2a9c1e", "volume": 1, "result": "applied", "errors": [] }
   ],
   "pending": [ { "bundle": "…", "volume": 3, "reason": "waiting-for-base" } ],
+  "holes": [ { "bundle": "20261208T1947Z-3f2a9c1e", "volume": 2, "files": [118, 4021, 4022, 4023] } ],
+  "held": [ { "source": "git:github.com/o/r", "reason": "payload-missing" } ],
   "wishlist": [ { "url": "https://static.crates.io/crates/foo/foo-1.2.3.crate", "hits": 3 } ],
   "scan": {
     "cargo": [["serde", "1.0.210"]],
@@ -239,6 +265,8 @@ count × entry, sorted by name bytes, strictly increasing:
 | `trust.signers` | the fingerprints currently trusted offline (§9). |
 | `imports` | each volume processed since the previous report. `result` is `applied`, `pending` or `rejected`. `errors` holds codes from §6.5 (at most 32 per volume). |
 | `pending` | verified volumes waiting in staging (§6.3). |
+| `holes` | **all** holes currently in `M`, as volume file indices. At most 100,000 indices. |
+| `held` | sources whose new root could not go live, so their previous root stays live (§6.3). |
 | `wishlist` | at most 10,000 entries. `url` is `https://` on a **mirrored host** only, at most 2048 printable ASCII characters, with no query string or fragment. `hits` is an integer. |
 | `scan` | entries collected by `agm status --scan` that passed the filters in §11.2. Names and versions must match each ecosystem's syntax. At most 50,000 entries in total. |
 
@@ -254,26 +282,32 @@ count × [32] hash        sorted ascending, unique
 - It lists every blob in the main store.
 - `report.json` then also carries:
   - `"have": { "count": …, "digest": "<hex H(have.sha256)>" }`;
-  - `"keep": [ <root ids> ]`, the actual kept set.
+  - `"keep": [ <root ids> ]`, the actual kept set;
+  - `"holes"`, as in tier 1. `F` is recomputed from `keep` and the holes.
 
 ### 4.5 Online handling
 
-**Per-site record.** The online side keeps a **site record**, which maps each fingerprint `F` it has predicted or accepted to:
+**Per-site record.** The online side keeps a **site record**, which maps each chain fingerprint `C` it has produced to:
 - the kept set `K`;
 - the volume that produces it, and that volume's base.
+
+It also keeps the site's last accepted missing set `M`.
+
+**Predicted site fingerprints:** for every recorded `C`, the online side predicts `F` from `K` and the previous `M`, restricted to what `K` reaches. "No new holes" is therefore always a predicted state.
 
 It also keeps every root and tree node it built, so it can always rebuild the blob set of any recorded `K`.
 
 **State code only (tier 0):**
 1. Check the check character.
-2. Find the recorded fingerprints of the site whose first 80 bits match.
+2. If a hole list was given, first add it to `M`. Each line must name a volume of this site's chain with indices inside its `files` list, otherwise reject it. Then recompute the predicted `F` values.
+3. Find the predicted fingerprints of the site whose first 80 bits match.
    - **Exactly one match:** that is the current state. Plan from it.
-   - **No match:** an unknown state. Ask for tier 2. Don't plan.
+   - **No match:** a copying error or an unknown state. Re-check the paper, then ask for tier 1 or tier 2. Don't plan.
    - **More than one match** (practically impossible): ask for the full fingerprint in `report.json`.
 
 **report.json (tier 1):**
 - It MUST pass strict parsing and limits.
-- Its `fingerprint` MUST be a recorded fingerprint, otherwise it needs tier 2.
+- Its `fingerprint` MUST equal the `F` predicted from a recorded `C` and the reported `holes`, otherwise it needs tier 2.
 - Its wishlist and scan go into planning.
 
 **Recovery (tier 2).** The online side MUST reject the whole state if any of these holds:
@@ -286,7 +320,18 @@ If it passes, the online side records `F` with its `K`. The next volume's base i
 - If the have set is a superset of what `K` reaches, the offline store breaks the invariant. The next volume's `keep` makes offline GC remove the extra blobs.
 - If it is a subset (missing blobs, found by `agm verify`), the next volume re-ships them, re-planned from the actual have set.
 
+**After holes are accepted:**
+- They join the site's **blocked set**. The planner treats blocked blobs as unavailable: it does not resend them by default, because the same scanner would remove them again.
+- It picks other versions so that whatever depended on them is still satisfied, and reports roots that can no longer be satisfied.
+- An operator can mark blocked blobs for one retry, for example after a false positive or a policy change.
+
 **Why the return path stays narrow:** an offline insider can only report one of the fingerprints the online side itself predicted, or trigger recovery, where unknown hashes are rejected. A short code therefore carries at most `log2(number of predicted states)` bits per round.
+
+**The hole list is a covert channel.** Choosing which `k` of `n` delivered files to "lose" encodes up to `log2(C(n, k))` bits, about 17 bits per hole when 100k files were sent. Mitigations:
+- the paper limit (§4.2.1);
+- a per-round cap set online;
+- the online side flags unusual rounds: a jump in hole count, or holes in file types that scanners don't normally flag;
+- operator review of every new hole list.
 
 ## 5. Bundles and volumes (online → offline)
 
@@ -294,8 +339,8 @@ If it passes, the online side records `F` with its `K`. The next volume's base i
 
 - **Bundle id:** `<YYYYMMDDTHHMMZ>-<8 hex random>`, taken from the online clock at export. A bundle has `m ≥ 1` volumes, numbered `1..m`.
 - **Volumes are links in a per-site chain.** Each volume has:
-  - a `base` fingerprint, which must be current offline before it can apply;
-  - a `result` fingerprint, which holds after it is applied.
+  - a `base` chain fingerprint `C`, which must be current offline before it can apply;
+  - a `result` chain fingerprint, which holds after it is applied.
 - **Within a bundle:** `v1.base` is the state the export was planned from, and `v(k+1).base = vk.result`.
 - **Across bundles:** a later bundle may start from an in-flight volume's `result` (§8).
 
@@ -307,11 +352,36 @@ A volume is one directory at the top level of the transfer medium. One medium ma
 agm-<bundle-id>-v<k>/
   volume.json
   volume.json.sig          OpenPGP v6 detached signature over volume.json (§9)
-  packs/<hex>.agmpack      named by H(file)
-  git/<hex>.bundle         named by H(file)
+  meta/<nnnn>.zip          transport archives of structural blobs (§2). REQUIRED content.
+  payload/<nnnn>.zip       transport archives of payload files (§5.5). MAY be altered in transit.
   bootstrap/               optional (§9.4)
   README.txt               human instructions; not trusted, not parsed
 ```
+
+**Payload files:**
+- Every payload blob and every git bundle has a **logical path** inside the volume:
+  - payload blob: `files/<hh>/<h12>-<name>`;
+  - git bundle: `git/<hex>.bundle`, named by H(file).
+- By default these files travel inside **transport archives** (§5.5). With `layout = "tree"` they are written directly as plain files at their logical paths instead.
+- Either way, the importer finds each file **by its logical path**, wherever it ends up (§6.1).
+
+**Why one entry per blob, with the original name:**
+- A scanner, or an operator acting on its findings, can remove exactly the files it objects to.
+- A file-type policy can classify each file.
+- Scanners and type policies rarely object to the small structural set. It travels in its own archives, so that a lost payload archive never takes structural data with it.
+
+**Structural blobs:**
+- Their logical path is `meta/<hh>/<hex>`, the full hash.
+- They are **not listed** in `volume.json`. Each is authenticated by being reachable from a signed root in `keep`, through hashes, so its archive needs no byte-exact identity either.
+
+**Logical payload paths:** `files/<hh>/<h12>-<name>`, where:
+- `<hh>` is the first 2 hex digits of the blob hash, and `<h12>` the next 12;
+- `<name>` is the last segment of the blob's first served path, sanitised:
+  - characters outside `[A-Za-z0-9._+-]` become `_`;
+  - the name is cut to 100 bytes, keeping the extension;
+  - Windows reserved names (`CON`, `NUL`, …) get a leading `_`.
+
+  Every path, including an extraction directory prefix of up to 40 characters, stays under 200 characters, so FAT, exFAT, NTFS and Windows tools handle it.
 
 ### 5.3 `volume.json`
 
@@ -323,17 +393,20 @@ agm-<bundle-id>-v<k>/
   "volume": 1,
   "volumes": 3,
   "created": "2026-12-08T19:47:50Z",
-  "base": "<hex F before>",
-  "result": "<hex F after>",
+  "base": "<hex C before>",
+  "result": "<hex C after>",
   "keep": ["<root id>", "…"],
   "live": { "cargo": "<root id>", "git:github.com/tokio-rs/tokio": "<root id>" },
-  "packs": [ { "file": "packs/<hex>.agmpack", "sha256": "<hex>", "size": 1073741824, "blobs": 51234 } ],
-  "git": [
+  "meta": [ { "file": "meta/0001.zip", "blobs": 4211, "bytes": 31457280, "max_blob": 52428800 } ],
+  "archives": [ { "file": "payload/0001.zip", "first": 0, "count": 4024 } ],
+  "files": [
+    { "kind": "blob", "path": "files/3f/2a9c1e0b7d44-serde-1.0.210.crate", "sha256": "<hex>", "size": 78000 },
     {
-      "source": "git:github.com/tokio-rs/tokio",
-      "file": "git/<hex>.bundle",
+      "kind": "git",
+      "path": "git/<hex>.bundle",
       "sha256": "<hex>",
       "size": 123456,
+      "source": "git:github.com/tokio-rs/tokio",
       "prerequisites": ["<commit id>"],
       "tips": ["<commit id>"]
     }
@@ -345,10 +418,12 @@ agm-<bundle-id>-v<k>/
 
 | Field | Rules |
 |---|---|
-| `base`, `result` | the chain link (§5.1). `result` MUST equal F computed from `site` and `keep`. |
+| `base`, `result` | the chain link (§5.1). `result` MUST equal `C` computed from `site` and `keep`. |
 | `keep` | the **complete** kept set after this volume is applied: the online side decides retention. Every root that leaves the set is GC'd offline (§7.4). |
 | `live` | which root of each source in `keep` becomes live. Sources not listed keep their current live root. A live root that is no longer in `keep` must be replaced by an entry here. |
-| `packs`, `git` | the files in this volume |
+| `meta` | the structural archives, for information and for limits: `bytes` is the total uncompressed size, and `max_blob` the largest structural blob. The importer uses both as read limits (§5.5). |
+| `archives` | the transport archives as written: each covers the contiguous index range `first .. first+count-1` of `files`. For information only: the importer never requires an archive to be present or unchanged (§5.5). |
+| `files` | the payload files and git bundles, each with its logical `path`. **The array position is the file's index**, which the hole list uses. Files are ordered by archive, so a whole lost archive becomes one index range. |
 | `trust` | key-transition statements (§9.3), usually empty |
 | `totals` | figures for this volume |
 
@@ -356,8 +431,12 @@ agm-<bundle-id>-v<k>/
 - every blob reachable from `keep` that isn't reachable from the kept set of `base`. Blobs carried by an earlier volume of the same chain count as reachable from `base`;
 - for git snapshots, git bundles whose prerequisites are tips in the `base` kept set.
 
+Blobs in the site's blocked set are left out unless an operator marked them for retry. They join `M` directly.
+
+**Fallback roots:** for every source whose live root changes, `keep` MUST still contain its previous live root. If the new root can't go live (a structural blob or git bundle was lost), the source stays on the previous root (§6.3).
+
 **Carry volumes:** a snapshot bigger than one disk is split by **carry volumes**.
-- A carry volume has `keep` unchanged (so `result = base`), only packs, and no `live` entries.
+- A carry volume has `keep` unchanged (so `result = base`), only `meta` and `files`, and no `live` entries.
 - Its blobs wait in staging until the volume that adds the root is applied.
 - That later volume lists the carry volumes it depends on in an extra field, `"needs": [{"bundle": …, "volume": k}]`.
 
@@ -365,23 +444,53 @@ agm-<bundle-id>-v<k>/
 - The exporter SHOULD order volumes by planner priority: wishlist, then pins, then updates, then new roots.
 - A lost later volume then blocks only the lowest-priority items. Everything after it waits until it arrives.
 
-### 5.4 Pack format (`.agmpack`)
+### 5.4 Entry compression
 
-```
-"AGMP"  u8 version=1  [3] reserved=0
-u64 count
-count × entry:
-    [32] hash
-    u64  length
-    u8   encoding      0 = raw (the only value in v1)
-    data[length]
-[32] H(all preceding bytes)
-```
+Compression is decided **per entry**, so that already-compressed blobs cost no CPU:
 
-- Packs are written sequentially and read as a stream, with no index.
-- The target size is 1 GiB. The last pack of a volume may be smaller.
-- Each blob appears at most once per bundle.
-- Packs are always written to `*.tmp` and renamed when complete. A re-run of `agm export` skips packs that already exist with the correct hash, so exports can resume.
+1. **Already compressed → stored.** Detected by magic bytes, not by name:
+   - gzip `1F 8B`, xz `FD 37 7A 58 5A 00`, zstd `28 B5 2F FD`, bzip2 `42 5A 68`;
+   - ZIP `50 4B 03 04` (wheels, jars, nupkg), 7z, ar `!<arch>` (`.deb`), RPM;
+   - PNG, JPEG, GIF, WebP, WOFF2, MP4/MKV.
+2. **Small (under 512 bytes) → stored.**
+3. **Otherwise, sample:** compress the first 64 KiB with deflate at **level 1**.
+   - If the sample doesn't shrink below 90 %, the entry is stored.
+   - Otherwise the whole entry is deflated at level 1.
+   - If the result is still not smaller than the input, the exporter rewinds and stores the entry instead. Output is a seekable file, so this costs nothing extra.
+
+Notes:
+- **Speed:** level 1 is chosen for throughput. Export is normally limited by the transfer disk, not the CPU, and most bytes take path 1 at no CPU cost at all.
+- **Typical results:** raw indexes (`Packages`, crates.io index files, PyPI JSON), `.agm-refs`, source files and other text usually compress 3–10×. Tree nodes compress less, since they are mostly hashes.
+- **Format:** deflate is the only compression method used, because every ZIP reader, Windows tool and antivirus engine supports it. zstd in ZIP (method 93) is not used in v1.
+- **tar** has no per-entry compression, so with `archive = "tar"` all entries are stored. ZIP is therefore the default.
+
+### 5.5 Transport archives
+
+Archives are **only a transport layer**. The signed `files` list (with logical paths and hashes) is the authority; an archive's own bytes are never authenticated.
+
+**What the exporter writes:**
+- **ZIP** by default (`archive = "zip"`), or POSIX **tar** (`archive = "tar"`, pax format).
+- Entries are compressed per entry as in §5.4: stored or deflate.
+- ZIP64 is used when needed: more than 65,535 entries, or entries or archives over 4 GiB.
+- Each entry's name is its logical path.
+- About 1 GiB per archive. Files of one source are kept together where possible.
+- Archives are written to `*.tmp` and renamed when complete. A re-run of `agm export` skips archives that already exist and pass a check against the entries they should hold, so exports can resume.
+
+**What may legitimately happen in transit**, all of which the importer accepts:
+1. the archive passes untouched;
+2. the scanner, or an operator, deletes offending entries **inside** the archive and keeps the rest (ZIP entry removal);
+3. the archive is **extracted** to a directory, offending files are deleted, and either the directory travels on, or it is **repacked** into a new ZIP or tar, possibly compressed (deflate, gzip), possibly under another name;
+4. the whole archive is removed or quarantined. Its whole index range becomes holes.
+
+**Security rules for reading archives offline:**
+- Archive parsing is attack surface, so the importer never extracts by entry name.
+  - It reads each entry as a stream.
+  - It matches the entry to a `files` element, or to a structural blob, by logical path (§6.1).
+  - It writes the bytes to staging under their hash, and only if the hash matches.
+- It reads at most the listed `size + 1` bytes of a payload entry, or `max_blob + 1` bytes of a structural entry, then stops. Decompression bombs and oversized entries are therefore cut off: they become `payload-modified`, or are discarded.
+- Entries that are not listed are ignored and logged. So are symlinks, hardlinks, device files and absolute or `..` paths.
+- Accepted compression: stored, deflate (ZIP), gzip (whole tar). Anything else, and encrypted entries, are ignored and logged; their files become holes.
+- Implementation: the `zip` crate with only pure-Rust deflate (about 20 crates in total), and the `tar` crate (about 5), plus `flate2`, which is already a dependency.
 
 ## 6. Import
 
@@ -394,28 +503,45 @@ All of these MUST pass, otherwise the volume is rejected:
 1. `volume.json` passes strict parsing, and its versions are supported;
 2. `volume.json.sig` is a valid signature over the exact bytes of `volume.json`, by a trusted signer, under the policy of §9.2;
 3. `site` equals the local site id;
-4. `result` equals F computed from `site` and `keep`;
-5. every file listed exists, with the listed size and SHA-256. Hashing a file is the corruption check, and it happens before any blob from it is used.
+4. `result` equals `C` computed from `site` and `keep`;
+5. (none for structural data) Structural blobs are collected from whatever `meta` archives or extracted files arrive. Each is stored only if its content hash equals the hash in its logical path. Whether all needed ones arrived is checked when the volume is applied (§6.3, step 4).
+
+**Finding payload and structural files.** The importer collects candidates from everything under the volume directory:
+- every ZIP or tar archive (recognised by content, whatever its name), as streams of entries;
+- every plain file.
+
+A candidate matches a `files` element when the candidate's path **ends with** the element's logical path (`files/<hh>/<h12>-<name>` or `git/<hex>.bundle`). It matches a structural blob when its path ends with `meta/<hh>/<hex>`. That covers extraction into any subdirectory and repacking under a different root. Match failures fall back to the `<h12>` prefix of the file name. Every match is then confirmed by size and SHA-256.
+
+**Payload files never cause rejection:**
+- Each element of `files` with no matching candidate is a hole: `payload-missing`.
+- Each element whose only candidates have the wrong size or hash (for example a file "cleaned" by a scanner) is a hole: `payload-modified`.
+- A hole is recorded, and altered bytes are never stored.
+- If the same file is present several times (the archive *and* an extracted copy), any intact copy is enough.
 
 ### 6.2 Staging
 
-- A verified volume is copied into **staging**: its blobs, after each entry's hash is checked, and its git bundles.
+- A verified volume is copied into **staging**: its blobs, after each entry's hash is checked, its git bundles, and its list of holes.
 - Importing a volume that is already staged or applied is a no-op.
 
 ### 6.3 Applying the chain
 
 After staging, the importer repeatedly looks for a staged volume `V` with:
-- `V.base == current F`, and
+- `V.base == current C`, and
 - all of `V.needs` staged.
 
 It then **applies** `V`:
 
-1. **Git:** `git bundle verify`, then fetch each bundle into `git/<host>/<path>.git` under `refs/agm/incoming/<bundle>/…`. Prerequisites are tips of the base kept set, so they are present by the invariant. If they are missing anyway, the store is corrupt: stop with `missing-prerequisites` and tell the operator to run `agm verify`.
+1. **Git:** `git bundle verify`, then fetch each bundle that arrived into `git/<host>/<path>.git` under `refs/agm/incoming/<bundle>/…`.
+   - Prerequisites are tips of the base kept set, so they are present by the invariant. If they are missing anyway, the store is corrupt: stop with `missing-prerequisites` and tell the operator to run `agm verify`.
 2. **Blobs:** move every blob reachable from `V.keep` from staging into the main store.
-3. **Completeness:** check that every root in `V.keep` is complete (§7.1). Otherwise stop with `incomplete-snapshot` and leave `V` staged.
-4. **Activation:** activate the `V.live` roots (§7.3), then set `K := V.keep`, so `F := V.result`.
-5. **GC:** remove main-store blobs not reachable from `K` (§7.4).
-6. Repeat until no staged volume applies.
+3. **Missing set:** `M := (M ∪ holes of V) ∩ reachable(V.keep)`, minus anything just delivered.
+4. **Usability:** check each root in `V.keep` (§7.1).
+   - If a structural blob is missing (a `meta` archive was lost or damaged), stop with `structural-missing`, leave `V` staged, and report it. Re-importing the same volume from an intact copy, or a resend of it, completes it.
+5. **Activation:** activate each `V.live` root that is usable (§7.3).
+   - A root whose git bundle was a hole is not usable. Its source stays on its previous live root, which `keep` retains (§5.3), and is reported in `held`.
+   - Then set `K := V.keep`, so `C := V.result`.
+6. **GC:** remove main-store blobs not reachable from `K`, and drop staging copies of the applied volume (§7.4).
+7. Repeat until no staged volume applies.
 
 **Forks:** if several staged volumes share the same `base`, the online side produced a fork, for example after a recovery. The importer picks the one with the latest `created`; the others stay pending.
 
@@ -430,16 +556,29 @@ It then **applies** `V`:
 
 ### 6.5 Error codes
 
-`bad-signature`, `untrusted-signer`, `policy-algorithm`, `wrong-site`, `unsupported-format`, `parse-error`, `missing-file`, `file-hash-mismatch`, `pack-entry-mismatch`, `result-mismatch`, `missing-prerequisites`, `git-error`, `incomplete-snapshot`, `totals-mismatch`, `waiting-for-base`.
+`bad-signature`, `untrusted-signer`, `policy-algorithm`, `wrong-site`, `unsupported-format`, `parse-error`, `structural-missing`, `file-hash-mismatch`, `result-mismatch`, `payload-missing`, `payload-modified`, `missing-prerequisites`, `git-error`, `incomplete-snapshot`, `totals-mismatch`, `waiting-for-base`, `source-held`.
 
 ## 7. Activation
 
-### 7.1 Completeness
+### 7.1 Usable and complete roots
 
-A root `R` is **complete** when:
-- every blob reachable from it is in the main store,
+A root `R` is **usable** (it can go live) when:
+- every **structural** blob reachable from it is in the main store,
 - its `files` and `bytes` match the totals of its tree (otherwise `totals-mismatch`), and
-- for git, the conditions of §3.4 hold.
+- for git, its git bundle arrived and the conditions of §3.4 hold.
+
+A usable root is **complete** if no blob it reaches is in `M`, and **partial** otherwise.
+
+### 7.1.1 Serving a partial snapshot
+
+- **Removed file:** a request for a payload blob in `M` gets `410 Gone`, with a short text body: "blocked in transfer". It goes to a separate **blocked log**, not the wishlist.
+- **Git LFS:** the batch API returns a per-object error (`404`, message "blocked in transfer") for oids in `M`.
+- **cargo and PyPI:** the filtered indexes treat files in `M` as absent. Versions whose dependencies can no longer be satisfied from what is present are then removed too, repeated until nothing changes. The resolver therefore never chooses a version it can't install, and the closure guarantee holds for everything listed.
+- **apt:** the upstream index stays unchanged. The archive works for everything except the removed packages and what needs them.
+  - `apt` only notices a missing `.deb` when downloading, and then the whole transaction fails. Packages that only *recommend* a removed package fail too (Recommends are installed by default), unless `--no-install-recommends` is used.
+  - With `Depends: a | b` where `a` is missing, apt picks `a` and fails; installing `b` explicitly works around it.
+  - `agm holes --affected <source>` lists the removed packages and every package affected through `Pre-Depends`, `Depends`, `Recommends` or a first alternative, so operators know what to avoid.
+- **Other sources** (rustup, uv, release assets, generic URLs): a removed file is simply unavailable. For rustup, a toolchain missing a component of its profile fails to install as a whole, so `agm holes --affected` lists the toolchains concerned.
 
 ### 7.2 Explicit rollback
 
@@ -455,7 +594,7 @@ For each source to activate:
 
 ### 7.4 Garbage collection
 
-- After each applied volume, remove every main-store blob not reachable from `K`, so the store invariant holds again.
+- After each applied volume, remove every main-store blob not reachable from `K`, and drop from `M` what `K` no longer reaches, so the store invariant holds again.
 - Git repositories of sources no longer in `K` are deleted.
 - Unreachable git objects are pruned with `git gc --prune=now`.
 - **Retention is decided online** through `keep`. That includes how many previous roots to keep for rollback and for the apt grace period.
@@ -470,6 +609,7 @@ For each source to activate:
   - The online side can resend the lost volume unchanged, since its base is still current. Once it applies, the waiting volumes apply too.
   - Or it can drop the branch and export a new chain from the reported fingerprint.
 - **Retention online:** a site record entry is kept until the site reports a fingerprint that is later in the chain, or the operator prunes it.
+- **Holes don't break the chain:** volumes chain on `C`, which holes don't change. Volumes in transit still apply, and the next state code plus hole list reports `M`.
 - **Lost site record online:** the online side doesn't recognise the code, so tier-2 recovery rebuilds it. Correctness never depends on the online side's memory, only efficiency does.
 
 ## 9. Trust and keys
@@ -550,6 +690,7 @@ For each source to activate:
 - Shows the state code, then the content of `report.json` in human-readable form: the sources, the full wishlist and scan lists, and the import results.
 - The operator approves before anything beyond the state code leaves the air gap.
 - The state code reveals only which predicted state the site is in.
+- The hole list is shown with file names, so the operator can see what was removed and confirm it matches the scanner's log.
 - `have.sha256` is not human-reviewable, but it can only contain hashes of blobs that came *from* the online side. The online side rejects anything else (§4.5).
 
 ### 11.2 Filters applied offline
@@ -573,6 +714,8 @@ For each source to activate:
 
 ## 13. Open points
 
+- **The scanner's exact behaviour.** The transport archives (§5.5) cope with deletion inside or after extraction, repacking, and loss of a whole archive. Still open: whether it treats files without extension inside `meta/` archives as suspicious. If so, structural entries could get a neutral extension such as `.bin`.
+- **Limits of the transfer media:** file count, path length, filesystem.
+
 - Whether `agm export` writes volumes straight to removable media, or to a staging directory first (both will work; the CLI ergonomics are undecided).
-- Compressing pack entries (encoding `1`), if text-heavy sources turn out to dominate.
 - The tier-1 report on paper: its size is bounded by the wishlist and scan limits. A printed or multi-QR encoding is not specified yet.

@@ -105,6 +105,23 @@ The offline store is kept **fully determined by a small set of snapshot roots**,
 - **Narrow return path:** the code can only name a state the online side itself predicted. In recovery, unknown hashes are rejected. Either way, very little can leak out.
 - **Lost volumes and lost online records:** they only cost efficiency, never correctness. A lost volume leaves later ones waiting offline until it is resent. A lost online record triggers recovery.
 
+**Holes: files removed in transit.** An antivirus or security-policy station on the way may delete or alter files. Snapshots then go live **partially**:
+- **Transfer layout:** packages and other payload travel as **one archive entry per blob, under their original name**, inside standard **ZIP** (default) or **tar** archives of about 1 GiB. The archive is only a transport layer:
+  - a scanner may pass it whole, delete entries inside it, or extract it, delete files and repack it, or leave it extracted;
+  - the importer finds each file by its logical path in whatever arrives, and checks it against the signed list of hashes.
+
+  The small structural set (roots, tree nodes, raw indexes) travels in separate archives of the same kind. It is authenticated through the signed roots, not by archive bytes.
+- **Compression** is decided per entry, so already-compressed blobs cost no CPU. Entries that are already compressed (detected by magic bytes) are stored. Others are sampled and deflated at a fast level only if they shrink.
+- **What is required:** structural data. If it is missing, the volume is rejected.
+- **What may be missing:** payload files. The offline side records them in a **missing set** and still activates the snapshot.
+  - A missing file answers `410 Gone`.
+  - The filtered cargo/PyPI indexes hide it and every version that depended on it, so resolvers only see installable versions.
+  - apt keeps its upstream index. Everything works except the removed packages and what needs them; `agm holes --affected` lists those packages.
+- **Two fingerprints:** volumes chain on the **chain fingerprint** (kept roots only), which holes don't change, so volumes in transit still apply. The state code covers kept roots *and* missing set.
+- **Reporting:** new holes go back on paper as a short **hole list**: volume plus file indices, e.g. `…-3f2a9c1e v2: 118, 4021-4023`. A copying error shows up as a state-code mismatch.
+- **Planning:** removed files join a per-site **blocked set**. The planner doesn't resend them, picks alternative versions for whatever depended on them, and lets an operator request a retry.
+- **Covert channel:** choosing which files to "lose" could leak a few bits per hole, so hole counts are capped, unusual patterns flagged, and every hole list reviewed.
+
 Details: [`docs/protocol.md`](docs/protocol.md) §4–§8.
 
 ### 3.4 Bundle (online → offline)
@@ -114,7 +131,7 @@ A bundle is **every blob the offline side lacks, plus the new snapshot roots, si
 - **No diff format:** a subtree that didn't change keeps its hash, which the online side already knows the offline side holds, so only the changed files and the nodes above them are sent.
 - **Git is the exception:** its objects travel as `git bundle` files, made incrementally from the tips in the live git snapshots.
 - **Volumes:** a bundle is split into **volumes**, one per disk. Each volume is self-contained and signed, so it can be checked and imported on its own. All volumes list the bundle's new roots, and a snapshot goes live only when everything it references has arrived.
-- **Packs:** blobs travel in large **pack files** (about 1 GiB each), not one file per blob, so copying to removable media stays fast and can resume.
+- **Transport archives:** blobs travel in standard ZIP archives of about 1 GiB, one entry per blob, so copying to removable media stays fast and can resume. A scanner on the way can still remove single files (see §3.3).
 - **Rollback protection:** import is idempotent and order-independent. An older snapshot never replaces a newer one automatically, so a replayed old volume can't roll a source back.
 - **The online side is mostly a cache.** Given the state and upstream metadata, it can compute what is missing and stream it straight to the disk.
 
@@ -447,6 +464,7 @@ urls = ["https://example.org/some/file.tar.gz"]
 | bundle signatures | `pgp` (rPGP) with `default-features = false, features = ["pqc"]` | OpenPGP v6, ML-DSA-65+Ed25519 (§4). About 157 crates in total, no C. Chosen over `sequoia-openpgp` (about 172 crates), whose pure-Rust backend Sequoia itself still calls "not production ready" |
 | formats | `serde`, `serde_json`, `toml` | |
 | decompression | `flate2` (miniz_oxide backend) | Debian ships `.gz` indexes; rustup `.tar.xz` and Python archives are stored as-is, never unpacked |
+| transport archives | `zip` with only pure-Rust deflate (about 20 crates); `tar` for reading (about 5) | ZIP is the default; entries are stored or deflated at level 1, decided per entry |
 | CLI | `lexopt` (or `clap`) | |
 | Git | system `git` binary | transfer (bundles), serving (`http-backend`) and viewer (`cat-file --batch`) |
 | Git LFS | own batch-API client and server | no `git-lfs` binary needed on the mirror |
@@ -493,14 +511,16 @@ Decided 2026-12-08:
 4. **Git implementation:** system `git` for transfer, serving and the viewer. gix was ruled out: it has no server side, no bundle support and no delta compression (gitoxide `crate-status.md`, checked 2026-12).
 5. **Git history:** full history.
 6. **DNS:** both a built-in responder and generated configs for external DNS servers (§5.2).
-7. **State returned to the online side:** a site fingerprint over the kept snapshot roots. Volumes are chained, so the normal return is a 17-character state code that needs no device. The full blob list is for recovery only (§3.3).
-8. **Snapshots:** content-addressed trees in the blob store, identified by root hash (§3.2). Bundles are simply the missing blobs plus the new roots.
-9. **Bundle authentication:** post-quantum hybrid, kept OpenPGP-compatible so third parties can verify: a v6 ML-DSA-65+Ed25519 signature (RFC 9980) made with rPGP. Manual digest check as an option (§4).
-10. **Online/offline interface:** specified in [`docs/protocol.md`](docs/protocol.md) v1 (draft).
-11. **Ecosystems on day one:** Debian, Ubuntu, crates.io, PyPI, Git with LFS, rustup toolchains, uv and its Python toolchains, plus GitHub release assets.
+7. **Holes from scanners in transit:** payload travels one entry per blob in standard ZIP/tar transport archives, which may be altered, extracted or repacked on the way. Removed files make snapshots partial, not unusable, and apt keeps its upstream index (§3.3).
+8. **State returned to the online side:** a site fingerprint over the kept snapshot roots. Volumes are chained, so the normal return is a 17-character state code that needs no device. The full blob list is for recovery only (§3.3).
+9. **Snapshots:** content-addressed trees in the blob store, identified by root hash (§3.2). Bundles are simply the missing blobs plus the new roots.
+10. **Bundle authentication:** post-quantum hybrid, kept OpenPGP-compatible so third parties can verify: a v6 ML-DSA-65+Ed25519 signature (RFC 9980) made with rPGP. Manual digest check as an option (§4).
+11. **Online/offline interface:** specified in [`docs/protocol.md`](docs/protocol.md) v1 (draft).
+12. **Ecosystems on day one:** Debian, Ubuntu, crates.io, PyPI, Git with LFS, rustup toolchains, uv and its Python toolchains, plus GitHub release assets.
 
 ## 13. Open questions
 
 - Unconfirmed assumption in `docs/protocol.md` §0: there may be several offline sites.
+- How the scanner on the transfer path behaves (deletes, quarantines archives, cleans in place, blocks unknown types), and the limits of the transfer media (`docs/protocol.md` §13).
 - rPGP: read its security status (`docs/SECURITY_STATUS.md`, which mentions an audit by Radically Open Security) and check the `ml-dsa` advisory it once ignored in `cargo-deny`, before relying on it.
 - Is the uv download metadata embedded in the binary, or fetched at run time (§9.3)? To verify during implementation.
