@@ -59,13 +59,13 @@ leaf  = a file (.deb, .crate, InRelease, Packages.gz, LFS object, …)
 - **What a snapshot contains:** exactly what is served raw, meaning the raw upstream indexes plus the files shipped.
   - A raw index can list more than we shipped. That is fine: the index is just a file in the snapshot.
   - The filtered cargo/PyPI indexes are not in snapshots. They are computed offline from the live snapshot and the store, so they grow as files arrive, without a new snapshot.
-- **Completeness:** a snapshot is complete when every node and file it references is in the store. Only a complete snapshot can go live. Import walks the tree to check this, and with several disks it waits until all have arrived.
-- **Refs:** each source has a live ref, pointing to a root hash, plus a few retained previous roots.
-  - Activation is atomic: rebuild the hardlink tree, then one symlink swap.
-  - Rolling back is `agm activate <source> <id>`.
+- **Completeness:** a snapshot can go live once all its structural data (nodes, raw indexes) is in the store. Payload files removed in transit are holes, which make it partial but usable (§3.3). Import walks the tree to check this, and with several disks it waits until all have arrived.
+- **Refs:** each repository has a live ref, pointing to a root hash, plus a few retained previous roots.
+  - Activation is atomic: one pointer to the new root id is replaced (an atomic rename). Nothing is rebuilt.
+  - Rolling back is `agm activate <repository> <id>`.
 - **GC:** mark and sweep starting from the live roots, the retained roots and the pins.
 
-What one snapshot covers, per source:
+What one snapshot covers, per source type (a repository has one source type):
 
 | Source | One snapshot | Coherence point |
 |---|---|---|
@@ -81,29 +81,44 @@ What one snapshot covers, per source:
 
 ### 3.3 State (offline → online)
 
-The offline store is kept **fully determined by a small set of snapshot roots**, so the whole offline state reduces to one hash:
+**State is kept per repository.** A **repository** is the unit of mirroring, configured online: one upstream source type plus a selection, for example `crates-top5000`, `debian-bookworm` (with its updates and security pockets), or `git-rust` (a group of git repos). It is also the unit of dependency closure and budget.
 
-- **Kept set:** the snapshot roots the offline site keeps (live plus retained). The main store holds exactly the blobs those roots reach; this is the store invariant.
-- **Site fingerprint:** `F = H(site id + sorted kept set)`.
-- **Volumes are links in a chain.** Each volume carries:
-  - the fingerprint it applies to (`base`);
-  - the fingerprint it produces (`result`);
-  - the complete kept set after it is applied. The online side decides retention.
+**Why per repository:** the online side is internet-exposed, so it must not hold an inventory of the air-gapped sites. **Even the combination of repositories a site follows identifies it**, so whole-site states, even anonymous ones, are ruled out.
 
-  The offline side applies a volume only from its exact `base`. So the offline side is always in a state the online side predicted when it prepared the volumes.
+- **History:** each repository has a **linear history** online: snapshot `#1`, `#2`, …, shared by every site. Nothing links repositories to each other or to a site.
+- **Transitions:** a volume carries **transitions**, each moving one repository to snapshot `#b` from one or several allowed bases `#a`. A transition holds every blob that at least one allowed base lacks, plus the roots to keep (retention is decided online). Any site at an allowed base can apply it, so one set of disks serves every site.
+- **Subscriptions:** each site chooses offline which repositories it imports. Its name exists only offline.
+- **Store invariant:** the offline store holds exactly what the kept roots of its subscribed repositories reach, minus holes.
 
-**The return message is therefore just a state code:** 80 bits of `F` in base32 with a check character, for example `7QXM-2K9D-HV4R-T8WN-Z`. An operator copies it onto paper. **No device has to leave the air gap.**
+**Usually nothing goes back: channels.** Most sites are **subscribers** to a feedback-free channel, for example weekly or monthly updates of all mirrored repositories:
+- **Releases:** at each tick, the online side publishes a **release**, the latest snapshot of every repository. It's global, so it says nothing about any site.
+- **Release volumes** carry one transition per repository. It applies from any of the last few releases (`overlap`), so a subscriber that missed some still applies the newest directly.
+- **Seed volumes** (full transitions from nothing) appear periodically, e.g. quarterly. They're for new sites and for sites that missed more than the overlap.
+- **Shared snapshots:** weekly and monthly channels share snapshots. A monthly release is the weekly release at the month boundary.
+- **Subscribers** receive every volume of their channel and import only the repositories they subscribe to. Nothing ever goes back; wishlists and repairs need the feedback mode below.
+
+**Feedback mode.** When a site wants something (wishlist, repair), or is behind and doesn't want to wait for a seed, it sends **state lines** on paper, only for the repositories concerned:
+
+```
+crates-top5000 41-QK
+```
+
+Each line is the repository, the snapshot number and a two-character check bound to the exact root. The online side answers with a **catch-up transition** straight from `#41` to the latest. An operator may use one sheet per repository, so not even the combination travels together.
 
 | Tier | What goes back | Device? | When |
 |---|---|---|---|
-| 0 | state code | no | every round |
-| 1 | `report.json`: wishlist, lockfile scan, import errors | yes, or a printout | when the offline side wants something |
-| 2 | `have.sha256`: the full list of blob hashes, plus the report | yes | recovery, when the online side doesn't recognise the code |
+| — | nothing | — | channel subscribers |
+| 0 | state lines, optionally repair lines | no, paper | a site is behind, or wants a repair |
+| 1 | `report.json`: wishlist, lockfile scan, repairs, import errors | yes, or a printout | when the offline side wants something |
+| 2 | a have list for one repository, plus the report | yes | recovery, when a state is older than the history |
 
-- **Planning:** the online side looks the code up among the fingerprints it predicted for that site. From the matching kept set, it knows the exact blob set offline.
-- **Matching on hashes:** upstream metadata carries a SHA-256 for every file (crates.io `cksum`, PyPI `sha256`, Debian `SHA256`, rustup manifests, LFS oids), so "is this version offline?" is a set lookup.
-- **Narrow return path:** the code can only name a state the online side itself predicted. In recovery, unknown hashes are rejected. Either way, very little can leak out.
-- **Lost volumes and lost online records:** they only cost efficiency, never correctness. A lost volume leaves later ones waiting offline until it is resent. A lost online record triggers recovery.
+- **Online memory:** per-repository histories only: snapshot roots, and the exported transitions with their file lists (180 days by default). Everything a site sends (state lines, reports, repairs, have lists) is used for one planning run, then deleted. Volume compositions, i.e. which repositories travelled together, are not kept either.
+- **Wishes are shared:** a requested package is added to the shared repository, so every subscribing site gets it. A per-site addition would bring back site state online.
+- **Matching on hashes:** upstream metadata carries a SHA-256 for every file (crates.io `cksum`, PyPI `sha256`, Debian `SHA256`, rustup manifests, LFS oids), so "is this version offline?" is a set lookup against a snapshot's kept roots.
+- **Narrow return path:** a state line can only name a snapshot of a shared history, and in recovery unknown hashes are rejected. Very little can leak out.
+- **Lost volumes and expired history** only cost efficiency, never correctness:
+  - a lost volume blocks only the repositories it carried, until any copy of it, a later release within the overlap, a seed, or a catch-up arrives;
+  - a state older than the history needs a seed, recovery for that repository, or a full resend from `#0`.
 
 **Holes: files removed in transit.** An antivirus or security-policy station on the way may delete or alter files. Snapshots then go live **partially**:
 - **Transfer layout:** packages and other payload travel as **one archive entry per blob, under their original name**, inside standard **ZIP** (default) or **tar** archives of about 1 GiB. The archive is only a transport layer:
@@ -112,30 +127,57 @@ The offline store is kept **fully determined by a small set of snapshot roots**,
 
   The small structural set (roots, tree nodes, raw indexes) travels in separate archives of the same kind. It is authenticated through the signed roots, not by archive bytes.
 - **Compression** is decided per entry, so already-compressed blobs cost no CPU. Entries that are already compressed (detected by magic bytes) are stored. Others are sampled and deflated at a fast level only if they shrink.
-- **What is required:** structural data. If it is missing, the volume is rejected.
+- **What is required:** structural data. If it is missing, the volume waits until an intact copy is imported.
 - **What may be missing:** payload files. The offline side records them in a **missing set** and still activates the snapshot.
   - A missing file answers `410 Gone`.
   - The filtered cargo/PyPI indexes hide it and every version that depended on it, so resolvers only see installable versions.
   - apt keeps its upstream index. Everything works except the removed packages and what needs them; `agm holes --affected` lists those packages.
-- **Two fingerprints:** volumes chain on the **chain fingerprint** (kept roots only), which holes don't change, so volumes in transit still apply. The state code covers kept roots *and* missing set.
-- **Reporting:** new holes go back on paper as a short **hole list**: volume plus file indices, e.g. `…-3f2a9c1e v2: 118, 4021-4023`. A copying error shows up as a state-code mismatch.
-- **Planning:** removed files join a per-site **blocked set**. The planner doesn't resend them, picks alternative versions for whatever depended on them, and lets an operator request a retry.
-- **Covert channel:** choosing which files to "lose" could leak a few bits per hole, so hole counts are capped, unusual patterns flagged, and every hole list reviewed.
+- **Holes are offline knowledge.** They don't change snapshot numbers, so state lines still match and transitions still apply.
+  - The online side assumes everything reachable from the kept roots is present, so it never resends a removed file on its own.
+- **Repairs (optional):** when the offline side wants alternatives for packages whose dependencies were removed, or a retry of a false positive, it sends a short **repair list**. On paper that's repository, snapshot number, request letter, file indices and a check, e.g. `crates-top5000 42 A: 118, 4021-4023 /K7`. The online side uses it for one plan and forgets it.
+- **Covert channel:** choosing which files to name could leak a few bits per file, so repairs are optional, capped, flagged when unusual, and reviewed on both sides.
 
 Details: [`docs/protocol.md`](docs/protocol.md) §4–§8.
 
-### 3.4 Bundle (online → offline)
+### 3.4 Volumes (online → offline)
 
-A bundle is **every blob the offline side lacks, plus the new snapshot roots, signed**.
+A volume carries **transitions** for any number of repositories: for each, every blob a site at the base snapshot lacks, plus the roots to keep, signed.
 
-- **No diff format:** a subtree that didn't change keeps its hash, which the online side already knows the offline side holds, so only the changed files and the nodes above them are sent.
-- **Git is the exception:** its objects travel as `git bundle` files, made incrementally from the tips in the live git snapshots.
-- **Volumes:** a bundle is split into **volumes**, one per disk. Each volume is self-contained and signed, so it can be checked and imported on its own. All volumes list the bundle's new roots, and a snapshot goes live only when everything it references has arrived.
+- **No diff format:** a subtree that didn't change keeps its hash, and the base snapshot already reaches it. So only the changed files and the nodes above them are sent.
+- **Git is the exception:** its objects travel as `git bundle` files, made incrementally from the tips in the base snapshot.
+- **Self-contained:** each volume (one per disk) can be checked and imported on its own. A snapshot goes live only when everything it references has arrived.
 - **Transport archives:** blobs travel in standard ZIP archives of about 1 GiB, one entry per blob, so copying to removable media stays fast and can resume. A scanner on the way can still remove single files (see §3.3).
-- **Rollback protection:** import is idempotent and order-independent. An older snapshot never replaces a newer one automatically, so a replayed old volume can't roll a source back.
-- **The online side is mostly a cache.** Given the state and upstream metadata, it can compute what is missing and stream it straight to the disk.
+- **Rollback protection:** a transition applies only on top of its exact base snapshot, and anything not newer than the current one is ignored. A replayed old volume can't roll a repository back.
+- **Three kinds of export:** channel releases and seeds (feedback-free, the same disks for every site), and catch-ups (feedback mode, straight from a reported snapshot to the latest).
+- **The online side streams from its store:** given the base snapshot and upstream metadata, it computes what is missing and writes it straight to the disk.
 
-See [`docs/protocol.md`](docs/protocol.md) §5–§8 for the volume layout, the pack format, import, activation and in-flight rounds.
+See [`docs/protocol.md`](docs/protocol.md) §5–§8 for the volume layout, transitions, import, activation and in-flight rounds.
+
+### 3.5 Online store
+
+The online side uses the same sha256-named blob store as the offline side.
+
+- **Downloads:** each file is streamed to `tmp/`, hashed on the fly, then renamed into `objects/<hh>/<hex>`. Interrupted downloads resume with HTTP `Range`.
+- **Skip what is known:** when upstream metadata gives the SHA-256 in advance (crates.io `cksum`, PyPI `sha256`, Debian `SHA256`, rustup manifests, LFS oids), a blob already in the store is never downloaded again, whatever its URL or site.
+- **Check on arrival:** a download whose hash differs from the upstream metadata is rejected and never stored.
+- **Fetch index:** a small table mapping URL → hash, ETag, Last-Modified and fetch time. It serves two purposes:
+  - conditional revalidation of indexes and other mutable URLs;
+  - naming the hash of files without upstream hashes (generic URLs, release assets), which lets recovery states be checked (protocol §4.5).
+- **Snapshots and export:** tree nodes and roots are built as blobs in the same store. Export reads archive entries straight from `objects/`, taking logical paths from the trees.
+- **No eviction, only GC of history.** There are several offline sites. A new site needs every current blob, a site that falls behind needs older ones, and upstream may delete or change files. So a blob is never dropped just because it was delivered. GC removes only what is unreachable from:
+
+  ```
+  ⋃ over repositories (kept roots of the snapshots in its history window)
+  ∪ the latest snapshot of each repository
+  ```
+
+  - **No sites online:** the online side keeps no site state (§3.3), so nothing is pinned by a silent site. Once a snapshot leaves its repository's history window, a site still at it goes through recovery or a full resend.
+  - **Sizing:** the online disk holds every configured repository, plus its history window.
+  - **Pass-through (opt-in, per item):** one-off huge items, such as a large LFS dataset for one site, can stream from upstream straight to the transfer disk without being stored. Resending them then means re-fetching.
+  - **Scrub:** blobs kept for years can rot. `agm verify --online` re-hashes the store periodically and re-fetches corrupted blobs while upstream still has them.
+  - **Metadata is kept:** tree nodes, roots and the fetch index are small, and not site state. They are needed to validate hashes in recovery states.
+- **Chains of states, not of sites:** a volume applies to any site in its base state. Sites kept in step can be given copies of the same disks; sites in different states get separate exports from the shared store.
+- **Exception:** git mirrors are bare repos (`git clone --mirror`). LFS objects are ordinary blobs.
 
 ## 4. Trust and integrity
 
@@ -179,12 +221,22 @@ The usual setup is one Linux mirror host serving a LAN, but nothing assumes a si
 
 ### 5.3 HTTP
 
-- The live tree is `www/<snapshot>/<host>/<path>`, built from **hardlinks** into the blob store. Most requests are therefore static file serving.
-- One HTTPS server, virtual-hosted by SNI and `Host`. Rust handlers cover what static files can't:
+- **Everything is served straight from the sha256-named blob store.** There is no tree of files laid out by path.
+  - For each request, the server walks the live snapshot's tree nodes, `host → path segments → leaf hash`, and streams `objects/<hh>/<hex>`.
+  - Hot nodes are cached in memory, and a walk is a few binary searches.
+  - The hash is the `ETag`, and files go out with zero-copy `sendfile`.
+- **Derived files** (filtered cargo/PyPI indexes, re-signed apt indexes) are sha256-named blobs too, in the local store. Each source has an **overlay tree** in the same node format, checked before the upstream snapshot.
+- **Consequences:**
+  - activation and rollback are a pointer swap;
+  - files in the missing set answer `410 Gone`;
+  - the apt grace period is a lookup in a retained root;
+  - the store and the served data never need to share a filesystem.
+- **Exceptions:** git uses real bare repos, as `git http-backend` needs them. TLS material and configuration are plain local files.
+- One HTTPS server, virtual-hosted by SNI and `Host`. Rust handlers cover what blob lookups can't:
   - git smart HTTP (§8);
   - the git web viewer (§8);
   - the Git LFS batch API (§8.3);
-  - generating filtered indexes, if they are not materialized at import;
+  - building overlay trees (filtered indexes) at activation, or lazily on first request;
   - logging 404s into the wishlist.
 - HTTP/2 is enabled; it helps cargo's sparse protocol, which makes many small requests.
 
@@ -512,15 +564,15 @@ Decided 2026-12-08:
 5. **Git history:** full history.
 6. **DNS:** both a built-in responder and generated configs for external DNS servers (§5.2).
 7. **Holes from scanners in transit:** payload travels one entry per blob in standard ZIP/tar transport archives, which may be altered, extracted or repacked on the way. Removed files make snapshots partial, not unusable, and apt keeps its upstream index (§3.3).
-8. **State returned to the online side:** a site fingerprint over the kept snapshot roots. Volumes are chained, so the normal return is a 17-character state code that needs no device. The full blob list is for recovery only (§3.3).
-9. **Snapshots:** content-addressed trees in the blob store, identified by root hash (§3.2). Bundles are simply the missing blobs plus the new roots.
-10. **Bundle authentication:** post-quantum hybrid, kept OpenPGP-compatible so third parties can verify: a v6 ML-DSA-65+Ed25519 signature (RFC 9980) made with rPGP. Manual digest check as an option (§4).
-11. **Online/offline interface:** specified in [`docs/protocol.md`](docs/protocol.md) v1 (draft).
-12. **Ecosystems on day one:** Debian, Ubuntu, crates.io, PyPI, Git with LFS, rustup toolchains, uv and its Python toolchains, plus GitHub release assets.
+8. **Online keeps no site state, not even combinations:** state is per repository. Each repository has a linear, shared history of snapshots; volumes carry per-repository transitions valid for any site; subscriptions are chosen offline (§3.3). Reports, repairs and recovery lists are used for one plan, then deleted. Holes are offline knowledge, reported only to ask for repairs (§3.3).
+9. **State returned to the online side:** usually nothing. Sites subscribe to feedback-free channels (weekly or monthly releases of all repositories, with overlap and periodic seeds). A site that is behind sends per-repository state lines on paper (`crates-top5000 41-QK`). Have lists, per repository, are for recovery only (§3.3).
+10. **Snapshots:** content-addressed trees in the blob store, identified by root hash (§3.2). Bundles are simply the missing blobs plus the new roots.
+11. **Bundle authentication:** post-quantum hybrid, kept OpenPGP-compatible so third parties can verify: a v6 ML-DSA-65+Ed25519 signature (RFC 9980) made with rPGP. Manual digest check as an option (§4).
+12. **Online/offline interface:** specified in [`docs/protocol.md`](docs/protocol.md) v1 (draft).
+13. **Ecosystems on day one:** Debian, Ubuntu, crates.io, PyPI, Git with LFS, rustup toolchains, uv and its Python toolchains, plus GitHub release assets.
 
 ## 13. Open questions
 
-- Unconfirmed assumption in `docs/protocol.md` §0: there may be several offline sites.
 - How the scanner on the transfer path behaves (deletes, quarantines archives, cleans in place, blocks unknown types), and the limits of the transfer media (`docs/protocol.md` §13).
 - rPGP: read its security status (`docs/SECURITY_STATUS.md`, which mentions an audit by Radically Open Security) and check the `ml-dsa` advisory it once ignored in `cargo-deny`, before relying on it.
 - Is the uv download metadata embedded in the binary, or fetched at run time (§9.3)? To verify during implementation.
