@@ -71,6 +71,7 @@ There are several offline sites, and **the protocol carries no site identity**, 
   - On the online side this is also a security control: it leaves no room to smuggle data out of the air gap (§11).
 - **Repository id:** the configuration key of a repository, e.g. `crates-top5000`, `debian-bookworm`, `git-rust`. Pattern: `[a-z0-9][a-z0-9.-]{0,63}`.
 - **Sequence number:** a repository's snapshots are numbered `1, 2, …` online, in creation order. `0` means "nothing yet".
+- **Reference time and determinism:** every online planning run has a **reference time**, declared with its inputs (§9.5). Every time written online into a hashed or signed document (`created` in roots and in `volume.json`, the bundle id) is that reference time, never the clock. Snapshots, transitions and `volume.json` are then pure functions of the inputs, the configuration, the repository histories and the reference time: the same run gives byte-identical results, so a sign host can rebuild and compare them (§9.5). Transport archives need not be identical (§5.5).
 
 ## 2. Blob store
 
@@ -78,18 +79,18 @@ There are several offline sites, and **the protocol carries no site identity**, 
   - **leaves:** upstream files, LFS objects, git ref lists;
   - **tree nodes** (§3.2);
   - **snapshot roots** (§3.1).
-- **Structural blobs:** snapshot roots, tree nodes, `.agm-refs` and the raw upstream index files a source declares structural (e.g. `InRelease`, `Packages*`, crates.io index files, PyPI pages, rustup manifests). They MUST all be present for a snapshot to be used.
+- **Structural blobs:** snapshot roots, tree nodes, `.agm-refs`, `.agm-names` (§3.3) and the raw upstream index files a source declares structural (e.g. `InRelease`, `Packages*`, crates.io index files, PyPI pages, rustup manifests). They MUST all be present for a snapshot to be used.
 - **Payload blobs:** everything else (packages, archives, LFS objects, release assets). They MAY be missing (holes, §4.1).
 - **Main store** (offline): holds exactly the blobs reachable from the **kept roots**, minus the **missing set** (§4.1). This is the **store invariant**.
   - `agm import` and `agm gc` maintain it.
   - `agm verify` checks it, by walking every kept root and checking every blob's presence and hash.
-- **Staging area** (offline): holds blobs from volumes that verified but can't be applied yet (§6.3). Staging isn't part of the fingerprint. Its blobs move to the main store when the volume that brought them is applied.
+- **Staging area** (offline): holds blobs from volumes that verified but can't be applied yet (§6.3). Staging isn't part of the repository state. Its blobs move to the main store when the volume that brought them is applied.
 - **Local store** (offline): holds everything derived offline. It is never reported, and the online side never learns its hashes. It contains:
   - filtered cargo/PyPI indexes;
   - re-signed apt indexes;
   - the offline CA and the leaf certificates it issues;
-  - overlay trees: derived files stored as sha256-named blobs, with tree nodes in the §3.2 format, one overlay root per source (§12);
-  - the live pointers, one small file per source holding the live root id.
+  - overlay trees: derived files stored as sha256-named blobs, with tree nodes in the §3.2 format, one overlay root per repository (§12);
+  - the live pointers `live/<repository>` (§7.3).
 - **On-disk layout** (informative): `store/objects/<hex[0..2]>/<hex[2..]>`, and the same under `staging/`. Blobs are written to a temporary file, checked against their hash, then renamed into place.
 - **Git objects** are not blobs. They live in bare repositories under `git/<host>/<path>.git` (§3.4).
 
@@ -118,7 +119,7 @@ A root is a CJSON blob:
 |---|---|
 | `repository`, `kind` | the repository id, and its source type (`apt`, `cargo`, `pypi`, `rustup`, `uv`, `git`, `github-release`, `http`) |
 | `seq` | the snapshot's sequence number in its repository's history |
-| `created` | online clock time when the snapshot was built. Informative. |
+| `created` | the planning run's reference time (§1). Informative. |
 | `upstream_point` | free text, at most 200 printable ASCII characters. Identifies the upstream state, e.g. the `Date:` of Debian's `Release`. |
 | `parent` | the root of snapshot `seq - 1` of this repository, or `null` for `seq = 1`. |
 | `tree` | the top tree node |
@@ -176,22 +177,29 @@ count × entry, sorted by name bytes, strictly increasing:
 
 | Kind | Top-level hosts | Notes |
 |---|---|---|
-| `apt` | one archive host | `dists/<suite>/…` (InRelease, Release, indexes, by-hash) and `pool/…` |
-| `cargo` | `index.crates.io`, `static.crates.io` | sparse index files (`config.json` included) and `.crate` files |
-| `pypi` | `pypi.org`, `files.pythonhosted.org` | the JSON API pages (`/pypi/<p>/json`) as raw metadata, `simple/<p>/.` pages, distribution files, `.metadata` files |
+| `apt` | the archive hosts of its dist set, e.g. `deb.debian.org` and `security.debian.org` | `dists/<suite>/…` (InRelease, Release, indexes, by-hash) and `pool/…` on each host |
+| `cargo` | `index.crates.io`, `static.crates.io` | sparse index files (`config.json` included), `.crate` files, and `index.crates.io/.agm-names` |
+| `pypi` | `pypi.org`, `files.pythonhosted.org` | the JSON API pages (`/pypi/<p>/json`) as raw metadata, `simple/<p>/.` pages, distribution files, `.metadata` files, and `pypi.org/.agm-names` |
 | `rustup` | `static.rust-lang.org`, `sh.rustup.rs` | manifests with `.sha256` and `.asc`, components, rustup binaries |
 | `uv` | `astral.sh`, `github.com` | installer, uv release assets, python-build-standalone assets |
 | `github-release` | `github.com` | `<o>/<r>/releases/download/<tag>/<asset>` |
 | `http` | any host | listed URLs |
 | `git` | the repo's host | see §3.4 |
 
+- **Public name lists:** `.agm-names` is a structural leaf with every public package name of the registry, one per line, sorted by bytes: every crate name (from the db-dump) for `cargo`, every project name (from the `/simple/` root) for `pypi`. It is used only to filter what leaves the air gap (§10, §11.2), and is never served.
+- **Filtered paths:** a source declares the paths whose served content is derived offline. Only the overlay answers there; the raw upstream file is never served (§12).
+  - `cargo`: everything under `index.crates.io` except `config.json`;
+  - `pypi`: `pypi.org/simple/` and `pypi.org/pypi/`.
+- **Entry names starting with `.agm-`** are metadata for `agm` and are never served.
+
 ### 3.4 Git snapshots
 
 - A git repository (kind `git`) is a **group of one or more git repos** that update together, e.g. `git-rust`. Grouping keeps the number of repositories, and therefore of state lines, small.
 - Its tree contains, for each git repo:
-  - **`<host>/<path>.git/.agm-refs`:** a leaf with the ref list. The format is text: one line `<40- or 64-hex object id> <refname>\n` per ref, sorted by refname bytes, then `@HEAD <refname>\n` for the symbolic HEAD. These names begin with `.agm-` and so are never served.
+  - **`<host>/<path>.git/.agm-refs`:** a leaf with the ref list. The format is text: one line `<40- or 64-hex object id> <refname>\n` per ref, sorted by refname bytes, then `@HEAD <refname>\n` for the symbolic HEAD. Like every `.agm-` name, it is never served.
   - **`<host>/<path>.git/info/lfs/objects/<oid>`:** one leaf per LFS object mirrored. The oid *is* the leaf hash.
 - Git objects arrive in git bundles, one per git repo and transition (§5.3), not as blobs.
+- **Refs offline:** each bare repo holds the live root's refs as ordinary refs, and the refs of every other kept root under `refs/agm/kept/<root id>/<refname>`. `git gc` therefore never prunes objects a kept root needs: a fallback root, a rollback target, or the prerequisites of a future bundle, even after an upstream force-push. Everything under `refs/agm/` (kept and incoming refs) is hidden from clients with `transfer.hideRefs = refs/agm`.
 - The snapshot is complete when:
   - every leaf is present (the usual check), and
   - for every git repo, every object id in `.agm-refs` exists in the offline bare repo, with full connectivity (`git fsck --connectivity-only` limited to those tips).
@@ -202,7 +210,8 @@ count × entry, sorted by name bytes, strictly increasing:
 
 The online side is internet-exposed. A record of what each air-gapped site holds, what its scanners removed and what its users want is exactly what an attacker would look for there. **Even the combination of repositories a site follows identifies it.** So:
 
-- **Kept: one history per repository, shared by all sites.** For each snapshot `#n` it holds the root id and creation time. For each transition exported, it holds the base, the result, `keep` and the transition's `files` list. Nothing links two repositories, and nothing names a site.
+- **Kept: one history per repository, shared by all sites.** For each snapshot `#n` it holds the root id and creation time. For each **release and seed** transition exported, it holds the bases, the result, `keep`, its `tid` (§4.2.2) and its `files` list. Nothing links two repositories, and nothing names a site.
+  - **Catch-up transitions are not kept** by default (`keep_catchups = false`): a catch-up's base reveals that some site was at that snapshot at that time. Keeping them lets paper repair lines name their files, at that cost. Without them, repairs of catch-up files go in `report.json`, by hash.
   - Retention: 180 days per repository, configurable. Snapshot roots and nodes are kept longer (DESIGN.md §3.5), since they are global knowledge.
 - **Not kept:** state lines, repair lists, reports, wishlists, scan results, have lists, import results, and volume compositions (which repositories travelled together). Each is used for **one planning or export run**, then deleted.
 - **Configuration:** the list of repositories, each with its source type, selection, budget and retention. No sites, no profiles.
@@ -241,14 +250,15 @@ git-rust 9-ZT
 Holes are only reported when the offline side **asks for a repair**: alternatives for packages whose dependencies were removed, or a retry of a file the scanner removed by mistake.
 
 ```
-crates-top5000 42 A: 118, 4021-4023 /K7
+crates-top5000 42 7KQ2M9XA A: 118, 4021-4023 /K7
 ```
 
-- **Format:** the repository, the `seq` of the transition result whose files are meant, a request letter, the **indices** of the files in that transition's signed `files` list (§5.3) with ranges, and a two-character check.
+- **Format:** the repository, the `seq` of the transition's result, the transition id `tid`, a request letter, the **indices** of the files in that transition's signed `files` list (§5.3) with ranges, and a two-character check.
+  - **`tid`:** the first 40 bits of `H(CJSON of the transition object in volume.json)`, as 8 Crockford base32 characters. Several transitions produce the same snapshot (a release, a seed, catch-ups), each with its own `files` list, so the result `seq` alone is ambiguous. `agm status` prints the `tid` with each repair line.
   - **`A`:** find alternatives for whatever depended on these files.
   - **`R`:** retry these files.
   - **Check:** the first 10 bits of `H(line without the check)`, in two Crockford characters. The line is normalised first: upper case, single spaces.
-- **Scope:** only transitions still in the repository's history can be named. For older ones, the repair goes in `report.json`, by hash.
+- **Scope:** only transitions still in the repository's history can be named: release and seed transitions, and catch-ups only with `keep_catchups` (§4.0). Otherwise, the repair goes in `report.json`, by hash.
 - **Limit:** at most 50 lines and 500 indices in total. Beyond that, `agm status` asks for tier 1.
 
 ### 4.3 `report.json` (tier 1, optional)
@@ -316,11 +326,11 @@ Recovery is needed when the online side doesn't recognise the repository state: 
 **State lines (tier 0), per line:**
 1. The repository must exist in the configuration.
 2. Look up snapshot `#seq` in the repository's history, and verify the check against its root id.
-   - **Found and valid:** plan a **catch-up transition** from `#seq` to the latest snapshot. The planner treats everything reachable from the kept roots of `#seq` as present.
+   - **Found and valid:** plan a **catch-up transition** from `#seq` to the latest snapshot. Everything reachable from root `#seq` is treated as present (§5.1).
    - **Check fails:** a copying error. Re-check the paper.
    - **`seq` older than the history:** ask for tier 2 for this repository, or, if the operator prefers, send a full transition from `0`. Blobs the site already has are then sent again, but nothing about the site is revealed.
 
-**Repair lines:** each must name a transition still in the history, with indices inside its `files` list, and a valid check. The named files become this run's **repair input**.
+**Repair lines:** each must name a transition still in the history, by repository, result `seq` and `tid`, with indices inside its `files` list, and a valid check. The named files become this run's **repair input**.
 
 **report.json (tier 1):**
 - It MUST pass strict parsing and limits.
@@ -358,15 +368,15 @@ If it passes, the planner builds a transition from that actual state: blobs the 
 
 ### 5.1 Identity and transitions
 
-- **Bundle id:** `<YYYYMMDDTHHMMZ>-<8 hex random>`, taken from the online clock at export. A bundle has `m ≥ 1` volumes, numbered `1..m`.
+- **Bundle id:** `<YYYYMMDDTHHMMZ>-<8 hex>`: the run's reference time (§1), then the first 32 bits of H over the CJSON array of `[repository, bases, result]` of every transition in the bundle, sorted. It is deterministic, and unique in practice. A bundle has `m ≥ 1` volumes, numbered `1..m`.
 - **A volume carries transitions.** A transition moves one repository to snapshot `#b` (its `result`) from any of its allowed `bases` (each `#a < b`, or `0`). Any site whose state for that repository is `#a` can apply it. There is no site in it.
 - **A transition may allow several bases:** `bases` lists the snapshots it can be applied to (or `null` for "from nothing"). It carries every blob that **at least one** allowed base lacks:
 
   ```
-  carried = reachable(keep) − ⋂ over allowed bases x of reachable(K_x)
+  carried = reachable(keep) − ⋂ over allowed bases x of reachable(root_x)
   ```
 
-  So it is exact for each of them. Here `K_x` is the `keep` list that was sent with snapshot `#x`.
+  Only what the base root itself reaches is assumed present. A site at `#x` may also keep other roots, but which ones depends on how it got there (a release, a seed, a catch-up), so they are never counted. This sends a few blobs twice at worst, and never leaves one out. Holes are not an exception: a site at `#x` is assumed to hold its holes too, so they are never resent (§4.5).
 - **Three kinds of export:**
   - **channel release** (§5.6): feedback-free, the same disks for every subscriber;
   - **seed:** a full transition (`bases = [null]`) for every repository, for new sites and sites that fell too far behind;
@@ -468,14 +478,14 @@ Every path in a volume, including an extraction directory prefix of up to 40 cha
 | `transitions[].result` | the snapshot it produces. Its root MUST have `repository` and `seq` equal to these fields. |
 | `transitions[].keep` | the **complete** kept roots of this repository after the transition, including `result`. Online retention decides it, and roots leaving it are GC'd offline (§7.4). |
 | `transitions[].needs` | carry transitions this one depends on (below) |
-| `transitions[].files` | this transition's payload files and git bundles, each with its logical `path`. **The array position is the file's index**, which repair lines use. A file shared by several transitions is listed in each, and stored once in the archives. |
+| `transitions[].files` | this transition's payload files and git bundles, each with its logical `path`. **The array position is the file's index**, which repair lines use with the transition's `tid` (§4.2.2). A file shared by several transitions is listed in each, and stored once in the archives. |
 | `meta` | the structural archives, for information and for limits: `bytes` is the total uncompressed size, and `max_blob` the largest structural blob. The importer uses both as read limits (§5.5). |
 | `archives` | the transport archives as written. For information only: the importer never requires an archive to be present or unchanged (§5.5). |
 | `trust` | key-transition statements (§9.3), usually empty |
 | `totals` | figures for this volume |
 
 **Blobs a transition must carry:**
-- every blob reachable from `keep` that isn't reachable from the kept roots of **every** allowed base;
+- every blob reachable from `keep` that isn't reachable from the root of **every** allowed base (§5.1);
 - for git repositories, git bundles whose prerequisites are tips present in **every** allowed base, e.g. the tips of the oldest base, when history only grows.
 
 Blobs named as **alternatives** in this run's repair input (§4.5) are left out. They join `M` directly offline.
@@ -648,7 +658,7 @@ After staging, the importer repeatedly looks for a staged transition `T` of a su
 - one of `T.bases` equal to the repository's current state: the same `seq` and root, or `null` when the state is `0`, and
 - all of `T.needs` staged.
 
-If several match (from different channels, a seed, or a catch-up), it takes the one with the **highest `result.seq`**. It then **applies** `T`:
+If several match (from different channels, a seed, or a catch-up), it takes the one with the **highest `result.seq`**; if that one can't complete (step 4), it stays staged and the next candidate is tried. It then **applies** `T`:
 
 1. **Git:** `git bundle verify`, then fetch each bundle that arrived into `git/<host>/<path>.git` under `refs/agm/incoming/<bundle>/…`.
    - Prerequisites are tips present in every allowed base, so they are present by the invariant. If they are missing anyway, the store is corrupt: stop with `missing-prerequisites` and tell the operator to run `agm verify`.
@@ -659,8 +669,8 @@ If several match (from different channels, a seed, or a catch-up), it takes the 
 5. **Activation:** if the `result` root is usable, make it live (§7.3).
    - If its git bundle was a hole, it is not usable: the repository stays on its previous live root, which `keep` retains (§5.3), and is reported in `held`.
 6. **State:** set the repository's state to `T.result`, and `K_r := T.keep`, plus the site's previous root if `keep` doesn't contain it (the fallback for a site at an older base, §5.3). That extra root is dropped at the next transition.
-7. **GC:** remove main-store blobs no longer reachable from any subscribed repository's kept roots, drop from `M` what they no longer reach, and drop staging copies of `T` (§7.4).
-8. Repeat until no staged transition applies.
+7. Repeat from the top until no staged transition applies.
+8. **GC,** once at the end of the run, not per transition: remove main-store blobs no longer reachable from any subscribed repository's kept roots, drop from `M` what they no longer reach, and drop staging copies of the applied transitions (§7.4).
 
 **Ordering and rollback protection:**
 - A transition applies only on top of one of its exact `bases`.
@@ -674,7 +684,7 @@ If several match (from different channels, a seed, or a catch-up), it takes the 
 
 ### 6.5 Error codes
 
-`bad-signature`, `untrusted-signer`, `policy-not-met`, `policy-loosening-unconfirmed`, `unsupported-format`, `parse-error`, `structural-missing`, `file-hash-mismatch`, `seq-mismatch`, `payload-missing`, `payload-modified`, `missing-prerequisites`, `git-error`, `incomplete-snapshot`, `totals-mismatch`, `waiting-for-base`, `repository-held`, `not-subscribed`.
+`bad-signature`, `untrusted-signer`, `policy-not-met`, `policy-loosening-unconfirmed`, `signature-too-old`, `trust-statement-invalid`, `unsupported-format`, `parse-error`, `structural-missing`, `file-hash-mismatch`, `seq-mismatch`, `payload-missing`, `payload-modified`, `missing-prerequisites`, `git-error`, `incomplete-snapshot`, `totals-mismatch`, `waiting-for-base`, `repository-held`, `not-subscribed`.
 
 ## 7. Activation
 
@@ -706,24 +716,24 @@ A usable root is **complete** if no blob it reaches is in `M`, and **partial** o
 ### 7.3 Atomic switch
 
 For each repository to activate:
-1. Build the repository's overlay tree for the new root (derived indexes) in the local store. This may also be done lazily on first request.
-2. For git, apply each git repo's `.agm-refs` to its bare repo in one transaction (`git update-ref --stdin`), and prune refs that are gone.
+1. Build the repository's overlay tree for the new root (derived indexes) in the local store. This MUST complete before step 3, so a filtered path (§3.3) is never live without its overlay.
+2. For git, apply each git repo's `.agm-refs` to its bare repo in one transaction (`git update-ref --stdin`), and prune refs that are gone. The refs of the other kept roots stay under `refs/agm/kept/` (§3.4).
 3. Replace the repository's live pointer (`live/<repository>`, containing the root id and the overlay root id) by writing a new file and renaming it into place. The server picks up the new root on its next lookup.
 
 Nothing is laid out by path. All content is served from sha256-named blobs (§12).
 
 ### 7.4 Garbage collection
 
-- After each applied transition, remove every main-store blob not reachable from the kept roots of any subscribed repository, and drop from `M` what they no longer reach, so the store invariant holds again.
+- At the end of each import run (§6.3 step 8), remove every main-store blob not reachable from the kept roots of any subscribed repository, and drop from `M` what they no longer reach, so the store invariant holds again.
 - `agm unsubscribe <repository>` drops its kept roots; GC then removes what only it used.
-- Git repos no longer in any kept root are deleted. Unreachable git objects are pruned with `git gc --prune=now`.
+- Git repos no longer in any kept root are deleted. In the others, `refs/agm/kept/` is set to the refs of the current kept roots, the incoming refs of applied transitions are deleted, then `git gc --prune=now` removes what no ref reaches (§3.4).
 - **Retention is decided online** through `keep`, per repository. That includes how many previous roots to keep for rollback and for the apt grace period.
 - Any manual change to the main store outside `agm import` breaks the invariant. It requires tier-2 recovery for the repositories concerned, and `agm status` says so.
 
 ## 8. In-flight rounds
 
 - **Channel releases need no answer** (§5.6). A subscriber that missed fewer than `overlap` releases applies the newest one directly. One that missed more waits for the next seed, or uses the feedback mode.
-- **A lost or late volume** blocks only the repositories whose transitions it carried. Their later transitions wait offline in staging (`waiting-for-base`), and there are two ways to unblock them:
+- **A lost or late volume** blocks only the repositories whose transitions it carried. Their later transitions wait offline in staging (`waiting-for-base`). Any of these unblocks them:
   - the same volume is copied again: volumes are site-agnostic, so any copy works;
   - the next channel release, if the missed one is within its overlap;
   - a seed;
@@ -776,13 +786,16 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
   - Each signature is checked at **its own creation time**, not the offline clock.
   - At that time, the key must be valid (created before it, not expired) and not revoked in the trust store.
   - If the offline clock is earlier than `volume.json.created`, `agm import` warns, because TLS leaf certificates issued offline depend on that clock.
+  - **Expiry is not a security boundary.** The signer chooses the creation time, so whoever steals a key, even an expired one, can backdate signatures. Only revocation stops a stolen key.
+  - **Age bound:** as a partial guard, a signature created more than `max_age` (default 90 days, like staging retention) before the newest volume already accepted is rejected: `signature-too-old`.
 
 ### 9.3 Key transition
 
-- A volume may carry `trust` entries:
+- A volume may carry `trust` statements:
 
   ```json
   {
+    "epoch": 7,
     "action": "add" | "revoke" | "set-groups" | "set-policy",
     "cert": "<base64 OpenPGP cert or revocation>",
     "groups": { "…": ["<fp>"] },
@@ -791,12 +804,15 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
   }
   ```
 
-- `sigs` holds signatures over CJSON `{"agm":"trust-statement/1","action":…,"fingerprint":…,"groups":…,"policy":…}`, with only the fields the action uses.
-- **A trust statement must satisfy the policy currently in force,** exactly as a volume does. Otherwise a single key could add a rogue signer and get around a multi-signer policy.
-- Statements are applied **after** the volume's own signatures have been checked against the trust store as it was *before* the volume.
-- **Tightening is immediate; loosening is deliberate:** `set-policy` may make the policy stricter in one step. Making it looser also requires an operator to confirm offline (`agm trust accept-policy`), since a looser policy is what an attacker would want.
-- Rotation takes two steps: add the new key while the old one is trusted, then revoke the old one.
-- Revocation can also be done by hand: `agm trust revoke`.
+- `sigs` holds signatures over CJSON `{"agm":"trust-statement/1","epoch":…,"action":…,"fingerprint":…,"groups":…,"policy":…}`, with only the fields the action uses.
+- **Epochs prevent replay.** The offline trust store has an epoch, `0` at bootstrap (§9.4). A statement applies only if its `epoch` is exactly the current epoch + 1, which then becomes current.
+  - Statements with an epoch at or below the current one are already applied, and are skipped. Replaying an old statement, e.g. a `set-groups` that still listed a since-removed signer, therefore does nothing.
+  - Every volume carries **every** statement since epoch 1. They are small, and a site that missed volumes catches up from any later one.
+- **Each statement must satisfy the policy in force at its epoch,** exactly as a volume does. Otherwise a single key could add a rogue signer and get around a multi-signer policy. Failing statements stop the chain (`trust-statement-invalid`).
+- **Order:** statements are applied first, in epoch order, each checked against the trust store as it stands at that point. The volume's own signatures are checked after that. A volume signed by a newly added key is therefore accepted, but only through a chain of statements the old signers approved.
+- **Tightening is immediate; loosening is deliberate:** `set-policy` may make the policy stricter in one step. Making it looser also requires an operator to confirm offline (`agm trust accept-policy`), since a looser policy is what an attacker would want. The chain waits at that statement until then.
+- Rotation takes two epochs: add the new key while the old one is trusted, then revoke the old one.
+- Revocation can also be done by hand: `agm trust revoke`. It doesn't change the epoch.
 
 ### 9.4 Bootstrap
 
@@ -807,7 +823,7 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
   - instructions.
 - **On the offline side:**
   1. Check the hash of the `agm` binary by hand, against a value received out of band.
-  2. Run `agm init --site <label>`. It creates the store, the local CA (DESIGN.md §5.1) and the trust store. The label is local only and never leaves the site.
+  2. Run `agm init --site <label>`. It creates the store, the local CA (DESIGN.md §5.1) and the trust store, at epoch 0. The label is local only and never leaves the site.
   3. Run `agm trust add bootstrap/signer.pgp`. It shows the v6 fingerprint, which the operator confirms out of band.
 - **Updates of `agm`:** later versions travel as an ordinary `http`-kind source named `agm`. `agm self-update` installs a binary from that live snapshot.
 
@@ -819,7 +835,7 @@ In the split layout (`modes.md` §3.2), the **fetch host** is internet-connected
 
 ```
 candidate-<id>/
-  candidate.json     the planning run: config digest, inputs, proposed transitions (bases, results)
+  candidate.json     the planning run: config digest, reference time, inputs, proposed transitions
   inputs/            planning inputs as blobs: raw upstream indexes and their signatures,
                      popularity data (db-dumps, popcon), feedback-mode inputs if any
   blobs/             every blob the proposed transitions would carry, named by hash
@@ -856,8 +872,9 @@ candidate-<id>/
 ## 10. Wishlist
 
 - **Recording offline:** `agm serve` records a request that ends in 404 only if:
-  - its host is a **mirrored host**, and
-  - its path is one the owning source recognises.
+  - its host is a **mirrored host**,
+  - its path is one the owning source recognises, and
+  - the package name it names passes the name filter of §11.2. A request for an unknown name, such as an internal crate asked of crates.io by mistake, is never recorded.
 
   Requests for other hosts are never recorded.
 - **Online:** each source type maps a URL to a request in the repository that serves that URL:
@@ -889,7 +906,7 @@ candidate-<id>/
 
 ### 11.2 Filters applied offline
 
-- **Scanned names:** a package name is included only if it appears in the **raw upstream index the offline side already holds**: crates.io index files, PyPI pages, apt `Packages`. Internal package names therefore never leave the air gap.
+- **Package names** (scan and wishlist alike): a name is included only if it appears in an upstream index the site holds (crates.io index files, PyPI pages, apt `Packages`) or in the repository's **public name list** (`.agm-names`, §3.3). So a public package that isn't mirrored yet can be requested, but an internal package name never leaves the air gap.
 - **Git URLs** from `Cargo.lock` are kept only for hosts that are mirrored, and pass a configurable allow-list.
 - **File paths, hostnames of clients and user names** are never recorded.
 - **Config:** `redact` lists deny patterns for URLs and names, applied last.
@@ -904,9 +921,9 @@ candidate-<id>/
   - anything else → `application/octet-stream`
 - **`ETag`** is the quoted leaf hash.
 - **Conditional requests** use the ETag and `last-modified`.
-- **Paths:** a URL path is percent-decoded and split on `/`. A trailing `/` selects the `.` entry.
+- **Paths:** a URL path is percent-decoded and split on `/`. A trailing `/` selects the `.` entry. A path with a segment starting with `.agm-` is a `404`.
 - **Lookup:** the server keeps, for each host, the subscribed repositories whose live snapshot tree has that host at its top level. Several can share one: `github.com` is used by `git`, `uv` and `github-release`. For a request it tries, in this order:
-  1. each repository's overlay tree, then its live snapshot tree, in a priority order configured offline;
+  1. each repository's overlay tree, then its live snapshot tree, in a priority order configured offline. Under a **filtered path** (§3.3), only the overlay is consulted: a path missing there is a `404`, never the raw upstream file;
   2. for apt repositories within their grace period, the retained roots, for `pool/` paths only.
 
   The first leaf found wins.

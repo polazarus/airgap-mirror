@@ -14,7 +14,7 @@ Every deployment answers the same questions:
 | What checks files in transit? | nothing · a scanning station (holes allowed) |
 | How does content reach the online side? | one internet-connected host · separate fetch and sign hosts |
 
-The modes below combine these choices. Each mode includes everything of the modes before it, except where noted.
+The modes below combine these choices. Modes 0–2 are cumulative: each includes everything of the ones before it. Mode 3 is an exceptional procedure, usable from any of them.
 
 ## 2. Modes
 
@@ -24,12 +24,13 @@ The modes below combine these choices. Each mode includes everything of the mode
 
 - **Updates:** channel subscriptions only (protocol §5.6). Releases arrive weekly or monthly with an overlap window, and seeds periodically.
 - **Transport:** removable media, or a **hardware data diode** carrying the volumes over a one-way network link (protocol §5.7). Files are sent several times, the receiver settles each volume before applying it, and late copies fill holes.
+- **Media travel one way.** A medium that goes back online is an outbound channel, whatever `agm` writes on it. So use write-once optical media (the `iso` profile), or media that never return. The import station mounts media read-only.
 - **Online knowledge:** none about any site. Channels and releases are global.
 - **Not available:** wishlists, repairs, lockfile scans, catch-ups. A site that misses more than the overlap waits for the next seed.
 - **Holes:** stay local. Packages whose dependencies were removed are hidden from cargo/PyPI indexes; apt shows them but they fail to install (protocol §7.1.1).
 - **Sizing:** set `overlap` and the seed interval from the longest expected interruption. Release volumes grow with the overlap.
 
-**Leakage bound:** zero bits per round.
+**Leakage bound:** zero bits per round, provided media travel one way.
 
 ### Mode 1 — Paper feedback
 
@@ -37,7 +38,7 @@ The modes below combine these choices. Each mode includes everything of the mode
 
 - **Everything from mode 0,** plus occasional paper:
   - **state lines** (`crates-top5000 41-QK`) for repositories that are behind, answered by a catch-up instead of waiting for a seed;
-  - **repair lines** (`crates-top5000 42 A: 118, 4021-4023 /K7`) to get alternatives for packages whose dependencies were removed, or to retry false positives.
+  - **repair lines** (`crates-top5000 42 7KQ2M9XA A: 118, 4021-4023 /K7`, naming a release or seed transition) to get alternatives for packages whose dependencies were removed, or to retry false positives.
 - **Rules:**
   - one sheet per repository, if even the set of repositories a site follows must not travel together;
   - every sheet reviewed by an operator before it leaves, and again online before it is used;
@@ -52,8 +53,9 @@ The modes below combine these choices. Each mode includes everything of the mode
 **A device carries a `report.json` out, after review.**
 
 - **Everything from mode 1,** plus:
-  - **wishlist:** URLs that offline users requested and got a 404 on, only for mirrored hosts;
-  - **lockfile scan:** package names and versions from offline projects. A name is only included if it appears in an upstream index the site already holds, so internal package names never leave;
+  - **wishlist:** URLs that offline users requested and got a 404 on, only for mirrored hosts and public package names;
+  - **lockfile scan:** package names and versions from offline projects.
+  - **Name filter:** for both, a name is only included if it appears in an upstream index the site holds or in the registry's public name list (protocol §11.2). Unmirrored public packages can be requested; internal package names never leave;
   - **import errors**, for diagnosis.
 - **Rules:**
   - **write-once outbound media** (e.g. a CD-R or a WORM USB stick), with the report as the only file;
@@ -81,9 +83,9 @@ These apply to any mode and stack with it.
 
 | Level | Setting | Effect |
 |---|---|---|
-| Default | one signer, `"algorithms": [30]`: OpenPGP v6 ML-DSA-65+Ed25519 | post-quantum hybrid. Anyone can verify with `sqv` or RNP. |
+| Default | one signer, `"algorithms": [30]`: OpenPGP v6 ML-DSA-65+Ed25519 | post-quantum hybrid. Third parties can verify with Sequoia `sqv` (tested with 2.6). Other RFC 9980 implementations should work but are untested. |
 | Hash-only hedge | `"algorithms": [30, 32]` | an SLH-DSA-SHAKE-128s signature is also required, relying on hash functions only |
-| Manual digest | operator compares a digest of `volume.json`, written on paper online, before import | protects against a compromised signing key, at the cost of a person every round |
+| Manual digest | operator compares a digest of `volume.json`, written on paper online, before import | protects against a compromised signing key only if the digest comes from an independent host, e.g. a second sign host that rebuilt the volume. Costs a person every round. |
 | Several signers | `{ "signers": 2, "algorithms": [30] }`, or one signer from each of two groups (protocol §9.2) | no single online operator or host can authorise a volume. Trust changes need the same quorum. |
 
 ### 3.2 Separation of the online side
@@ -106,8 +108,9 @@ These apply to any mode and stack with it.
 
 ### 3.4 Offline side
 
-- **Trust policy:** only the signer certificates and algorithm sets the site accepts (protocol §9.2). Key rotation needs a statement from a currently trusted key.
-- **Clock:** signatures are checked at their own creation time. Keep the offline clock roughly right anyway: TLS leaf certificates issued offline depend on it.
+- **Trust policy:** only the signer certificates, groups and quorums the site accepts (protocol §9.2). Every trust change needs a statement satisfying the current policy, with an increasing epoch, so old statements can't be replayed (protocol §9.3).
+- **Revocation, not expiry:** signatures are checked at their own creation time, which the signer chooses. A stolen key must be revoked; expiry alone doesn't stop it. Keep the offline clock roughly right anyway: TLS leaf certificates issued offline depend on it.
+- **Media:** mount transfer media read-only, and keep them one-way in modes 0 and 1.
 - **Local CA:** generated offline and never exported. Name constraints can limit it to the mirrored domains (DESIGN §5.1).
 - **Store integrity:** run `agm verify` periodically. A manual change to the store breaks the invariant and requires recovery (mode 3).
 

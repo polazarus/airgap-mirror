@@ -1,14 +1,14 @@
 # airgap-mirror (`agm`) — Design
 
-Status: **draft**. Open decisions are listed in [§12](#12-open-decisions).
+Status: **draft**. Decisions are listed in [§12](#12-decisions), open questions in [§13](#13-open-questions).
 
 ## 1. Goals
 
 - Mirror parts of the internet for use in an air-gapped network:
-  - package repositories: Debian, Ubuntu, crates.io, PyPI (later npm, Go, OCI, rustup, …);
+  - package repositories: Debian, Ubuntu, crates.io, PyPI (later npm, Go, OCI, …);
   - Rust toolchains through rustup, and Python toolchains through uv (plus the `uv` binary itself);
   - Git repositories from GitHub and GitLab, with full history and Git LFS: clone/fetch plus a web viewer for browsing, nothing more.
-- Cross the gap **incrementally**. The offline side produces a small status file. It goes back online and is used to prepare a disk holding **only what is missing**.
+- Cross the gap **incrementally**, usually with nothing going back: sites subscribe to weekly or monthly releases of every repository. When a site needs something, a few lines on paper (or a reviewed report) go back, and the next disk carries **only what is missing**.
 - On the air-gapped side, serve everything **under the original domain names over HTTPS**. Clients use their default configuration: `cargo`, `pip`, `apt` and `git clone https://github.com/...` work unchanged.
 - With a limited budget, get the best coverage: choose by popularity, follow dependencies conservatively, and support pins.
 - Keep dependencies to a minimum: one Rust core does almost everything.
@@ -21,13 +21,15 @@ Status: **draft**. Open decisions are listed in [§12](#12-open-decisions).
 ## 2. Overview
 
 ```
-            ONLINE side                                OFFLINE side (air-gapped)
- ┌──────────────────────────────┐             ┌────────────────────────────────────┐
- │ agm sync   (fetch upstream)  │             │ agm import  (verify + apply)       │
- │ agm plan   (select + budget) │             │ agm serve   (HTTPS, all domains)   │
- │ agm export --state S --to D  │ ──disk D──▶ │ agm verify  (closure invariant)    │
- │                              │ ◀─state S── │ agm status  (what I have and want) │
- └──────────────────────────────┘             └────────────────────────────────────┘
+            ONLINE side                                   OFFLINE side (air-gapped)
+ ┌─────────────────────────────────┐             ┌──────────────────────────────────┐
+ │ agm sync    (fetch upstream)    │             │ agm import  (verify + apply)     │
+ │ agm plan    (select + snapshot) │             │ agm serve   (HTTPS, all domains) │
+ │ agm export  (release, seed,     │ ─volumes──▶ │ agm verify  (store invariant)    │
+ │              catch-up)          │             │ agm status  (state, review)      │
+ │ agm sign                        │ ◀╌╌paper╌╌╌ │   optional: state or repair      │
+ │                                 │  (optional) │   lines, report.json             │
+ └─────────────────────────────────┘             └──────────────────────────────────┘
 ```
 
 One binary, `agm`, is used on both sides.
@@ -45,10 +47,10 @@ How to run it for a given security level (one-way, paper feedback, reviewed repo
 
 ### 3.2 Snapshots
 
-A snapshot is a coherent state of one source: for example one apt archive host, crates.io, or one git repo. Snapshots are content-addressed like files, as a tree of hashed nodes in the same blob store (the same idea as git commits and trees).
+A snapshot is a coherent state of one repository (§3.3): for example a Debian suite with its updates and security pockets, a selection of crates.io, or a group of git repos. Snapshots are content-addressed like files, as a tree of hashed nodes in the same blob store (the same idea as git commits and trees).
 
 ```
-root  = { format, source, upstream_point, parent, created, tree: <sha256> }
+root  = { repository, kind, seq, created, upstream_point, parent, tree: <sha256>, files, bytes }
 tree  = sorted entries: name → (kind: tree|file, sha256, size [, attrs])
 leaf  = a file (.deb, .crate, InRelease, Packages.gz, LFS object, …)
 ```
@@ -71,12 +73,12 @@ What one snapshot covers, per source type (a repository has one source type):
 
 | Source | One snapshot | Coherence point |
 |---|---|---|
-| apt | one archive host: `dists/<suite>/…` (InRelease, Release, indexes, by-hash) + the `pool/` files shipped | `InRelease` → `Release` → index hashes all match |
+| apt | one dist set across its archive hosts (e.g. `deb.debian.org` + `security.debian.org`): `dists/<suite>/…` (InRelease, Release, indexes, by-hash) + the `pool/` files shipped | `InRelease` → `Release` → index hashes all match |
 | crates.io | raw sparse index files + `.crate` files shipped | db-dump or index fetch time; published crates never change, so this point is weak |
 | PyPI | raw project pages (JSON) + files shipped | fetch time |
 | rustup | channel manifests + their component files | each manifest with its `dist/<date>/` files |
 | uv | download metadata + Python build archives + uv binaries | uv release |
-| git | a ref set (ref → commit), stored as one blob | git's commit hashes; `git fsck --connectivity-only` checks completeness |
+| git | for each git repo of the group, its ref set (ref → commit), stored as one blob | git's commit hashes; `git fsck --connectivity-only` checks completeness |
 | LFS | files referenced by LFS pointers in the git snapshot | the git ref set |
 
 **apt grace period:** a client with stale lists may ask for `.deb`s that the new snapshot dropped. For a configurable grace period, `pool/` paths are also served from the retained previous snapshots of that source. Indexes always come from the live snapshot only. This is the same idea as Debian's by-hash directories.
@@ -114,7 +116,7 @@ Each line is the repository, the snapshot number and a two-character check bound
 | 1 | `report.json`: wishlist, lockfile scan, repairs, import errors | yes, or a printout | when the offline side wants something |
 | 2 | a have list for one repository, plus the report | yes | recovery, when a state is older than the history |
 
-- **Online memory:** per-repository histories only: snapshot roots, and the exported transitions with their file lists (180 days by default). Everything a site sends (state lines, reports, repairs, have lists) is used for one planning run, then deleted. Volume compositions, i.e. which repositories travelled together, are not kept either.
+- **Online memory:** per-repository histories only: snapshot roots, and the release and seed transitions with their file lists (180 days by default). Catch-ups aren't kept, since their base would show that some site was at that snapshot. Everything a site sends (state lines, reports, repairs, have lists) is used for one planning run, then deleted. Volume compositions, i.e. which repositories travelled together, are not kept either.
 - **Wishes are shared:** a requested package is added to the shared repository, so every subscribing site gets it. A per-site addition would bring back site state online.
 - **Matching on hashes:** upstream metadata carries a SHA-256 for every file (crates.io `cksum`, PyPI `sha256`, Debian `SHA256`, rustup manifests, LFS oids), so "is this version offline?" is a set lookup against a snapshot's kept roots.
 - **Narrow return path:** a state line can only name a snapshot of a shared history, and in recovery unknown hashes are rejected. Very little can leak out.
@@ -136,7 +138,7 @@ Each line is the repository, the snapshot number and a two-character check bound
   - apt keeps its upstream index. Everything works except the removed packages and what needs them; `agm holes --affected` lists those packages.
 - **Holes are offline knowledge.** They don't change snapshot numbers, so state lines still match and transitions still apply.
   - The online side assumes everything reachable from the kept roots is present, so it never resends a removed file on its own.
-- **Repairs (optional):** when the offline side wants alternatives for packages whose dependencies were removed, or a retry of a false positive, it sends a short **repair list**. On paper that's repository, snapshot number, request letter, file indices and a check, e.g. `crates-top5000 42 A: 118, 4021-4023 /K7`. The online side uses it for one plan and forgets it.
+- **Repairs (optional):** when the offline side wants alternatives for packages whose dependencies were removed, or a retry of a false positive, it sends a short **repair list**. On paper that's repository, snapshot number, request letter, file indices and a check, e.g. `crates-top5000 42 7KQ2M9XA A: 118, 4021-4023 /K7`, where `7KQ2M9XA` identifies the transition. The online side uses it for one plan and forgets it.
 - **Covert channel:** choosing which files to name could leak a few bits per file, so repairs are optional, capped, flagged when unusual, and reviewed on both sides.
 
 Details: [`docs/protocol.md`](docs/protocol.md) §4–§8.
@@ -147,9 +149,9 @@ A volume carries **transitions** for any number of repositories: for each, every
 
 - **No diff format:** a subtree that didn't change keeps its hash, and the base snapshot already reaches it. So only the changed files and the nodes above them are sent.
 - **Git is the exception:** its objects travel as `git bundle` files, made incrementally from the tips in the base snapshot.
-- **Self-contained:** each volume (one per disk) can be checked and imported on its own. A snapshot goes live only when everything it references has arrived.
+- **Self-contained:** each volume (a disk may hold several) can be checked and imported on its own. A snapshot goes live only when everything it references has arrived.
 - **Transport archives:** blobs travel in standard ZIP archives of about 1 GiB, one entry per blob, so copying to removable media stays fast and can resume. A scanner on the way can still remove single files (see §3.3).
-- **Rollback protection:** a transition applies only on top of its exact base snapshot, and anything not newer than the current one is ignored. A replayed old volume can't roll a repository back.
+- **Rollback protection:** a transition applies only on top of one of its allowed base snapshots, and anything not newer than the current one is ignored. A replayed old volume can't roll a repository back.
 - **Three kinds of export:** channel releases and seeds (feedback-free, the same disks for every site), and catch-ups (feedback mode, straight from a reported snapshot to the latest).
 - **The online side streams from its store:** given the base snapshot and upstream metadata, it computes what is missing and writes it straight to the disk.
 
@@ -166,7 +168,7 @@ The online side uses the same sha256-named blob store as the offline side.
   - conditional revalidation of indexes and other mutable URLs;
   - naming the hash of files without upstream hashes (generic URLs, release assets), which lets recovery states be checked (protocol §4.5).
 - **Snapshots and export:** tree nodes and roots are built as blobs in the same store. Export reads archive entries straight from `objects/`, taking logical paths from the trees.
-- **No eviction, only GC of history.** There are several offline sites. A new site needs every current blob, a site that falls behind needs older ones, and upstream may delete or change files. So a blob is never dropped just because it was delivered. GC removes only what is unreachable from:
+- **No eviction, only GC of history.** There are several offline sites. A new site needs every current blob, a site that falls behind needs older ones, and upstream may delete or change files. So a blob is never dropped just because it was delivered. GC removes only **payload** blobs unreachable from:
 
   ```
   ⋃ over repositories (kept roots of the snapshots in its history window)
@@ -177,7 +179,7 @@ The online side uses the same sha256-named blob store as the offline side.
   - **Sizing:** the online disk holds every configured repository, plus its history window.
   - **Pass-through (opt-in, per item):** one-off huge items, such as a large LFS dataset for one site, can stream from upstream straight to the transfer disk without being stored. Resending them then means re-fetching.
   - **Scrub:** blobs kept for years can rot. `agm verify --online` re-hashes the store periodically and re-fetches corrupted blobs while upstream still has them.
-  - **Metadata is kept:** tree nodes, roots and the fetch index are small, and not site state. They are needed to validate hashes in recovery states.
+  - **Structural blobs are kept longer:** roots, tree nodes, raw indexes and the fetch index are small and global, not site state. They stay for `metadata_retention` (default 3 years), past the history window, because recovery (protocol §4.5) validates hashes against them.
 - **Chains of states, not of sites:** a volume applies to any site in its base state. Sites kept in step can be given copies of the same disks; sites in different states get separate exports from the shared store.
 - **Exception:** git mirrors are bare repos (`git clone --mirror`). LFS objects are ordinary blobs.
 
@@ -195,7 +197,7 @@ The online side uses the same sha256-named blob store as the offline side.
     - **Tested 2026-12-08:** rPGP 0.22.0 made a v6 ML-DSA-65+Ed25519 key and signature (3.4 KB signature, 8.9 KB certificate, ~4 ms to sign).
       - Sequoia 2.6.0 (pure-Rust backend) verified it and rejected a tampered file.
       - Debian 13's packaged `sqv` 1.3 (Sequoia 2.0, Nettle) is too old to know algorithm 30. GnuPG can't import v6 keys at all.
-    - **Optional:** a second signature with SLH-DSA-SHAKE-128s (hash-based only) in the same `.sig` file. `agm` would require both; third-party tools usually accept either.
+    - **Optional:** a second signature with SLH-DSA-SHAKE-128s (hash-based only) in the same `.sig` file, required by `agm` when the trust policy lists algorithm 32 (protocol §9.2). Third-party tools such as `sqv` count signers, not algorithms.
   - **Optional, no keys:** an operator confirms a short digest of `volume.json`, written on paper on the online side, before import.
 - **Not covered by a single host:** a compromised online machine signs whatever it fetched; the signature authenticates the channel, not upstream. Hardening, specified in protocol §9.2–§9.5 and `docs/modes.md` §3:
   - **split hosts:** an internet-connected fetch host, and offline sign hosts that rebuild the selection and transitions from raw inputs, check upstream signatures, refuse extra blobs, and write the volumes themselves;
@@ -229,8 +231,9 @@ The usual setup is one Linux mirror host serving a LAN, but nothing assumes a si
 - **Everything is served straight from the sha256-named blob store.** There is no tree of files laid out by path.
   - For each request, the server walks the live snapshot's tree nodes, `host → path segments → leaf hash`, and streams `objects/<hh>/<hex>`.
   - Hot nodes are cached in memory, and a walk is a few binary searches.
-  - The hash is the `ETag`, and files go out with zero-copy `sendfile`.
-- **Derived files** (filtered cargo/PyPI indexes, re-signed apt indexes) are sha256-named blobs too, in the local store. Each source has an **overlay tree** in the same node format, checked before the upstream snapshot.
+  - The hash is the `ETag`. Files are streamed from the store; zero-copy `sendfile` isn't possible through rustls (kTLS could add it later).
+- **Derived files** (filtered cargo/PyPI indexes, re-signed apt indexes) are sha256-named blobs too, in the local store. Each repository has an **overlay tree** in the same node format, checked before the upstream snapshot.
+  - Under the paths a source declares **filtered** (the cargo index, PyPI simple and JSON pages), only the overlay answers. The raw upstream index is never served there, even for a path the overlay lacks.
 - **Consequences:**
   - activation and rollback are a pointer swap;
   - files in the missing set answer `410 Gone`;
@@ -241,19 +244,21 @@ The usual setup is one Linux mirror host serving a LAN, but nothing assumes a si
   - git smart HTTP (§8);
   - the git web viewer (§8);
   - the Git LFS batch API (§8.3);
-  - building overlay trees (filtered indexes) at activation, or lazily on first request;
+  - building overlay trees (filtered indexes) at activation, before the switch;
   - logging 404s into the wishlist.
 - HTTP/2 is enabled; it helps cargo's sparse protocol, which makes many small requests.
 
 ## 6. Selection: the planner (`agm-plan`)
 
-The planner is a pure function:
+The planner is a **deterministic** pure function. A sign host must be able to rerun it and get the same snapshot, byte for byte (protocol §9.5):
 
 ```
-plan(upstream metadata, popularity data, offline state, config) -> Plan + Report
+plan(upstream metadata, popularity data, previous snapshot, this run's requests, config, reference time)
+    -> next snapshot of one repository + report
 ```
 
-- `agm plan --dry-run`: a report per ecosystem with sizes, what was chosen, and what was cut and why.
+- It never sees site state. "This run's requests" are wishlists, scans and repairs from feedback mode, used once (protocol §4.5).
+- `agm plan --dry-run`: a report per repository with sizes, what was chosen, and what was cut and why.
 - `agm plan --explain <pkg>`: why one package is in or out.
 
 ### 6.1 Roots by popularity
@@ -271,7 +276,8 @@ plan(upstream metadata, popularity data, offline state, config) -> Plan + Report
 ### 6.2 Budget: greedy by marginal cost
 
 ```
-selected   = pins ∪ lockfile entries ∪ wishlist ∪ closure(offline kept set) # mandatory
+selected   = pins ∪ lockfile entries ∪ this run's requests ∪ sticky(previous snapshot)
+selected   = closure(selected)                                               # mandatory
 candidates = ranked roots with score (weighted all-time / recent downloads)
 loop:
     for each candidate: cost = size(closure(candidate) − selected)          # marginal
@@ -281,17 +287,17 @@ loop:
 
 Dependencies are shared, so marginal cost falls as the set grows. A root whose closure doesn't fit is skipped whole, never added partly.
 
-There are two budgets:
+- **One budget per repository:** the size of one snapshot. Mandatory entries may exceed it; the report says so.
+- **No transfer budget:** a transition always carries everything its result needs, since cutting it per disk would leave sites with different contents and bring back site state. A transition bigger than one medium is split across volumes (carry transitions, protocol §5.3), filled in priority order: requests, pins and lockfiles, updates (security fixes), new roots.
 
-- **store budget:** total offline capacity, per ecosystem or global with weights;
-- **export budget:** the size of the transfer disk.
+### 6.3 Stability
 
-When the export budget binds, priority runs: wishlist → pins and lockfiles → updates of what is already offline (security fixes) → new popular roots. Anything cut stays queued for the next round.
+Sites without feedback can't say what they use, so the selection must not churn: a package that falls out of the top 5000 shouldn't vanish from every site the next week.
 
-### 6.3 Retention
-
-- Nothing is removed offline unless a GC policy says so.
-- GC also respects the closure rule (§7), so it never breaks a dependency chain.
+- **Sticky selection:** a version in the previous snapshot stays selected, with its closure, for at least `stick` (default 26 weeks) after it stops being chosen.
+- **Explicit removal:** `drop` in the configuration removes a version at once, overriding `stick`. So does upstream deletion; yanking doesn't.
+- **Requests are sticky too:** a wish or scanned lockfile entry, once added, stays like any other selection.
+- **Offline**, nothing else is ever removed by `agm`: the store follows the `keep` lists of the transitions (protocol §7.4), and every snapshot satisfies the closure rule (§7), so retention never breaks a dependency chain.
 
 ## 7. Dependency closure
 
@@ -310,7 +316,7 @@ When the export budget binds, priority runs: wishlist → pins and lockfiles →
 | Ecosystem | Upstream index signed? | Served index |
 |---|---|---|
 | crates.io sparse index | no (checksums per file, inside the index) | filtered to versions we have; `.crate` files byte-identical |
-| PyPI simple (PEP 503/691) | no | filtered to files we have; files byte-identical |
+| PyPI simple (PEP 503/691) and JSON API | no | filtered to files we have; files byte-identical |
 | apt | yes (InRelease, GPG) | upstream unchanged by default. Safe because apt has one candidate version per package, so following dependencies through the upstream index is deterministic. Optional: filtered index re-signed with an offline key, so `apt search` only shows what's installable. |
 
 The filtered indexes are computed **offline**, from the raw upstream index and the full store. Content from earlier bundles therefore counts automatically.
@@ -351,8 +357,9 @@ Repositories are mirrored with **full history** (all branches and tags).
 ### 8.1 Repositories
 
 - **Fetching online:** `git clone --mirror` / `git fetch`.
-- **Transfer:** `git bundle create <file> ^<offline_tip>… <new_tip>…`, using the ref tips from the state file. Only the new objects cross.
+- **Transfer:** `git bundle create <file> ^<base_tip>… <new_tip>…`, where the base tips are those present in every allowed base of the transition. Only the new objects cross.
 - **Serving:** smart HTTP through `git http-backend`, at `https://github.com/<owner>/<repo>(.git)` and the GitLab equivalents.
+- **Offline refs:** the refs of every kept root (fallback, rollback target) stay under `refs/agm/kept/`, so `git gc` never prunes them, even after an upstream force-push. `refs/agm/` is hidden from clients with `transfer.hideRefs` (protocol §3.4).
 - **Web viewer:**
   - built into `agm-serve`, on the same URLs;
   - shows tree, blob, log, commit and diff, and renders the README;
@@ -362,7 +369,7 @@ Repositories are mirrored with **full history** (all branches and tags).
 
 ### 8.2 Release assets and archives
 
-- **Release assets:** the `github-release` source (§9.3) mirrors `github.com/<o>/<r>/releases/download/<tag>/<file>`. Offline, the file is served directly at that URL, with no redirect.
+- **Release assets:** the `github-release` source (§9.4) mirrors `github.com/<o>/<r>/releases/download/<tag>/<file>`. Offline, the file is served directly at that URL, with no redirect.
 - **`/archive/` tarballs:** not guaranteed to be byte-stable, so they are mirrored as plain files only on demand (wishlist or explicit list).
 
 ### 8.3 Git LFS
@@ -407,7 +414,7 @@ Each source is a plugin implementing one trait:
 
 ### 9.1 apt
 
-Pinning an old apt version uses `snapshot.debian.org`. The package is published in a small extra repo signed with the offline key.
+Pinning an old apt version uses `snapshot.debian.org`. The `.deb` is fetched online and shipped as a payload file. The offline side generates a small extra apt repository for it (`Packages`, `Release`) as an overlay, signed with an offline key that clients trust.
 
 ### 9.2 Rust toolchains (`rustup`)
 
@@ -447,38 +454,49 @@ Pinning an old apt version uses `snapshot.debian.org`. The package is published 
 ## 10. Configuration (sketch)
 
 ```toml
-[cargo]
+# A repository is the unit of mirroring, history, closure and budget (protocol §1).
+
+[repository.crates-top5000]
+kind      = "cargo"
 budget    = "150GiB"
 roots     = [{ rank = "recent", top = 5000 }, { rank = "all-time", top = 3000 }]
 versions  = { policy = "cover-recent", threshold = 0.9, max = 4 }
+stick     = "26w"                                             # selected versions stay at least this long
 dev_deps  = false
 pins      = ["serde@=1.0.210", "tokio@1.40", "rustls@0.23"]   # forced in, with closure
 hold      = ["openssl-sys@=0.9.103"]                          # exactly this version only
 exclude   = ["windows-*"]                                     # never a root
-lockfiles = ["inputs/**/Cargo.lock"]
+drop      = []                                                # removed at once, overriding stick
+lockfiles = ["inputs/**/Cargo.lock"]                          # operator-provided, online
 
-[pypi]
+[repository.pypi-main]
+kind         = "pypi"
 budget       = "200GiB"
 targets      = [{ python = ["3.11", "3.12"], platform = ["manylinux_2_28_x86_64"] }]
 extras       = { default = "all", deny = ["all", "dev", "test", "docs"] }
 pins         = ["numpy==1.26.4", "django>=4.2,<5"]
 requirements = ["inputs/**/requirements*.txt", "inputs/**/uv.lock"]
 
-[apt.debian-bookworm]
+[repository.debian-bookworm]
+kind       = "apt"
 mode       = "full"                    # recommended; or "subset"
+hosts      = ["deb.debian.org", "security.debian.org"]
 dists      = ["bookworm", "bookworm-updates", "bookworm-security"]
 components = ["main"]
 arch       = ["amd64"]
 
-[apt.ubuntu-noble]
+[repository.ubuntu-noble]
+kind       = "apt"
 mode       = "subset"
+hosts      = ["archive.ubuntu.com", "security.ubuntu.com"]
 dists      = ["noble", "noble-updates", "noble-security"]
 components = ["main", "universe"]
 arch       = ["amd64"]
 roots      = [{ component = "main" }, { rank = "popcon-inst", top = 8000 }]
 pins       = ["postgresql-16"]
 
-[rustup]
+[repository.rust-toolchains]
+kind       = "rustup"
 toolchains = [{ stable = "latest-n", n = 4 }, "1.75.0", "nightly-2026-11-01"]
 hosts      = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 targets    = ["wasm32-unknown-unknown", "x86_64-unknown-linux-musl"]
@@ -486,26 +504,48 @@ profile    = "default"
 components = ["rust-src", "rust-analyzer", "llvm-tools"]
 formats    = ["xz"]
 
-[uv]
+[repository.uv-python]
+kind     = "uv"
 versions = { policy = "latest-n", n = 3 }
 pythons  = ["3.10", "3.11", "3.12", "3.13"]
 triples  = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 flavors  = ["install_only_stripped"]
 
-[git]
-repos         = ["github.com/rust-lang/rust", "gitlab.com/gitlab-org/gitlab-runner"]
-from_packages = true                    # source repos of mirrored crates/packages
+[repository.git-rust]
+kind          = "git"
+repos         = ["github.com/rust-lang/rust", "github.com/tokio-rs/tokio"]
+from_packages = "crates-top5000"        # also the source repos of crates in that repository
 lfs           = "tips"                  # tips | tags | all | none
 
-[git.repos."github.com/example/datasets"]
-lfs = "all"
+[repository.git-data]
+kind  = "git"
+repos = ["github.com/example/datasets", "gitlab.com/gitlab-org/gitlab-runner"]
+lfs   = { default = "tips", "github.com/example/datasets" = "all" }
 
-[github-release]
-"git-lfs/git-lfs"   = { tags = "latest-n:2", assets = ["*linux-amd64*", "*linux-arm64*"] }
-"BurntSushi/ripgrep" = { tags = "latest", assets = ["*x86_64-unknown-linux-musl*"] }
+[repository.release-assets]
+kind   = "github-release"
+assets = { "git-lfs/git-lfs"    = { tags = "latest-n:2", files = ["*linux-amd64*", "*linux-arm64*"] },
+           "BurntSushi/ripgrep" = { tags = "latest", files = ["*x86_64-unknown-linux-musl*"] } }
 
-[http]
+[repository.misc]
+kind = "http"
 urls = ["https://example.org/some/file.tar.gz"]
+
+# Feedback-free update streams (protocol §5.6).
+[channel.weekly]
+cadence = "weekly"
+overlap = 4
+seed    = "quarterly"
+
+[channel.monthly]
+cadence = "monthly"
+overlap = 3
+seed    = "yearly"
+
+[history]
+retention          = "180d"   # transitions and roots per repository
+metadata_retention = "3y"     # structural blobs, for recovery
+keep_catchups      = false    # protocol §4.0
 ```
 
 ## 11. Implementation
@@ -555,51 +595,55 @@ crates/
 
 ### 11.3 Phases
 
-**Phase 1: the full loop, feedback-free, with the generic URL source.** The goal is one machine with an online store and two offline stores, exchanging channel releases end to end.
+**Phase 1a: the core loop, feedback-free, with the generic URL source.** The goal is one machine with an online store and two offline stores, exchanging channel releases end to end.
 
 - **`agm-core`:**
   - blob store: atomic writes, verification on write;
   - CJSON; snapshot root and tree-node encoding, including bucket nodes;
-  - repository histories, and transitions with several allowed bases (exact carried set);
-  - `volume.json` with strict parsing;
+  - repository histories, and transitions with several allowed bases (carried set against base roots);
+  - deterministic outputs from a declared reference time (protocol §1), deterministic bundle ids;
+  - `volume.json` with strict parsing, transition ids (`tid`);
   - readable logical names for exFAT, NTFS and ISO (protocol §5.2, §5.8);
   - state-line and repair-line codecs with check characters.
 - **`agm-archive`:**
   - ZIP writer with per-entry compression (magic-byte detection, sampling, deflate level 1, rewind to stored);
   - reader for intact, edited, extracted or repacked ZIP/tar, with read limits and the path-safety rules.
-- **`agm-import`:**
-  - staging, settling (`--watch`), holes, late copies filling holes;
-  - applying transitions (subscriptions, choosing among bases, rollback protection), fallback roots, activation through live pointers, GC, `agm verify`.
-- **`agm-sign`:**
-  - sign and co-sign with rPGP (ML-DSA-65+Ed25519, optional SLH-DSA);
-  - trust store, groups and quorum policy, trust statements, verification at signature time.
-- **`agm-src-http`:** generic URL source with the online blob store and fetch index (downloads hashed while streaming, resumable).
-- **Export:** deterministic channel releases (cadence, overlap) and seeds, media profiles (`exfat`, `ntfs`, `iso:<capacity>`), and `agm iso` through `xorriso`.
+- **`agm-import`:** staging, holes and late copies filling them, applying transitions (subscriptions, choosing among bases, falling back to the next candidate, rollback protection), fallback roots, activation through live pointers, GC once per run, `agm verify`.
+- **`agm-sign`:** single-signer signing with rPGP (ML-DSA-65+Ed25519), the default trust policy, verification at signature time with the age bound, the trust store.
+- **Online side:** `agm-src-http` (generic URL source, online blob store, fetch index, resumable hashed downloads), snapshot building, histories with retention, channel releases and seeds.
 - **`agm-pki` + `agm-serve`:**
   - offline CA, SNI certificates;
-  - serving through tree lookups straight from blobs, multiple repositories per host, `410` for holes, `404` to the wishlist log;
+  - serving through tree lookups straight from blobs, multiple repositories per host, filtered paths served only from overlays, `410` for holes, `404` to the wishlist log;
   - hosts and DNS snippets.
-- **CLI:** `init`, `subscribe`, `unsubscribe`, `export`, `sign`, `cosign`, `import`, `status`, `activate`, `serve`, `verify`, `iso`.
+- **CLI:**
+  - online: `sync`, `plan`, `export --channel <c> | --seed`, `sign`;
+  - offline: `init`, `trust add|list|revoke`, `subscribe`, `unsubscribe`, `import`, `status`, `holes`, `activate`, `serve`, `verify`.
 
-**Phase 1 tests:**
+**Phase 1a tests:**
 - golden tests for every binary and JSON format against the spec;
-- determinism: the same inputs give byte-identical roots and `volume.json`;
+- determinism: with a fixed reference time, the same inputs give byte-identical roots, bundle ids and `volume.json`;
 - archive robustness: entries deleted, extracted and repacked, compressed differently, oversized, path traversal;
-- signatures: single and concatenated, cross-checked with Sequoia `sqv --signatures N`;
+- signatures cross-checked with Sequoia `sqv`;
 - end to end:
   - weekly releases with overlap 2 into two offline stores;
   - one store skips a release and still applies the next;
+  - a store that joined by a seed gets a blob that was dropped and re-added (the carried-set case);
   - a removed payload file becomes a hole, served as `410`, then a late copy fills it;
   - a replayed old volume is ignored;
-  - a seed brings a new store up to date;
-  - a volume fits an `iso:dvd` profile, and the ISO image round-trips when `xorriso` is available.
+  - a seed brings a new store up to date.
+
+**Phase 1b: trust and transport.**
+- signer groups and quorum policies, `agm cosign`, trust statements with epochs, `agm trust accept-policy`;
+- `agm import --watch` with settling (protocol §5.7);
+- media profiles (`exfat`, `ntfs`, `iso:<capacity>`) and `agm iso` through `xorriso`.
+- **Tests:** concatenated signatures checked with `sqv --signatures 2`; a replayed trust statement is skipped; a site that missed a key rotation catches up from a later volume; files arriving shuffled and duplicated settle correctly; ISO round trip when `xorriso` is available.
 
 **Later phases:**
-2. **Planner + cargo:** deterministic planner, popularity from the db-dump, closure, budget, filtered sparse index as an overlay. Feedback mode: state lines → catch-up, repairs, `report.json`.
+2. **Planner + cargo:** deterministic planner with sticky selection, popularity from the db-dump, closure, budget, `.agm-names`, filtered sparse index as an overlay. Feedback mode: state lines → catch-up, repairs, `report.json`.
 3. **Toolchains:** `github-release`, `rustup`, then `uv` with Python builds.
 4. **PyPI.**
 5. **apt** (Debian, then Ubuntu): full mode first, subset mode after, `agm holes --affected`.
-6. **Git:** repository groups, bundles, smart HTTP, web viewer, then LFS.
+6. **Git:** repository groups, bundles, kept refs, smart HTTP, web viewer, then LFS.
 7. **Hardening and transport:** split fetch and sign hosts (rebuild-and-check), independent fetches, data diode send and receive, built-in DNS responder, re-signed apt indexes, more ecosystems.
 
 ## 12. Decisions
@@ -619,9 +663,13 @@ Decided 2026-12-08:
 11. **Bundle authentication:** post-quantum hybrid, kept OpenPGP-compatible so third parties can verify: a v6 ML-DSA-65+Ed25519 signature (RFC 9980) made with rPGP. Manual digest check as an option (§4).
 12. **Online/offline interface:** specified in [`docs/protocol.md`](docs/protocol.md) v1 (draft).
 13. **Ecosystems on day one:** Debian, Ubuntu, crates.io, PyPI, Git with LFS, rustup toolchains, uv and its Python toolchains, plus GitHub release assets.
+14. **Stable selection:** selected versions stay for at least `stick` after they stop being chosen. There is no transfer budget: oversized transitions are split across volumes, never cut (§6).
+15. **Determinism:** online outputs are pure functions of inputs, configuration, histories and a declared reference time, so independent sign hosts can rebuild and co-sign them (protocol §1, §9.5).
+16. **Transfer media:** exFAT, NTFS and ISO 9660 + Joliet. Every file has one readable name with a familiar extension (protocol §5.2, §5.8).
 
 ## 13. Open questions
 
-- Concatenated signatures from several signers (rPGP), cross-checked with Sequoia `sqv --signatures N`. To test in phase 1.
+- Concatenated signatures from several signers (rPGP), cross-checked with Sequoia `sqv --signatures N`. To test in phase 1b.
+- rPGP with `default-features = false`: check it still verifies RSA signatures (Debian `InRelease`, rustup `.asc`), which sign hosts need (protocol §9.5). Needed in phase 7.
 - rPGP: read its security status (`docs/SECURITY_STATUS.md`, which mentions an audit by Radically Open Security) and check the `ml-dsa` advisory it once ignored in `cargo-deny`, before relying on it.
 - Is the uv download metadata embedded in the binary, or fetched at run time (§9.3)? To verify during implementation.
