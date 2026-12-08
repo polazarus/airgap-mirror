@@ -523,40 +523,84 @@ urls = ["https://example.org/some/file.tar.gz"]
 | decompression | `flate2` (miniz_oxide backend) | Debian ships `.gz` indexes; rustup `.tar.xz` and Python archives are stored as-is, never unpacked |
 | transport archives | `zip` with only pure-Rust deflate (about 20 crates); `tar` for reading (about 5) | ZIP is the default; entries are stored or deflated at level 1, decided per entry |
 | CLI | `lexopt` (or `clap`) | |
+| ISO images | external `xorriso`, optional | only for `agm iso`; volumes are laid out for ISO 9660 + Joliet anyway (protocol §5.8) |
 | Git | system `git` binary | transfer (bundles), serving (`http-backend`) and viewer (`cat-file --batch`) |
 | Git LFS | own batch-API client and server | no `git-lfs` binary needed on the mirror |
 | metadata store | JSON manifests + filesystem | `redb` (pure Rust) if full-scale crates.io makes this slow |
 
-The only external runtime dependency is `git`.
+The only external runtime dependency is `git`, plus `xorriso` if ISO images are produced by `agm` itself.
 
 ### 11.2 Workspace layout
 
 ```
 crates/
-  agm-core/      store, snapshots, state file, bundle format, signing
-  agm-plan/      planner, closure, budget, reports
-  agm-pki/       CA, leaf issuing, trust-setup generation
-  agm-serve/     HTTPS server, vhosts, index filtering, git http + viewer, 404 log
-  agm-src-http/  generic URL source
+  agm-core/       blob store, CJSON, snapshot roots and tree nodes, repository histories,
+                  transitions, volume.json, state and repair lines
+  agm-archive/    ZIP transport writer (per-entry compression), bounded ZIP/tar/directory reader
+  agm-import/     staging, settling, holes, applying transitions, activation, GC, verify
+  agm-sign/       OpenPGP signing and co-signing (rPGP), trust store, groups and quorum policy
+  agm-pki/        offline CA, leaf issuing, client trust-setup generation
+  agm-serve/      HTTPS server, SNI certificates, tree lookup, overlays, git http + viewer, logs
+  agm-plan/       deterministic planner, closure, budget, reports
+  agm-src-http/   generic URL source, fetch index
   agm-src-cargo/
   agm-src-pypi/
   agm-src-apt/
-  agm-src-git/   (incl. LFS)
+  agm-src-git/    (incl. LFS)
   agm-src-rustup/
   agm-src-uv/
   agm-src-ghrel/  GitHub release assets
-  agm/           CLI binary
+  agm/            CLI binary
 ```
 
 ### 11.3 Phases
 
-1. **Core loop:** blob store, snapshots, `status` / `export` / `import` with signing, the generic `http` source, and `serve` with the PKI. This proves the sneakernet loop end to end.
-2. **Planner + cargo:** popularity from the db-dump, closure, budget, filtered sparse index, `verify`.
+**Phase 1: the full loop, feedback-free, with the generic URL source.** The goal is one machine with an online store and two offline stores, exchanging channel releases end to end.
+
+- **`agm-core`:**
+  - blob store: atomic writes, verification on write;
+  - CJSON; snapshot root and tree-node encoding, including bucket nodes;
+  - repository histories, and transitions with several allowed bases (exact carried set);
+  - `volume.json` with strict parsing;
+  - readable logical names for exFAT, NTFS and ISO (protocol §5.2, §5.8);
+  - state-line and repair-line codecs with check characters.
+- **`agm-archive`:**
+  - ZIP writer with per-entry compression (magic-byte detection, sampling, deflate level 1, rewind to stored);
+  - reader for intact, edited, extracted or repacked ZIP/tar, with read limits and the path-safety rules.
+- **`agm-import`:**
+  - staging, settling (`--watch`), holes, late copies filling holes;
+  - applying transitions (subscriptions, choosing among bases, rollback protection), fallback roots, activation through live pointers, GC, `agm verify`.
+- **`agm-sign`:**
+  - sign and co-sign with rPGP (ML-DSA-65+Ed25519, optional SLH-DSA);
+  - trust store, groups and quorum policy, trust statements, verification at signature time.
+- **`agm-src-http`:** generic URL source with the online blob store and fetch index (downloads hashed while streaming, resumable).
+- **Export:** deterministic channel releases (cadence, overlap) and seeds, media profiles (`exfat`, `ntfs`, `iso:<capacity>`), and `agm iso` through `xorriso`.
+- **`agm-pki` + `agm-serve`:**
+  - offline CA, SNI certificates;
+  - serving through tree lookups straight from blobs, multiple repositories per host, `410` for holes, `404` to the wishlist log;
+  - hosts and DNS snippets.
+- **CLI:** `init`, `subscribe`, `unsubscribe`, `export`, `sign`, `cosign`, `import`, `status`, `activate`, `serve`, `verify`, `iso`.
+
+**Phase 1 tests:**
+- golden tests for every binary and JSON format against the spec;
+- determinism: the same inputs give byte-identical roots and `volume.json`;
+- archive robustness: entries deleted, extracted and repacked, compressed differently, oversized, path traversal;
+- signatures: single and concatenated, cross-checked with Sequoia `sqv --signatures N`;
+- end to end:
+  - weekly releases with overlap 2 into two offline stores;
+  - one store skips a release and still applies the next;
+  - a removed payload file becomes a hole, served as `410`, then a late copy fills it;
+  - a replayed old volume is ignored;
+  - a seed brings a new store up to date;
+  - a volume fits an `iso:dvd` profile, and the ISO image round-trips when `xorriso` is available.
+
+**Later phases:**
+2. **Planner + cargo:** deterministic planner, popularity from the db-dump, closure, budget, filtered sparse index as an overlay. Feedback mode: state lines → catch-up, repairs, `report.json`.
 3. **Toolchains:** `github-release`, `rustup`, then `uv` with Python builds.
 4. **PyPI.**
-5. **apt** (Debian, then Ubuntu): full mode first, subset mode after.
-6. **Git:** bundles, smart HTTP, web viewer, then LFS.
-7. **Refinements:** built-in DNS responder, filling the wishlist, `status --scan`, splitting across disks, GC, re-signed apt indexes, more ecosystems.
+5. **apt** (Debian, then Ubuntu): full mode first, subset mode after, `agm holes --affected`.
+6. **Git:** repository groups, bundles, smart HTTP, web viewer, then LFS.
+7. **Hardening and transport:** split fetch and sign hosts (rebuild-and-check), independent fetches, data diode send and receive, built-in DNS responder, re-signed apt indexes, more ecosystems.
 
 ## 12. Decisions
 
@@ -578,6 +622,6 @@ Decided 2026-12-08:
 
 ## 13. Open questions
 
-- How the scanner on the transfer path behaves (deletes, quarantines archives, cleans in place, blocks unknown types), and the limits of the transfer media (`docs/protocol.md` §13).
+- Concatenated signatures from several signers (rPGP), cross-checked with Sequoia `sqv --signatures N`. To test in phase 1.
 - rPGP: read its security status (`docs/SECURITY_STATUS.md`, which mentions an audit by Radically Open Security) and check the `ml-dsa` advisory it once ignored in `cargo-deny`, before relying on it.
 - Is the uv download metadata embedded in the binary, or fetched at run time (§9.3)? To verify during implementation.

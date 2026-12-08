@@ -390,7 +390,7 @@ agm-<bundle-id>-v<k>/
 **Payload files:**
 - Every payload blob and every git bundle has a **logical path** inside the volume:
   - payload blob: `files/<hh>/<h12>-<name>`;
-  - git bundle: `git/<hex>.bundle`, named by H(file).
+  - git bundle: `git/<hh>/<h12>-<repo>.bundle`, where `<repo>` is the git repo's last path segment.
 - By default these files travel inside **transport archives** (§5.5). With `layout = "tree"` they are written directly as plain files at their logical paths instead.
 - Either way, the importer finds each file **by its logical path**, wherever it ends up (§6.1).
 
@@ -400,17 +400,21 @@ agm-<bundle-id>-v<k>/
 - Scanners and type policies rarely object to the small structural set. It travels in its own archives, so that a lost payload archive never takes structural data with it.
 
 **Structural blobs:**
-- Their logical path is `meta/<hh>/<hex>`, the full hash.
+- Their logical path is `meta/<hh>/<h12>-<name>`, with the same readable naming as payload (below):
+  - raw upstream index files keep their served name, e.g. `…-InRelease.txt`, `…-Packages.gz`, `…-serde.json` (a crates.io index file);
+  - tree nodes are `…-tree.bin`, snapshot roots `…-snapshot.json`, git ref lists `…-refs.txt`.
 - They are **not listed** in `volume.json`. Each is authenticated by being reachable from a signed root in `keep`, through hashes, so its archive needs no byte-exact identity either.
 
-**Logical payload paths:** `files/<hh>/<h12>-<name>`, where:
-- `<hh>` is the first 2 hex digits of the blob hash, and `<h12>` the next 12;
+**One readable name per file.** Scanners and file-type policies look at names, so every file, payload or structural, has exactly one name that is readable and has a familiar extension. Logical paths are `files/<hh>/<h12>-<name>` (payload) or `meta/<hh>/<h12>-<name>` (structural), where:
+- `<hh>` is the first 2 hex digits of the blob hash, and `<h12>` the next 12. They keep names unique and let the importer match files; the full hash is always checked on content;
 - `<name>` is the last segment of the blob's first served path, sanitised:
   - characters outside `[A-Za-z0-9._+-]` become `_`;
-  - the name is cut to 100 bytes, keeping the extension;
-  - Windows reserved names (`CON`, `NUL`, …) get a leading `_`.
+  - trailing dots and spaces are removed (NTFS);
+  - Windows reserved names (`CON`, `NUL`, `COM1`, …) get a leading `_`;
+  - **if it has no extension, one is added:** the source type's (`.json` for crates.io index files and PyPI JSON, `.html` for PyPI simple pages); otherwise `.txt` for valid UTF-8 text, else `.bin`;
+  - the whole file name `<h12>-<name>` is cut to **64 characters**, keeping the extension (the ISO 9660 Joliet limit).
 
-  Every path, including an extraction directory prefix of up to 40 characters, stays under 200 characters, so FAT, exFAT, NTFS and Windows tools handle it.
+Every path in a volume, including an extraction directory prefix of up to 40 characters, stays under **200 characters** and **8 directory levels** (§5.8).
 
 ### 5.3 `volume.json`
 
@@ -441,7 +445,7 @@ agm-<bundle-id>-v<k>/
       "files": [
         {
           "kind": "git",
-          "path": "git/<hex>.bundle",
+          "path": "git/7c/41d09a2b3e5f-tokio.bundle",
           "sha256": "<hex>",
           "size": 123456,
           "repo": "github.com/tokio-rs/tokio",
@@ -583,6 +587,28 @@ Volumes can travel over a **hardware data diode**: a one-way network link with n
 - **Losses:** a file missing after settling is a hole (`payload-missing`). A missing `meta` archive leaves its transitions waiting. A later pass, the next release within the overlap, or a seed repairs either. No feedback is needed.
 - **Scanning** can sit on the receiving side, between the landing directory and import, exactly as with removable media.
 
+### 5.8 Transfer media
+
+Volumes are written for **exFAT**, **NTFS** and **ISO 9660 images** (optical media or image files). FAT32 is not supported.
+
+| Constraint | Source | Rule in volumes |
+|---|---|---|
+| file size | ISO 9660: 4 GiB per extent; multi-extent files are poorly supported | every file under 4 GiB. Archives default to 1 GiB. |
+| file name length | Joliet: 64 characters | file names of at most 64 characters (§5.2) |
+| path length | Joliet: about 240 bytes; Windows tools: 260 characters | paths under 200 characters, including an extraction prefix |
+| directory depth | ISO 9660: 8 levels | at most 8 levels from the medium root, including archive entries once extracted |
+| characters | NTFS/exFAT forbidden characters and reserved names; case-insensitive file systems | ASCII `[A-Za-z0-9._+-]`, no trailing dot or space, reserved names prefixed. Hashes in names are lowercase, and names are unique ignoring case. |
+| links and permissions | not available on all media | never used. Import never relies on symlinks, hardlinks, executable bits or timestamps. |
+
+**Media profiles:** `agm export --media <profile>` sets the volume size:
+- `exfat` and `ntfs`: up to the free space, minus a margin;
+- `iso` with a capacity: `cd` (700 MB), `dvd` (4.7 GB), `dvd-dl` (8.5 GB), `bd25`, `bd50`, `bd100`, or an explicit size.
+
+**ISO images:**
+- `agm export --media iso` writes one directory per volume, laid out to fit the image.
+- `agm iso <volume dir>` produces the image (ISO 9660 level 3 + Joliet + Rock Ridge) through `xorriso` when it is installed. `agm` itself does not write ISO images in v1, to keep dependencies down.
+- Any other ISO tool works too, because the content already satisfies the constraints above.
+
 ## 6. Import
 
 `agm import <path>` processes every volume directory found under `<path>`. Volumes may arrive in any order.
@@ -600,7 +626,7 @@ All of these MUST pass, otherwise the volume is rejected:
 - every ZIP or tar archive (recognised by content, whatever its name), as streams of entries;
 - every plain file.
 
-A candidate matches a `files` element of any transition when the candidate's path **ends with** the element's logical path (`files/<hh>/<h12>-<name>` or `git/<hex>.bundle`). It matches a structural blob when its path ends with `meta/<hh>/<hex>`. That covers extraction into any subdirectory and repacking under a different root. Match failures fall back to the `<h12>` prefix of the file name. Every match is then confirmed by size and SHA-256.
+A candidate matches a `files` element of any transition when the candidate's path **ends with** the element's logical path (`files/<hh>/<h12>-<name>` or `git/<hh>/<h12>-<repo>.bundle`). A candidate under `meta/<hh>/<h12>-…` is a structural blob if the SHA-256 of its content starts with `<hh><h12>`. Whether it is needed is decided by reachability from the signed roots. That covers extraction into any subdirectory and repacking under a different root. Match failures fall back to the `<h12>` prefix of the file name. Every match is then confirmed by size and SHA-256.
 
 **Payload files never cause rejection:**
 - Each element of `files` with no matching candidate is a hole: `payload-missing`.
@@ -891,9 +917,6 @@ candidate-<id>/
 - **Node cache:** decoded tree nodes are kept in an in-memory LRU cache keyed by hash. Nodes never change, so the cache needs no invalidation.
 
 ## 13. Open points
-
-- **The scanner's exact behaviour.** The transport archives (§5.5) cope with deletion inside or after extraction, repacking, and loss of a whole archive. Still open: whether it treats files without extension inside `meta/` archives as suspicious. If so, structural entries could get a neutral extension such as `.bin`.
-- **Limits of the transfer media:** file count, path length, filesystem.
 
 - Whether `agm export` writes volumes straight to removable media, or to a staging directory first (both will work; the CLI ergonomics are undecided).
 - The tier-1 report on paper: its size is bounded by the wishlist and scan limits. A printed or multi-QR encoding is not specified yet.
