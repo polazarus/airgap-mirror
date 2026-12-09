@@ -5,155 +5,112 @@
 //! lockfile entries, this run's requests), the previous snapshot, the
 //! configured drops and the reference time. The only time input is the
 //! declared reference time.
+//!
+//! Version syntax belongs to the ecosystem, not to the planner: an
+//! [`Ecosystem`] supplies version and requirement parsing, matching and
+//! ordering ([`Cargo`] uses the `semver` crate and Cargo's rules). The
+//! planner core only knows "a version", "a requirement" and "matches".
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Debug;
+use std::hash::Hash as StdHash;
 
 /// A package name.
 pub type Name = String;
-
-/// A version string.
-pub type Version = String;
 
 /// Default stick window: 26 weeks.
 pub const DEFAULT_STICK_SECS: u64 = 26 * 7 * 24 * 60 * 60;
 
 // ---------------------------------------------------------------------------
-// version ordering
+// ecosystems
 // ---------------------------------------------------------------------------
 
-fn cmp_ident(a: &str, b: &str) -> Ordering {
-    match (a.parse::<u64>(), b.parse::<u64>()) {
-        (Ok(x), Ok(y)) => x.cmp(&y),
-        _ => a.cmp(b),
-    }
-}
+/// The version syntax of one ecosystem.
+///
+/// The planner is generic over this trait, so `PyPI` (PEP 440) can plug in
+/// later without the planner core learning about version strings. An
+/// ecosystem is a marker type, so it is a trivial value type.
+pub trait Ecosystem: Clone + Copy + Debug + PartialEq + Eq + PartialOrd + Ord + StdHash {
+    /// A parsed version.
+    type Version: Clone + Ord + StdHash + Debug;
+    /// A parsed version requirement.
+    type Req: Clone + Debug + PartialEq + Eq + StdHash;
 
-fn cmp_version(a: &str, b: &str) -> Ordering {
-    let pa: Vec<&str> = a.split('.').collect();
-    let pb: Vec<&str> = b.split('.').collect();
-    for i in 0..pa.len().max(pb.len()) {
-        let x = pa.get(i).copied().unwrap_or("0");
-        let y = pb.get(i).copied().unwrap_or("0");
-        let ord = cmp_ident(x, y);
-        if ord != Ordering::Equal {
-            return ord;
-        }
-    }
-    Ordering::Equal
-}
-
-fn numeric_parts(version: &Version) -> Vec<u64> {
-    version.split('.').map(|p| p.parse().unwrap_or(0)).collect()
-}
-
-fn join_version(parts: &[u64]) -> Version {
-    parts
-        .iter()
-        .map(u64::to_string)
-        .collect::<Vec<_>>()
-        .join(".")
-}
-
-/// Exclusive upper bound for `^` requirements.
-fn caret_upper(v: &Version) -> Version {
-    let parts = numeric_parts(v);
-    if parts.first().is_some_and(|m| *m > 0) {
-        join_version(&[parts[0] + 1, 0, 0])
-    } else if parts.len() > 1 && parts[1] > 0 {
-        join_version(&[0, parts[1] + 1, 0])
-    } else if parts.len() > 2 && parts[2] > 0 {
-        join_version(&[0, 0, parts[2] + 1])
-    } else {
-        join_version(&[0, 0, 1])
-    }
-}
-
-/// Exclusive upper bound for `~` requirements.
-fn tilde_upper(v: &Version) -> Version {
-    let parts = numeric_parts(v);
-    if parts.len() < 2 {
-        join_version(&[parts[0] + 1, 0, 0])
-    } else {
-        join_version(&[parts[0], parts[1] + 1, 0])
-    }
-}
-
-// ---------------------------------------------------------------------------
-// requirements
-// ---------------------------------------------------------------------------
-
-/// A version requirement, as written in dependency metadata.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Req {
-    /// Any version (`*`, empty, `latest`).
-    Any,
-    /// An exact version (`=1.2.3`).
-    Exact(Version),
-    /// Caret requirement (`^1.2.3`).
-    Caret(Version),
-    /// Tilde requirement (`~1.2.3`).
-    Tilde(Version),
-    /// Lower bound only (`>=1.2`).
-    Gte(Version),
-    /// A wildcard range (`1.*`).
-    Wildcard,
-}
-
-impl Req {
-    /// Parse a requirement string.
+    /// Parse a version, as written in the upstream metadata.
     #[must_use]
-    pub fn parse(text: &str) -> Self {
+    fn parse_version(text: &str) -> Option<Self::Version>;
+
+    /// Parse a version requirement.
+    #[must_use]
+    fn parse_req(text: &str) -> Option<Self::Req>;
+
+    /// Whether `version` satisfies `req`.
+    #[must_use]
+    fn req_matches(req: &Self::Req, version: &Self::Version) -> bool;
+
+    /// The version that an exact pin (`=x.y.z`) requires, if `req` is one.
+    #[must_use]
+    fn exact_pin(req: &Self::Req) -> Option<Self::Version>;
+
+    /// A human readable form of a requirement, for reports.
+    #[must_use]
+    fn req_text(req: &Self::Req) -> String;
+
+    /// A human readable form of a version.
+    #[must_use]
+    fn version_text(version: &Self::Version) -> String;
+}
+
+/// The Cargo ecosystem: `semver` versions and Cargo's requirement rules.
+///
+/// Cargo treats a bare version as a caret requirement (`1.2.3` means
+/// `^1.2.3`), accepts comma-separated ranges, and only lets a pre-release
+/// match a comparator that names a pre-release itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Cargo;
+
+impl Ecosystem for Cargo {
+    type Version = semver::Version;
+    type Req = semver::VersionReq;
+
+    fn parse_version(text: &str) -> Option<Self::Version> {
+        semver::Version::parse(text.trim()).ok()
+    }
+
+    fn parse_req(text: &str) -> Option<Self::Req> {
         let text = text.trim();
         if text.is_empty() || text == "*" || text == "latest" {
-            return Self::Any;
+            return Some(semver::VersionReq::STAR);
         }
-        if let Some(rest) = text.strip_prefix('^') {
-            return Self::Caret(rest.to_string());
-        }
-        if let Some(rest) = text.strip_prefix('~') {
-            return Self::Tilde(rest.to_string());
-        }
-        if let Some(rest) = text.strip_prefix(">=") {
-            return Self::Gte(rest.to_string());
-        }
-        if let Some(rest) = text.strip_prefix('=') {
-            return Self::Exact(rest.to_string());
-        }
-        if text.contains('*') {
-            return Self::Wildcard;
-        }
-        Self::Exact(text.to_string())
+        semver::VersionReq::parse(text).ok()
     }
 
-    /// Whether `version` satisfies the requirement.
-    #[must_use]
-    pub fn matches(&self, version: &str) -> bool {
-        match self {
-            Self::Any | Self::Wildcard => true,
-            Self::Exact(v) => cmp_version(version, v) == Ordering::Equal,
-            Self::Gte(v) => cmp_version(version, v) != Ordering::Less,
-            Self::Caret(v) => {
-                cmp_version(version, v) != Ordering::Less
-                    && cmp_version(version, &caret_upper(v)) == Ordering::Less
-            }
-            Self::Tilde(v) => {
-                cmp_version(version, v) != Ordering::Less
-                    && cmp_version(version, &tilde_upper(v)) == Ordering::Less
-            }
-        }
+    fn req_matches(req: &Self::Req, version: &Self::Version) -> bool {
+        req.matches(version)
     }
 
-    /// A human readable form, for reports.
-    #[must_use]
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Any | Self::Wildcard => "*".to_string(),
-            Self::Exact(v) => v.clone(),
-            Self::Caret(v) => format!("^{v}"),
-            Self::Tilde(v) => format!("~{v}"),
-            Self::Gte(v) => format!(">={v}"),
+    fn exact_pin(req: &Self::Req) -> Option<Self::Version> {
+        // An exact pin is `=x.y.z`: one comparator with `Op::Exact`.
+        let mut comparators = req.comparators.iter();
+        let first = comparators.next()?;
+        if comparators.next().is_some() || first.op != semver::Op::Exact {
+            return None;
         }
+        Some(semver::Version {
+            major: first.major,
+            minor: first.minor.unwrap_or(0),
+            patch: first.patch.unwrap_or(0),
+            pre: first.pre.clone(),
+            build: semver::BuildMetadata::EMPTY,
+        })
+    }
+
+    fn req_text(req: &Self::Req) -> String {
+        req.to_string()
+    }
+
+    fn version_text(version: &Self::Version) -> String {
+        version.to_string()
     }
 }
 
@@ -162,53 +119,66 @@ impl Req {
 // ---------------------------------------------------------------------------
 
 /// A concrete package version.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct PkgVer {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PkgVer<E: Ecosystem = Cargo> {
+    /// The package name.
     pub name: Name,
-    pub version: Version,
+    /// The parsed version.
+    pub version: E::Version,
 }
 
-impl PkgVer {
+impl<E: Ecosystem> PkgVer<E> {
     /// Create a package version.
     #[must_use]
-    pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
+    pub fn new(name: impl Into<String>, version: E::Version) -> Self {
         Self {
             name: name.into(),
-            version: version.into(),
+            version,
         }
     }
-}
 
-impl PartialOrd for PkgVer {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
+    /// Parse a package version from its metadata text.
+    #[must_use]
+    pub fn parse(name: impl Into<String>, version: &str) -> Option<Self> {
+        E::parse_version(version).map(|version| Self::new(name, version))
     }
-}
 
-impl Ord for PkgVer {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.name
-            .cmp(&other.name)
-            .then_with(|| cmp_version(&self.version, &other.version))
+    /// The version as text.
+    #[must_use]
+    pub fn version_text(&self) -> String {
+        E::version_text(&self.version)
     }
 }
 
 /// A dependency between package versions.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Dep {
+pub struct Dep<E: Ecosystem = Cargo> {
+    /// The required package name.
     pub name: Name,
-    pub req: Req,
+    /// The parsed requirement.
+    pub req: E::Req,
 }
 
-impl Dep {
-    /// Create a dependency.
+impl<E: Ecosystem> Dep<E> {
+    /// Create a dependency from a parsed requirement.
     #[must_use]
-    pub fn new(name: impl Into<String>, req: impl Into<String>) -> Self {
-        let req = req.into();
+    pub fn new(name: impl Into<String>, req: E::Req) -> Self {
         Self {
             name: name.into(),
-            req: Req::parse(&req),
+            req,
         }
+    }
+
+    /// Parse a dependency from its metadata text.
+    #[must_use]
+    pub fn parse(name: impl Into<String>, req: &str) -> Option<Self> {
+        E::parse_req(req).map(|req| Self::new(name, req))
+    }
+
+    /// The requirement as text.
+    #[must_use]
+    pub fn req_text(&self) -> String {
+        E::req_text(&self.req)
     }
 }
 
@@ -218,20 +188,32 @@ impl Dep {
 
 /// One version of a package in the upstream metadata.
 #[derive(Clone, Debug)]
-pub struct PkgVersionInfo {
-    pub ver: PkgVer,
-    pub deps: Vec<Dep>,
+pub struct PkgVersionInfo<E: Ecosystem = Cargo> {
+    /// The package version.
+    pub ver: PkgVer<E>,
+    /// Its dependencies.
+    pub deps: Vec<Dep<E>>,
+    /// Whether the version is yanked upstream.
     pub yanked: bool,
+    /// The size of the version's payload, in bytes.
     pub size: u64,
 }
 
 /// The registry of upstream metadata, keyed by package name.
-#[derive(Debug, Default)]
-pub struct Registry {
-    map: BTreeMap<Name, Vec<PkgVersionInfo>>,
+#[derive(Debug)]
+pub struct Registry<E: Ecosystem = Cargo> {
+    map: BTreeMap<Name, Vec<PkgVersionInfo<E>>>,
 }
 
-impl Registry {
+impl<E: Ecosystem> Default for Registry<E> {
+    fn default() -> Self {
+        Self {
+            map: BTreeMap::new(),
+        }
+    }
+}
+
+impl<E: Ecosystem> Registry<E> {
     /// Create an empty registry.
     #[must_use]
     pub fn new() -> Self {
@@ -239,7 +221,7 @@ impl Registry {
     }
 
     /// Add a version to the registry.
-    pub fn insert(&mut self, info: PkgVersionInfo) {
+    pub fn insert(&mut self, info: PkgVersionInfo<E>) {
         self.map
             .entry(info.ver.name.clone())
             .or_default()
@@ -248,24 +230,25 @@ impl Registry {
 
     /// Look up one exact version.
     #[must_use]
-    pub fn get(&self, name: &str, version: &str) -> Option<&PkgVersionInfo> {
+    pub fn get(&self, name: &str, version: &E::Version) -> Option<&PkgVersionInfo<E>> {
         let versions = self.map.get(name)?;
-        versions.iter().find(|i| i.ver.version == version)
+        versions.iter().find(|i| i.ver.version == *version)
     }
 
     /// Resolve a dependency to the newest non-yanked matching version.
     #[must_use]
-    pub fn resolve(&self, dep: &Dep) -> Option<&PkgVersionInfo> {
+    pub fn resolve(&self, dep: &Dep<E>) -> Option<&PkgVersionInfo<E>> {
         let versions = self.map.get(&dep.name)?;
         versions
             .iter()
-            .filter(|i| !i.yanked && dep.req.matches(&i.ver.version))
-            .max_by(|a, b| cmp_version(&a.ver.version, &b.ver.version))
+            .filter(|i| !i.yanked)
+            .filter(|i| E::req_matches(&dep.req, &i.ver.version))
+            .max_by(|a, b| a.ver.version.cmp(&b.ver.version))
     }
 
     /// Resolve a dependency to a version key.
     #[must_use]
-    pub fn resolve_dep(&self, dep: &Dep) -> Option<PkgVer> {
+    pub fn resolve_dep(&self, dep: &Dep<E>) -> Option<PkgVer<E>> {
         self.resolve(dep).map(|i| i.ver.clone())
     }
 }
@@ -294,27 +277,38 @@ impl Default for PlanConfig {
 
 /// A root candidate: a package plus a popularity score.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Root {
-    pub dep: Dep,
+pub struct Root<E: Ecosystem = Cargo> {
+    /// The root's requirement.
+    pub dep: Dep<E>,
+    /// Its popularity score.
     pub score: u64,
 }
 
-/// A version of the previous snapshot, with the time it was last active.
+/// A version of the previous snapshot, with the time it was last chosen.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PrevVer {
-    pub ver: PkgVer,
+pub struct PrevVer<E: Ecosystem = Cargo> {
+    /// The package version.
+    pub ver: PkgVer<E>,
+    /// When it was last chosen.
     pub since: u64,
 }
 
 /// Inputs of the planner.
 #[derive(Debug)]
-pub struct PlanInput {
-    pub registry: Registry,
-    pub roots: Vec<Root>,
-    pub mandatory: Vec<Dep>,
-    pub previous: Vec<PrevVer>,
-    pub drop: Vec<PkgVer>,
+pub struct PlanInput<E: Ecosystem = Cargo> {
+    /// Upstream metadata.
+    pub registry: Registry<E>,
+    /// Root candidates, ranked by popularity.
+    pub roots: Vec<Root<E>>,
+    /// Pins, lockfile entries and this run's requests.
+    pub mandatory: Vec<Dep<E>>,
+    /// Versions of the previous snapshot.
+    pub previous: Vec<PrevVer<E>>,
+    /// Versions removed at once, overriding stickiness.
+    pub drop: Vec<PkgVer<E>>,
+    /// The run's configuration.
     pub config: PlanConfig,
+    /// The declared reference time (seconds since the epoch).
     pub now: u64,
 }
 
@@ -330,15 +324,17 @@ pub enum CutReason {
 /// A cut root, with the reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cut {
+    /// The root's package name.
     pub name: Name,
+    /// Why it was cut.
     pub reason: CutReason,
 }
 
 /// The result of a planning run.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PlanOutcome {
+pub struct PlanOutcome<E: Ecosystem = Cargo> {
     /// The selected package versions.
-    pub selected: BTreeSet<PkgVer>,
+    pub selected: BTreeSet<PkgVer<E>>,
     /// Descriptions of unresolvable mandatory entries and dependencies.
     pub unresolved: BTreeSet<String>,
     /// Roots that were cut, sorted by name.
@@ -347,8 +343,8 @@ pub struct PlanOutcome {
 
 /// Run the selection strategy.
 #[must_use]
-pub fn plan(input: &PlanInput) -> PlanOutcome {
-    let mut selected: BTreeSet<PkgVer> = BTreeSet::new();
+pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
+    let mut selected: BTreeSet<PkgVer<E>> = BTreeSet::new();
     let mut unresolved: BTreeSet<String> = BTreeSet::new();
 
     // 1. Mandatory entries: pins, lockfile entries, this run's requests.
@@ -360,7 +356,7 @@ pub fn plan(input: &PlanInput) -> PlanOutcome {
                 }
             }
             None => {
-                unresolved.insert(format!("{} {}", dep.name, dep.req.describe()));
+                unresolved.insert(format!("{} {}", dep.name, dep.req_text()));
             }
         }
     }
@@ -380,14 +376,14 @@ pub fn plan(input: &PlanInput) -> PlanOutcome {
     selected.retain(|v| input.registry.get(&v.name, &v.version).is_some());
 
     // 3. Closure over the selected versions.
-    let mut processed: BTreeSet<PkgVer> = BTreeSet::new();
-    let mut work: Vec<PkgVer> = selected.iter().cloned().collect();
+    let mut processed: BTreeSet<PkgVer<E>> = BTreeSet::new();
+    let mut work: Vec<PkgVer<E>> = selected.iter().cloned().collect();
     while let Some(ver) = work.pop() {
         if !processed.insert(ver.clone()) {
             continue;
         }
         let Some(info) = input.registry.get(&ver.name, &ver.version) else {
-            unresolved.insert(format!("{} {}", ver.name, ver.version));
+            unresolved.insert(format!("{} {}", ver.name, ver.version_text()));
             continue;
         };
         for dep in &info.deps {
@@ -398,7 +394,7 @@ pub fn plan(input: &PlanInput) -> PlanOutcome {
                     }
                 }
                 None => {
-                    unresolved.insert(format!("dependency {} of {}", dep.name, dep.req.describe()));
+                    unresolved.insert(format!("dependency {} of {}", dep.name, dep.req_text()));
                 }
             }
         }
@@ -419,12 +415,19 @@ pub fn plan(input: &PlanInput) -> PlanOutcome {
     }
 }
 
+/// A budget candidate: the root, its marginal closure and its cost.
+type Candidate<'a, E> = (&'a Root<E>, BTreeSet<PkgVer<E>>, u64);
+
 /// Greedy budget loop: take the best score/cost root whose marginal
 /// closure still fits, all or nothing.
-fn apply_budget(input: &PlanInput, selected: &mut BTreeSet<PkgVer>, budget: u64) {
+fn apply_budget<E: Ecosystem>(
+    input: &PlanInput<E>,
+    selected: &mut BTreeSet<PkgVer<E>>,
+    budget: u64,
+) {
     loop {
         let total = total_size(input, selected);
-        let mut best: Option<(&Root, BTreeSet<PkgVer>, u64)> = None;
+        let mut best: Option<Candidate<'_, E>> = None;
         for root in ranked_roots(input) {
             let Some(seed) = input.registry.resolve_dep(&root.dep) else {
                 continue;
@@ -433,7 +436,7 @@ fn apply_budget(input: &PlanInput, selected: &mut BTreeSet<PkgVer>, budget: u64)
                 continue;
             }
             let closure = closure_set(input, &seed);
-            let marginal: BTreeSet<PkgVer> = closure.difference(selected).cloned().collect();
+            let marginal: BTreeSet<PkgVer<E>> = closure.difference(selected).cloned().collect();
             let cost: u64 = marginal.iter().map(|v| size_of(input, v)).sum();
             if total.saturating_add(cost) > budget {
                 continue;
@@ -459,15 +462,15 @@ fn apply_budget(input: &PlanInput, selected: &mut BTreeSet<PkgVer>, budget: u64)
 }
 
 /// Compute the cut roots, recording unresolvable roots in `unresolved`.
-fn cut_roots(
-    input: &PlanInput,
-    selected: &BTreeSet<PkgVer>,
+fn cut_roots<E: Ecosystem>(
+    input: &PlanInput<E>,
+    selected: &BTreeSet<PkgVer<E>>,
     unresolved: &mut BTreeSet<String>,
 ) -> Vec<Cut> {
     let mut cut: Vec<Cut> = Vec::new();
     for root in ranked_roots(input) {
         let Some(seed) = input.registry.resolve_dep(&root.dep) else {
-            let text = format!("{} {}", root.dep.name, root.dep.req.describe());
+            let text = format!("{} {}", root.dep.name, root.dep.req_text());
             if !unresolved.contains(&text) {
                 unresolved.insert(text);
             }
@@ -489,8 +492,8 @@ fn cut_roots(
 }
 
 /// Are the roots ordered by score (descending), then by name?
-fn ranked_roots(input: &PlanInput) -> Vec<&Root> {
-    let mut roots: Vec<&Root> = input.roots.iter().collect();
+fn ranked_roots<E: Ecosystem>(input: &PlanInput<E>) -> Vec<&Root<E>> {
+    let mut roots: Vec<&Root<E>> = input.roots.iter().collect();
     roots.sort_by(|a, b| {
         b.score
             .cmp(&a.score)
@@ -512,26 +515,26 @@ fn ratio_better(score_a: u64, cost_a: u64, score_b: u64, cost_b: u64) -> bool {
     }
 }
 
-fn is_dropped(drop: &[PkgVer], ver: &PkgVer) -> bool {
+fn is_dropped<E: Ecosystem>(drop: &[PkgVer<E>], ver: &PkgVer<E>) -> bool {
     drop.iter().any(|d| d == ver)
 }
 
-fn size_of(input: &PlanInput, ver: &PkgVer) -> u64 {
+fn size_of<E: Ecosystem>(input: &PlanInput<E>, ver: &PkgVer<E>) -> u64 {
     input
         .registry
         .get(&ver.name, &ver.version)
         .map_or(0, |i| i.size)
 }
 
-fn total_size(input: &PlanInput, selected: &BTreeSet<PkgVer>) -> u64 {
+fn total_size<E: Ecosystem>(input: &PlanInput<E>, selected: &BTreeSet<PkgVer<E>>) -> u64 {
     selected.iter().map(|v| size_of(input, v)).sum()
 }
 
 /// The closure of one seed version: the seed plus everything reachable
 /// through resolved dependencies.
-fn closure_set(input: &PlanInput, seed: &PkgVer) -> BTreeSet<PkgVer> {
-    let mut set: BTreeSet<PkgVer> = BTreeSet::new();
-    let mut work: Vec<PkgVer> = vec![seed.clone()];
+fn closure_set<E: Ecosystem>(input: &PlanInput<E>, seed: &PkgVer<E>) -> BTreeSet<PkgVer<E>> {
+    let mut set: BTreeSet<PkgVer<E>> = BTreeSet::new();
+    let mut work: Vec<PkgVer<E>> = vec![seed.clone()];
     while let Some(ver) = work.pop() {
         if !set.insert(ver.clone()) {
             continue;
@@ -558,8 +561,20 @@ fn closure_set(input: &PlanInput, seed: &PkgVer) -> BTreeSet<PkgVer> {
 mod tests {
     use super::*;
 
+    fn ver(text: &str) -> semver::Version {
+        Cargo::parse_version(text).unwrap_or_else(|| panic!("bad test version {text}"))
+    }
+
+    fn req(text: &str) -> semver::VersionReq {
+        Cargo::parse_req(text).unwrap_or_else(|| panic!("bad test requirement {text}"))
+    }
+
     fn pv(name: &str, version: &str) -> PkgVer {
-        PkgVer::new(name, version)
+        PkgVer::new(name, ver(version))
+    }
+
+    fn dep(name: &str, req_text: &str) -> Dep {
+        Dep::new(name, req(req_text))
     }
 
     fn info(ver: PkgVer, deps: Vec<Dep>, size: u64) -> PkgVersionInfo {
@@ -584,7 +599,7 @@ mod tests {
         let mut r = Registry::new();
         r.insert(info(
             pv("a", "1.0.0"),
-            vec![Dep::new("b", "^1"), Dep::new("c", "=2.0.0")],
+            vec![dep("b", "^1"), dep("c", "=2.0.0")],
             1,
         ));
         r.insert(info(pv("b", "1.0.0"), vec![], 1));
@@ -607,31 +622,97 @@ mod tests {
     }
 
     #[test]
-    fn version_ordering() {
-        assert_eq!(cmp_version("1.2", "1.10"), Ordering::Less);
-        assert_eq!(cmp_version("1.0.0", "1.0"), Ordering::Equal);
-        assert_eq!(cmp_version("2.0.0", "1.9.9"), Ordering::Greater);
-        assert_eq!(cmp_version("1.0.0", "1.0.1"), Ordering::Less);
+    fn version_ordering_uses_semver() {
+        assert!(ver("1.2.0") < ver("1.10.0"));
+        assert!(ver("1.0.0") < ver("1.0.1"));
+        assert!(ver("2.0.0") > ver("1.9.9"));
+        // Pre-releases sort below their release.
+        assert!(ver("1.0.0-alpha.1") < ver("1.0.0"));
     }
 
     #[test]
-    fn req_matching() {
-        assert!(Req::parse("^1.2.3").matches("1.9.0"));
-        assert!(!Req::parse("^1.2.3").matches("2.0.0"));
-        assert!(Req::parse("~1.2.3").matches("1.2.9"));
-        assert!(!Req::parse("~1.2.3").matches("1.3.0"));
-        assert!(Req::parse(">=1.0").matches("1.0.0"));
-        assert!(Req::parse(">=1.0").matches("2.0.0"));
-        assert!(!Req::parse(">=2.0").matches("1.9.9"));
-        assert!(Req::parse("=1.2.3").matches("1.2.3"));
-        assert!(!Req::parse("=1.2.3").matches("1.2.4"));
-        assert!(Req::parse("*").matches("0.1"));
-        assert!(Req::parse("1.*").matches("1.5.0"));
+    fn canary_requirements_match_cargo_rules() {
+        // `1.*` is a major-version wildcard: it must not match 2.x.
+        assert!(req("1.*").matches(&ver("1.5.0")));
+        assert!(!req("1.*").matches(&ver("2.0.0")));
+        // Comma ranges are conjunctions.
+        assert!(req(">=1.2.0, <1.5.0").matches(&ver("1.4.9")));
+        assert!(!req(">=1.2.0, <1.5.0").matches(&ver("1.5.0")));
+        assert!(!req(">=1.2.0, <1.5.0").matches(&ver("1.1.0")));
+        // `<`, `>` and `<=` exist.
+        assert!(req("<2.0.0").matches(&ver("1.9.0")));
+        assert!(!req("<2.0.0").matches(&ver("2.0.0")));
+        assert!(req(">1.0.0").matches(&ver("1.0.1")));
+        assert!(!req(">1.0.0").matches(&ver("1.0.0")));
+        assert!(req("<=1.0.0").matches(&ver("1.0.0")));
+        // A bare version is a caret requirement, as in Cargo.
+        assert!(req("1.2.3").matches(&ver("1.9.0")));
+        assert!(!req("1.2.3").matches(&ver("2.0.0")));
+        assert!(!req("1.2.3").matches(&ver("1.2.2")));
+        // `^` and `~`.
+        assert!(req("^1.2.3").matches(&ver("1.9.0")));
+        assert!(!req("^1.2.3").matches(&ver("2.0.0")));
+        assert!(req("~1.2.3").matches(&ver("1.2.9")));
+        assert!(!req("~1.2.3").matches(&ver("1.3.0")));
+        // A leading `=` is an exact pin.
+        assert!(req("=1.2.3").matches(&ver("1.2.3")));
+        assert!(!req("=1.2.3").matches(&ver("1.2.4")));
+        assert!(req("*").matches(&ver("0.1.0")));
+        assert!(req("latest").matches(&ver("7.7.7")));
+    }
+
+    #[test]
+    fn canary_zero_x_caret_rules() {
+        // Cargo's caret rules for 0.x: `^0.2.3` allows 0.2.x only.
+        assert!(req("^0.2.3").matches(&ver("0.2.9")));
+        assert!(!req("^0.2.3").matches(&ver("0.3.0")));
+        assert!(!req("^0.2.3").matches(&ver("0.2.2")));
+        // `^0.0.3` allows only 0.0.3.
+        assert!(req("^0.0.3").matches(&ver("0.0.3")));
+        assert!(!req("^0.0.3").matches(&ver("0.0.4")));
+        // `^0` allows any 0.y.z with y > 0, but not 1.0.0.
+        assert!(req("^0").matches(&ver("0.9.0")));
+        assert!(!req("^0").matches(&ver("1.0.0")));
+    }
+
+    #[test]
+    fn canary_prereleases_need_to_be_requested() {
+        // Not requested: a pre-release does not satisfy the requirement.
+        assert!(!req("^1.0.0").matches(&ver("1.1.0-alpha.1")));
+        assert!(!req("*").matches(&ver("0.1.0-beta")));
+        // Requested explicitly: it matches.
+        assert!(req("^1.1.0-alpha.1").matches(&ver("1.1.0-alpha.2")));
+        assert!(req(">=1.0.0-alpha").matches(&ver("1.0.0-beta")));
+        // Build metadata is ignored by requirement matching, but it is
+        // part of the version's identity.
+        assert!(req("=1.2.3").matches(&ver("1.2.3+build.7")));
+        assert!(ver("1.2.3") < ver("1.2.3+build.7"));
+    }
+
+    #[test]
+    fn canary_unparseable_requirements_are_rejected() {
+        assert!(Cargo::parse_req("no such thing").is_none());
+        assert!(Cargo::parse_req(">=1.2, <").is_none());
+        assert!(Cargo::parse_version("one.two.three").is_none());
+        assert!(Dep::<Cargo>::parse("x", "!!").is_none());
+        assert!(PkgVer::<Cargo>::parse("x", "1.2").is_none());
+    }
+
+    #[test]
+    fn wildcard_requirement_does_not_pull_in_the_next_major() {
+        let mut registry = Registry::new();
+        registry.insert(info(pv("a", "1.0.0"), vec![dep("b", "1.*")], 1));
+        registry.insert(info(pv("b", "1.5.0"), vec![], 1));
+        registry.insert(info(pv("b", "2.0.0"), vec![], 1));
+        let input = input(registry, vec![], vec![dep("a", "*")]);
+        let outcome = plan(&input);
+        assert!(outcome.selected.contains(&pv("b", "1.5.0")));
+        assert!(!outcome.selected.contains(&pv("b", "2.0.0")));
     }
 
     #[test]
     fn closure_adds_resolved_dependencies() {
-        let input = input(registry_with_closure(), vec![], vec![Dep::new("a", "*")]);
+        let input = input(registry_with_closure(), vec![], vec![dep("a", "*")]);
         let outcome = plan(&input);
         assert!(outcome.selected.contains(&pv("a", "1.0.0")));
         assert!(outcome.selected.contains(&pv("b", "1.5.0")));
@@ -693,18 +774,18 @@ mod tests {
     #[test]
     fn budget_takes_best_score_per_cost() {
         let mut registry = Registry::new();
-        registry.insert(info(pv("r1", "1.0.0"), vec![Dep::new("shared", "*")], 10));
+        registry.insert(info(pv("r1", "1.0.0"), vec![dep("shared", "*")], 10));
         registry.insert(info(pv("r2", "1.0.0"), vec![], 10));
         registry.insert(info(pv("shared", "1.0.0"), vec![], 5));
         let input = PlanInput {
             registry,
             roots: vec![
                 Root {
-                    dep: Dep::new("r1", "*"),
+                    dep: dep("r1", "*"),
                     score: 100,
                 },
                 Root {
-                    dep: Dep::new("r2", "*"),
+                    dep: dep("r2", "*"),
                     score: 90,
                 },
             ],
@@ -739,11 +820,11 @@ mod tests {
             registry,
             roots: vec![
                 Root {
-                    dep: Dep::new("big", "*"),
+                    dep: dep("big", "*"),
                     score: 100,
                 },
                 Root {
-                    dep: Dep::new("small", "*"),
+                    dep: dep("small", "*"),
                     score: 10,
                 },
             ],
@@ -772,7 +853,7 @@ mod tests {
     fn mandatory_may_exceed_budget() {
         let mut registry = Registry::new();
         registry.insert(info(pv("m", "1.0.0"), vec![], 10));
-        let mut input = input(registry, vec![], vec![Dep::new("m", "*")]);
+        let mut input = input(registry, vec![], vec![dep("m", "*")]);
         input.config.budget = Some(5);
         let outcome = plan(&input);
         assert!(outcome.selected.contains(&pv("m", "1.0.0")));
@@ -781,9 +862,9 @@ mod tests {
     #[test]
     fn unresolved_dependency_is_reported() {
         let mut registry = Registry::new();
-        registry.insert(info(pv("a", "1.0.0"), vec![Dep::new("b", "^1")], 1));
+        registry.insert(info(pv("a", "1.0.0"), vec![dep("b", "^1")], 1));
         registry.insert(info(pv("b", "2.0.0"), vec![], 1));
-        let input = input(registry, vec![], vec![Dep::new("a", "*")]);
+        let input = input(registry, vec![], vec![dep("a", "*")]);
         let outcome = plan(&input);
         assert!(outcome.unresolved.contains("dependency b of ^1"));
     }
@@ -794,7 +875,7 @@ mod tests {
         let input = input(
             registry,
             vec![Root {
-                dep: Dep::new("nope", "*"),
+                dep: dep("nope", "*"),
                 score: 5,
             }],
             vec![],

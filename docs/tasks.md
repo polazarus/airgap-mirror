@@ -79,7 +79,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
 
 ## agm-plan: planner (`crates/agm-plan/src/lib.rs`)
 
-- [ ] **P1. Correct version requirements.**
+- [x] **P1. Correct version requirements.**
   - *Problem:* `Req` parsing is wrong for real metadata:
     - `1.*` matches everything, so a 2.x can satisfy a 1.x requirement and the closure is incomplete;
     - comma ranges (`>=1.2, <1.5`) are parsed as a lower bound with garbage;

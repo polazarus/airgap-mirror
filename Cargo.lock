@@ -20,6 +20,9 @@ dependencies = [
 [[package]]
 name = "agm-plan"
 version = "0.1.0"
+dependencies = [
+ "semver",
+]
 
 [[package]]
 name = "airgap-mirror"
@@ -99,6 +102,12 @@ checksum = "ef6032b210f6fbd634cb44e40f960d25b7b48f93f7e6a7d4b4e30692f5c7717c"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "semver"
+version = "1.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "sha2"
