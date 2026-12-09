@@ -16,7 +16,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
   - *Fix:* add a write-transaction API, e.g. `store.begin_write() -> WriteTxn` with `insert`, `remove` and `commit`. Many inserts share one commit. Metadata tables (state, `M`, kept roots, live pointers) will join the same transaction later. Large files are written and synced before the commit that records them; an uncommitted file is garbage that GC removes.
   - *Done when:* 10,000 small inserts in one transaction cost one commit. A test drops a `WriteTxn` without committing and nothing is visible.
 
-- [ ] **S3. Streaming insert.**
+- [x] **S3. Streaming insert.**
   - *Problem:* `insert(&[u8])` needs the whole blob in memory. Toolchains and LFS objects can be several GB.
   - *Fix:* add `insert_reader(expected: &Hash, expected_size: Option<u64>, reader: impl Read)`. Copy to the temporary file while hashing; reject on a size or hash mismatch; choose inline or file by size. This removes the need to re-read the temporary file. Keep `insert(&[u8])` as a thin wrapper.
   - *Done when:* a test inserts a blob larger than `inline_max` from a reader without buffering it. A wrong size or hash leaves no file and no entry.
