@@ -129,12 +129,12 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
 
 ## Workspace
 
-- [ ] **W1. `cargo deny`.**
+- [x] **W1. `cargo deny`.**
   - Add `deny.toml`: licenses allow-list, advisories, bans on duplicate versions as warnings, sources from crates.io only.
   - Add it to CI with the other commands from `AGENT.md`.
   - This is also the tool for check C1 (DESIGN §11.3).
 
-- [ ] **W2. CI.**
+- [x] **W2. CI.**
   - Run `cargo build`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` and `cargo deny check`.
   - Note `--workspace`: without it, the root package alone is checked.
   - Update `AGENT.md`'s commands to the `--workspace` forms.
