@@ -604,57 +604,104 @@ crates/
 
 ### 11.3 Phases
 
-**Phase 1a: the core loop, feedback-free, with the generic URL source.** The goal is one machine with an online store and two offline stores, exchanging channel releases end to end.
+Each phase ends with its tests passing and the docs matching the code. Checks are investigations whose result may change the plan. They run at the start of the phase that needs them, and their outcome is written into this document.
 
+#### Phase 1a: the core loop, feedback-free, with the generic URL source
+
+Goal: one machine with an online store and two offline stores, exchanging channel releases end to end.
+
+**Check C1, before `agm-sign`:** rPGP's security status. Read its `docs/SECURITY_STATUS.md` (it mentions an audit by Radically Open Security), and run `cargo deny check advisories` on the workspace, in particular for the `ml-dsa` advisory rPGP once ignored. Record the result in §4. If it is not acceptable, re-evaluate `sequoia-openpgp` (§11.1).
+
+- **Workspace:** crates of §11.2, clippy `pedantic`, `cargo deny` in CI.
 - **`agm-core`:**
-  - hybrid blob store: `redb` for small blobs and metadata, files for large blobs, verification on write, one transaction per applied transition;
+  - hybrid blob store (§3.1): `redb` for blobs under `inline_max` and all metadata, files for large blobs, verification on write, one transaction per applied transition;
   - CJSON; snapshot root and tree-node encoding, including bucket nodes;
   - repository histories, and transitions with several allowed bases (carried set against base roots);
   - deterministic outputs from a declared reference time (protocol §1), deterministic bundle ids;
   - `volume.json` with strict parsing, transition ids (`tid`);
+  - carry transitions: a transition bigger than one volume is split (protocol §5.3);
   - readable logical names for exFAT, NTFS and ISO (protocol §5.2, §5.8);
-  - state-line and repair-line codecs with check characters.
+  - state-line and repair-line codecs with check characters (used from phase 2).
 - **`agm-archive`:**
-  - ZIP writer with per-entry compression (magic-byte detection, sampling, deflate level 1, rewind to stored);
-  - reader for intact, edited, extracted or repacked ZIP/tar, with read limits and the path-safety rules.
-- **`agm-import`:** staging, holes and late copies filling them, applying transitions (subscriptions, choosing among bases, falling back to the next candidate, rollback protection), fallback roots, activation through live pointers, GC once per run, `agm verify`.
-- **`agm-sign`:** single-signer signing with rPGP (ML-DSA-65+Ed25519), the default trust policy, verification at signature time with the age bound, the trust store.
-- **Online side:** `agm-src-http` (generic URL source, online blob store, fetch index, resumable hashed downloads), snapshot building, histories with retention, channel releases and seeds.
-- **`agm-pki` + `agm-serve`:**
-  - offline CA, SNI certificates;
-  - serving through tree lookups straight from blobs, multiple repositories per host, filtered paths served only from overlays, `410` for holes, `404` to the wishlist log;
-  - hosts and DNS snippets.
-- **CLI:**
+  - ZIP writer with per-entry compression (magic-byte detection, sampling, deflate level 1, rewind to stored); `archive = "tar"` and `layout = "tree"` as options;
+  - reader for intact, edited, extracted or repacked ZIP/tar and plain directories, with read limits and the path-safety rules.
+- **Export:** channel releases (cadence, overlap) and seeds; `--to` a mounted medium or a directory, `*.tmp` then rename, resume, read-back check (protocol §5.8); `agm copy`.
+- **`agm-import`:**
+  - staging, holes and late copies filling them, staging retention and `--drop-pending`;
+  - applying transitions: subscriptions, choosing among bases, falling back to the next candidate, rollback protection, fallback roots;
+  - activation through live pointers, `agm activate` for rollback, GC once per run (`agm gc` by hand);
+  - `agm verify` (store invariant), `agm backup` (consistent copy of `store.redb` and the files).
+- **`agm-sign`:** single-signer signing with rPGP (ML-DSA-65+Ed25519), the default trust policy, verification at signature time with the age bound, the trust store (epoch 0).
+- **Online side:** `agm-src-http` (generic URL source, fetch index, conditional and resumable hashed downloads), snapshot building, histories with retention, online GC with `metadata_retention`, `agm verify --online` (scrub).
+- **`agm-pki`:** offline CA (optional name constraints), SNI leaf certificates, client trust-setup generation (DESIGN §5.1).
+- **`agm-serve`:** tree lookups straight from blobs, multiple repositories per host, filtered paths served only from overlays, `.agm-` names hidden, `410` for holes with the blocked log, `404` to the wishlist log (recording only, with the name filter), HTTP/2, hosts file and DNS server snippets.
+- **CLI** (`clap`, `clap_complete`):
   - online: `sync`, `plan`, `export --channel <c> | --seed`, `sign`;
-  - offline: `init`, `trust add|list|revoke`, `subscribe`, `unsubscribe`, `import`, `status`, `holes`, `activate`, `serve`, `verify`;
-  - both: `completions <shell>`, and `--help` on every command.
+  - offline: `init`, `trust add|list|revoke`, `subscribe`, `unsubscribe`, `import`, `status`, `holes`, `activate`, `gc`, `verify`, `backup`, `serve`;
+  - both: `copy`, `completions <shell>`, and `--help` on every command.
 
-**Phase 1a tests:**
+**Tests:**
 - golden tests for every binary and JSON format against the spec;
 - determinism: with a fixed reference time, the same inputs give byte-identical roots, bundle ids and `volume.json`;
 - archive robustness: entries deleted, extracted and repacked, compressed differently, oversized, path traversal;
-- signatures cross-checked with Sequoia `sqv`;
+- store: a crash injected mid-import leaves the previous state intact; `agm verify` catches a corrupted blob;
+- signatures cross-checked with Sequoia `sqv`; a backdated signature beyond `max_age` is rejected;
 - end to end:
   - weekly releases with overlap 2 into two offline stores;
   - one store skips a release and still applies the next;
   - a store that joined by a seed gets a blob that was dropped and re-added (the carried-set case);
+  - a transition split across two volumes, imported in either order;
   - a removed payload file becomes a hole, served as `410`, then a late copy fills it;
   - a replayed old volume is ignored;
-  - a seed brings a new store up to date.
+  - a seed brings a new store up to date;
+  - export straight to a directory standing in for a medium, interrupted and resumed.
 
-**Phase 1b: trust and transport.**
+#### Phase 1b: trust and transport
+
+**Check C2, first:** concatenated signatures from several signers. Make two v6 ML-DSA-65+Ed25519 keys with rPGP, concatenate their detached signatures over one file, and verify with Sequoia `sqv --signatures 2`. Also check that rPGP parses the concatenated file. If either fails, store one signature file per signer (`volume.json.<n>.sig`) and update protocol §9.1.
+
 - signer groups and quorum policies, `agm cosign`, trust statements with epochs, `agm trust accept-policy`;
+- optional SLH-DSA-SHAKE-128s signatures (algorithm 32);
+- manual digest check (modes.md §3.1): `agm sign` prints a short digest of `volume.json`, and `agm import --expect-digest` compares it;
 - `agm import --watch` with settling (protocol §5.7);
-- media profiles (`exfat`, `ntfs`, `iso:<capacity>`) and `agm iso` through `xorriso`.
-- **Tests:** concatenated signatures checked with `sqv --signatures 2`; a replayed trust statement is skipped; a site that missed a key rotation catches up from a later volume; files arriving shuffled and duplicated settle correctly; ISO round trip when `xorriso` is available.
+- media profiles (`exfat`, `ntfs`, `iso:<capacity>`) and `agm iso` through `xorriso`;
+- bootstrap directory on the first medium, and `agm self-update` from the `agm` repository (protocol §9.4).
+- **Tests:** concatenated signatures checked with `sqv --signatures 2`; a replayed trust statement is skipped; a site that missed a key rotation catches up from a later volume; a loosening policy waits for confirmation; files arriving shuffled and duplicated settle correctly; ISO round trip when `xorriso` is available; bootstrap of a fresh offline store.
 
-**Later phases:**
-2. **Planner + cargo:** deterministic planner with sticky selection, popularity from the db-dump, closure, budget, `.agm-names`, filtered sparse index as an overlay. Feedback mode: state lines → catch-up, repairs, `report.json`.
-3. **Toolchains:** `github-release`, `rustup`, then `uv` with Python builds.
-4. **PyPI.**
-5. **apt** (Debian, then Ubuntu): full mode first, subset mode after, `agm holes --affected`.
-6. **Git:** repository groups, bundles, kept refs, smart HTTP, web viewer, then LFS.
-7. **Hardening and transport:** split fetch and sign hosts (rebuild-and-check), independent fetches, data diode send and receive, built-in DNS responder, re-signed apt indexes, more ecosystems.
+#### Phase 2: planner, cargo and feedback mode
+
+- deterministic planner (§6): popularity from the crates.io db-dump, version policies, closure (§7.3), budget, sticky selection, `drop`, `plan --dry-run` and `--explain`;
+- `.agm-names` for crates.io; filtered sparse index as an overlay; `agm verify` closure check;
+- feedback mode: state lines → catch-up transitions, repair lines (`A`, `R`), `report.json` with strict online parsing, wishlist filling, `status --review`, `status --scan` (Cargo.lock, `rust-toolchain.toml`), recovery with `status --have`, `keep_catchups`, `redact` patterns (protocol §11.2).
+
+#### Phase 3: toolchains
+
+**Check C3, before `agm-src-uv`:** does uv embed its Python download metadata in the binary, or fetch it at run time? Read uv's source for the mirrored versions and run `uv python install` against the offline mirror with network logging. If it fetches, mirror that URL in the `uv` repository and update §9.3.
+
+- `github-release`, then `rustup` (manifests, profiles, `holes --affected` for toolchains), then `uv` with Python builds.
+
+#### Phase 4: PyPI
+
+- simple and JSON API pages, PEP 658 metadata, target matrix, extras, sdist build requirements, `.agm-names`, filtered overlays, `status --scan` for requirements and `uv.lock`.
+
+#### Phase 5: apt
+
+- Debian then Ubuntu, multi-host dist sets; full mode, then subset mode; grace period; `agm holes --affected`; pinned old versions in an extra repository signed offline.
+
+#### Phase 6: git
+
+- repository groups, bundles, kept refs (`refs/agm/kept/`), hidden refs, smart HTTP through `git http-backend`, web viewer, `raw.githubusercontent.com`, then LFS (batch API client and server, `media.githubusercontent.com`).
+
+#### Phase 7: hardening and transport
+
+**Check C4, before the sign host:** rPGP with `default-features = false, features = ["pqc"]` verifies RSA signatures: Debian and Ubuntu `InRelease` and rustup's `.asc`. Test against the real archive keyrings. If not, enable the needed rPGP feature, or verify those with `sqv`, and update §11.1.
+
+- split fetch and sign hosts with rebuild-and-check (protocol §9.5), candidate directories, independent fetches;
+- data diode: `agm send --diode` with carousel repetition;
+- built-in DNS responder (`agm serve --dns`);
+- re-signed filtered apt indexes;
+- pass-through for huge one-off items, streamed from upstream to the medium without storing (§3.5);
+- more ecosystems.
 
 ## 12. Decisions
 
@@ -683,7 +730,11 @@ Decided 2026-12-08:
 
 ## 13. Open questions
 
-- Concatenated signatures from several signers (rPGP), cross-checked with Sequoia `sqv --signatures N`. To test in phase 1b.
-- rPGP with `default-features = false`: check it still verifies RSA signatures (Debian `InRelease`, rustup `.asc`), which sign hosts need (protocol §9.5). Needed in phase 7.
-- rPGP: read its security status (`docs/SECURITY_STATUS.md`, which mentions an audit by Radically Open Security) and check the `ml-dsa` advisory it once ignored in `cargo-deny`, before relying on it.
-- Is the uv download metadata embedded in the binary, or fetched at run time (§9.3)? To verify during implementation.
+No design decision is open. Four checks remain, each scheduled in a phase (§11.3) with a fallback if it fails:
+
+| Check | Question | Phase |
+|---|---|---|
+| C1 | rPGP security status and the `ml-dsa` advisory | 1a, before `agm-sign` |
+| C2 | concatenated multi-signer signatures with rPGP and `sqv --signatures N` | 1b, first |
+| C3 | uv's Python download metadata: embedded or fetched at run time | 3, before `agm-src-uv` |
+| C4 | rPGP without default features verifies RSA (`InRelease`, rustup `.asc`) | 7, before the sign host |
