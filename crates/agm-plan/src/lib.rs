@@ -277,7 +277,7 @@ impl<E: Ecosystem> Registry<E> {
 pub struct PlanConfig {
     /// Stick window in seconds (default 26 weeks).
     pub stick_secs: u64,
-    /// Total snapshot size budget, if any.
+    /// Total snapshot size budget, if any; `None` means no limit.
     pub budget: Option<u64>,
 }
 
@@ -324,7 +324,7 @@ pub struct PlanInput<E: Ecosystem = Cargo> {
     /// The run's configuration.
     pub config: PlanConfig,
     /// The declared reference time (seconds since the epoch).
-    pub now: u64,
+    pub reference_time: u64,
 }
 
 /// Why a root was cut from the plan.
@@ -348,8 +348,10 @@ pub struct Cut {
 /// The result of a planning run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanOutcome<E: Ecosystem = Cargo> {
-    /// The selected package versions.
-    pub selected: BTreeSet<PkgVer<E>>,
+    /// The selected package versions, each with the time it was last
+    /// chosen: the reference time if it was chosen this run, otherwise
+    /// the carried `since` of a sticky version.
+    pub selected: BTreeMap<PkgVer<E>, u64>,
     /// Descriptions of unresolvable mandatory entries and dependencies.
     pub unresolved: BTreeSet<String>,
     /// Roots that were cut, sorted by name.
@@ -359,7 +361,7 @@ pub struct PlanOutcome<E: Ecosystem = Cargo> {
 /// Run the selection strategy.
 #[must_use]
 pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
-    let mut selected: BTreeSet<PkgVer<E>> = BTreeSet::new();
+    let mut chosen: BTreeSet<PkgVer<E>> = BTreeSet::new();
     let mut unresolved: BTreeSet<String> = BTreeSet::new();
 
     // 1. Mandatory entries: pins, lockfile entries, this run's requests.
@@ -368,21 +370,25 @@ pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
     for dep in &input.mandatory {
         match input.registry.resolve_skipping(dep, &input.drop) {
             Some(info) => {
-                selected.insert(info.ver.clone());
+                chosen.insert(info.ver.clone());
             }
             None => {
                 unresolved.insert(format!("{} {}", dep.name, dep.req_text()));
             }
         }
     }
+    // Their closure is chosen this run as well.
+    settle_closure(input, &mut chosen, &mut unresolved);
 
     // 2. Sticky selection: versions of the previous snapshot that are
-    //    still inside the stick window, unless explicitly dropped.
+    //    still inside the stick window, unless explicitly dropped, with
+    //    their closure. These keep their old `since` (DESIGN §6.3).
+    let mut selected = chosen.clone();
     for prev in &input.previous {
         if is_dropped(&input.drop, &prev.ver) {
             continue;
         }
-        if input.now.saturating_sub(prev.since) < input.config.stick_secs {
+        if input.reference_time.saturating_sub(prev.since) < input.config.stick_secs {
             selected.insert(prev.ver.clone());
         }
     }
@@ -394,14 +400,37 @@ pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
     //    cannot be resolved is dropped from the selection (DESIGN §7.1),
     //    which can in turn unseat its dependents, so this settles in rounds.
     settle_closure(input, &mut selected, &mut unresolved);
+    // Versions that survive from the chosen closure stay "chosen this run".
+    chosen.retain(|v| selected.contains(v));
 
     // 4. Budget: greedy by marginal cost (score / cost), all or nothing.
-    if let Some(budget) = input.config.budget {
-        apply_budget(input, &mut selected, budget);
-    }
+    //    Without a budget every root is taken, in rank order.
+    apply_budget(
+        input,
+        &mut selected,
+        &mut chosen,
+        input.config.budget.unwrap_or(u64::MAX),
+    );
 
     // 5. Cut roots.
     let cut = cut_roots(input, &selected, &mut unresolved);
+
+    // 6. The last-chosen time of every selected version (DESIGN §6.3).
+    let selected = selected
+        .into_iter()
+        .map(|ver| {
+            let since = if chosen.contains(&ver) {
+                input.reference_time
+            } else {
+                input
+                    .previous
+                    .iter()
+                    .find(|prev| prev.ver == ver)
+                    .map_or(input.reference_time, |prev| prev.since)
+            };
+            (ver, since)
+        })
+        .collect();
 
     PlanOutcome {
         selected,
@@ -418,6 +447,7 @@ type Candidate<'a, E> = (&'a Root<E>, BTreeSet<PkgVer<E>>, u64);
 fn apply_budget<E: Ecosystem>(
     input: &PlanInput<E>,
     selected: &mut BTreeSet<PkgVer<E>>,
+    chosen: &mut BTreeSet<PkgVer<E>>,
     budget: u64,
 ) {
     loop {
@@ -427,14 +457,21 @@ fn apply_budget<E: Ecosystem>(
             let Some(seed) = input.registry.resolve_dep_skipping(&root.dep, &input.drop) else {
                 continue;
             };
-            if selected.contains(&seed) {
-                continue;
-            }
             // A root whose closure is incomplete is never added: it is cut
             // as unresolved instead (DESIGN §7.1).
             let Some(closure) = closure_set(input, &seed) else {
                 continue;
             };
+            if selected.contains(&seed) {
+                // Already present, but choosing the root again refreshes
+                // the last-chosen time of everything in its closure.
+                for ver in closure {
+                    if selected.contains(&ver) {
+                        chosen.insert(ver);
+                    }
+                }
+                continue;
+            }
             let marginal: BTreeSet<PkgVer<E>> = closure.difference(selected).cloned().collect();
             let cost: u64 = marginal.iter().map(|v| size_of(input, v)).sum();
             if total.saturating_add(cost) > budget {
@@ -452,7 +489,9 @@ fn apply_budget<E: Ecosystem>(
         match best {
             Some((_, marginal, _)) => {
                 for ver in marginal {
-                    selected.insert(ver);
+                    selected.insert(ver.clone());
+                    // A root taken by the budget is chosen this run.
+                    chosen.insert(ver);
                 }
             }
             None => break,
@@ -673,20 +712,20 @@ mod tests {
             previous: vec![],
             drop: vec![],
             config: PlanConfig::default(),
-            now: 0,
+            reference_time: 0,
         }
     }
 
     /// DESIGN §7.1: every selected version has every dependency met by a
     /// selected version.
     fn assert_closure_complete(input: &PlanInput, outcome: &PlanOutcome) {
-        for ver in &outcome.selected {
+        for ver in outcome.selected.keys() {
             let info = input
                 .registry
                 .get(&ver.name, &ver.version)
                 .unwrap_or_else(|| panic!("selected {ver:?} is not in the registry"));
             for dep in &info.deps {
-                let met = outcome.selected.iter().any(|candidate| {
+                let met = outcome.selected.keys().any(|candidate| {
                     candidate.name == dep.name && Cargo::req_matches(&dep.req, &candidate.version)
                 });
                 assert!(
@@ -786,18 +825,18 @@ mod tests {
         registry.insert(info(pv("b", "2.0.0"), vec![], 1));
         let input = input(registry, vec![], vec![dep("a", "*")]);
         let outcome = plan(&input);
-        assert!(outcome.selected.contains(&pv("b", "1.5.0")));
-        assert!(!outcome.selected.contains(&pv("b", "2.0.0")));
+        assert!(outcome.selected.contains_key(&pv("b", "1.5.0")));
+        assert!(!outcome.selected.contains_key(&pv("b", "2.0.0")));
     }
 
     #[test]
     fn closure_adds_resolved_dependencies() {
         let input = input(registry_with_closure(), vec![], vec![dep("a", "*")]);
         let outcome = plan(&input);
-        assert!(outcome.selected.contains(&pv("a", "1.0.0")));
-        assert!(outcome.selected.contains(&pv("b", "1.5.0")));
-        assert!(outcome.selected.contains(&pv("c", "2.0.0")));
-        assert!(!outcome.selected.contains(&pv("b", "2.0.0")));
+        assert!(outcome.selected.contains_key(&pv("a", "1.0.0")));
+        assert!(outcome.selected.contains_key(&pv("b", "1.5.0")));
+        assert!(outcome.selected.contains_key(&pv("c", "2.0.0")));
+        assert!(!outcome.selected.contains_key(&pv("b", "2.0.0")));
         assert!(outcome.unresolved.is_empty());
         assert_closure_complete(&input, &outcome);
     }
@@ -824,11 +863,11 @@ mod tests {
             ],
             drop: vec![],
             config: PlanConfig::default(),
-            now,
+            reference_time: now,
         };
         let outcome = plan(&input);
-        assert!(outcome.selected.contains(&pv("x", "1.0.0")));
-        assert!(!outcome.selected.contains(&pv("y", "1.0.0")));
+        assert!(outcome.selected.contains_key(&pv("x", "1.0.0")));
+        assert!(!outcome.selected.contains_key(&pv("y", "1.0.0")));
     }
 
     #[test]
@@ -846,10 +885,10 @@ mod tests {
             }],
             drop: vec![pv("x", "1.0.0")],
             config: PlanConfig::default(),
-            now,
+            reference_time: now,
         };
         let outcome = plan(&input);
-        assert!(!outcome.selected.contains(&pv("x", "1.0.0")));
+        assert!(!outcome.selected.contains_key(&pv("x", "1.0.0")));
     }
 
     #[test]
@@ -877,13 +916,13 @@ mod tests {
                 stick_secs: DEFAULT_STICK_SECS,
                 budget: Some(20),
             },
-            now: 0,
+            reference_time: 0,
         };
         let outcome = plan(&input);
         // r2 has the better score/cost (9 > 100/15), so it is taken first;
         // r1 then no longer fits (10 + 15 > 20).
-        assert!(outcome.selected.contains(&pv("r2", "1.0.0")));
-        assert!(!outcome.selected.contains(&pv("r1", "1.0.0")));
+        assert!(outcome.selected.contains_key(&pv("r2", "1.0.0")));
+        assert!(!outcome.selected.contains_key(&pv("r1", "1.0.0")));
         assert!(
             outcome
                 .cut
@@ -916,12 +955,12 @@ mod tests {
                 stick_secs: DEFAULT_STICK_SECS,
                 budget: Some(10),
             },
-            now: 0,
+            reference_time: 0,
         };
         let outcome = plan(&input);
         // big alone (20) does not fit, so it is skipped whole; small (5) fits.
-        assert!(outcome.selected.contains(&pv("small", "1.0.0")));
-        assert!(!outcome.selected.contains(&pv("big", "1.0.0")));
+        assert!(outcome.selected.contains_key(&pv("small", "1.0.0")));
+        assert!(!outcome.selected.contains_key(&pv("big", "1.0.0")));
         assert!(
             outcome
                 .cut
@@ -937,7 +976,7 @@ mod tests {
         let mut input = input(registry, vec![], vec![dep("m", "*")]);
         input.config.budget = Some(5);
         let outcome = plan(&input);
-        assert!(outcome.selected.contains(&pv("m", "1.0.0")));
+        assert!(outcome.selected.contains_key(&pv("m", "1.0.0")));
     }
 
     #[test]
@@ -981,9 +1020,9 @@ mod tests {
         let mut input = input(registry, vec![], vec![dep("a", "*")]);
         input.drop = vec![pv("b", "1.9.0")];
         let outcome = plan(&input);
-        assert!(outcome.selected.contains(&pv("a", "1.0.0")));
-        assert!(outcome.selected.contains(&pv("b", "1.5.0")));
-        assert!(!outcome.selected.contains(&pv("b", "1.9.0")));
+        assert!(outcome.selected.contains_key(&pv("a", "1.0.0")));
+        assert!(outcome.selected.contains_key(&pv("b", "1.5.0")));
+        assert!(!outcome.selected.contains_key(&pv("b", "1.9.0")));
         assert_closure_complete(&input, &outcome);
     }
 
@@ -996,7 +1035,7 @@ mod tests {
         input.drop = vec![pv("b", "1.5.0")];
         let outcome = plan(&input);
         // a cannot be selected: its only dependency candidate is dropped.
-        assert!(!outcome.selected.contains(&pv("a", "1.0.0")));
+        assert!(!outcome.selected.contains_key(&pv("a", "1.0.0")));
         assert!(outcome.unresolved.contains("dependency b of ^1"));
         assert_closure_complete(&input, &outcome);
     }
@@ -1017,7 +1056,7 @@ mod tests {
         );
         input.drop = vec![pv("c", "1.0.0")];
         let outcome = plan(&input);
-        assert_eq!(outcome.selected, BTreeSet::new());
+        assert!(outcome.selected.is_empty());
         assert!(
             outcome
                 .cut
@@ -1051,11 +1090,11 @@ mod tests {
                 stick_secs: DEFAULT_STICK_SECS,
                 budget: Some(100),
             },
-            now: 0,
+            reference_time: 0,
         };
         let outcome = plan(&input);
-        assert!(outcome.selected.contains(&pv("ok", "1.0.0")));
-        assert!(!outcome.selected.contains(&pv("broken", "1.0.0")));
+        assert!(outcome.selected.contains_key(&pv("ok", "1.0.0")));
+        assert!(!outcome.selected.contains_key(&pv("broken", "1.0.0")));
         assert!(
             outcome
                 .cut
@@ -1071,8 +1110,135 @@ mod tests {
         registry.insert(info(pv("a", "1.0.0"), vec![dep("missing", "^3")], 1));
         let input = input(registry, vec![], vec![dep("a", "*")]);
         let outcome = plan(&input);
-        assert!(!outcome.selected.contains(&pv("a", "1.0.0")));
+        assert!(!outcome.selected.contains_key(&pv("a", "1.0.0")));
         assert!(outcome.unresolved.contains("dependency missing of ^3"));
         assert_closure_complete(&input, &outcome);
+    }
+
+    /// Build a plan input at `reference_time` from the previous outcome.
+    fn next_input(
+        registry: &Registry,
+        roots: Vec<Root>,
+        previous: &PlanOutcome,
+        reference_time: u64,
+    ) -> PlanInput {
+        PlanInput {
+            registry: Registry {
+                map: registry.map.clone(),
+            },
+            roots,
+            mandatory: vec![],
+            previous: previous
+                .selected
+                .iter()
+                .map(|(ver, since)| PrevVer {
+                    ver: ver.clone(),
+                    since: *since,
+                })
+                .collect(),
+            drop: vec![],
+            config: PlanConfig::default(),
+            reference_time,
+        }
+    }
+
+    #[test]
+    fn stickiness_carries_across_runs() {
+        let mut registry = Registry::new();
+        registry.insert(info(pv("x", "1.0.0"), vec![], 1));
+        let t0 = 1_000_000_000u64;
+        let stick = DEFAULT_STICK_SECS;
+
+        // Run 1: x is a root, so it is chosen at t0.
+        let roots = vec![Root {
+            dep: dep("x", "*"),
+            score: 10,
+        }];
+        let run1 = plan(&PlanInput {
+            registry: Registry {
+                map: registry.map.clone(),
+            },
+            roots: roots.clone(),
+            mandatory: vec![],
+            previous: vec![],
+            drop: vec![],
+            config: PlanConfig::default(),
+            reference_time: t0,
+        });
+        assert_eq!(run1.selected.get(&pv("x", "1.0.0")), Some(&t0));
+
+        // Run 2: x is no longer a root, but it is still sticky, and the
+        // carried time is the one from run 1, not the new reference time.
+        let t1 = t0 + stick / 2;
+        let run2 = plan(&next_input(&registry, vec![], &run1, t1));
+        assert_eq!(run2.selected.get(&pv("x", "1.0.0")), Some(&t0));
+
+        // Run 3: the stick window has passed since x was last chosen.
+        let t2 = t0 + stick;
+        let run3 = plan(&next_input(&registry, vec![], &run2, t2));
+        assert!(!run3.selected.contains_key(&pv("x", "1.0.0")));
+        assert!(run3.selected.is_empty());
+    }
+
+    #[test]
+    fn chosen_again_refreshes_the_stick_window() {
+        let mut registry = Registry::new();
+        registry.insert(info(pv("x", "1.0.0"), vec![], 1));
+        let t0 = 5_000_000u64;
+        let stick = DEFAULT_STICK_SECS;
+        let roots = vec![Root {
+            dep: dep("x", "*"),
+            score: 10,
+        }];
+        let run1 = plan(&PlanInput {
+            registry: Registry {
+                map: registry.map.clone(),
+            },
+            roots: roots.clone(),
+            mandatory: vec![],
+            previous: vec![],
+            drop: vec![],
+            config: PlanConfig::default(),
+            reference_time: t0,
+        });
+        // Chosen again at t1: the window restarts there.
+        let t1 = t0 + stick - 1;
+        let run2 = plan(&next_input(&registry, roots, &run1, t1));
+        assert_eq!(run2.selected.get(&pv("x", "1.0.0")), Some(&t1));
+        // At t1 + stick - 1 it is still inside the window; at t1 + stick it is not.
+        let run3 = plan(&next_input(&registry, vec![], &run2, t1 + stick - 1));
+        assert!(run3.selected.contains_key(&pv("x", "1.0.0")));
+        let run4 = plan(&next_input(&registry, vec![], &run3, t1 + stick));
+        assert!(!run4.selected.contains_key(&pv("x", "1.0.0")));
+    }
+
+    #[test]
+    fn sticky_closure_is_kept_sticky() {
+        // x is pinned by a root in run 1; in run 2 nothing is a root, but
+        // x stays sticky and drags its dependency y along, both at the old
+        // time rather than the new reference time.
+        let mut registry = Registry::new();
+        registry.insert(info(pv("x", "1.0.0"), vec![dep("y", "^1")], 1));
+        registry.insert(info(pv("y", "1.0.0"), vec![], 1));
+        let t0 = 100_000u64;
+        let run1 = plan(&PlanInput {
+            registry: Registry {
+                map: registry.map.clone(),
+            },
+            roots: vec![Root {
+                dep: dep("x", "*"),
+                score: 10,
+            }],
+            mandatory: vec![],
+            previous: vec![],
+            drop: vec![],
+            config: PlanConfig::default(),
+            reference_time: t0,
+        });
+        assert_eq!(run1.selected.get(&pv("y", "1.0.0")), Some(&t0));
+        let t1 = t0 + 10;
+        let run2 = plan(&next_input(&registry, vec![], &run1, t1));
+        assert_eq!(run2.selected.get(&pv("x", "1.0.0")), Some(&t0));
+        assert_eq!(run2.selected.get(&pv("y", "1.0.0")), Some(&t0));
     }
 }

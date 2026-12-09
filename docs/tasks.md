@@ -106,7 +106,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
   - *Problem:* `closure_set` doesn't check `drop`, so a dropped version can come back as a dependency of a popular root.
   - *Fix:* falls out of P2's resolution. Add a test where a dropped version is a dependency of a root.
 
-- [ ] **P4. Carry stickiness across runs.**
+- [x] **P4. Carry stickiness across runs.**
   - *Problem:* `PrevVer.since` must be "the last time this version was chosen" (DESIGN §6.3), but `PlanOutcome` doesn't return it, so the next run can't compute the window.
   - *Fix:* `PlanOutcome` returns `selected: BTreeMap<PkgVer, u64>`, the last-chosen time of each version: the reference time if it was chosen this run (mandatory, root, or closure of either), otherwise the carried `since`. A version kept only by stickiness keeps its old time.
   - *Also:* rename `now` to `reference_time` to match protocol §1.
