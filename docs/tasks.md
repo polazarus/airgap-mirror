@@ -92,7 +92,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
     - keep the core planner free of version syntax.
   - *Done when:* tests cover `1.*`, comma ranges, bare versions, pre-releases (excluded unless requested, as Cargo does) and `0.x` caret rules.
 
-- [ ] **P2. Never break the closure silently.**
+- [x] **P2. Never break the closure silently.**
   - *Problem:*
     - if the newest matching version of a dependency is in `drop`, the dependency is skipped, so a selected version has an unmet dependency (DESIGN §7.1);
     - `closure_set` ignores unresolvable dependencies, so the budget loop can add a root whose closure is incomplete.
@@ -102,7 +102,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
     - `closure_set` returns `Result` or `Option`: `None` when any dependency is unresolvable.
   - *Done when:* there's an invariant test that every selected version has every dependency met by a selected version. Run it after every `plan()` in the tests.
 
-- [ ] **P3. `drop` in the budget loop.**
+- [x] **P3. `drop` in the budget loop.**
   - *Problem:* `closure_set` doesn't check `drop`, so a dropped version can come back as a dependency of a popular root.
   - *Fix:* falls out of P2's resolution. Add a test where a dropped version is a dependency of a root.
 
