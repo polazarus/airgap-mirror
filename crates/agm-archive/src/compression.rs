@@ -1,10 +1,10 @@
 //! Entry compression decisions (protocol §5.4).
 //!
 //! The decisions are pure: no deflate is performed here. The coarse
-//! entry decision ([`should_store`] / [`should_deflate`]) covers the
+//! entry decision ([`should_store`] / [`needs_sample`]) covers the
 //! static rules (already compressed by magic bytes, or smaller than
 //! [`SMALL_LIMIT`]); the sample and whole-entry rules are separate
-//! pure helpers ([`sample_shrinks_below_90`], [`full_deflate_smaller`])
+//! pure helpers ([`sample_compresses_enough`], [`full_deflate_smaller`])
 //! that take the measured sample and deflated bytes.
 //!
 //! The writer combines them: an entry is stored if [`should_store`]
@@ -23,48 +23,39 @@ pub const SAMPLE_FRACTION: (u64, u64) = (9, 10);
 /// Deflate level used for samples and whole entries (protocol §5.4 notes).
 pub const DEFLATE_LEVEL: u8 = 1;
 
-/// Magic prefixes of formats whose contents are already compressed.
-const MAGIC_PREFIXES: &[&[u8]] = &[
-    b"\x1f\x8b".as_slice(),           // gzip
-    b"\xfd7zXZ\x00".as_slice(),       // xz
-    b"\x28\xb5\x2f\xfd".as_slice(),   // zstd
-    b"BZh".as_slice(),                // bzip2
-    b"PK\x03\x04".as_slice(),         // zip
-    b"PK\x05\x06".as_slice(),         // zip (empty archive)
-    b"PK\x07\x08".as_slice(),         // zip (spanned)
-    b"7z\xbc\xaf\x27\x1c".as_slice(), // 7z
-    b"!<arch>".as_slice(),            // ar
-    b"\xed\xa0\x8e\xdb".as_slice(),   // rpm
-    b"\x89PNG\r\n\x1a\n".as_slice(),  // png
-    b"\xff\xd8\xff".as_slice(),       // jpeg
-    b"GIF8".as_slice(),               // gif
-    b"wOF2".as_slice(),               // woff2
+/// The MIME types whose contents are already compressed
+/// (protocol §5.4 rule 1). Detection is delegated to the `infer`
+/// crate; this allow-list is ours.
+const COMPRESSED_MIMES: &[&str] = &[
+    "application/gzip",
+    "application/x-xz",
+    "application/zstd",
+    "application/x-bzip2",
+    "application/zip",
+    "application/x-7z-compressed",
+    "application/x-unix-archive",
+    "application/vnd.debian.binary-package",
+    "application/x-rpm",
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "application/font-woff",
+    "video/mp4",
+    "video/x-matroska",
 ];
 
-/// Whether `data` has `magic` at `offset`.
-fn has_at(data: &[u8], offset: usize, magic: &[u8]) -> bool {
-    data.len() >= offset + magic.len() && data[offset..].starts_with(magic)
-}
-
-/// Whether the data is a WebP (RIFF container with WEBP at offset 8).
-fn is_webp(data: &[u8]) -> bool {
-    has_at(data, 0, b"RIFF") && has_at(data, 8, b"WEBP")
-}
-
-/// Whether the data is an MP4 or MKV (`ftyp` at offset 4).
-fn is_media(data: &[u8]) -> bool {
-    has_at(data, 4, b"ftyp")
-}
-
-/// Whether `data` starts with the magic bytes of an already-compressed
-/// format (protocol §5.4 rule 1). Detection is by magic bytes, not by
-/// name.
+/// Whether `data` is already compressed (protocol §5.4 rule 1).
+///
+/// Detection uses the `infer` crate and an explicit allow-list of
+/// already-compressed MIME types; other recognized types (tar, ELF,
+/// PDF, ...) are not compressed.
 #[must_use]
 pub fn is_already_compressed(data: &[u8]) -> bool {
-    if MAGIC_PREFIXES.iter().any(|m| data.starts_with(m)) {
-        return true;
+    match infer::get(data) {
+        Some(kind) => COMPRESSED_MIMES.contains(&kind.mime_type()),
+        None => false,
     }
-    is_webp(data) || is_media(data)
 }
 
 /// Whether the entry must be stored (protocol §5.4 rules 1–2).
@@ -76,10 +67,10 @@ pub fn should_store(data: &[u8]) -> bool {
     is_already_compressed(data) || data.len() < SMALL_LIMIT
 }
 
-/// Whether the entry may be deflated (protocol §5.4). This is the
-/// complement of [`should_store`].
+/// Whether the entry may be sampled for deflate (protocol §5.4).
+/// This is the complement of [`should_store`].
 #[must_use]
-pub fn should_deflate(data: &[u8]) -> bool {
+pub fn needs_sample(data: &[u8]) -> bool {
     !should_store(data)
 }
 
@@ -89,7 +80,7 @@ pub fn should_deflate(data: &[u8]) -> bool {
 /// `sample` is the original sample (the first [`SAMPLE_LIMIT`] bytes of
 /// the entry) and `deflated` its deflate output.
 #[must_use]
-pub fn sample_shrinks_below_90(sample: &[u8], deflated: &[u8]) -> bool {
+pub fn sample_compresses_enough(sample: &[u8], deflated: &[u8]) -> bool {
     // "below 90 %" means deflated * 10 < sample * 9.
     let deflated_scaled = deflated.len() as u64 * SAMPLE_FRACTION.1;
     let sample_scaled = sample.len() as u64 * SAMPLE_FRACTION.0;
@@ -118,6 +109,17 @@ mod tests {
 
     #[test]
     fn detects_already_compressed_magics() {
+        let mut deb = b"!<arch>\n".to_vec();
+        deb.extend_from_slice(b"deb  ");
+        deb.resize(100, 0);
+        let mut rpm = vec![0xED, 0xAB, 0xEE, 0xDB];
+        rpm.resize(100, 0);
+        let webp: Vec<u8> = {
+            let mut w = b"RIFF".to_vec();
+            w.extend_from_slice(&[0, 0, 0, 0]);
+            w.extend_from_slice(b"WEBP");
+            w
+        };
         let magics: Vec<Vec<u8>> = vec![
             vec![0x1f, 0x8b, 0x08, 0x00],                                     // gzip
             vec![0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00],                         // xz
@@ -126,12 +128,13 @@ mod tests {
             b"PK\x03\x04".to_vec(),                                           // zip
             b"!<arch>\n".to_vec(),                                            // ar
             b"\x89PNG\r\n\x1a\n".to_vec(),                                    // png
-            vec![0xff, 0xd8, 0xff],                                           // jpeg
+            vec![0xff, 0xd8, 0xff, 0x00],                                     // jpeg
             b"GIF8".to_vec(),                                                 // gif
-            b"wOF2".to_vec(),                                                 // woff2
-            vec![0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50], // webp
-            vec![0, 0, 0, 0, b'f', b't', b'y', b'p'],                         // mp4/mkv
-            vec![0xed, 0xa0, 0x8e, 0xdb],                                     // rpm
+            webp,                                                             // webp
+            vec![0x77, 0x4F, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00],             // woff2
+            vec![0, 0, 0, 0, b'f', b't', b'y', b'p', b'a', b'v', b'c', b'1'], // mp4
+            rpm,                                                              // rpm
+            deb,                                                              // deb
             vec![0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c],                         // 7z
         ];
         for data in magics {
@@ -144,13 +147,18 @@ mod tests {
         assert!(!is_already_compressed(b"hello world"));
         assert!(!is_already_compressed(b""));
         assert!(!is_already_compressed(b"PK\x01\x02 not a zip"));
+        // tar and ELF are recognized but not compressed.
+        let tar = b"ustar\x0000".to_vec();
+        assert!(!is_already_compressed(&tar));
+        let elf = vec![0x7f, b'E', b'L', b'F', 0x01, 0x01, 0x01, 0x00];
+        assert!(!is_already_compressed(&elf));
     }
 
     #[test]
     fn already_compressed_entries_are_stored() {
         let gz = [0x1f, 0x8b, 0x08, 0x00];
         assert!(should_store(&gz));
-        assert!(!should_deflate(&gz));
+        assert!(!needs_sample(&gz));
     }
 
     #[test]
@@ -158,29 +166,29 @@ mod tests {
         assert!(should_store(b"hello"));
         assert!(should_store(&vec![b'x'; 511][..]));
         assert!(!should_store(&vec![b'x'; 512][..]));
-        assert!(should_deflate(&vec![b'x'; 512][..]));
+        assert!(needs_sample(&vec![b'x'; 512][..]));
     }
 
     #[test]
-    fn should_deflate_is_complement_of_should_store() {
+    fn needs_sample_is_complement_of_should_store() {
         for len in [0usize, 1, 100, 512, 600, 5000] {
             let data = vec![b'x'; len];
-            assert_eq!(should_deflate(&data), !should_store(&data));
+            assert_eq!(needs_sample(&data), !should_store(&data));
         }
     }
 
     #[test]
-    fn sample_shrinks_below_90_rule() {
+    fn sample_compresses_enough_rule() {
         let sample = vec![0u8; 1024];
         let much_smaller = vec![0u8; 100];
-        assert!(sample_shrinks_below_90(&sample, &much_smaller));
-        // 922 bytes is not below 90 % of 1024 (1024 * 9 / 10 = 921.6)
+        assert!(sample_compresses_enough(&sample, &much_smaller));
+        // 921 bytes is below 90 % of 1024 (1024 * 9 / 10 = 921.6)
         let just_below = vec![0u8; 921];
-        assert!(sample_shrinks_below_90(&sample, &just_below));
+        assert!(sample_compresses_enough(&sample, &just_below));
         let not_below = vec![0u8; 922];
-        assert!(!sample_shrinks_below_90(&sample, &not_below));
+        assert!(!sample_compresses_enough(&sample, &not_below));
         let bigger = vec![0u8; 1000];
-        assert!(!sample_shrinks_below_90(&sample, &bigger));
+        assert!(!sample_compresses_enough(&sample, &bigger));
     }
 
     #[test]

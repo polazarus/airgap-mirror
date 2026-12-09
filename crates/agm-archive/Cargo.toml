@@ -5,3 +5,6 @@ edition = "2024"
 
 [lints]
 workspace = true
+
+[dependencies]
+infer = { version = "0.22", default-features = false }

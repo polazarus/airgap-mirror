@@ -5,9 +5,11 @@
 //! are stored as files under `objects/<hh>/<hex>`, written to a temporary
 //! file, checked against their hash and renamed into place.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use sha2::{Digest, Sha256};
@@ -89,11 +91,27 @@ pub fn sha256_hex(bytes: &[u8]) -> Hash {
     out
 }
 
+/// Options for opening a store.
+#[derive(Debug, Clone)]
+pub struct StoreOptions {
+    /// Blobs below this size are stored in the database.
+    pub inline_max: usize,
+}
+
+impl Default for StoreOptions {
+    fn default() -> Self {
+        Self {
+            inline_max: DEFAULT_INLINE_MAX,
+        }
+    }
+}
+
 /// The store: a `redb` database for small blobs and the `objects/` files
 /// for large blobs.
 pub struct Store {
     db: Database,
     objects_root: PathBuf,
+    inline_max: usize,
 }
 
 impl Store {
@@ -105,13 +123,24 @@ impl Store {
     /// # Errors
     /// Returns an error if the directories or the database cannot be opened.
     pub fn open(root: &Path) -> Result<Self, Error> {
+        Self::open_with(root, &StoreOptions::default())
+    }
+
+    /// Open the store in `root` with the given options.
+    ///
+    /// # Errors
+    /// Returns an error if the directories or the database cannot be opened.
+    pub fn open_with(root: &Path, options: &StoreOptions) -> Result<Self, Error> {
         fs::create_dir_all(root)?;
         fs::create_dir_all(root.join(OBJECTS_DIR))?;
+        remove_stale_tmp_files(root)?;
         let db = Database::create(root.join(DB_FILE)).map_err(redb_err)?;
         ensure_blob_table(&db)?;
+        let inline_max = options.inline_max;
         Ok(Self {
             db,
             objects_root: root.join(OBJECTS_DIR),
+            inline_max,
         })
     }
 
@@ -138,7 +167,7 @@ impl Store {
         if self.contains(&actual)? {
             return Ok(actual);
         }
-        if bytes.len() < DEFAULT_INLINE_MAX {
+        if bytes.len() < self.inline_max {
             self.insert_inline(&actual, bytes.to_vec())?;
         } else {
             self.insert_file(&actual, bytes)?;
@@ -171,7 +200,7 @@ impl Store {
     /// # Errors
     /// Returns an error if the store cannot be read.
     pub fn contains(&self, hash: &str) -> Result<bool, Error> {
-        if self.get_inline(hash)?.is_some() {
+        if self.contains_inline(hash)? {
             return Ok(true);
         }
         match self.object_path(hash) {
@@ -210,15 +239,11 @@ impl Store {
     /// # Errors
     /// Returns an error if the store cannot be read.
     pub fn list(&self) -> Result<Vec<Hash>, Error> {
-        let mut hashes = self.list_inline()?;
+        let mut set: BTreeSet<Hash> = self.list_inline()?.into_iter().collect();
         for hash in self.list_files()? {
-            if !hashes.contains(&hash) {
-                hashes.push(hash);
-            }
+            set.insert(hash);
         }
-        hashes.sort();
-        hashes.dedup();
-        Ok(hashes)
+        Ok(set.into_iter().collect())
     }
 
     /// The path of the file that would hold the blob `hash`, if `hash` is
@@ -243,6 +268,17 @@ impl Store {
         }
     }
 
+    /// Whether the store contains the blob `hash` inline, without
+    /// reading the value (S7).
+    fn contains_inline(&self, hash: &str) -> Result<bool, Error> {
+        let txn = self.db.begin_read().map_err(redb_err)?;
+        let table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
+        let key = hash.to_string();
+        // `get` returns a guard; dropping it without calling `value()`
+        // avoids copying the blob.
+        Ok(table.get(&key).map_err(redb_err)?.is_some())
+    }
+
     /// Store `bytes` in the database under `hash`.
     fn insert_inline(&mut self, hash: &str, bytes: Vec<u8>) -> Result<(), Error> {
         let txn = self.db.begin_write().map_err(redb_err)?;
@@ -260,10 +296,11 @@ impl Store {
         // `hash` is the SHA-256 of `bytes`, so it is 64 hex characters.
         let dir = self.objects_root.join(&hash[..2]);
         fs::create_dir_all(&dir)?;
-        let tmp = dir.join(format!(".tmp-{}-{}", hash, std::process::id()));
+        let tmp = dir.join(format!(".tmp-{}-{}", hash, tmp_counter()));
         {
             let mut file = fs::File::create(&tmp)?;
             file.write_all(bytes)?;
+            file.sync_all()?;
         }
         // Check the temporary file against its hash.
         let stored = fs::read(&tmp)?;
@@ -276,6 +313,7 @@ impl Store {
             });
         }
         fs::rename(&tmp, dir.join(&hash[2..]))?;
+        sync_dir(&dir)?;
         Ok(())
     }
 
@@ -316,6 +354,43 @@ impl Store {
     }
 }
 
+/// A unique temporary-file suffix counter (S9).
+fn tmp_counter() -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    COUNTER.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Sync a directory (Unix) so renames inside it are durable.
+fn sync_dir(dir: &Path) -> Result<(), Error> {
+    let file = fs::File::open(dir)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// Remove leftover temporary files (`.tmp-*`) under the objects root.
+fn remove_stale_tmp_files(root: &Path) -> Result<(), Error> {
+    let objects = root.join(OBJECTS_DIR);
+    if !objects.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&objects)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        for file in fs::read_dir(entry.path())? {
+            let file = file?;
+            if !file.file_type()?.is_file() {
+                continue;
+            }
+            if file.file_name().to_string_lossy().starts_with(".tmp-") {
+                fs::remove_file(file.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn ensure_blob_table(db: &Database) -> Result<(), Error> {
     let txn = db.begin_write().map_err(redb_err)?;
     {
@@ -336,6 +411,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Test-only access to the private inline-contains check.
+    fn contains_inline_for_test(store: &Store, hash: &str) -> Result<bool, Error> {
+        store.contains_inline(hash)
+    }
 
     fn temp_root(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("agm-core-{}-{}", tag, std::process::id()));
@@ -382,5 +462,91 @@ mod tests {
         assert!(matches!(err, Error::HashMismatch { .. }));
         assert!(!store.contains(&wrong).unwrap());
         assert_eq!(store.list().unwrap(), Vec::<Hash>::new());
+    }
+
+    #[test]
+    fn reopen_returns_same_blobs() {
+        let root = temp_root("reopen");
+        let mut store = Store::open(&root).unwrap();
+        let bytes = b"hello agm";
+        let hash = sha256_hex(bytes);
+        store.insert(&hash, bytes).unwrap();
+        drop(store);
+        let store = Store::open(&root).unwrap();
+        assert_eq!(store.list().unwrap(), vec![hash.clone()]);
+        assert_eq!(store.get(&hash).unwrap(), Some(b"hello agm".to_vec()));
+    }
+
+    #[test]
+    fn inline_max_boundary() {
+        let root = temp_root("inline_max");
+        let mut store = Store::open(&root).unwrap();
+        // One byte less than the default inline max is inline.
+        let small = vec![0x42; DEFAULT_INLINE_MAX - 1];
+        let small_hash = sha256_hex(&small);
+        store.insert(&small_hash, &small).unwrap();
+        assert!(contains_inline_for_test(&store, &small_hash).unwrap());
+        // Exactly the default inline max is a file.
+        let big = vec![0x42; DEFAULT_INLINE_MAX];
+        let big_hash = sha256_hex(&big);
+        store.insert(&big_hash, &big).unwrap();
+        let path = root
+            .join(OBJECTS_DIR)
+            .join(&big_hash[..2])
+            .join(&big_hash[2..]);
+        assert!(path.is_file());
+        assert!(!contains_inline_for_test(&store, &big_hash).unwrap());
+        let expected = vec![small_hash, big_hash];
+        assert_eq!(store.list().unwrap(), expected);
+    }
+
+    #[test]
+    fn open_with_custom_inline_max() {
+        let (root, hash, bytes) = {
+            let root = temp_root("inline_max_opt");
+            // A store with a small inline_max stores a 10-byte blob as a file.
+            let mut store = Store::open_with(&root, &StoreOptions { inline_max: 8 }).unwrap();
+            let bytes = b"0123456789".to_vec();
+            let hash = sha256_hex(&bytes);
+            store.insert(&hash, &bytes).unwrap();
+            let path = root.join(OBJECTS_DIR).join(&hash[..2]).join(&hash[2..]);
+            assert!(path.is_file());
+            (root, hash, bytes)
+        };
+        // Reopening with the default inline_max still finds the blob.
+        let store = Store::open(&root).unwrap();
+        assert_eq!(store.get(&hash).unwrap(), Some(bytes));
+        assert!(store.contains(&hash).unwrap());
+    }
+
+    #[test]
+    fn remove_inline_and_file_blobs() {
+        let root = temp_root("remove");
+        let mut store = Store::open(&root).unwrap();
+        let small = b"small".to_vec();
+        let small_hash = sha256_hex(&small);
+        store.insert(&small_hash, &small).unwrap();
+        let large = vec![0x5a; DEFAULT_INLINE_MAX + 1];
+        let large_hash = sha256_hex(&large);
+        store.insert(&large_hash, &large).unwrap();
+        store.remove(&small_hash).unwrap();
+        store.remove(&large_hash).unwrap();
+        assert!(!store.contains(&small_hash).unwrap());
+        assert!(!store.contains(&large_hash).unwrap());
+        assert_eq!(store.list().unwrap(), Vec::<Hash>::new());
+    }
+
+    #[test]
+    fn stale_tmp_files_are_removed_on_open() {
+        let root = temp_root("stale_tmp");
+        Store::open(&root).unwrap();
+        let bytes = vec![0x5a; DEFAULT_INLINE_MAX + 1];
+        let hash = sha256_hex(&bytes);
+        let dir = root.join(OBJECTS_DIR).join(&hash[..2]);
+        fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join(format!(".tmp-{hash}-0"));
+        fs::write(&tmp, b"partial").unwrap();
+        Store::open(&root).unwrap();
+        assert!(!tmp.exists());
     }
 }

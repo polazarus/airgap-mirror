@@ -6,7 +6,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
 
 ## agm-core: blob store (`crates/agm-core/src/store.rs`)
 
-- [ ] **S1. Durable file writes.**
+- [x] **S1. Durable file writes.**
   - *Problem:* `insert_file` renames the temporary file without `fsync`. After a crash a blob can exist under its final name with incomplete content.
   - *Fix:* `sync_all()` the temporary file before the rename, then `fsync` the shard directory after it (on Unix, open the directory and `sync_all()`).
   - *Done when:* the write path is temp file → write → `sync_all` → rename → directory sync. A comment cites protocol §2.
@@ -21,7 +21,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
   - *Fix:* add `insert_reader(expected: &Hash, expected_size: Option<u64>, reader: impl Read)`. Copy to the temporary file while hashing; reject on a size or hash mismatch; choose inline or file by size. This removes the need to re-read the temporary file. Keep `insert(&[u8])` as a thin wrapper.
   - *Done when:* a test inserts a blob larger than `inline_max` from a reader without buffering it. A wrong size or hash leaves no file and no entry.
 
-- [ ] **S4. Linear `list()`.**
+- [x] **S4. Linear `list()`.**
   - *Problem:* `list()` calls `Vec::contains` in a loop, which is quadratic. It's unusable with millions of blobs.
   - *Fix:* collect into a `BTreeSet`, or merge two sorted lists. Better still, return an iterator, since GC and verify will walk it.
   - *Done when:* there's no `contains` in a loop, and listing 100,000 blobs in a test is fast.
@@ -35,20 +35,20 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
   - *Fix:* a `Hash([u8; 32])` newtype with `from_hex` (lowercase only, exactly 64 characters), `to_hex` and `Display`. Use it as the `redb` key and throughout the API; `sha256_hex` becomes `Hash::of(bytes)`.
   - *Done when:* the public API takes and returns `Hash`. Invalid hex is rejected at parse time.
 
-- [ ] **S7. Cheap `contains`.**
+- [x] **S7. Cheap `contains`.**
   - *Problem:* `contains` reads the whole value from the database.
   - *Fix:* test key presence without copying the value (`table.get` and drop the guard without calling `value()`, or keep a key-only index table).
 
-- [ ] **S8. Configurable `inline_max`.**
+- [x] **S8. Configurable `inline_max`.**
   - *Problem:* only `DEFAULT_INLINE_MAX` exists, but DESIGN §3.1 says it's configurable.
   - *Fix:* `Store::open_with(root, StoreOptions { inline_max })`. `open` uses the default.
   - *Watch out:* a blob's location then depends on the setting at write time, so `get`, `contains` and `remove` must check both places, as they do now. Add a test that changes `inline_max` between two opens.
 
-- [ ] **S9. Leftover temporary files.**
+- [x] **S9. Leftover temporary files.**
   - *Problem:* temporary files from a crash (`.tmp-*`) stay forever. Their names (`hash` + pid) also collide when two threads write the same blob.
   - *Fix:* add a per-process counter or random suffix to temporary names. `Store::open` removes stale `.tmp-*` files, or `agm gc` does (document which).
 
-- [ ] **S10. Missing tests.**
+- [x] **S10. Missing tests.**
   - reopening the store returns the same blobs;
   - a blob of exactly `inline_max` bytes goes to a file, and one byte less goes inline;
   - removal of inline and file blobs;
@@ -57,7 +57,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
 
 ## agm-archive: compression (`crates/agm-archive/src/compression.rs`)
 
-- [ ] **A1. Use `infer` for magic-byte detection.**
+- [x] **A1. Use `infer` for magic-byte detection.**
   - *Why:* the hand-written table has two bugs: MKV is never detected (the code checks MP4's `ftyp`, but MKV starts with `1A 45 DF A3`), and the RPM magic is wrong (`ED A0 8E DB` instead of `ED AB EE DB`). `infer` with `default-features = false` is one pure-Rust crate with no dependencies. It identified every format of protocol §5.4 correctly (tested 2026-12-09); `file-format`, also dependency-free, is twice the size and reports MKV only as generic EBML.
   - *Fix:*
     - add `infer = { version = "0.22", default-features = false }`;
@@ -67,7 +67,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
   - *Docs:* add `infer` to DESIGN §11.1, in the transport archives row or a new row: "magic-byte detection; the list of already-compressed types stays ours".
   - *Done when:* tests use real headers for every format in the list (including a real MKV and RPM lead), plus negative cases: plain text, tar, ELF, empty input.
 
-- [ ] **A2. Clearer names.**
+- [x] **A2. Clearer names.**
   - `should_deflate` really means "go on to sampling". Rename it to `needs_sample` or drop it, since it's only `!should_store`.
   - Rename `sample_shrinks_below_90` to `sample_compresses_enough`, keeping `SAMPLE_FRACTION`.
   - Fix the test comment "922 bytes is not below…", which sits above the 921-byte case.

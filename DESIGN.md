@@ -570,7 +570,7 @@ keep_catchups      = false    # protocol §4.0
 | bundle signatures | `pgp` (rPGP) with `default-features = false, features = ["pqc"]` | OpenPGP v6, ML-DSA-65+Ed25519 (§4). About 157 crates in total, no C. Chosen over `sequoia-openpgp` (about 172 crates), whose pure-Rust backend Sequoia itself still calls "not production ready" |
 | formats | `serde`, `serde_json`, `toml` | |
 | decompression | `flate2` (miniz_oxide backend) | Debian ships `.gz` indexes; rustup `.tar.xz` and Python archives are stored as-is, never unpacked |
-| transport archives | `zip` with only pure-Rust deflate (about 20 crates); `tar` for reading (about 5) | ZIP is the default; entries are stored or deflated at level 1, decided per entry |
+| transport archives | `zip` with only pure-Rust deflate (about 20 crates); `tar` for reading (about 5); `infer` for magic-byte detection | ZIP is the default; entries are stored or deflated at level 1, decided per entry; the list of already-compressed types stays ours |
 | CLI | `clap` (derive) + `clap_complete` | `--help` everywhere, and shell completions (bash, zsh, fish, PowerShell) from `agm completions <shell>` |
 | ISO images | external `xorriso`, optional | only for `agm iso`; volumes are laid out for ISO 9660 + Joliet anyway (protocol §5.8) |
 | Git | system `git` binary | transfer (bundles), serving (`http-backend`) and viewer (`cat-file --batch`) |
