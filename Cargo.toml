@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/agm-plan"]
+members = [".", "crates/agm-plan", "crates/agm-core", "crates/agm-archive"]
 resolver = "3"
 
 [workspace.lints.clippy]

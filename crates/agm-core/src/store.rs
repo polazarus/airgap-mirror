@@ -1,0 +1,386 @@
+//! Hybrid blob store (protocol §2, DESIGN §3.1).
+//!
+//! A blob is identified by the SHA-256 of its bytes. Blobs under
+//! [`DEFAULT_INLINE_MAX`] are stored in the `redb` database; larger blobs
+//! are stored as files under `objects/<hh>/<hex>`, written to a temporary
+//! file, checked against their hash and renamed into place.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use sha2::{Digest, Sha256};
+
+/// Blobs with fewer than this many bytes are stored in the database.
+pub const DEFAULT_INLINE_MAX: usize = 64 * 1024;
+
+/// The database file, in the store root.
+pub const DB_FILE: &str = "store.redb";
+
+/// The directory that holds the large blobs.
+pub const OBJECTS_DIR: &str = "objects";
+
+/// A blob hash: the SHA-256 of the blob's bytes, as lowercase hex.
+pub type Hash = String;
+
+const BLOBS_TABLE: TableDefinition<String, Vec<u8>> = TableDefinition::new("blobs");
+
+/// The error type of the store.
+#[derive(Debug)]
+pub enum Error {
+    /// The given hash is not the SHA-256 of the given bytes.
+    HashMismatch {
+        /// The hash that was given.
+        expected: String,
+        /// The hash of the bytes.
+        actual: String,
+    },
+    /// An I/O error.
+    Io(std::io::Error),
+    /// A redb error.
+    Redb(redb::Error),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::HashMismatch { expected, actual } => {
+                write!(f, "hash mismatch: expected {expected}, got {actual}")
+            }
+            Error::Io(e) => write!(f, "io error: {e}"),
+            Error::Redb(e) => write!(f, "redb error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io(e) => Some(e),
+            Error::Redb(e) => Some(e),
+            Error::HashMismatch { .. } => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+
+impl From<redb::Error> for Error {
+    fn from(e: redb::Error) -> Self {
+        Error::Redb(e)
+    }
+}
+
+/// The SHA-256 of `bytes`, as lowercase hex.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> Hash {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in &digest {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// The store: a `redb` database for small blobs and the `objects/` files
+/// for large blobs.
+pub struct Store {
+    db: Database,
+    objects_root: PathBuf,
+}
+
+impl Store {
+    /// Open the store in `root`.
+    ///
+    /// The database is `root/store.redb`; large blobs are stored under
+    /// `root/objects/<hh>/<hex>`.
+    ///
+    /// # Errors
+    /// Returns an error if the directories or the database cannot be opened.
+    pub fn open(root: &Path) -> Result<Self, Error> {
+        fs::create_dir_all(root)?;
+        fs::create_dir_all(root.join(OBJECTS_DIR))?;
+        let db = Database::create(root.join(DB_FILE)).map_err(redb_err)?;
+        ensure_blob_table(&db)?;
+        Ok(Self {
+            db,
+            objects_root: root.join(OBJECTS_DIR),
+        })
+    }
+
+    /// Insert a blob identified by `hash` and `bytes`.
+    ///
+    /// `hash` must be the SHA-256 of `bytes`; otherwise an error is
+    /// returned and nothing is stored.
+    ///
+    /// Blobs with fewer than [`DEFAULT_INLINE_MAX`] bytes are stored in
+    /// the database; larger ones are stored as files under
+    /// `objects/<hh>/<hex>`.
+    ///
+    /// # Errors
+    /// Returns an error if the hash does not match the bytes, or if the
+    /// blob cannot be stored.
+    pub fn insert(&mut self, hash: &str, bytes: &[u8]) -> Result<String, Error> {
+        let actual = sha256_hex(bytes);
+        if hash != actual {
+            return Err(Error::HashMismatch {
+                expected: hash.to_string(),
+                actual,
+            });
+        }
+        if self.contains(&actual)? {
+            return Ok(actual);
+        }
+        if bytes.len() < DEFAULT_INLINE_MAX {
+            self.insert_inline(&actual, bytes.to_vec())?;
+        } else {
+            self.insert_file(&actual, bytes)?;
+        }
+        Ok(actual)
+    }
+
+    /// Get the bytes of the blob `hash`.
+    ///
+    /// Returns `Ok(None)` if the store does not contain the blob.
+    ///
+    /// # Errors
+    /// Returns an error if the blob cannot be read.
+    pub fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
+        if let Some(bytes) = self.get_inline(hash)? {
+            return Ok(Some(bytes));
+        }
+        match self.object_path(hash) {
+            Some(path) => match fs::read(&path) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(Error::Io(e)),
+            },
+            None => Ok(None),
+        }
+    }
+
+    /// Whether the store contains the blob `hash`.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be read.
+    pub fn contains(&self, hash: &str) -> Result<bool, Error> {
+        if self.get_inline(hash)?.is_some() {
+            return Ok(true);
+        }
+        match self.object_path(hash) {
+            Some(path) => Ok(path.exists()),
+            None => Ok(false),
+        }
+    }
+
+    /// Remove the blob `hash`, if present.
+    ///
+    /// Removing a blob that is not present is not an error.
+    ///
+    /// # Errors
+    /// Returns an error if the blob cannot be removed.
+    pub fn remove(&mut self, hash: &str) -> Result<(), Error> {
+        // Remove the entry from the database, if any.
+        {
+            let txn = self.db.begin_write().map_err(redb_err)?;
+            {
+                let mut table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
+                table.remove(&hash.to_string()).map_err(redb_err)?;
+            }
+            txn.commit().map_err(redb_err)?;
+        }
+        // Remove the file, if any.
+        if let Some(path) = self.object_path(hash)
+            && path.exists()
+        {
+            fs::remove_file(&path)?;
+        }
+        Ok(())
+    }
+
+    /// The hashes of all blobs in the store, sorted.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be read.
+    pub fn list(&self) -> Result<Vec<Hash>, Error> {
+        let mut hashes = self.list_inline()?;
+        for hash in self.list_files()? {
+            if !hashes.contains(&hash) {
+                hashes.push(hash);
+            }
+        }
+        hashes.sort();
+        hashes.dedup();
+        Ok(hashes)
+    }
+
+    /// The path of the file that would hold the blob `hash`, if `hash` is
+    /// a valid blob hash.
+    fn object_path(&self, hash: &str) -> Option<PathBuf> {
+        let bytes = hash.as_bytes();
+        if bytes.len() != 64 || !bytes.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        Some(self.objects_root.join(&hash[..2]).join(&hash[2..]))
+    }
+
+    /// Read the blob from the database, if it is stored there.
+    fn get_inline(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
+        let txn = self.db.begin_read().map_err(redb_err)?;
+        let table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
+        let key = hash.to_string();
+        let entry = table.get(&key).map_err(redb_err)?;
+        match entry {
+            Some(guard) => Ok(Some(guard.value())),
+            None => Ok(None),
+        }
+    }
+
+    /// Store `bytes` in the database under `hash`.
+    fn insert_inline(&mut self, hash: &str, bytes: Vec<u8>) -> Result<(), Error> {
+        let txn = self.db.begin_write().map_err(redb_err)?;
+        {
+            let mut table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
+            table.insert(&hash.to_string(), bytes).map_err(redb_err)?;
+        }
+        txn.commit().map_err(redb_err)?;
+        Ok(())
+    }
+
+    /// Store `bytes` as a file under `objects/<hh>/<hex>`, after checking
+    /// the temporary file against its hash.
+    fn insert_file(&mut self, hash: &str, bytes: &[u8]) -> Result<(), Error> {
+        // `hash` is the SHA-256 of `bytes`, so it is 64 hex characters.
+        let dir = self.objects_root.join(&hash[..2]);
+        fs::create_dir_all(&dir)?;
+        let tmp = dir.join(format!(".tmp-{}-{}", hash, std::process::id()));
+        {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(bytes)?;
+        }
+        // Check the temporary file against its hash.
+        let stored = fs::read(&tmp)?;
+        let actual = sha256_hex(&stored);
+        if actual != hash {
+            let _ = fs::remove_file(&tmp);
+            return Err(Error::HashMismatch {
+                expected: hash.to_string(),
+                actual,
+            });
+        }
+        fs::rename(&tmp, dir.join(&hash[2..]))?;
+        Ok(())
+    }
+
+    /// The hashes of the blobs stored in the database.
+    fn list_inline(&self) -> Result<Vec<Hash>, Error> {
+        let txn = self.db.begin_read().map_err(redb_err)?;
+        let table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
+        let range = table.iter().map_err(redb_err)?;
+        let mut hashes = Vec::new();
+        for item in range {
+            let (key, _value) = item.map_err(redb_err)?;
+            hashes.push(key.value());
+        }
+        Ok(hashes)
+    }
+
+    /// The hashes of the blobs stored as files under `objects/`.
+    fn list_files(&self) -> Result<Vec<Hash>, Error> {
+        let mut hashes = Vec::new();
+        for entry in fs::read_dir(&self.objects_root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let shard = entry.file_name();
+            let shard = shard.to_string_lossy();
+            for file in fs::read_dir(entry.path())? {
+                let file = file?;
+                let name = file.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with('.') {
+                    continue;
+                }
+                hashes.push(format!("{shard}{name}"));
+            }
+        }
+        Ok(hashes)
+    }
+}
+
+fn ensure_blob_table(db: &Database) -> Result<(), Error> {
+    let txn = db.begin_write().map_err(redb_err)?;
+    {
+        let _table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
+    }
+    txn.commit().map_err(redb_err)?;
+    Ok(())
+}
+
+/// Convert a redb error into the store error type.
+fn redb_err<E>(e: E) -> Error
+where
+    E: Into<redb::Error>,
+{
+    Error::Redb(e.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("agm-core-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn small_blob_roundtrip() {
+        let root = temp_root("small");
+        let mut store = Store::open(&root).unwrap();
+        let bytes = b"hello agm";
+        let hash = sha256_hex(bytes);
+        store.insert(&hash, bytes).unwrap();
+        assert!(store.contains(&hash).unwrap());
+        assert_eq!(store.get(&hash).unwrap(), Some(bytes.to_vec()));
+        let hashes = store.list().unwrap();
+        assert_eq!(hashes, vec![hash]);
+    }
+
+    #[test]
+    fn large_blob_file_storage() {
+        let root = temp_root("large");
+        let mut store = Store::open(&root).unwrap();
+        let bytes = vec![0x5a; DEFAULT_INLINE_MAX + 1];
+        let hash = sha256_hex(&bytes);
+        store.insert(&hash, &bytes).unwrap();
+        assert!(store.contains(&hash).unwrap());
+        assert_eq!(store.get(&hash).unwrap(), Some(bytes.clone()));
+        // The large blob is stored as a file under objects/<hh>/<hex>.
+        let path = root.join(OBJECTS_DIR).join(&hash[..2]).join(&hash[2..]);
+        assert!(path.is_file());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(store.list().unwrap(), vec![hash]);
+    }
+
+    #[test]
+    fn wrong_hash_rejection() {
+        let root = temp_root("wrong");
+        let mut store = Store::open(&root).unwrap();
+        let bytes = b"data";
+        let wrong = "0".repeat(64);
+        let err = store.insert(&wrong, bytes).unwrap_err();
+        assert!(matches!(err, Error::HashMismatch { .. }));
+        assert!(!store.contains(&wrong).unwrap());
+        assert_eq!(store.list().unwrap(), Vec::<Hash>::new());
+    }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "agm-core"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+redb = "5"
+sha2 = "0.10"
