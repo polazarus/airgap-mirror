@@ -30,7 +30,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
   - *Problem:* writes take `&mut self`, so the server can't read while an import writes. `redb` allows that (DESIGN §11.1).
   - *Fix:* take `&self` everywhere; `redb::Database` is `Sync`. Make `Store` `Send + Sync`, and assert it in a test.
 
-- [ ] **S6. Binary hash type.**
+- [x] **S6. Binary hash type.**
   - *Problem:* hashes are `String`s, so 64-byte database keys instead of 32, and nothing stops a malformed or uppercase hash.
   - *Fix:* a `Hash([u8; 32])` newtype with `from_hex` (lowercase only, exactly 64 characters), `to_hex` and `Display`. Use it as the `redb` key and throughout the API; `sha256_hex` becomes `Hash::of(bytes)`.
   - *Done when:* the public API takes and returns `Hash`. Invalid hex is rejected at parse time.

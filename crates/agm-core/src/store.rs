@@ -1,11 +1,13 @@
 //! Hybrid blob store (protocol §2, DESIGN §3.1).
 //!
-//! A blob is identified by the SHA-256 of its bytes. Blobs under
-//! [`DEFAULT_INLINE_MAX`] are stored in the `redb` database; larger blobs
-//! are stored as files under `objects/<hh>/<hex>`, written to a temporary
-//! file, checked against their hash and renamed into place.
+//! A blob is identified by the SHA-256 of its bytes ([`Hash`]). Blobs
+//! under [`DEFAULT_INLINE_MAX`] are stored in the `redb` database;
+//! larger blobs are stored as files under `objects/<hh>/<hex>`, written
+//! to a temporary file, checked against their hash and renamed into
+//! place.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -23,10 +25,138 @@ pub const DB_FILE: &str = "store.redb";
 /// The directory that holds the large blobs.
 pub const OBJECTS_DIR: &str = "objects";
 
-/// A blob hash: the SHA-256 of the blob's bytes, as lowercase hex.
-pub type Hash = String;
+/// A blob hash: the SHA-256 of the blob's bytes.
+///
+/// The hash is binary (32 bytes), so it is also the database key type;
+/// [`Hash::from_hex`] only accepts exactly 64 lowercase hex characters.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Hash([u8; 32]);
 
-const BLOBS_TABLE: TableDefinition<String, Vec<u8>> = TableDefinition::new("blobs");
+impl Hash {
+    /// The SHA-256 of `bytes`.
+    #[must_use]
+    pub fn of(bytes: &[u8]) -> Self {
+        let digest = Sha256::digest(bytes);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&digest);
+        Self(out)
+    }
+
+    /// A hash from its 32 raw bytes.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// Parse a hash from its lowercase hex encoding.
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidHash`] unless `hex` is exactly 64
+    /// lowercase hex characters.
+    pub fn from_hex(hex: &str) -> Result<Self, Error> {
+        let bytes = hex.as_bytes();
+        if bytes.len() != 64 || !bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(Error::InvalidHash {
+                hex: hex.to_string(),
+            });
+        }
+        let mut out = [0u8; 32];
+        for (i, chunk) in bytes.as_chunks::<2>().0.iter().enumerate() {
+            out[i] = (hex_value(chunk[0]) << 4) | hex_value(chunk[1]);
+        }
+        Ok(Self(out))
+    }
+
+    /// The 32 raw bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// The lowercase hex encoding.
+    #[must_use]
+    pub fn to_hex(&self) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(64);
+        for byte in &self.0 {
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+        out
+    }
+}
+
+/// One hex digit as its value; the caller has already validated it.
+fn hex_value(byte: u8) -> u8 {
+    match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'f' => byte - b'a' + 10,
+        _ => unreachable!("hex digit validated by Hash::from_hex"),
+    }
+}
+
+impl fmt::Display for Hash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_hex())
+    }
+}
+
+impl fmt::Debug for Hash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Hash({})", self.to_hex())
+    }
+}
+
+impl std::str::FromStr for Hash {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_hex(s)
+    }
+}
+
+impl redb::Value for Hash {
+    type SelfType<'a>
+        = Hash
+    where
+        Self: 'a;
+    type AsBytes<'a>
+        = [u8; 32]
+    where
+        Self: 'a;
+
+    fn fixed_width() -> Option<usize> {
+        Some(32)
+    }
+
+    fn from_bytes<'a>(data: &'a [u8]) -> Self::SelfType<'a>
+    where
+        Self: 'a,
+    {
+        let mut out = [0u8; 32];
+        out.copy_from_slice(data);
+        Hash(out)
+    }
+
+    fn as_bytes<'a, 'b: 'a>(value: &'a Self::SelfType<'b>) -> Self::AsBytes<'a>
+    where
+        Self: 'b,
+    {
+        value.0
+    }
+
+    fn type_name() -> redb::TypeName {
+        redb::TypeName::new("agm_core::store::Hash")
+    }
+}
+
+impl redb::Key for Hash {
+    fn compare(data1: &[u8], data2: &[u8]) -> std::cmp::Ordering {
+        data1.cmp(data2)
+    }
+}
+
+const BLOBS_TABLE: TableDefinition<Hash, Vec<u8>> = TableDefinition::new("blobs");
 
 /// The error type of the store.
 #[derive(Debug)]
@@ -34,9 +164,14 @@ pub enum Error {
     /// The given hash is not the SHA-256 of the given bytes.
     HashMismatch {
         /// The hash that was given.
-        expected: String,
+        expected: Hash,
         /// The hash of the bytes.
-        actual: String,
+        actual: Hash,
+    },
+    /// A hash that is not 64 lowercase hex characters.
+    InvalidHash {
+        /// The rejected hex string.
+        hex: String,
     },
     /// A size mismatch: the reader produced a different number of bytes
     /// than `expected_size` said.
@@ -52,11 +187,17 @@ pub enum Error {
     Redb(redb::Error),
 }
 
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::HashMismatch { expected, actual } => {
                 write!(f, "hash mismatch: expected {expected}, got {actual}")
+            }
+            Error::InvalidHash { hex } => {
+                write!(
+                    f,
+                    "invalid hash: {hex:?} is not 64 lowercase hex characters"
+                )
             }
             Error::SizeMismatch { expected, actual } => {
                 write!(f, "size mismatch: expected {expected} bytes, got {actual}")
@@ -72,7 +213,9 @@ impl std::error::Error for Error {
         match self {
             Error::Io(e) => Some(e),
             Error::Redb(e) => Some(e),
-            Error::HashMismatch { .. } | Error::SizeMismatch { .. } => None,
+            Error::HashMismatch { .. } | Error::InvalidHash { .. } | Error::SizeMismatch { .. } => {
+                None
+            }
         }
     }
 }
@@ -87,23 +230,6 @@ impl From<redb::Error> for Error {
     fn from(e: redb::Error) -> Self {
         Error::Redb(e)
     }
-}
-
-/// The SHA-256 of `bytes`, as lowercase hex.
-#[must_use]
-pub fn sha256_hex(bytes: &[u8]) -> Hash {
-    digest_to_hash(&Sha256::digest(bytes))
-}
-
-/// The lowercase hex encoding of a SHA-256 digest.
-fn digest_to_hash(digest: &[u8]) -> Hash {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
 }
 
 /// Options for opening a store.
@@ -178,18 +304,18 @@ impl Store {
     /// `hash` must be the SHA-256 of `bytes`; otherwise an error is
     /// returned and nothing is stored.
     ///
-    /// Blobs with fewer than [`DEFAULT_INLINE_MAX`] bytes are stored in
-    /// the database; larger ones are stored as files under
+    /// Blobs with fewer than the store's `inline_max` bytes are stored
+    /// in the database; larger ones are stored as files under
     /// `objects/<hh>/<hex>`.
     ///
     /// # Errors
     /// Returns an error if the hash does not match the bytes, or if the
     /// blob cannot be stored.
-    pub fn insert(&self, hash: &str, bytes: &[u8]) -> Result<String, Error> {
-        let actual = sha256_hex(bytes);
-        if hash != actual {
+    pub fn insert(&self, hash: &Hash, bytes: &[u8]) -> Result<Hash, Error> {
+        let actual = Hash::of(bytes);
+        if *hash != actual {
             return Err(Error::HashMismatch {
-                expected: hash.to_string(),
+                expected: *hash,
                 actual,
             });
         }
@@ -222,13 +348,16 @@ impl Store {
     /// not match, or if the blob cannot be stored.
     pub fn insert_reader(
         &self,
-        expected: &str,
+        expected: &Hash,
         expected_size: Option<u64>,
         mut reader: impl Read,
     ) -> Result<Hash, Error> {
         let (tmp, dir, final_path) = self.prepare_file(expected)?;
         let (digest, size) = {
-            let mut file = fs::File::create(&tmp)?;
+            let mut file = match fs::File::create(&tmp) {
+                Ok(file) => file,
+                Err(e) => return Err(Error::Io(e)),
+            };
             let mut hasher = Sha256::new();
             let mut buf = vec![0u8; 64 * 1024];
             let mut size = 0u64;
@@ -272,11 +401,13 @@ impl Store {
                 actual: size,
             });
         }
-        let actual = digest_to_hash(&digest);
-        if actual != expected {
+        let mut array = [0u8; 32];
+        array.copy_from_slice(&digest);
+        let actual = Hash::from_bytes(array);
+        if actual != *expected {
             let _ = fs::remove_file(&tmp);
             return Err(Error::HashMismatch {
-                expected: expected.to_string(),
+                expected: *expected,
                 actual,
             });
         }
@@ -300,17 +431,14 @@ impl Store {
     ///
     /// # Errors
     /// Returns an error if the blob cannot be read.
-    pub fn get(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
+    pub fn get(&self, hash: &Hash) -> Result<Option<Vec<u8>>, Error> {
         if let Some(bytes) = self.get_inline(hash)? {
             return Ok(Some(bytes));
         }
-        match self.object_path(hash) {
-            Some(path) => match fs::read(&path) {
-                Ok(bytes) => Ok(Some(bytes)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(Error::Io(e)),
-            },
-            None => Ok(None),
+        match fs::read(self.object_path(hash)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::Io(e)),
         }
     }
 
@@ -318,14 +446,11 @@ impl Store {
     ///
     /// # Errors
     /// Returns an error if the store cannot be read.
-    pub fn contains(&self, hash: &str) -> Result<bool, Error> {
+    pub fn contains(&self, hash: &Hash) -> Result<bool, Error> {
         if self.contains_inline(hash)? {
             return Ok(true);
         }
-        match self.object_path(hash) {
-            Some(path) => Ok(path.exists()),
-            None => Ok(false),
-        }
+        Ok(self.object_path(hash).exists())
     }
 
     /// Remove the blob `hash`, if present.
@@ -334,7 +459,7 @@ impl Store {
     ///
     /// # Errors
     /// Returns an error if the blob cannot be removed.
-    pub fn remove(&self, hash: &str) -> Result<(), Error> {
+    pub fn remove(&self, hash: &Hash) -> Result<(), Error> {
         let mut txn = self.begin_write()?;
         txn.remove(hash)?;
         txn.commit()?;
@@ -353,22 +478,17 @@ impl Store {
         Ok(set.into_iter().collect())
     }
 
-    /// The path of the file that would hold the blob `hash`, if `hash` is
-    /// a valid blob hash.
-    fn object_path(&self, hash: &str) -> Option<PathBuf> {
-        let bytes = hash.as_bytes();
-        if bytes.len() != 64 || !bytes.iter().all(u8::is_ascii_hexdigit) {
-            return None;
-        }
-        Some(self.objects_root.join(&hash[..2]).join(&hash[2..]))
+    /// The path of the file that holds the blob `hash`.
+    fn object_path(&self, hash: &Hash) -> PathBuf {
+        let hex = hash.to_hex();
+        self.objects_root.join(&hex[..2]).join(&hex[2..])
     }
 
     /// Read the blob from the database, if it is stored there.
-    fn get_inline(&self, hash: &str) -> Result<Option<Vec<u8>>, Error> {
+    fn get_inline(&self, hash: &Hash) -> Result<Option<Vec<u8>>, Error> {
         let txn = self.db.begin_read().map_err(redb_err)?;
         let table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
-        let key = hash.to_string();
-        let entry = table.get(&key).map_err(redb_err)?;
+        let entry = table.get(hash).map_err(redb_err)?;
         match entry {
             Some(guard) => Ok(Some(guard.value())),
             None => Ok(None),
@@ -377,19 +497,18 @@ impl Store {
 
     /// Whether the store contains the blob `hash` inline, without
     /// reading the value (S7).
-    fn contains_inline(&self, hash: &str) -> Result<bool, Error> {
+    fn contains_inline(&self, hash: &Hash) -> Result<bool, Error> {
         let txn = self.db.begin_read().map_err(redb_err)?;
         let table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
-        let key = hash.to_string();
         // `get` returns a guard; dropping it without calling `value()`
         // avoids copying the blob.
-        Ok(table.get(&key).map_err(redb_err)?.is_some())
+        Ok(table.get(hash).map_err(redb_err)?.is_some())
     }
 
     /// Write `bytes` as a file under `objects/<hh>/<hex>`.
     ///
     /// `hash` is already known to be the SHA-256 of `bytes`.
-    fn write_file_bytes(&self, hash: &str, bytes: &[u8]) -> Result<(), Error> {
+    fn write_file_bytes(&self, hash: &Hash, bytes: &[u8]) -> Result<(), Error> {
         let (tmp, dir, final_path) = self.prepare_file(hash)?;
         {
             let mut file = fs::File::create(&tmp)?;
@@ -405,12 +524,12 @@ impl Store {
 
     /// Create the shard directory for `hash` and return the temporary
     /// file path, the directory and the final path.
-    fn prepare_file(&self, hash: &str) -> Result<(PathBuf, PathBuf, PathBuf), Error> {
-        // `hash` is 64 hex characters (checked by the callers).
-        let dir = self.objects_root.join(&hash[..2]);
+    fn prepare_file(&self, hash: &Hash) -> Result<(PathBuf, PathBuf, PathBuf), Error> {
+        let hex = hash.to_hex();
+        let dir = self.objects_root.join(&hex[..2]);
         fs::create_dir_all(&dir)?;
-        let tmp = dir.join(format!(".tmp-{}-{}", hash, tmp_counter()));
-        let final_path = dir.join(&hash[2..]);
+        let tmp = dir.join(format!(".tmp-{hex}-{}", tmp_counter()));
+        let final_path = dir.join(&hex[2..]);
         Ok((tmp, dir, final_path))
     }
 
@@ -444,7 +563,9 @@ impl Store {
                 if name.starts_with('.') {
                     continue;
                 }
-                hashes.push(format!("{shard}{name}"));
+                if let Ok(hash) = Hash::from_hex(&format!("{shard}{name}")) {
+                    hashes.push(hash);
+                }
             }
         }
         Ok(hashes)
@@ -475,19 +596,17 @@ impl WriteTxn<'_> {
     /// # Errors
     /// Returns an error if the hash does not match the bytes, or if
     /// the blob cannot be staged.
-    pub fn insert(&mut self, hash: &str, bytes: &[u8]) -> Result<(), Error> {
-        let actual = sha256_hex(bytes);
-        if hash != actual {
+    pub fn insert(&mut self, hash: &Hash, bytes: &[u8]) -> Result<(), Error> {
+        let actual = Hash::of(bytes);
+        if *hash != actual {
             return Err(Error::HashMismatch {
-                expected: hash.to_string(),
+                expected: *hash,
                 actual,
             });
         }
         if bytes.len() < self.store.inline_max {
             let mut table = self.txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
-            table
-                .insert(&hash.to_string(), bytes.to_vec())
-                .map_err(redb_err)?;
+            table.insert(hash, bytes.to_vec()).map_err(redb_err)?;
         } else {
             self.store.write_file_bytes(&actual, bytes)?;
         }
@@ -500,16 +619,15 @@ impl WriteTxn<'_> {
     ///
     /// # Errors
     /// Returns an error if the blob cannot be removed.
-    pub fn remove(&mut self, hash: &str) -> Result<(), Error> {
+    pub fn remove(&mut self, hash: &Hash) -> Result<(), Error> {
         // Remove the entry from the database, if any.
         {
             let mut table = self.txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
-            table.remove(&hash.to_string()).map_err(redb_err)?;
+            table.remove(hash).map_err(redb_err)?;
         }
         // Remove the file, if any.
-        if let Some(path) = self.store.object_path(hash)
-            && path.exists()
-        {
+        let path = self.store.object_path(hash);
+        if path.exists() {
             fs::remove_file(&path)?;
         }
         Ok(())
@@ -583,7 +701,7 @@ mod tests {
     use super::*;
 
     /// Test-only access to the private inline-contains check.
-    fn contains_inline_for_test(store: &Store, hash: &str) -> Result<bool, Error> {
+    fn contains_inline_for_test(store: &Store, hash: &Hash) -> Result<bool, Error> {
         store.contains_inline(hash)
     }
 
@@ -598,12 +716,11 @@ mod tests {
         let root = temp_root("small");
         let store = Store::open(&root).unwrap();
         let bytes = b"hello agm";
-        let hash = sha256_hex(bytes);
+        let hash = Hash::of(bytes);
         store.insert(&hash, bytes).unwrap();
         assert!(store.contains(&hash).unwrap());
         assert_eq!(store.get(&hash).unwrap(), Some(bytes.to_vec()));
-        let hashes = store.list().unwrap();
-        assert_eq!(hashes, vec![hash]);
+        assert_eq!(store.list().unwrap(), vec![hash]);
     }
 
     #[test]
@@ -611,12 +728,13 @@ mod tests {
         let root = temp_root("large");
         let store = Store::open(&root).unwrap();
         let bytes = vec![0x5a; DEFAULT_INLINE_MAX + 1];
-        let hash = sha256_hex(&bytes);
+        let hash = Hash::of(&bytes);
         store.insert(&hash, &bytes).unwrap();
         assert!(store.contains(&hash).unwrap());
         assert_eq!(store.get(&hash).unwrap(), Some(bytes.clone()));
         // The large blob is stored as a file under objects/<hh>/<hex>.
-        let path = root.join(OBJECTS_DIR).join(&hash[..2]).join(&hash[2..]);
+        let hex = hash.to_hex();
+        let path = root.join(OBJECTS_DIR).join(&hex[..2]).join(&hex[2..]);
         assert!(path.is_file());
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert_eq!(store.list().unwrap(), vec![hash]);
@@ -627,7 +745,7 @@ mod tests {
         let root = temp_root("wrong");
         let store = Store::open(&root).unwrap();
         let bytes = b"data";
-        let wrong = "0".repeat(64);
+        let wrong = Hash::from_bytes([0u8; 32]);
         let err = store.insert(&wrong, bytes).unwrap_err();
         assert!(matches!(err, Error::HashMismatch { .. }));
         assert!(!store.contains(&wrong).unwrap());
@@ -637,13 +755,14 @@ mod tests {
     #[test]
     fn reopen_returns_same_blobs() {
         let root = temp_root("reopen");
-        let store = Store::open(&root).unwrap();
         let bytes = b"hello agm";
-        let hash = sha256_hex(bytes);
-        store.insert(&hash, bytes).unwrap();
-        drop(store);
+        let hash = Hash::of(bytes);
+        {
+            let store = Store::open(&root).unwrap();
+            store.insert(&hash, bytes).unwrap();
+        }
         let store = Store::open(&root).unwrap();
-        assert_eq!(store.list().unwrap(), vec![hash.clone()]);
+        assert_eq!(store.list().unwrap(), vec![hash]);
         assert_eq!(store.get(&hash).unwrap(), Some(b"hello agm".to_vec()));
     }
 
@@ -653,20 +772,19 @@ mod tests {
         let store = Store::open(&root).unwrap();
         // One byte less than the default inline max is inline.
         let small = vec![0x42; DEFAULT_INLINE_MAX - 1];
-        let small_hash = sha256_hex(&small);
+        let small_hash = Hash::of(&small);
         store.insert(&small_hash, &small).unwrap();
         assert!(contains_inline_for_test(&store, &small_hash).unwrap());
         // Exactly the default inline max is a file.
         let big = vec![0x42; DEFAULT_INLINE_MAX];
-        let big_hash = sha256_hex(&big);
+        let big_hash = Hash::of(&big);
         store.insert(&big_hash, &big).unwrap();
-        let path = root
-            .join(OBJECTS_DIR)
-            .join(&big_hash[..2])
-            .join(&big_hash[2..]);
+        let hex = big_hash.to_hex();
+        let path = root.join(OBJECTS_DIR).join(&hex[..2]).join(&hex[2..]);
         assert!(path.is_file());
         assert!(!contains_inline_for_test(&store, &big_hash).unwrap());
-        let expected = vec![small_hash, big_hash];
+        let mut expected = vec![small_hash, big_hash];
+        expected.sort();
         assert_eq!(store.list().unwrap(), expected);
     }
 
@@ -677,9 +795,10 @@ mod tests {
             // A store with a small inline_max stores a 10-byte blob as a file.
             let store = Store::open_with(&root, &StoreOptions { inline_max: 8 }).unwrap();
             let bytes = b"0123456789".to_vec();
-            let hash = sha256_hex(&bytes);
+            let hash = Hash::of(&bytes);
             store.insert(&hash, &bytes).unwrap();
-            let path = root.join(OBJECTS_DIR).join(&hash[..2]).join(&hash[2..]);
+            let hex = hash.to_hex();
+            let path = root.join(OBJECTS_DIR).join(&hex[..2]).join(&hex[2..]);
             assert!(path.is_file());
             (root, hash, bytes)
         };
@@ -697,13 +816,11 @@ mod tests {
             let mut txn = store.begin_write().unwrap();
             for i in 0..10_000u32 {
                 let bytes = format!("batch blob {i}").into_bytes();
-                let hash = sha256_hex(&bytes);
-                txn.insert(&hash, &bytes).unwrap();
+                txn.insert(&Hash::of(&bytes), &bytes).unwrap();
             }
             txn.commit().unwrap();
         }
-        let hashes = store.list().unwrap();
-        assert_eq!(hashes.len(), 10_000);
+        assert_eq!(store.list().unwrap().len(), 10_000);
     }
 
     #[test]
@@ -711,7 +828,7 @@ mod tests {
         let root = temp_root("txn_rollback");
         let store = Store::open(&root).unwrap();
         let bytes = b"uncommitted".to_vec();
-        let hash = sha256_hex(&bytes);
+        let hash = Hash::of(&bytes);
         {
             let mut txn = store.begin_write().unwrap();
             txn.insert(&hash, &bytes).unwrap();
@@ -726,7 +843,7 @@ mod tests {
         let root = temp_root("txn_remove");
         let store = Store::open(&root).unwrap();
         let small = b"small".to_vec();
-        let small_hash = sha256_hex(&small);
+        let small_hash = Hash::of(&small);
         store.insert(&small_hash, &small).unwrap();
         {
             let mut txn = store.begin_write().unwrap();
@@ -743,19 +860,17 @@ mod tests {
         let store = Store::open(&root).unwrap();
         // A deterministic byte stream larger than inline_max.
         let size = (DEFAULT_INLINE_MAX * 3) as u64;
-        let mut hasher = Sha256::new();
         let mut stream = Vec::new();
         for i in 0..size {
-            let byte = (i % 251) as u8;
-            hasher.update([byte]);
-            stream.push(byte);
+            stream.push((i % 251) as u8);
         }
-        let hash = digest_to_hash(&hasher.finalize());
+        let hash = Hash::of(&stream);
         let mut reader = std::io::Cursor::new(stream);
         let returned = store.insert_reader(&hash, Some(size), &mut reader).unwrap();
         assert_eq!(returned, hash);
         assert!(store.contains(&hash).unwrap());
-        let path = root.join(OBJECTS_DIR).join(&hash[..2]).join(&hash[2..]);
+        let hex = hash.to_hex();
+        let path = root.join(OBJECTS_DIR).join(&hex[..2]).join(&hex[2..]);
         assert!(path.is_file());
         assert_eq!(fs::metadata(&path).unwrap().len(), size);
     }
@@ -765,7 +880,7 @@ mod tests {
         let root = temp_root("reader_small");
         let store = Store::open(&root).unwrap();
         let bytes = b"a small streamed blob".to_vec();
-        let hash = sha256_hex(&bytes);
+        let hash = Hash::of(&bytes);
         store
             .insert_reader(&hash, Some(bytes.len() as u64), &bytes[..])
             .unwrap();
@@ -778,7 +893,7 @@ mod tests {
         let root = temp_root("reader_size");
         let store = Store::open(&root).unwrap();
         let bytes = vec![7u8; DEFAULT_INLINE_MAX * 2];
-        let hash = sha256_hex(&bytes);
+        let hash = Hash::of(&bytes);
         let wrong_size = bytes.len() as u64 + 10;
         let err = store
             .insert_reader(&hash, Some(wrong_size), &bytes[..])
@@ -787,7 +902,8 @@ mod tests {
         assert!(!store.contains(&hash).unwrap());
         assert_eq!(store.list().unwrap(), Vec::<Hash>::new());
         // No temporary or final file was left behind either.
-        let dir = root.join(OBJECTS_DIR).join(&hash[..2]);
+        let hex = hash.to_hex();
+        let dir = root.join(OBJECTS_DIR).join(&hex[..2]);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     }
 
@@ -796,15 +912,48 @@ mod tests {
         let root = temp_root("reader_hash");
         let store = Store::open(&root).unwrap();
         let bytes = vec![9u8; DEFAULT_INLINE_MAX * 2];
-        let wrong = "0".repeat(64);
+        let wrong = Hash::from_bytes([0u8; 32]);
         let err = store
             .insert_reader(&wrong, Some(bytes.len() as u64), &bytes[..])
             .unwrap_err();
         assert!(matches!(err, Error::HashMismatch { .. }));
         assert!(!store.contains(&wrong).unwrap());
         assert_eq!(store.list().unwrap(), Vec::<Hash>::new());
-        let dir = root.join(OBJECTS_DIR).join(&wrong[..2]);
+        let hex = wrong.to_hex();
+        let dir = root.join(OBJECTS_DIR).join(&hex[..2]);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn remove_inline_and_file_blobs() {
+        let root = temp_root("remove");
+        let store = Store::open(&root).unwrap();
+        let small = b"small".to_vec();
+        let small_hash = Hash::of(&small);
+        store.insert(&small_hash, &small).unwrap();
+        let large = vec![0x5a; DEFAULT_INLINE_MAX + 1];
+        let large_hash = Hash::of(&large);
+        store.insert(&large_hash, &large).unwrap();
+        store.remove(&small_hash).unwrap();
+        store.remove(&large_hash).unwrap();
+        assert!(!store.contains(&small_hash).unwrap());
+        assert!(!store.contains(&large_hash).unwrap());
+        assert_eq!(store.list().unwrap(), Vec::<Hash>::new());
+    }
+
+    #[test]
+    fn stale_tmp_files_are_removed_on_open() {
+        let root = temp_root("stale_tmp");
+        Store::open(&root).unwrap();
+        let bytes = vec![0x5a; DEFAULT_INLINE_MAX + 1];
+        let hash = Hash::of(&bytes);
+        let hex = hash.to_hex();
+        let dir = root.join(OBJECTS_DIR).join(&hex[..2]);
+        fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join(format!(".tmp-{hex}-0"));
+        fs::write(&tmp, b"partial").unwrap();
+        Store::open(&root).unwrap();
+        assert!(!tmp.exists());
     }
 
     #[test]
@@ -819,13 +968,12 @@ mod tests {
         let root = temp_root("concurrent");
         let store = Arc::new(Store::open(&root).unwrap());
         let bytes = b"shared readable blob".to_vec();
-        let hash = sha256_hex(&bytes);
+        let hash = Hash::of(&bytes);
         store.insert(&hash, &bytes).unwrap();
         // Readers on several threads while another thread writes.
         let mut handles = Vec::new();
         for _ in 0..4 {
             let store = Arc::clone(&store);
-            let hash = hash.clone();
             let bytes = bytes.clone();
             handles.push(std::thread::spawn(move || {
                 for _ in 0..100 {
@@ -838,8 +986,7 @@ mod tests {
             handles.push(std::thread::spawn(move || {
                 for i in 0..50u32 {
                     let blob = format!("writer blob {i}").into_bytes();
-                    let h = sha256_hex(&blob);
-                    store.insert(&h, &blob).unwrap();
+                    store.insert(&Hash::of(&blob), &blob).unwrap();
                 }
             }));
         }
@@ -850,33 +997,42 @@ mod tests {
     }
 
     #[test]
-    fn remove_inline_and_file_blobs() {
-        let root = temp_root("remove");
-        let store = Store::open(&root).unwrap();
-        let small = b"small".to_vec();
-        let small_hash = sha256_hex(&small);
-        store.insert(&small_hash, &small).unwrap();
-        let large = vec![0x5a; DEFAULT_INLINE_MAX + 1];
-        let large_hash = sha256_hex(&large);
-        store.insert(&large_hash, &large).unwrap();
-        store.remove(&small_hash).unwrap();
-        store.remove(&large_hash).unwrap();
-        assert!(!store.contains(&small_hash).unwrap());
-        assert!(!store.contains(&large_hash).unwrap());
-        assert_eq!(store.list().unwrap(), Vec::<Hash>::new());
+    fn hash_hex_roundtrip() {
+        let bytes = b"hex roundtrip";
+        let hash = Hash::of(bytes);
+        let hex = hash.to_hex();
+        assert_eq!(hex.len(), 64);
+        assert_eq!(hash.to_string(), hex);
+        assert_eq!(Hash::from_hex(&hex).unwrap(), hash);
+        assert_eq!(hex.parse::<Hash>().unwrap(), hash);
+        assert_eq!(hash.as_bytes().len(), 32);
+        // Display and Debug both use lowercase hex.
+        assert_eq!(format!("{hash:?}"), format!("Hash({hex})"));
     }
 
     #[test]
-    fn stale_tmp_files_are_removed_on_open() {
-        let root = temp_root("stale_tmp");
-        Store::open(&root).unwrap();
-        let bytes = vec![0x5a; DEFAULT_INLINE_MAX + 1];
-        let hash = sha256_hex(&bytes);
-        let dir = root.join(OBJECTS_DIR).join(&hash[..2]);
-        fs::create_dir_all(&dir).unwrap();
-        let tmp = dir.join(format!(".tmp-{hash}-0"));
-        fs::write(&tmp, b"partial").unwrap();
-        Store::open(&root).unwrap();
-        assert!(!tmp.exists());
+    fn invalid_hex_rejected() {
+        // Too short, too long, uppercase, non-hex characters.
+        for bad in [
+            "",
+            "abc",
+            &"a".repeat(63),
+            &"a".repeat(65),
+            &"A".repeat(64),
+            &("a".repeat(62) + "zz"),
+        ] {
+            let err = Hash::from_hex(bad).unwrap_err();
+            assert!(matches!(err, Error::InvalidHash { .. }), "accepted {bad:?}");
+        }
+        // Exactly 64 lowercase hex characters is accepted.
+        assert!(Hash::from_hex(&"0".repeat(64)).is_ok());
+        assert!(Hash::from_hex(&"f".repeat(64)).is_ok());
+    }
+
+    #[test]
+    fn hash_is_a_fixed_width_redb_key() {
+        use redb::Value;
+        // 32-byte keys instead of 64-byte hex strings (S6).
+        assert_eq!(<Hash as Value>::fixed_width(), Some(32));
     }
 }
