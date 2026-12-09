@@ -185,7 +185,7 @@ impl Store {
     /// # Errors
     /// Returns an error if the hash does not match the bytes, or if the
     /// blob cannot be stored.
-    pub fn insert(&mut self, hash: &str, bytes: &[u8]) -> Result<String, Error> {
+    pub fn insert(&self, hash: &str, bytes: &[u8]) -> Result<String, Error> {
         let actual = sha256_hex(bytes);
         if hash != actual {
             return Err(Error::HashMismatch {
@@ -221,7 +221,7 @@ impl Store {
     /// Returns an error if the reader fails, if the size or hash does
     /// not match, or if the blob cannot be stored.
     pub fn insert_reader(
-        &mut self,
+        &self,
         expected: &str,
         expected_size: Option<u64>,
         mut reader: impl Read,
@@ -334,7 +334,7 @@ impl Store {
     ///
     /// # Errors
     /// Returns an error if the blob cannot be removed.
-    pub fn remove(&mut self, hash: &str) -> Result<(), Error> {
+    pub fn remove(&self, hash: &str) -> Result<(), Error> {
         let mut txn = self.begin_write()?;
         txn.remove(hash)?;
         txn.commit()?;
@@ -596,7 +596,7 @@ mod tests {
     #[test]
     fn small_blob_roundtrip() {
         let root = temp_root("small");
-        let mut store = Store::open(&root).unwrap();
+        let store = Store::open(&root).unwrap();
         let bytes = b"hello agm";
         let hash = sha256_hex(bytes);
         store.insert(&hash, bytes).unwrap();
@@ -609,7 +609,7 @@ mod tests {
     #[test]
     fn large_blob_file_storage() {
         let root = temp_root("large");
-        let mut store = Store::open(&root).unwrap();
+        let store = Store::open(&root).unwrap();
         let bytes = vec![0x5a; DEFAULT_INLINE_MAX + 1];
         let hash = sha256_hex(&bytes);
         store.insert(&hash, &bytes).unwrap();
@@ -625,7 +625,7 @@ mod tests {
     #[test]
     fn wrong_hash_rejection() {
         let root = temp_root("wrong");
-        let mut store = Store::open(&root).unwrap();
+        let store = Store::open(&root).unwrap();
         let bytes = b"data";
         let wrong = "0".repeat(64);
         let err = store.insert(&wrong, bytes).unwrap_err();
@@ -637,7 +637,7 @@ mod tests {
     #[test]
     fn reopen_returns_same_blobs() {
         let root = temp_root("reopen");
-        let mut store = Store::open(&root).unwrap();
+        let store = Store::open(&root).unwrap();
         let bytes = b"hello agm";
         let hash = sha256_hex(bytes);
         store.insert(&hash, bytes).unwrap();
@@ -650,7 +650,7 @@ mod tests {
     #[test]
     fn inline_max_boundary() {
         let root = temp_root("inline_max");
-        let mut store = Store::open(&root).unwrap();
+        let store = Store::open(&root).unwrap();
         // One byte less than the default inline max is inline.
         let small = vec![0x42; DEFAULT_INLINE_MAX - 1];
         let small_hash = sha256_hex(&small);
@@ -675,7 +675,7 @@ mod tests {
         let (root, hash, bytes) = {
             let root = temp_root("inline_max_opt");
             // A store with a small inline_max stores a 10-byte blob as a file.
-            let mut store = Store::open_with(&root, &StoreOptions { inline_max: 8 }).unwrap();
+            let store = Store::open_with(&root, &StoreOptions { inline_max: 8 }).unwrap();
             let bytes = b"0123456789".to_vec();
             let hash = sha256_hex(&bytes);
             store.insert(&hash, &bytes).unwrap();
@@ -724,7 +724,7 @@ mod tests {
     #[test]
     fn write_txn_remove_stages_a_removal() {
         let root = temp_root("txn_remove");
-        let mut store = Store::open(&root).unwrap();
+        let store = Store::open(&root).unwrap();
         let small = b"small".to_vec();
         let small_hash = sha256_hex(&small);
         store.insert(&small_hash, &small).unwrap();
@@ -740,7 +740,7 @@ mod tests {
     #[test]
     fn insert_reader_large_blob_without_buffering() {
         let root = temp_root("reader_large");
-        let mut store = Store::open(&root).unwrap();
+        let store = Store::open(&root).unwrap();
         // A deterministic byte stream larger than inline_max.
         let size = (DEFAULT_INLINE_MAX * 3) as u64;
         let mut hasher = Sha256::new();
@@ -763,7 +763,7 @@ mod tests {
     #[test]
     fn insert_reader_small_blob_goes_inline() {
         let root = temp_root("reader_small");
-        let mut store = Store::open(&root).unwrap();
+        let store = Store::open(&root).unwrap();
         let bytes = b"a small streamed blob".to_vec();
         let hash = sha256_hex(&bytes);
         store
@@ -776,7 +776,7 @@ mod tests {
     #[test]
     fn insert_reader_size_mismatch_leaves_nothing() {
         let root = temp_root("reader_size");
-        let mut store = Store::open(&root).unwrap();
+        let store = Store::open(&root).unwrap();
         let bytes = vec![7u8; DEFAULT_INLINE_MAX * 2];
         let hash = sha256_hex(&bytes);
         let wrong_size = bytes.len() as u64 + 10;
@@ -794,7 +794,7 @@ mod tests {
     #[test]
     fn insert_reader_hash_mismatch_leaves_nothing() {
         let root = temp_root("reader_hash");
-        let mut store = Store::open(&root).unwrap();
+        let store = Store::open(&root).unwrap();
         let bytes = vec![9u8; DEFAULT_INLINE_MAX * 2];
         let wrong = "0".repeat(64);
         let err = store
@@ -808,9 +808,51 @@ mod tests {
     }
 
     #[test]
+    fn store_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Store>();
+    }
+
+    #[test]
+    fn readers_run_concurrently_with_a_writer() {
+        use std::sync::Arc;
+        let root = temp_root("concurrent");
+        let store = Arc::new(Store::open(&root).unwrap());
+        let bytes = b"shared readable blob".to_vec();
+        let hash = sha256_hex(&bytes);
+        store.insert(&hash, &bytes).unwrap();
+        // Readers on several threads while another thread writes.
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let store = Arc::clone(&store);
+            let hash = hash.clone();
+            let bytes = bytes.clone();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..100 {
+                    assert_eq!(store.get(&hash).unwrap(), Some(bytes.clone()));
+                }
+            }));
+        }
+        {
+            let store = Arc::clone(&store);
+            handles.push(std::thread::spawn(move || {
+                for i in 0..50u32 {
+                    let blob = format!("writer blob {i}").into_bytes();
+                    let h = sha256_hex(&blob);
+                    store.insert(&h, &blob).unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(store.list().unwrap().len(), 51);
+    }
+
+    #[test]
     fn remove_inline_and_file_blobs() {
         let root = temp_root("remove");
-        let mut store = Store::open(&root).unwrap();
+        let store = Store::open(&root).unwrap();
         let small = b"small".to_vec();
         let small_hash = sha256_hex(&small);
         store.insert(&small_hash, &small).unwrap();

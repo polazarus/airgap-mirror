@@ -26,7 +26,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
   - *Fix:* collect into a `BTreeSet`, or merge two sorted lists. Better still, return an iterator, since GC and verify will walk it.
   - *Done when:* there's no `contains` in a loop, and listing 100,000 blobs in a test is fast.
 
-- [ ] **S5. Concurrent readers.**
+- [x] **S5. Concurrent readers.**
   - *Problem:* writes take `&mut self`, so the server can't read while an import writes. `redb` allows that (DESIGN §11.1).
   - *Fix:* take `&self` everywhere; `redb::Database` is `Sync`. Make `Store` `Send + Sync`, and assert it in a test.
 
