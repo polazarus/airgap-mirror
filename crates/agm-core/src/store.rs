@@ -144,6 +144,20 @@ impl Store {
         })
     }
 
+    /// Begin a write transaction (S2).
+    ///
+    /// `WriteTxn::insert` and `WriteTxn::remove` stage changes in the
+    /// transaction; `WriteTxn::commit` persists them. Many staged
+    /// inserts share one commit. Dropping the `WriteTxn` without
+    /// committing aborts: staged database entries are not visible.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot begin a write transaction.
+    pub fn begin_write(&self) -> Result<WriteTxn<'_>, Error> {
+        let txn = self.db.begin_write().map_err(redb_err)?;
+        Ok(WriteTxn { txn, store: self })
+    }
+
     /// Insert a blob identified by `hash` and `bytes`.
     ///
     /// `hash` must be the SHA-256 of `bytes`; otherwise an error is
@@ -168,9 +182,11 @@ impl Store {
             return Ok(actual);
         }
         if bytes.len() < self.inline_max {
-            self.insert_inline(&actual, bytes.to_vec())?;
+            let mut txn = self.begin_write()?;
+            txn.insert(&actual, bytes)?;
+            txn.commit()?;
         } else {
-            self.insert_file(&actual, bytes)?;
+            self.write_file(&actual, bytes)?;
         }
         Ok(actual)
     }
@@ -216,21 +232,9 @@ impl Store {
     /// # Errors
     /// Returns an error if the blob cannot be removed.
     pub fn remove(&mut self, hash: &str) -> Result<(), Error> {
-        // Remove the entry from the database, if any.
-        {
-            let txn = self.db.begin_write().map_err(redb_err)?;
-            {
-                let mut table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
-                table.remove(&hash.to_string()).map_err(redb_err)?;
-            }
-            txn.commit().map_err(redb_err)?;
-        }
-        // Remove the file, if any.
-        if let Some(path) = self.object_path(hash)
-            && path.exists()
-        {
-            fs::remove_file(&path)?;
-        }
+        let mut txn = self.begin_write()?;
+        txn.remove(hash)?;
+        txn.commit()?;
         Ok(())
     }
 
@@ -279,20 +283,9 @@ impl Store {
         Ok(table.get(&key).map_err(redb_err)?.is_some())
     }
 
-    /// Store `bytes` in the database under `hash`.
-    fn insert_inline(&mut self, hash: &str, bytes: Vec<u8>) -> Result<(), Error> {
-        let txn = self.db.begin_write().map_err(redb_err)?;
-        {
-            let mut table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
-            table.insert(&hash.to_string(), bytes).map_err(redb_err)?;
-        }
-        txn.commit().map_err(redb_err)?;
-        Ok(())
-    }
-
-    /// Store `bytes` as a file under `objects/<hh>/<hex>`, after checking
+    /// Write `bytes` as a file under `objects/<hh>/<hex>`, after checking
     /// the temporary file against its hash.
-    fn insert_file(&mut self, hash: &str, bytes: &[u8]) -> Result<(), Error> {
+    fn write_file(&self, hash: &str, bytes: &[u8]) -> Result<(), Error> {
         // `hash` is the SHA-256 of `bytes`, so it is 64 hex characters.
         let dir = self.objects_root.join(&hash[..2]);
         fs::create_dir_all(&dir)?;
@@ -351,6 +344,79 @@ impl Store {
             }
         }
         Ok(hashes)
+    }
+}
+
+/// A write transaction (S2).
+///
+/// `insert` stages a blob in the transaction and `remove` stages a
+/// removal; `commit` persists them. Dropping a `WriteTxn` without
+/// committing aborts the transaction: staged database entries are
+/// not visible. Large blobs are written (and synced) when `insert`
+/// is called, before the commit.
+pub struct WriteTxn<'a> {
+    txn: redb::WriteTransaction,
+    store: &'a Store,
+}
+
+impl WriteTxn<'_> {
+    /// Insert a blob into this transaction.
+    ///
+    /// `hash` must be the SHA-256 of `bytes`; otherwise an error is
+    /// returned and nothing is staged.
+    ///
+    /// Blobs below the store's `inline_max` are staged in the
+    /// database; larger ones are written to disk immediately.
+    ///
+    /// # Errors
+    /// Returns an error if the hash does not match the bytes, or if
+    /// the blob cannot be staged.
+    pub fn insert(&mut self, hash: &str, bytes: &[u8]) -> Result<(), Error> {
+        let actual = sha256_hex(bytes);
+        if hash != actual {
+            return Err(Error::HashMismatch {
+                expected: hash.to_string(),
+                actual,
+            });
+        }
+        if bytes.len() < self.store.inline_max {
+            let mut table = self.txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
+            table
+                .insert(&hash.to_string(), bytes.to_vec())
+                .map_err(redb_err)?;
+        } else {
+            self.store.write_file(&actual, bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Remove the blob `hash`, if present.
+    ///
+    /// Removing a blob that is not present is not an error.
+    ///
+    /// # Errors
+    /// Returns an error if the blob cannot be removed.
+    pub fn remove(&mut self, hash: &str) -> Result<(), Error> {
+        // Remove the entry from the database, if any.
+        {
+            let mut table = self.txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
+            table.remove(&hash.to_string()).map_err(redb_err)?;
+        }
+        // Remove the file, if any.
+        if let Some(path) = self.store.object_path(hash)
+            && path.exists()
+        {
+            fs::remove_file(&path)?;
+        }
+        Ok(())
+    }
+
+    /// Commit the transaction, persisting all staged changes.
+    ///
+    /// # Errors
+    /// Returns an error if the commit fails.
+    pub fn commit(self) -> Result<(), Error> {
+        self.txn.commit().map_err(redb_err)
     }
 }
 
@@ -517,6 +583,54 @@ mod tests {
         let store = Store::open(&root).unwrap();
         assert_eq!(store.get(&hash).unwrap(), Some(bytes));
         assert!(store.contains(&hash).unwrap());
+    }
+
+    #[test]
+    fn write_txn_many_inserts_share_one_commit() {
+        let root = temp_root("txn_batch");
+        let store = Store::open(&root).unwrap();
+        {
+            let mut txn = store.begin_write().unwrap();
+            for i in 0..10_000u32 {
+                let bytes = format!("batch blob {i}").into_bytes();
+                let hash = sha256_hex(&bytes);
+                txn.insert(&hash, &bytes).unwrap();
+            }
+            txn.commit().unwrap();
+        }
+        let hashes = store.list().unwrap();
+        assert_eq!(hashes.len(), 10_000);
+    }
+
+    #[test]
+    fn write_txn_drop_without_commit_is_invisible() {
+        let root = temp_root("txn_rollback");
+        let store = Store::open(&root).unwrap();
+        let bytes = b"uncommitted".to_vec();
+        let hash = sha256_hex(&bytes);
+        {
+            let mut txn = store.begin_write().unwrap();
+            txn.insert(&hash, &bytes).unwrap();
+            // Dropped without commit: nothing is visible.
+        }
+        assert_eq!(store.list().unwrap(), Vec::<Hash>::new());
+        assert!(!store.contains(&hash).unwrap());
+    }
+
+    #[test]
+    fn write_txn_remove_stages_a_removal() {
+        let root = temp_root("txn_remove");
+        let mut store = Store::open(&root).unwrap();
+        let small = b"small".to_vec();
+        let small_hash = sha256_hex(&small);
+        store.insert(&small_hash, &small).unwrap();
+        {
+            let mut txn = store.begin_write().unwrap();
+            txn.remove(&small_hash).unwrap();
+            txn.commit().unwrap();
+        }
+        assert!(!store.contains(&small_hash).unwrap());
+        assert_eq!(store.list().unwrap(), Vec::<Hash>::new());
     }
 
     #[test]

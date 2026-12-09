@@ -11,7 +11,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
   - *Fix:* `sync_all()` the temporary file before the rename, then `fsync` the shard directory after it (on Unix, open the directory and `sync_all()`).
   - *Done when:* the write path is temp file → write → `sync_all` → rename → directory sync. A comment cites protocol §2.
 
-- [ ] **S2. Transactions and batching.**
+- [x] **S2. Transactions and batching.**
   - *Problem:* every small blob insert opens and commits its own `redb` write transaction, one `fsync` each. That cancels the reason for the database (DESIGN §3.1, decision 20), and an applied transition can't be one transaction (protocol §6.3).
   - *Fix:* add a write-transaction API, e.g. `store.begin_write() -> WriteTxn` with `insert`, `remove` and `commit`. Many inserts share one commit. Metadata tables (state, `M`, kept roots, live pointers) will join the same transaction later. Large files are written and synced before the commit that records them; an uncommitted file is garbage that GC removes.
   - *Done when:* 10,000 small inserts in one transaction cost one commit. A test drops a `WriteTxn` without committing and nothing is visible.
