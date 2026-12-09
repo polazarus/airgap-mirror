@@ -112,11 +112,11 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
   - *Also:* rename `now` to `reference_time` to match protocol §1.
   - *Done when:* a test runs three plans in a row. A version that stops being chosen survives until `stick` has passed since it was last chosen, then disappears.
 
-- [ ] **P5. Yanked versions from lockfiles.**
+- [x] **P5. Yanked versions from lockfiles.**
   - *Problem:* a lockfile pinning a yanked version gets `unresolved`, but Cargo accepts yanked versions from lockfiles.
   - *Fix:* mandatory entries with an exact requirement accept yanked versions. Normal resolution still skips them.
 
-- [ ] **P6. Report conflicts.**
+- [x] **P6. Report conflicts.**
   - A mandatory entry that is also in `drop` is currently skipped silently. Report it (e.g. `PlanOutcome.conflicts`), and decide which wins. DESIGN §6.3 says `drop` removes at once, so `drop` wins, but it must be visible.
 
 - [ ] **P7. Scale the budget loop.**

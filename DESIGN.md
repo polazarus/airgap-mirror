@@ -304,7 +304,7 @@ Dependencies are shared, so marginal cost falls as the set grows. A root whose c
 Sites without feedback can't say what they use, so the selection must not churn: a package that falls out of the top 5000 shouldn't vanish from every site the next week.
 
 - **Sticky selection:** a version in the previous snapshot stays selected, with its closure, for at least `stick` (default 26 weeks) after it stops being chosen.
-- **Explicit removal:** `drop` in the configuration removes a version at once, overriding `stick`. So does upstream deletion; yanking doesn't.
+- **Explicit removal:** `drop` in the configuration removes a version at once, overriding `stick`. So does upstream deletion; yanking doesn't. A pin or lockfile entry that names a dropped version is skipped too, and the report lists it as a conflict.
 - **Requests are sticky too:** a wish or scanned lockfile entry, once added, stays like any other selection.
 - **Offline**, nothing else is ever removed by `agm`: the store follows the `keep` lists of the transitions (protocol §7.4), and every snapshot satisfies the closure rule (§7), so retention never breaks a dependency chain.
 

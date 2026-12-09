@@ -255,6 +255,20 @@ impl<E: Ecosystem> Registry<E> {
             .max_by(|a, b| a.ver.version.cmp(&b.ver.version))
     }
 
+    /// Resolve a mandatory entry.
+    ///
+    /// A lockfile may pin a version that is yanked by now, and Cargo
+    /// accepts that, so an exact pin (`=x.y.z`) also matches a yanked
+    /// version. Normal dependency resolution keeps skipping them.
+    #[must_use]
+    pub fn resolve_mandatory(&self, dep: &Dep<E>) -> Option<&PkgVersionInfo<E>> {
+        if let Some(found) = self.resolve_skipping(dep, &[]) {
+            return Some(found);
+        }
+        let pinned = E::exact_pin(&dep.req)?;
+        self.get(&dep.name, &pinned)
+    }
+
     /// Resolve a dependency to a version key.
     #[must_use]
     pub fn resolve_dep(&self, dep: &Dep<E>) -> Option<PkgVer<E>> {
@@ -356,6 +370,9 @@ pub struct PlanOutcome<E: Ecosystem = Cargo> {
     pub unresolved: BTreeSet<String>,
     /// Roots that were cut, sorted by name.
     pub cut: Vec<Cut>,
+    /// Mandatory entries that `drop` removed, as "name version". `drop`
+    /// wins (DESIGN §6.3), but the conflict is reported.
+    pub conflicts: BTreeSet<String>,
 }
 
 /// Run the selection strategy.
@@ -363,14 +380,21 @@ pub struct PlanOutcome<E: Ecosystem = Cargo> {
 pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
     let mut chosen: BTreeSet<PkgVer<E>> = BTreeSet::new();
     let mut unresolved: BTreeSet<String> = BTreeSet::new();
+    let mut conflicts: BTreeSet<String> = BTreeSet::new();
 
     // 1. Mandatory entries: pins, lockfile entries, this run's requests.
     //    Resolution skips dropped versions, so a mandatory entry that only
     //    a dropped version could satisfy is reported, not silently skipped.
     for dep in &input.mandatory {
-        match input.registry.resolve_skipping(dep, &input.drop) {
+        match input.registry.resolve_mandatory(dep) {
             Some(info) => {
-                chosen.insert(info.ver.clone());
+                // `drop` wins over a mandatory entry (DESIGN §6.3); the
+                // conflict is reported (see `PlanOutcome::conflicts`).
+                if is_dropped(&input.drop, &info.ver) {
+                    conflicts.insert(format!("{} {}", info.ver.name, info.ver.version_text()));
+                } else {
+                    chosen.insert(info.ver.clone());
+                }
             }
             None => {
                 unresolved.insert(format!("{} {}", dep.name, dep.req_text()));
@@ -436,6 +460,7 @@ pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
         selected,
         unresolved,
         cut,
+        conflicts,
     }
 }
 
@@ -1240,5 +1265,64 @@ mod tests {
         let run2 = plan(&next_input(&registry, vec![], &run1, t1));
         assert_eq!(run2.selected.get(&pv("x", "1.0.0")), Some(&t0));
         assert_eq!(run2.selected.get(&pv("y", "1.0.0")), Some(&t0));
+    }
+
+    #[test]
+    fn lockfile_pin_of_a_yanked_version_is_accepted() {
+        let mut registry = Registry::new();
+        registry.insert(yanked(pv("y", "1.0.0"), 1));
+        registry.insert(info(pv("y", "1.5.0"), vec![], 1));
+        // An exact pin (=1.0.0) accepts the yanked version, as Cargo does.
+        let input = input(registry, vec![], vec![dep("y", "=1.0.0")]);
+        let outcome = plan(&input);
+        assert!(outcome.selected.contains_key(&pv("y", "1.0.0")));
+        assert!(outcome.unresolved.is_empty());
+    }
+
+    #[test]
+    fn yanked_versions_stay_out_of_normal_resolution() {
+        let mut registry = Registry::new();
+        registry.insert(yanked(pv("y", "1.0.0"), 1));
+        registry.insert(info(pv("y", "1.5.0"), vec![], 1));
+        // A range requirement skips the yanked 1.0.0.
+        let input = input(registry, vec![], vec![dep("y", "^1")]);
+        let outcome = plan(&input);
+        assert!(outcome.selected.contains_key(&pv("y", "1.5.0")));
+        assert!(!outcome.selected.contains_key(&pv("y", "1.0.0")));
+    }
+
+    #[test]
+    fn a_pin_of_an_absent_version_is_unresolved() {
+        let mut registry = Registry::new();
+        registry.insert(info(pv("y", "1.5.0"), vec![], 1));
+        let input = input(registry, vec![], vec![dep("y", "=1.0.0")]);
+        let outcome = plan(&input);
+        assert!(outcome.selected.is_empty());
+        assert!(outcome.unresolved.contains("y =1.0.0"));
+    }
+
+    #[test]
+    fn drop_wins_over_a_mandatory_entry_and_is_reported() {
+        let mut registry = Registry::new();
+        registry.insert(info(pv("m", "1.0.0"), vec![], 1));
+        let mut input = input(registry, vec![], vec![dep("m", "=1.0.0")]);
+        input.drop = vec![pv("m", "1.0.0")];
+        let outcome = plan(&input);
+        // drop wins (DESIGN §6.3), and the conflict is visible.
+        assert!(!outcome.selected.contains_key(&pv("m", "1.0.0")));
+        assert_eq!(outcome.conflicts, BTreeSet::from(["m 1.0.0".to_string()]));
+    }
+
+    #[test]
+    fn dropped_dependency_of_a_pin_is_reported_as_unresolved() {
+        let mut registry = Registry::new();
+        registry.insert(info(pv("a", "1.0.0"), vec![dep("b", "^1")], 1));
+        registry.insert(info(pv("b", "1.0.0"), vec![], 1));
+        let mut input = input(registry, vec![], vec![dep("a", "=1.0.0")]);
+        input.drop = vec![pv("b", "1.0.0")];
+        let outcome = plan(&input);
+        assert!(!outcome.selected.contains_key(&pv("a", "1.0.0")));
+        assert!(outcome.unresolved.contains("dependency b of ^1"));
+        assert!(outcome.conflicts.is_empty());
     }
 }
