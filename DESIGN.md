@@ -603,6 +603,8 @@ crates/
   agm/            CLI binary
 ```
 
+The crates are not published (`publish = false`), and no license has been chosen yet; `cargo deny` therefore checks licenses only for third-party code.
+
 ### 11.3 Phases
 
 Each phase ends with its tests passing and the docs matching the code. Checks are investigations whose result may change the plan. They run at the start of the phase that needs them, and their outcome is written into this document.
