@@ -1,0 +1,729 @@
+//! The network layer: TLS with one leaf per SNI name, and HTTP/1.1 on top of
+//! [`crate::http::respond`] (DESIGN §5.1, §5.3, §11.3).
+//!
+//! [`CertResolver`] is the certificate resolver of DESIGN §5.1: the CA signs
+//! a leaf for the host name a client asks for in the TLS `SNI` field, on the
+//! first request for that name, and the leaf is cached. [`serve`] accepts TLS
+//! connections on a listener, speaks HTTP/1.1 with `hyper`, and turns each
+//! request into the [`crate::http::Request`] that [`crate::http::respond`]
+//! answers: the method, the host of the `Host` header or else the connection's
+//! SNI name, the path with its query stripped, and the `Range` header. The
+//! body of a leaf is read from the store through the view.
+//!
+//! Each dependency here has one job, and they are the ones of DESIGN §11.1:
+//! `tokio` accepts the sockets, `tokio-rustls` handshakes over them, `rustls`
+//! with the `ring` provider runs the handshake and asks [`CertResolver`] for
+//! the leaf, `rustls-pemfile` reads the PEM `agm-pki` returns, `hyper` speaks
+//! HTTP/1.1, `hyper-util` adapts a tokio stream to hyper, and
+//! `http-body-util` with `bytes` builds a body from the bytes of a leaf.
+//! Only HTTP/1.1 is offered in ALPN, since HTTP/2 is a later step of §11.3.
+//!
+//! The server owns no runtime and reads no clock: the caller owns the runtime
+//! that polls [`serve`], so one binary can serve from the same runtime as the
+//! rest of its work, and every time in a response comes from the snapshot
+//! (protocol §1). Requests are answered from the store alone, so the request
+//! path never opens a file.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper::body::Incoming;
+use hyper::header::{HeaderName, HeaderValue};
+use hyper::service::service_fn;
+use hyper::{
+    Method as HyperMethod, Request as HyperRequest, Response as HyperResponse, StatusCode,
+};
+use hyper_util::rt::TokioIo;
+use rustls::pki_types::CertificateDer;
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::CertifiedKey;
+use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::server::TlsStream;
+
+use crate::http::{self, Body, HttpResponse, Method, Request, Wishlist};
+use crate::{Error as ServeError, TreeView};
+
+/// The protocol [`serve`] speaks, and the only one it advertises in ALPN.
+const ALPN_HTTP11: &str = "http/1.1";
+
+/// Why [`serve`] stopped.
+#[derive(Debug)]
+pub enum Error {
+    /// The TLS server configuration could not be built, so no connection can
+    /// be served at all.
+    Tls(rustls::Error),
+    /// Accepting a connection failed; the listener is unusable.
+    Accept(std::io::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Tls(e) => write!(f, "cannot build the TLS configuration: {e}"),
+            Error::Accept(e) => write!(f, "cannot accept a connection: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Tls(e) => Some(e),
+            Error::Accept(e) => Some(e),
+        }
+    }
+}
+
+/// The TLS certificates of the served host names (DESIGN §5.1).
+///
+/// A leaf is issued by the CA for the host name a client puts in the TLS
+/// `SNI` field, on the first request for that name, and cached: one name
+/// always gets the same certificate. A client hello without a name, and a
+/// name the CA cannot issue for, get no certificate, so the handshake fails
+/// instead of serving a leaf that belongs to another host.
+pub struct CertResolver {
+    /// The issuer; its private key never leaves this process.
+    ca: agm_pki::Ca,
+    /// The validity of each issued leaf, in days.
+    validity_days: u32,
+    /// The issued leaves, by the SNI name they were issued for.
+    leaves: Mutex<BTreeMap<String, Arc<CertifiedKey>>>,
+}
+
+impl CertResolver {
+    /// A resolver that issues leaves from `ca`, each valid for
+    /// `validity_days` days.
+    #[must_use]
+    pub fn new(ca: agm_pki::Ca, validity_days: u32) -> Self {
+        Self {
+            ca,
+            validity_days,
+            leaves: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// The leaf for the SNI name `name`, issuing one if this is the first
+    /// request for that name.
+    ///
+    /// The cache is keyed by the name exactly as it arrived, and
+    /// [`agm_pki::Ca::issue`] signs a leaf for exactly that name, so two
+    /// names never share a leaf. `None` when the client named no host, and
+    /// when the CA cannot issue a leaf for the name it did name.
+    fn leaf(&self, name: Option<&str>) -> Option<Arc<CertifiedKey>> {
+        let name = name?;
+        let mut leaves = self.lock_leaves();
+        if let Some(leaf) = leaves.get(name) {
+            return Some(Arc::clone(leaf));
+        }
+        let leaf = match self.ca.issue(name, self.validity_days) {
+            Ok(leaf) => leaf,
+            Err(e) => {
+                eprintln!("agm-serve: cannot issue a certificate for {name}: {e}");
+                return None;
+            }
+        };
+        let certified = match certified_key(&leaf) {
+            Ok(certified) => certified,
+            Err(e) => {
+                eprintln!("agm-serve: the certificate for {name} is unusable: {e}");
+                return None;
+            }
+        };
+        leaves.insert(name.to_string(), Arc::clone(&certified));
+        Some(certified)
+    }
+
+    /// The leaf cache. A panic in another thread leaves it usable: it holds a
+    /// cache only, so it has no invariant to break.
+    fn lock_leaves(&self) -> MutexGuard<'_, BTreeMap<String, Arc<CertifiedKey>>> {
+        self.leaves.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl fmt::Debug for CertResolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let leaves = self.lock_leaves();
+        f.debug_struct("CertResolver")
+            .field("ca", &self.ca)
+            .field("validity_days", &self.validity_days)
+            .field("leaves", &leaves.keys())
+            .finish()
+    }
+}
+
+impl ResolvesServerCert for CertResolver {
+    fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.leaf(client_hello.server_name())
+    }
+}
+
+/// The `rustls` key of a leaf [`agm_pki`] issued.
+///
+/// The chain is the leaf alone: a client that trusts the CA already has the
+/// root, so sending it again would only lengthen the handshake.
+fn certified_key(leaf: &agm_pki::Leaf) -> Result<Arc<CertifiedKey>, rustls::Error> {
+    let mut certificate_pem = leaf.certificate_pem.as_bytes();
+    let certificates: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut certificate_pem)
+        .collect::<Result<_, _>>()
+        .map_err(|e| rustls::Error::General(format!("the leaf certificate is not PEM: {e}")))?;
+    if certificates.is_empty() {
+        return Err(rustls::Error::General(
+            "the leaf has no certificate".to_string(),
+        ));
+    }
+    let mut key_pem = leaf.key_pem.as_bytes();
+    let Some(key) = rustls_pemfile::private_key(&mut key_pem)
+        .map_err(|e| rustls::Error::General(format!("the leaf key is not PEM: {e}")))?
+    else {
+        return Err(rustls::Error::General(
+            "the leaf has no private key".to_string(),
+        ));
+    };
+    let signing = rustls::crypto::ring::sign::any_supported_type(&key)?;
+    Ok(Arc::new(CertifiedKey::new(certificates, signing)))
+}
+
+/// The crypto provider of DESIGN §11.1: `ring`, which needs no C toolchain.
+///
+/// It is passed to every builder explicitly, so that nothing here depends on,
+/// or installs, the process-wide default provider.
+//
+// `ring` is the provider DESIGN §11.1 chooses, and this function is its only
+// constructor. rustls deprecates it for offering no post-quantum key exchange,
+// which the deprecated aws-lc-rs alternative would bring at the cost of the C
+// build the design rules out.
+#[allow(deprecated)]
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// The TLS configuration [`serve`] accepts connections with.
+///
+/// # Errors
+/// Returns [`Error::Tls`] when this `rustls` build has no usable protocol
+/// versions, which every connection would then fail on.
+fn tls_config(resolver: Arc<CertResolver>) -> Result<rustls::ServerConfig, Error> {
+    let mut config = rustls::ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .map_err(Error::Tls)?
+        .with_no_client_auth()
+        .with_cert_resolver(resolver);
+    config.alpn_protocols = vec![ALPN_HTTP11.as_bytes().to_vec()];
+    Ok(config)
+}
+
+/// Serve TLS and HTTP/1.1 on `listener` until the listener fails.
+///
+/// Each accepted connection is handshaken with `rustls`, which asks
+/// `resolver` for the leaf of the client's SNI name (DESIGN §5.1), and then
+/// speaks HTTP/1.1 through `hyper`. Every request goes to
+/// [`crate::http::respond`] and is answered from the store: the body of a
+/// leaf is read through [`TreeView::blob_slice`], so no file is opened here.
+/// A request the view cannot answer at all is reported on stderr and answered
+/// `500`.
+///
+/// One connection is one task, so a slow or long-lived client never delays
+/// another. A failure in a connection is reported on stderr and closes that
+/// connection only; the accept loop runs until the listener itself fails.
+/// Dropping the returned future drops the listener and leaves the connections
+/// that are already open to finish.
+///
+/// The server owns no runtime: the caller builds the runtime that polls this
+/// future, and with it the tasks of the connections.
+///
+/// # Errors
+/// Returns [`Error::Tls`] when the TLS configuration cannot be built, before
+/// the first connection, and [`Error::Accept`] when the listener fails, after
+/// which there is nothing left to serve.
+pub async fn serve(
+    listener: TcpListener,
+    resolver: Arc<CertResolver>,
+    view: Arc<TreeView>,
+    wishlist: Arc<dyn Wishlist + Send + Sync>,
+) -> Result<(), Error> {
+    let acceptor = TlsAcceptor::from(Arc::new(tls_config(resolver)?));
+    loop {
+        let (stream, peer) = listener.accept().await.map_err(Error::Accept)?;
+        let acceptor = acceptor.clone();
+        let view = Arc::clone(&view);
+        let wishlist = Arc::clone(&wishlist);
+        tokio::spawn(async move {
+            match acceptor.accept(stream).await {
+                Ok(tls) => {
+                    // The name of the handshake is the host of a request that
+                    // carries no `Host` header, and it is only readable while
+                    // the connection is open.
+                    let sni = tls.get_ref().1.server_name().map(str::to_string);
+                    if let Err(e) = connection(tls, sni, &view, wishlist.as_ref()).await {
+                        eprintln!("agm-serve: the connection with {peer} failed: {e}");
+                    }
+                }
+                Err(e) => eprintln!("agm-serve: the TLS handshake with {peer} failed: {e}"),
+            }
+        });
+    }
+}
+
+/// Serve one handshaken connection until it closes.
+///
+/// The wishlist is `Sync` as well, so that the connection, and the reference
+/// it holds, can travel in a task of its own.
+async fn connection(
+    stream: TlsStream<TcpStream>,
+    sni: Option<String>,
+    view: &TreeView,
+    wishlist: &(dyn Wishlist + Send + Sync),
+) -> Result<(), hyper::Error> {
+    let service = service_fn(move |request: HyperRequest<Incoming>| {
+        let view = view;
+        let wishlist = wishlist;
+        let sni = sni.clone();
+        async move { Ok::<_, Infallible>(handle(&request, sni.as_deref(), view, wishlist)) }
+    });
+    hyper::server::conn::http1::Builder::new()
+        .serve_connection(TokioIo::new(stream), service)
+        .await
+}
+
+/// Answer one HTTP request with the response of [`crate::http::respond`], or
+/// with a `500` when the view or the store cannot answer it.
+///
+/// Everything here is a store read and a mapping, so the call is synchronous.
+/// The body is one blob read of the whole leaf: DESIGN §5.3 streams large
+/// leaves, which is the step that keeps a leaf of hundreds of megabytes from
+/// costing that much memory.
+fn handle(
+    request: &HyperRequest<Incoming>,
+    sni: Option<&str>,
+    view: &TreeView,
+    wishlist: &dyn Wishlist,
+) -> HyperResponse<Full<Bytes>> {
+    let request = match http_request(request, sni) {
+        Ok(request) => request,
+        Err(status) => return status_response(status),
+    };
+    let response = match http::respond(view, &request, wishlist) {
+        Ok(response) => response,
+        Err(e) => {
+            report_failure(&request, &e);
+            return status_response(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    };
+    match body_bytes(view, &response.body) {
+        Ok(body) => hyper_response(&response, body),
+        Err(e) => {
+            report_failure(&request, &e);
+            status_response(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
+}
+
+/// The [`Request`] one HTTP request names.
+///
+/// The host is the `Host` header without its port, and the SNI name of the
+/// connection when there is no such header: a request that names no host
+/// answers `400` from the lookup. The path is the URI path alone, since a
+/// query is no part of a tree path (protocol §3.2).
+///
+/// # Errors
+/// Returns the status to answer when the request cannot be mapped: `400` for
+/// a `Range` header that is not one byte range.
+fn http_request(
+    request: &HyperRequest<Incoming>,
+    sni: Option<&str>,
+) -> Result<Request, StatusCode> {
+    let method = match *request.method() {
+        HyperMethod::GET => Method::Get,
+        HyperMethod::HEAD => Method::Head,
+        _ => Method::Other,
+    };
+    let host = match header_value(request, &hyper::header::HOST) {
+        Some(host) => strip_port(host),
+        None => sni.unwrap_or_default(),
+    };
+    let range = match header_value(request, &hyper::header::RANGE) {
+        Some(value) => http::parse_range(value).map_err(|_| StatusCode::BAD_REQUEST)?,
+        None => None,
+    };
+    Ok(Request {
+        method,
+        host: host.to_string(),
+        path: request.uri().path().to_string(),
+        range,
+    })
+}
+
+/// The value of the header `name`, when it is a valid string.
+fn header_value<'a>(request: &'a HyperRequest<Incoming>, name: &HeaderName) -> Option<&'a str> {
+    request.headers().get(name)?.to_str().ok()
+}
+
+/// A `Host` header value without the port it may carry.
+///
+/// `example.test:8443` names the host `example.test`, since a tree entry name
+/// never holds a port (protocol §3.2).
+fn strip_port(host: &str) -> &str {
+    let Some((name, port)) = host.rsplit_once(':') else {
+        return host;
+    };
+    if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) {
+        name
+    } else {
+        host
+    }
+}
+
+/// The bytes of a response body: the blob range of a leaf, and nothing for an
+/// empty or a redirect body.
+///
+/// # Errors
+/// Returns [`ServeError`] when the store cannot deliver the range: every blob
+/// a lookup names must be present, so the caller answers `500`.
+fn body_bytes(view: &TreeView, body: &Body) -> Result<Bytes, ServeError> {
+    match body {
+        Body::Empty | Body::Redirect(_) => Ok(Bytes::new()),
+        Body::Blob { hash, offset, len } => Ok(Bytes::from(view.blob_slice(*hash, *offset, *len)?)),
+    }
+}
+
+/// The response `hyper` sends for `response`, with `body` as its bytes.
+fn hyper_response(response: &HttpResponse, body: Bytes) -> HyperResponse<Full<Bytes>> {
+    let status = StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut hyper_response = HyperResponse::new(Full::new(body));
+    *hyper_response.status_mut() = status;
+    let headers = hyper_response.headers_mut();
+    for (name, value) in &response.headers {
+        // `respond` builds header values from validated tree attributes and
+        // its own literals; a pair the HTTP types reject is dropped rather
+        // than failing the whole response.
+        let (Ok(name), Ok(value)) = (
+            HeaderName::try_from(name.as_str()),
+            HeaderValue::try_from(value.as_str()),
+        ) else {
+            continue;
+        };
+        headers.insert(name, value);
+    }
+    hyper_response
+}
+
+/// A response with a status and no body.
+fn status_response(status: StatusCode) -> HyperResponse<Full<Bytes>> {
+    let mut response = HyperResponse::new(Full::new(Bytes::new()));
+    *response.status_mut() = status;
+    response
+}
+
+/// Report a request the server cannot answer on stderr: the answer itself
+/// says nothing about the failure.
+fn report_failure(request: &Request, error: &dyn fmt::Display) {
+    eprintln!(
+        "agm-serve: cannot answer host {} path {}: {error}",
+        request.host, request.path
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::collections::BTreeSet;
+    use std::net::SocketAddr;
+    use std::path::PathBuf;
+
+    use agm_core::root::{Kind, Root};
+    use agm_core::store::{Hash, Store};
+    use agm_core::tree::{Entry, write_node};
+    use agm_pki::Ca;
+    use rustls::pki_types::ServerName;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::TlsConnector;
+
+    /// The first served host: its root page, a page under `docs/`, and a leaf
+    /// that is a hole.
+    const HOST_A: &str = "a.example";
+    /// The second served host, so that one leaf per name can be told apart.
+    const HOST_B: &str = "b.example";
+    const BODY_A: &[u8] = b"hello from a";
+    const BODY_B: &[u8] = b"hello from b";
+    const PAGE: &[u8] = b"<html>page</html>";
+    const PAGE_PATH: &str = "/docs/page.html";
+    const CRATE: &[u8] = b"crate bytes";
+    const HOLE: &str = "gone-1.0.0.crate";
+    /// The request path of the hole.
+    const HOLE_PATH: &str = "/gone-1.0.0.crate";
+    /// A request path under a directory no leaf serves.
+    const MISSING: &str = "/docs/absent.html";
+    const CREATED: &str = "2026-12-08T19:47:50Z";
+
+    /// A store with one snapshot, reachable through an `http` root:
+    ///
+    /// ```text
+    /// a.example/
+    ///     .                   BODY_A
+    ///     docs/page.html      PAGE
+    ///     gone-1.0.0.crate    CRATE, and a hole
+    /// b.example/
+    ///     .                   BODY_B
+    /// ```
+    struct Fixture {
+        dir: PathBuf,
+        store: Arc<Store>,
+        root: Hash,
+        hole: Hash,
+    }
+
+    impl Fixture {
+        fn new(tag: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("agm-serve-tls-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let store = Arc::new(Store::open(&dir).unwrap());
+
+            let (home, home_size) = blob(&store, BODY_A);
+            let (welcome, welcome_size) = blob(&store, BODY_B);
+            let (page, page_size) = blob(&store, PAGE);
+            let (crate_hash, crate_size) = blob(&store, CRATE);
+
+            let docs = node(&store, vec![Entry::file("page.html", page, page_size)]);
+            let host_a = node(
+                &store,
+                vec![
+                    Entry::file(".", home, home_size),
+                    Entry::tree("docs", docs, page_size),
+                    Entry::file(HOLE, crate_hash, crate_size),
+                ],
+            );
+            let host_b = node(&store, vec![Entry::file(".", welcome, welcome_size)]);
+            let top = node(
+                &store,
+                vec![
+                    Entry::tree(HOST_A, host_a, home_size + page_size + crate_size),
+                    Entry::tree(HOST_B, host_b, welcome_size),
+                ],
+            );
+            let root = root(&store, Kind::Http, "http-test", top);
+            Self {
+                dir,
+                store,
+                root,
+                hole: crate_hash,
+            }
+        }
+
+        fn view(&self) -> TreeView {
+            TreeView::open(Arc::clone(&self.store), self.root).unwrap()
+        }
+
+        /// The view of a site whose only hole is the `CRATE` leaf.
+        fn holed(&self) -> TreeView {
+            self.view().with_holes(&BTreeSet::from([self.hole]))
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Store a payload leaf and return its hash and size.
+    fn blob(store: &Store, bytes: &[u8]) -> (Hash, u64) {
+        let hash = store.insert(&Hash::of(bytes), bytes).unwrap();
+        (hash, u64::try_from(bytes.len()).unwrap())
+    }
+
+    fn node(store: &Store, entries: Vec<Entry>) -> Hash {
+        write_node(store, entries).unwrap()
+    }
+
+    /// Write a snapshot root document and return its id.
+    fn root(store: &Store, kind: Kind, repository: &str, tree: Hash) -> Hash {
+        let root = Root {
+            repository: repository.to_string(),
+            kind,
+            seq: 1,
+            created: CREATED.to_string(),
+            upstream_point: "test".to_string(),
+            parent: None,
+            tree,
+            files: 0,
+            bytes: 0,
+        };
+        let text = root.to_cjson().unwrap();
+        store
+            .insert(&Hash::of(text.as_bytes()), text.as_bytes())
+            .unwrap()
+    }
+
+    /// The CA each test serves from: the one the operators generate offline.
+    fn ca() -> Ca {
+        Ca::generate("agm-serve test CA", 30, None).unwrap()
+    }
+
+    /// The trust store of a client that trusts `ca` and nothing else.
+    fn root_store(ca: &Ca) -> rustls::RootCertStore {
+        let pem = ca.certificate_pem();
+        let mut roots = rustls::RootCertStore::empty();
+        for certificate in rustls_pemfile::certs(&mut pem.as_bytes()) {
+            roots.add(certificate.unwrap()).unwrap();
+        }
+        roots
+    }
+
+    /// A client that trusts `roots`, with the provider of this module.
+    fn client_config(roots: &rustls::RootCertStore) -> Arc<rustls::ClientConfig> {
+        let config = rustls::ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots.clone())
+            .with_no_client_auth();
+        Arc::new(config)
+    }
+
+    /// The wishlist of one test.
+    #[derive(Default)]
+    struct Wishes(Mutex<Vec<(String, String)>>);
+
+    impl Wishlist for Wishes {
+        fn wish(&self, host: &str, path: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((host.to_string(), path.to_string()));
+        }
+    }
+
+    impl Wishes {
+        fn taken(&self) -> Vec<(String, String)> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// One request over a fresh TLS connection that trusts `config`'s roots
+    /// alone: the status code and the body of the answer.
+    async fn exchange(
+        addr: SocketAddr,
+        config: &Arc<rustls::ClientConfig>,
+        method: &str,
+        host: &str,
+        path: &str,
+    ) -> (u16, Vec<u8>) {
+        let connector = TlsConnector::from(Arc::clone(config));
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let name = ServerName::try_from(host).unwrap().to_owned();
+        // The client verifies the leaf against `host`, so this fails unless
+        // the server selected the leaf issued for that very name.
+        let mut tls = connector.connect(name, stream).await.unwrap();
+        let request =
+            format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        tls.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        tls.read_to_end(&mut response).await.unwrap();
+        split_response(&response)
+    }
+
+    /// The status code and body of one complete HTTP/1.1 response.
+    fn split_response(response: &[u8]) -> (u16, Vec<u8>) {
+        let blank = response
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .unwrap();
+        let (head, body) = response.split_at(blank + 4);
+        let head = std::str::from_utf8(head).unwrap();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, body.to_vec())
+    }
+
+    /// Whether `haystack` holds `needle`'s bytes.
+    fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
+
+    #[test]
+    fn one_leaf_per_host_is_cached() {
+        let resolver = CertResolver::new(ca(), 30);
+        let first = resolver.leaf(Some(HOST_A)).unwrap();
+        let second = resolver.leaf(Some(HOST_A)).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "a second request re-issued");
+        assert_eq!(first.cert, second.cert);
+        assert_eq!(resolver.lock_leaves().len(), 1);
+    }
+
+    #[test]
+    fn no_sni_name_gets_no_certificate() {
+        let resolver = CertResolver::new(ca(), 30);
+        assert!(resolver.leaf(None).is_none());
+        assert!(resolver.lock_leaves().is_empty(), "a leaf was issued");
+    }
+
+    #[test]
+    fn a_leaf_names_its_own_host_only() {
+        let resolver = CertResolver::new(ca(), 30);
+        let leaf_a = resolver.leaf(Some(HOST_A)).unwrap();
+        let leaf_b = resolver.leaf(Some(HOST_B)).unwrap();
+        assert!(!Arc::ptr_eq(&leaf_a, &leaf_b));
+        let der_a = leaf_a.cert.first().unwrap().as_ref();
+        let der_b = leaf_b.cert.first().unwrap().as_ref();
+        // The name is in the leaf's subject and its subjectAltName, so the
+        // DER of one host's leaf cannot hold the other host's name.
+        assert!(contains(der_a, HOST_A.as_bytes()));
+        assert!(!contains(der_a, HOST_B.as_bytes()));
+        assert!(contains(der_b, HOST_B.as_bytes()));
+        assert!(!contains(der_b, HOST_A.as_bytes()));
+        assert_eq!(resolver.lock_leaves().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_request_is_served_over_tls() {
+        let fixture = Fixture::new("serve");
+        let ca = ca();
+        let config = client_config(&root_store(&ca));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let wishes = Arc::new(Wishes::default());
+        let server = tokio::spawn(serve(
+            listener,
+            Arc::new(CertResolver::new(ca, 30)),
+            Arc::new(fixture.holed()),
+            Arc::clone(&wishes) as Arc<dyn Wishlist + Send + Sync>,
+        ));
+        // The directory URL of the host: its `.` entry.
+        let (status, body) = exchange(addr, &config, "GET", HOST_A, "/").await;
+        assert_eq!(status, 200);
+        assert_eq!(body, BODY_A);
+        // A path no leaf serves.
+        let (status, body) = exchange(addr, &config, "GET", HOST_A, MISSING).await;
+        assert_eq!(status, 404);
+        assert_eq!(body, Vec::<u8>::new());
+        // A path whose leaf is in the missing set (protocol §6.1).
+        let (status, body) = exchange(addr, &config, "GET", HOST_A, HOLE_PATH).await;
+        assert_eq!(status, 410);
+        assert_eq!(body, Vec::<u8>::new());
+        // A leaf the store has, at a path under a directory.
+        let (status, body) = exchange(addr, &config, "GET", HOST_A, PAGE_PATH).await;
+        assert_eq!(status, 200);
+        assert_eq!(body, PAGE);
+        // A `HEAD` has the status of the `GET` and no body.
+        let (status, body) = exchange(addr, &config, "HEAD", HOST_A, PAGE_PATH).await;
+        assert_eq!(status, 200);
+        assert_eq!(body, Vec::<u8>::new());
+        // The other host gets the leaf issued for it: the client checks the
+        // name, so this fails if the resolver hands out the wrong one.
+        let (status, body) = exchange(addr, &config, "GET", HOST_B, "/").await;
+        assert_eq!(status, 200);
+        assert_eq!(body, BODY_B);
+        assert_eq!(
+            wishes.taken(),
+            vec![(HOST_A.to_string(), "/docs/absent.html".to_string())]
+        );
+        server.abort();
+    }
+}

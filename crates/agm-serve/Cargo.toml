@@ -10,3 +10,26 @@ workspace = true
 
 [dependencies]
 agm-core = { path = "../agm-core" }
+# The offline CA and leaf certificates the SNI resolver serves (DESIGN §5.1).
+agm-pki = { path = "../agm-pki" }
+# A body from a byte buffer: one leaf range, already read from the store.
+bytes = "1"
+# hyper's body type, `Full`, which has an exact size.
+http-body-util = "0.1"
+# HTTP/1.1 over any IO stream: the server, its service and its request type.
+hyper = { version = "1", features = ["server", "http1"] }
+# Adapts tokio streams to hyper's IO traits (`TokioIo`).
+hyper-util = { version = "0.1", features = ["tokio"] }
+# TLS with the `ring` provider, and no C build (DESIGN §11.1).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# The certificates and keys of `agm-pki` arrive as PEM text.
+rustls-pemfile = "2"
+# The runtime that owns the sockets, and `#[tokio::test]`.
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+# The async TLS acceptor on top of rustls.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+
+[dev-dependencies]
+# The end-to-end test writes its HTTP/1.1 requests on the wire itself, which
+# needs `AsyncReadExt` and `AsyncWriteExt`. The server needs neither.
+tokio = { version = "1", features = ["io-util"] }

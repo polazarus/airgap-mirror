@@ -1,0 +1,710 @@
+//! The `agm import` command: reading a volume directory and applying its
+//! transitions (protocol §5.5, §6.1, §6.3 and §7).
+//!
+//! The archives are only transport; the signed `volume.json` is the
+//! authority (protocol §5.5). [`run`] parses it, collects what the volume
+//! holds — a payload entry by its listed logical path, a structural entry
+//! by the `<hh><h12>` prefix of its path — stages the blobs a kept root
+//! reaches, and then applies the transitions one at a time.
+//!
+//! Reading is the attack surface, so every entry is matched by name, read
+//! no further than the manifest's sizes allow, and staged only after its
+//! bytes hash to what it claims. An entry that matches nothing is counted
+//! and dropped, and an archive that is gone leaves holes rather than
+//! failing the volume (protocol §5.5).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use agm_archive::reader::{self, Entry, Limits};
+use agm_core::root::Root;
+use agm_core::store::Hash;
+use agm_core::tree::{EntryKind, Node};
+use agm_core::volume::{FileKind, Transition, Volume};
+use agm_import::import::STAGING_DIR;
+use agm_import::{Error as ImportError, ImportStore, staging};
+
+use crate::VOLUME_FILE;
+
+/// What one import run did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Report {
+    /// One line per transition: `<repository> <seq> <tid-or-dash> <status>`.
+    pub lines: Vec<String>,
+    /// Lines for stderr: a transition that failed, or a result that is
+    /// recorded but not live yet.
+    pub notes: Vec<String>,
+    /// Whether a transition failed for a reason other than waiting for its
+    /// base.
+    pub failed: bool,
+    /// How many transitions moved their repository forward.
+    pub applied: u64,
+    /// How many transitions the repository is not at a base of.
+    pub waiting: u64,
+    /// How many blobs the run staged.
+    pub staged: u64,
+    /// How many entries matched neither a payload file nor a structural
+    /// blob, and were dropped.
+    pub ignored: u64,
+}
+
+impl Report {
+    /// Whether no transition failed.
+    #[must_use]
+    pub fn ok(&self) -> bool {
+        !self.failed
+    }
+
+    /// The summary line: `applied <n>, waiting <m>, staged <k> blobs`.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        format!(
+            "applied {}, waiting {}, staged {} blobs",
+            self.applied, self.waiting, self.staged
+        )
+    }
+}
+
+/// What one run collected from the volume, before anything is staged.
+#[derive(Debug, Default)]
+struct Collected {
+    /// Payload blobs: the entries whose bytes hash to a listed file.
+    payload: BTreeMap<Hash, Vec<u8>>,
+    /// Structural blobs: the entries whose bytes hash to the `<hh><h12>`
+    /// prefix of their path.
+    structural: BTreeMap<Hash, Vec<u8>>,
+    /// Entries that matched nothing and were not used.
+    ignored: u64,
+}
+
+/// Import the volume in `volume_dir` into the store in `store_dir`, and
+/// report what each transition did.
+///
+/// `verify` re-reads what was staged before the main store is written, the
+/// way `agm export` re-reads the medium it wrote (protocol §5.8); the
+/// `--no-verify` flag turns that off.
+///
+/// # Errors
+/// Returns the message for stderr when the manifest cannot be read or
+/// parsed, an archive cannot be scanned, a blob cannot be staged or
+/// committed, or a repository state cannot be read.
+pub(crate) fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<Report, String> {
+    let manifest = volume_dir.join(VOLUME_FILE);
+    let text = fs::read_to_string(&manifest)
+        .map_err(|error| format!("reading {}: {error}", manifest.display()))?;
+    let volume =
+        Volume::from_cjson(&text).map_err(|error| format!("{}: {error}", manifest.display()))?;
+    let store = ImportStore::open(store_dir).map_err(|error| error.to_string())?;
+
+    let mut collected = Collected::default();
+    let expected = payload_files(&volume);
+    scan_payload(volume_dir, &volume, &expected, &mut collected)?;
+    scan_structural(volume_dir, &volume, &mut collected)?;
+
+    // A structural blob is authenticated by being reachable from a root in
+    // `keep`, not by being listed, so only the reachable ones are used
+    // (protocol §5.2, §6.1).
+    let reachable = reachable(&volume, &collected.structural, &store)?;
+    let Collected {
+        payload,
+        structural,
+        ignored,
+    } = collected;
+    let mut blobs: BTreeMap<Hash, Vec<u8>> = structural
+        .into_iter()
+        .filter(|(hash, _)| reachable.contains(hash))
+        .collect();
+    let structural_hashes: Vec<Hash> = blobs.keys().copied().collect();
+    blobs.extend(payload);
+
+    for (hash, bytes) in &blobs {
+        store
+            .stage_blob(hash, bytes)
+            .map_err(|error| format!("staging {hash}: {error}"))?;
+    }
+    let hashes: Vec<Hash> = blobs.keys().copied().collect();
+    let mut report = Report {
+        staged: count(hashes.len()),
+        ignored,
+        ..Report::default()
+    };
+    if verify {
+        verify_staged(&store, &hashes)?;
+    }
+    // `apply` commits the transition's listed files; a structural blob is
+    // not one of them, so moving the reachable ones into the main store is
+    // this command's step (protocol §6.3 step 2).
+    for hash in &structural_hashes {
+        store
+            .commit_staged(hash)
+            .map_err(|error| format!("committing {hash}: {error}"))?;
+    }
+    for transition in &volume.transitions {
+        apply_transition(&store, &volume, transition, &mut report);
+    }
+    Ok(report)
+}
+
+/// The payload files of the volume by logical path, with the hash and the
+/// size they must have (protocol §5.3).
+///
+/// A git bundle is left out: importing one is a verify and a fetch, which
+/// this command does not do yet, so a bundle stays a hole
+/// (protocol §6.3 step 1).
+fn payload_files(volume: &Volume) -> BTreeMap<String, (Hash, u64)> {
+    let mut files = BTreeMap::new();
+    for transition in &volume.transitions {
+        for file in &transition.files {
+            if file.kind == FileKind::Blob {
+                files.insert(file.path.clone(), (file.sha256, file.size));
+            }
+        }
+    }
+    files
+}
+
+/// Read the payload archives and keep every entry whose bytes hash to a
+/// listed payload file (protocol §5.5, §6.1).
+///
+/// # Errors
+/// Returns the message for stderr when an archive cannot be read.
+fn scan_payload(
+    volume_dir: &Path,
+    volume: &Volume,
+    expected: &BTreeMap<String, (Hash, u64)>,
+    collected: &mut Collected,
+) -> Result<(), String> {
+    // One limit for the whole set, the largest listed size plus one, so an
+    // entry that grew in transit is cut off (protocol §5.5).
+    let limit = expected
+        .values()
+        .map(|&(_, size)| size)
+        .max()
+        .unwrap_or_default()
+        .saturating_add(1);
+    let limits = Limits {
+        max_entry_bytes: limit,
+    };
+    for archive in &volume.archives {
+        let path = volume_dir.join(archive);
+        let Some(summary) = scan_archive(&path, limits, |entry| {
+            let entry_path = entry.path().to_string();
+            let Some(&(hash, _size)) = expected.get(&entry_path) else {
+                collected.ignored += 1;
+                return Ok(());
+            };
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes)?;
+            if entry.oversize() || Hash::of(&bytes) != hash {
+                // Altered bytes are never stored: the file is a hole
+                // (protocol §6.1).
+                collected.ignored += 1;
+                return Ok(());
+            }
+            collected.payload.insert(hash, bytes);
+            Ok(())
+        })?
+        else {
+            continue;
+        };
+        collected.ignored += count(summary.skipped.len());
+    }
+    Ok(())
+}
+
+/// Read the structural archives and keep every entry whose bytes hash to
+/// the `<hh><h12>` prefix of its own path (protocol §6.1).
+///
+/// # Errors
+/// Returns the message for stderr when an archive cannot be read.
+fn scan_structural(
+    volume_dir: &Path,
+    volume: &Volume,
+    collected: &mut Collected,
+) -> Result<(), String> {
+    for meta in &volume.meta {
+        let path = volume_dir.join(&meta.file);
+        let limits = Limits {
+            max_entry_bytes: meta.max_blob.saturating_add(1),
+        };
+        let Some(summary) = scan_archive(&path, limits, |entry| {
+            let Some(prefix) = structural_prefix(entry.path()) else {
+                collected.ignored += 1;
+                return Ok(());
+            };
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes)?;
+            let hash = Hash::of(&bytes);
+            if entry.oversize() || !hash.to_hex().starts_with(&prefix) {
+                collected.ignored += 1;
+                return Ok(());
+            }
+            collected.structural.insert(hash, bytes);
+            Ok(())
+        })?
+        else {
+            continue;
+        };
+        collected.ignored += count(summary.skipped.len());
+    }
+    Ok(())
+}
+
+/// Scan one archive; a file that is not there is an archive that was lost
+/// or quarantined in transit, whose entries all become holes
+/// (protocol §5.5 case 4).
+///
+/// # Errors
+/// Returns the message for stderr when the archive cannot be read.
+fn scan_archive(
+    path: &Path,
+    limits: Limits,
+    sink: impl FnMut(&mut Entry<'_>) -> std::io::Result<()>,
+) -> Result<Option<reader::Summary>, String> {
+    match reader::scan(path, limits, sink) {
+        Ok(summary) => Ok(Some(summary)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("reading {}: {error}", path.display())),
+    }
+}
+
+/// Every root, tree node and leaf reachable from the transitions' kept
+/// roots, taking the blobs the volume holds and those the store already
+/// has (protocol §6.1, §6.3 step 4).
+///
+/// # Errors
+/// Returns the message for stderr when the main store cannot be read.
+fn reachable(
+    volume: &Volume,
+    structural: &BTreeMap<Hash, Vec<u8>>,
+    store: &ImportStore,
+) -> Result<BTreeSet<Hash>, String> {
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<Hash> = volume
+        .transitions
+        .iter()
+        .flat_map(|transition| transition.keep.iter().copied())
+        .collect();
+    while let Some(hash) = stack.pop() {
+        if !seen.insert(hash) {
+            continue;
+        }
+        let Some(bytes) = held(structural, store, &hash)? else {
+            // A structural blob that is neither in the volume nor in the
+            // store: its subtree is unknown until a later volume brings it.
+            continue;
+        };
+        if let Ok(text) = std::str::from_utf8(&bytes)
+            && let Ok(root) = Root::from_cjson(text)
+        {
+            stack.push(root.tree);
+            continue;
+        }
+        let Ok(node) = Node::decode(&bytes) else {
+            // A leaf, and nothing is below it.
+            continue;
+        };
+        match node {
+            Node::Directory(entries) => {
+                for entry in entries {
+                    if entry.kind == EntryKind::File {
+                        seen.insert(entry.hash);
+                    } else {
+                        stack.push(entry.hash);
+                    }
+                }
+            }
+            Node::Bucket { children, .. } => {
+                stack.extend(children.into_iter().map(|child| child.hash));
+            }
+        }
+    }
+    Ok(seen)
+}
+
+/// The bytes of `hash`: from the volume, or else from the main store.
+///
+/// # Errors
+/// Returns the message for stderr when the main store cannot be read.
+fn held(
+    structural: &BTreeMap<Hash, Vec<u8>>,
+    store: &ImportStore,
+    hash: &Hash,
+) -> Result<Option<Vec<u8>>, String> {
+    if let Some(bytes) = structural.get(hash) {
+        return Ok(Some(bytes.clone()));
+    }
+    store.store().get(hash).map_err(|error| error.to_string())
+}
+
+/// The `<hh><h12>` of a structural logical path `meta/<hh>/<h12>-<name>`,
+/// or `None` when the path does not have that shape (protocol §5.2, §6.1).
+fn structural_prefix(path: &str) -> Option<String> {
+    let mut segments = path.split('/');
+    if segments.next()? != "meta" {
+        return None;
+    }
+    let shard = segments.next()?;
+    let name = segments.next()?;
+    if segments.next().is_some() {
+        return None;
+    }
+    let prefix = name.split_once('-')?.0;
+    if shard.len() != 2 || prefix.len() != 12 {
+        return None;
+    }
+    let hex = format!("{shard}{prefix}");
+    if !hex.bytes().all(is_lower_hex) {
+        return None;
+    }
+    Some(hex)
+}
+
+/// Whether `byte` is a lowercase hex digit.
+const fn is_lower_hex(byte: u8) -> bool {
+    matches!(byte, b'0'..=b'9' | b'a'..=b'f')
+}
+
+/// Re-read every staged blob and check it against its hash, the way
+/// `agm export` re-reads the medium it wrote (protocol §5.8, §6.2).
+///
+/// # Errors
+/// Returns the message for stderr when a staged blob cannot be read or
+/// does not hash to its name.
+fn verify_staged(store: &ImportStore, hashes: &[Hash]) -> Result<(), String> {
+    let staging = store.root.join(STAGING_DIR);
+    for hash in hashes {
+        let path = staging::blob_path(&staging, hash);
+        let bytes =
+            fs::read(&path).map_err(|error| format!("reading {}: {error}", path.display()))?;
+        let actual = Hash::of(&bytes);
+        if actual != *hash {
+            return Err(format!("the staged copy of {hash} hashes to {actual}"));
+        }
+    }
+    Ok(())
+}
+
+/// Apply one transition and record its line (protocol §6.3).
+///
+/// A transition that fails for a reason other than waiting for its base
+/// prints its error and no status line, since none of the three statuses
+/// is true of it; the run then fails.
+fn apply_transition(
+    store: &ImportStore,
+    volume: &Volume,
+    transition: &Transition,
+    report: &mut Report,
+) {
+    let repository = &transition.repository;
+    let seq = transition.result.seq;
+    let tid = tid_or_dash(transition);
+    // The state before the apply says whether the transition could move
+    // the repository forward at all (protocol §6.3).
+    let before = match store.state(repository) {
+        Ok(state) => state.map_or(0, |state| state.seq),
+        Err(error) => {
+            report.failed = true;
+            report
+                .notes
+                .push(format!("{repository} {seq} {tid}: {error}"));
+            return;
+        }
+    };
+    let status = match store.apply(volume, transition) {
+        Ok(applied) => {
+            if seq > before {
+                report.applied += 1;
+                if !applied.activated {
+                    // The result is recorded, not live: a structural blob
+                    // is still missing (protocol §6.3 step 4).
+                    report.notes.push(format!(
+                        "{repository} {seq} {tid}: the result root is held until its structural data is present"
+                    ));
+                }
+                "applied"
+            } else {
+                // A replay or an older volume, which never rolls the
+                // repository back (protocol §6.3).
+                "ignored"
+            }
+        }
+        Err(ImportError::WaitingForBase(_)) => {
+            report.waiting += 1;
+            "waiting"
+        }
+        Err(error) => {
+            report.failed = true;
+            report
+                .notes
+                .push(format!("{repository} {seq} {tid}: {error}"));
+            return;
+        }
+    };
+    report
+        .lines
+        .push(format!("{repository} {seq} {tid} {status}"));
+}
+
+/// The transition id, or `-` when the transition is not valid enough to
+/// have one (protocol §4.2.2).
+fn tid_or_dash(transition: &Transition) -> String {
+    transition.tid().unwrap_or_else(|_| "-".to_string())
+}
+
+/// A count as a `u64`.
+fn count(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+#[allow(clippy::missing_panics_doc, reason = "tests assert, which fail loudly")]
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::path::Path;
+
+    use agm_core::build::{SnapshotFile, SnapshotSpec, build_snapshot};
+    use agm_core::naming::{self, Category};
+    use agm_core::root::{Kind, Root};
+    use agm_core::store::{Hash, Store};
+    use agm_core::tree::{self, Entry};
+    use agm_core::volume::{Base, File, FileKind, Transition};
+    use agm_export::{BuiltVolume, VolumePlan, WriteOptions, write_volume};
+    use agm_import::ImportStore;
+
+    use super::run;
+
+    const CREATED: &str = "2026-12-08T19:47:50Z";
+    const BUNDLE: &str = "20261208T1947Z-3f2a9c1e";
+    const REPOSITORY: &str = "crates-top5000";
+    const PAYLOAD: &[u8] = b"crate bytes";
+    const INDEX: &[u8] = b"Package: serde\nVersion: 1.0.210\n";
+
+    /// A temporary directory of the test, cleaned first.
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("agm-cli-import-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// A byte length as a `u64`.
+    fn length(bytes: &[u8]) -> u64 {
+        u64::try_from(bytes.len()).expect("fits in a u64")
+    }
+
+    /// An online store holding one tiny snapshot, and the volume exported
+    /// from it: one payload file and one structural index, so the volume
+    /// has both kinds of archive (protocol §5.2).
+    fn exported(dir: &Path) -> (BuiltVolume, Hash, Hash) {
+        let store = Store::open(&dir.join("online")).expect("open the online store");
+        let payload = Hash::of(PAYLOAD);
+        store.insert(&payload, PAYLOAD).expect("insert the payload");
+        let index = Hash::of(INDEX);
+        store.insert(&index, INDEX).expect("insert the index");
+        // The tree is written with `write_node` and the snapshot over the
+        // same files with `build_snapshot`; the tree bytes are a function
+        // of the file set, so the snapshot names the nodes written here.
+        let host = tree::write_node(
+            &store,
+            vec![
+                Entry::file("Packages", index, length(INDEX)),
+                Entry::file("serde-1.0.210.crate", payload, length(PAYLOAD)),
+            ],
+        )
+        .expect("write the host directory");
+        let tree_hash = tree::write_node(
+            &store,
+            vec![Entry::tree(
+                "index.crates.io",
+                host,
+                length(INDEX).saturating_add(length(PAYLOAD)),
+            )],
+        )
+        .expect("write the top tree");
+        let root = build_snapshot(
+            &store,
+            &SnapshotSpec {
+                repository: REPOSITORY.to_string(),
+                kind: Kind::Cargo,
+                seq: 1,
+                created: CREATED.to_string(),
+                upstream_point: "index".to_string(),
+                parent: None,
+                files: vec![
+                    SnapshotFile {
+                        path: "index.crates.io/Packages".to_string(),
+                        hash: index,
+                        size: length(INDEX),
+                    },
+                    SnapshotFile {
+                        path: "index.crates.io/serde-1.0.210.crate".to_string(),
+                        hash: payload,
+                        size: length(PAYLOAD),
+                    },
+                ],
+            },
+        )
+        .expect("build the snapshot");
+        let text = store
+            .get(&root)
+            .expect("read the root")
+            .expect("the root is stored");
+        let document =
+            Root::from_cjson(std::str::from_utf8(&text).expect("the root is text")).expect("parse");
+        assert_eq!(
+            document.tree, tree_hash,
+            "the snapshot names the tree write_node wrote"
+        );
+
+        let path = naming::logical_path(
+            Category::Payload,
+            &payload,
+            "serde-1.0.210.crate",
+            None,
+            false,
+        );
+        let plan = VolumePlan {
+            bundle: BUNDLE.to_string(),
+            volume: 1,
+            volumes: 1,
+            created: CREATED.to_string(),
+            transitions: vec![Transition {
+                repository: REPOSITORY.to_string(),
+                bases: vec![None],
+                result: Base { seq: 1, root },
+                keep: vec![root],
+                needs: Vec::new(),
+                files: vec![File {
+                    kind: FileKind::Blob,
+                    path,
+                    sha256: payload,
+                    size: length(PAYLOAD),
+                    repo: None,
+                    prerequisites: Vec::new(),
+                    tips: Vec::new(),
+                }],
+            }],
+            structural: BTreeSet::from([root, tree_hash, index]),
+        };
+        let built = write_volume(&plan, &store, &dir.join("media"), &WriteOptions::default())
+            .expect("write the volume");
+        (built, root, payload)
+    }
+
+    #[test]
+    fn a_volume_roundtrips_from_export_to_import() {
+        let dir = temp_dir("roundtrip");
+        let (built, root, payload) = exported(&dir);
+        let tid = built.manifest.transitions[0]
+            .tid()
+            .expect("the transition has a tid");
+
+        // The volume imports into a fresh store: the transition applies,
+        // its root is live and its payload file is in the store.
+        let site = dir.join("site");
+        let report = run(&built.path, &site, true).expect("import the volume");
+        assert!(report.ok(), "{:?}", report.notes);
+        assert_eq!(report.summary(), "applied 1, waiting 0, staged 5 blobs");
+        assert_eq!(report.lines, vec![format!("{REPOSITORY} 1 {tid} applied")]);
+        assert_eq!(report.ignored, 0, "every entry of the volume is used");
+        {
+            let imported = ImportStore::open(&site).expect("open the site");
+            let state = imported
+                .state(REPOSITORY)
+                .expect("read the state")
+                .expect("the repository has a state");
+            assert_eq!(state.repository, REPOSITORY);
+            assert_eq!(state.seq, 1);
+            assert_eq!(state.root, Some(root));
+            assert_eq!(state.live, Some(root));
+            assert_eq!(state.keep, vec![root]);
+            assert_eq!(state.missing, Vec::new());
+            assert!(
+                imported
+                    .store()
+                    .contains(&payload)
+                    .expect("contains the payload")
+            );
+            assert!(imported.store().contains(&root).expect("contains the root"));
+            let verification = imported.verify().expect("verify the store");
+            assert!(verification.ok(), "{:?}", verification.problems);
+        }
+
+        // A second import of the same volume is a replay: nothing moves and
+        // nothing is lost (protocol §6.3).
+        let again = run(&built.path, &site, true).expect("import again");
+        assert!(again.ok(), "{:?}", again.notes);
+        assert_eq!(again.summary(), "applied 0, waiting 0, staged 5 blobs");
+        assert_eq!(again.lines, vec![format!("{REPOSITORY} 1 {tid} ignored")]);
+        {
+            let imported = ImportStore::open(&site).expect("reopen the site");
+            let state = imported
+                .state(REPOSITORY)
+                .expect("read the state")
+                .expect("the repository has a state");
+            assert_eq!(state.seq, 1);
+            assert_eq!(state.live, Some(root));
+            assert_eq!(state.missing, Vec::new());
+        }
+
+        // A volume whose payload archive was lost still applies: the file
+        // becomes a hole, and the root goes live because its structural
+        // data is complete (protocol §5.5 case 4, §7.1).
+        fs::remove_file(built.path.join("payload/0001.zip")).expect("remove the payload archive");
+        let holes = dir.join("site-without-payload");
+        let report = run(&built.path, &holes, true).expect("import the partial volume");
+        assert!(report.ok(), "{:?}", report.notes);
+        assert_eq!(report.summary(), "applied 1, waiting 0, staged 4 blobs");
+        let without = ImportStore::open(&holes).expect("open the site");
+        let state = without
+            .state(REPOSITORY)
+            .expect("read the state")
+            .expect("the repository has a state");
+        assert_eq!(state.seq, 1);
+        assert_eq!(state.root, Some(root));
+        assert_eq!(state.live, Some(root), "a hole does not hold the root back");
+        assert_eq!(state.missing, vec![payload]);
+        assert!(
+            !without
+                .store()
+                .contains(&payload)
+                .expect("contains the payload")
+        );
+        let verification = without.verify().expect("verify the store");
+        assert!(verification.ok(), "{:?}", verification.problems);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_verify_imports_without_reading_the_staged_copies() {
+        let dir = temp_dir("no-verify");
+        let (built, root, _payload) = exported(&dir);
+        let site = dir.join("site");
+        let report = run(&built.path, &site, false).expect("import the volume");
+        assert!(report.ok(), "{:?}", report.notes);
+        assert_eq!(report.summary(), "applied 1, waiting 0, staged 5 blobs");
+        let imported = ImportStore::open(&site).expect("open the site");
+        let state = imported
+            .state(REPOSITORY)
+            .expect("read the state")
+            .expect("the repository has a state");
+        assert_eq!(state.live, Some(root));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_manifest_that_does_not_parse_is_refused() {
+        let dir = temp_dir("bad-manifest");
+        let volume = dir.join("agm-20261208T1947Z-3f2a9c1e-v1");
+        fs::create_dir_all(&volume).expect("create the volume directory");
+        fs::write(volume.join(super::VOLUME_FILE), r#"{"agm":"volume/1"}"#)
+            .expect("write the manifest");
+        let error = run(&volume, &dir.join("site"), true).expect_err("refused");
+        assert!(error.contains("volume.json"), "{error}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

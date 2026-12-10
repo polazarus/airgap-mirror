@@ -13,6 +13,8 @@ use agm_sign::{SigningKey, TrustStore, TrustedKey};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
+mod import;
+
 /// The offline store directory when `--store` is not given.
 const DEFAULT_STORE: &str = "./agm-store";
 
@@ -118,11 +120,17 @@ enum OfflineSubcommands {
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
         store: PathBuf,
     },
-    /// Verify and apply an import volume.
+    /// Verify and import a volume from a transfer medium.
     Import {
-        /// Volume to import.
-        #[arg(value_name = "PATH")]
-        path: Option<String>,
+        /// Volume directory that holds volume.json.
+        #[arg(value_name = "VOLUME-DIR")]
+        volume: PathBuf,
+        /// Offline store directory.
+        #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
+        store: PathBuf,
+        /// Do not re-read what was staged.
+        #[arg(long)]
+        no_verify: bool,
     },
     /// Show the offline store state.
     Status {
@@ -274,7 +282,11 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
         OfflineSubcommands::Trust(trust) => run_trust(trust),
         OfflineSubcommands::Subscribe { repository, store } => run_subscribe(repository, store),
         OfflineSubcommands::Unsubscribe { repository, store } => run_unsubscribe(repository, store),
-        OfflineSubcommands::Import { .. } => todo_command("import"),
+        OfflineSubcommands::Import {
+            volume,
+            store,
+            no_verify,
+        } => run_import(volume, store, !no_verify),
         OfflineSubcommands::Status { repository, store } => {
             run_status(repository.as_deref(), store)
         }
@@ -315,6 +327,31 @@ fn run_both(commands: &BothSubcommands) -> ExitCode {
             Some(shell) => print_completions(*shell),
             None => todo_command("completions"),
         },
+    }
+}
+
+/// Import the volume in `volume_dir` and print one line per transition,
+/// then the summary line (protocol §6).
+fn run_import(volume_dir: &Path, store_dir: &Path, verify: bool) -> ExitCode {
+    let report = match import::run(volume_dir, store_dir, verify) {
+        Ok(report) => report,
+        Err(message) => return fail(&message),
+    };
+    for line in &report.lines {
+        if !write_stdout(line) {
+            return ExitCode::FAILURE;
+        }
+    }
+    for note in &report.notes {
+        write_stderr(note);
+    }
+    if !write_stdout(&report.summary()) {
+        return ExitCode::FAILURE;
+    }
+    if report.ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
@@ -812,13 +849,44 @@ mod tests {
                 Cli::try_parse_from(["agm", "import", "/media/x"]),
                 Ok(Cli {
                     offline: OfflineCommands {
-                        command: Some(OfflineSubcommands::Import { path: Some(path) }),
+                        command: Some(OfflineSubcommands::Import {
+                            volume,
+                            store,
+                            no_verify: false,
+                        }),
                     },
                     ..
-                }) if path == "/media/x"
+                }) if volume == std::path::Path::new("/media/x")
+                    && store == std::path::Path::new(DEFAULT_STORE)
             ),
-            "`agm import /media/x` should parse"
+            "`agm import /media/x` should parse and default --store"
         );
+        assert!(
+            matches!(
+                Cli::try_parse_from([
+                    "agm",
+                    "import",
+                    "/media/x",
+                    "--store",
+                    "/srv/agm",
+                    "--no-verify",
+                ]),
+                Ok(Cli {
+                    offline: OfflineCommands {
+                        command: Some(OfflineSubcommands::Import {
+                            volume,
+                            store,
+                            no_verify: true,
+                        }),
+                    },
+                    ..
+                }) if volume == std::path::Path::new("/media/x")
+                    && store == std::path::Path::new("/srv/agm")
+            ),
+            "`agm import <volume-dir> --store <dir> --no-verify` should parse"
+        );
+        // The volume directory is required.
+        assert!(Cli::try_parse_from(["agm", "import"]).is_err());
     }
 
     #[test]

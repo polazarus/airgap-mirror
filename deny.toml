@@ -3,7 +3,19 @@
 [advisories]
 version = 2
 ignore = [
-    { id = "ml-dsa", reason = "see DESIGN §11.1: ignored once" },
+    # rPGP 0.22's RSA support is never used: agm only makes and accepts
+    # algorithm 30 (ML-DSA-65+Ed25519) keys and signatures, and the trust
+    # policy refuses every other algorithm. Both advisories live in that
+    # unused RSA chain.
+    { id = "RUSTSEC-2023-0071", reason = "RSA is unused; agm uses ML-DSA-65+Ed25519 only (DESIGN 4)" },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint is reached only through the unused RSA chain" },
+    # The ML-DSA decomposition runs only when signing, on the sign host,
+    # over volume.json that agm built itself; verification of untrusted
+    # volumes does not use that path. No fixed rPGP release exists yet.
+    { id = "RUSTSEC-2025-0144", reason = "signing-only timing, sign host only (DESIGN 4, C1 2026-12-10)" },
+    # Only builds with the non-default AVX-512 backend (nightly cfg) are
+    # affected; agm builds on stable with the default backend.
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend is not used by this build (DESIGN 4, C1)" },
 ]
 
 [licenses]
@@ -15,6 +27,7 @@ allow = [
     "Apache-2.0",
     "ISC",
     "BSD-2-Clause",
+    "BSD-3-Clause",
     "Unicode-3.0",
     "CC0-1.0",
     "Zlib",

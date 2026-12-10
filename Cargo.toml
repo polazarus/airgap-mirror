@@ -36,11 +36,15 @@ autobins = false
 workspace = true
 
 [dependencies]
+agm-archive = { path = "crates/agm-archive" }
 agm-core = { path = "crates/agm-core" }
 agm-import = { path = "crates/agm-import" }
 agm-sign = { path = "crates/agm-sign" }
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
+
+[dev-dependencies]
+agm-export = { path = "crates/agm-export" }
 
 [[bin]]
 name = "agm"

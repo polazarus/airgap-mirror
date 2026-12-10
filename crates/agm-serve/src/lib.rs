@@ -7,12 +7,17 @@
 //! are never served, a filtered path is only answered by an overlay, and a
 //! hole answers `410 Gone`.
 //!
-//! [`http`] maps a request to a response on top of the lookup; the socket,
-//! TLS (`agm-pki`), and the wishlist log itself are later steps of §11.3.
+//! [`http`] maps a request to a response on top of the lookup, and
+//! [`server`] is the network layer: TLS with one leaf per SNI name
+//! ([`server::CertResolver`]) and HTTP/1.1 ([`server::serve`]). Overlay
+//! trees, the git handlers, HTTP/2 and the wishlist log itself are later
+//! steps of §11.3.
 
 pub mod http;
+pub mod server;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use agm_core::root::{Kind, Root};
 use agm_core::store::{Hash, Store};
@@ -93,6 +98,10 @@ pub enum Error {
     Tree(agm_core::tree::Error),
     /// A bucket node keys on a hash byte past the 32 bytes of a hash.
     BucketDepth(u8),
+    /// The store does not hold a blob a response needs, or holds fewer bytes
+    /// of it than the response covers. A lookup names only blobs of a usable
+    /// snapshot, so this is a corrupt or incomplete store.
+    MissingBlob(Hash),
     /// The store failed.
     Store(agm_core::store::Error),
 }
@@ -108,6 +117,7 @@ impl std::fmt::Display for Error {
             Error::BucketDepth(depth) => {
                 write!(f, "bucket node keys on byte {depth}, past the hash")
             }
+            Error::MissingBlob(hash) => write!(f, "blob {hash} is not in the store"),
             Error::Store(e) => write!(f, "store error: {e}"),
         }
     }
@@ -135,16 +145,17 @@ impl From<agm_core::root::Error> for Error {
 
 /// One snapshot, opened for lookup.
 ///
-/// The view owns nothing: it borrows the store and keeps the parsed root
-/// document (protocol §3.1), so a live snapshot is a root id and a
-/// pointer swap is a new view (protocol §7.3).
-pub struct TreeView<'store> {
-    store: &'store Store,
+/// The view holds a handle on the store and keeps the parsed root document
+/// (protocol §3.1), so a live snapshot is a root id and a pointer swap is a
+/// new view (protocol §7.3). It owns that handle rather than borrowing it, so
+/// an `Arc<TreeView>` can outlive the caller and move into a connection task.
+pub struct TreeView {
+    store: Arc<Store>,
     root: Root,
     missing: BTreeSet<Hash>,
 }
 
-impl<'store> TreeView<'store> {
+impl TreeView {
     /// Open the snapshot whose root id is `root`.
     ///
     /// The view starts with an empty missing set: every leaf resolves.
@@ -154,7 +165,7 @@ impl<'store> TreeView<'store> {
     /// `root`, [`Error::RootNotUtf8`] or [`Error::Root`] when the blob is
     /// not a valid root document (protocol §3.1), and [`Error::Store`]
     /// when the store cannot be read.
-    pub fn open(store: &'store Store, root: Hash) -> Result<Self, Error> {
+    pub fn open(store: Arc<Store>, root: Hash) -> Result<Self, Error> {
         let blob = store.get(&root)?.ok_or(Error::MissingRoot(root))?;
         let text = std::str::from_utf8(&blob).map_err(|_| Error::RootNotUtf8)?;
         let root = Root::from_cjson(text)?;
@@ -277,6 +288,25 @@ impl<'store> TreeView<'store> {
         }
     }
 
+    /// The bytes `offset..offset + len` of the blob `hash`, for the body of a
+    /// response (DESIGN §5.3).
+    ///
+    /// The network layer reads a [`http::Body::Blob`] through the view, so
+    /// that it needs no store of its own and opens no file itself.
+    ///
+    /// # Errors
+    /// Returns [`Error::MissingBlob`] when the store has no such blob, or
+    /// holds fewer than `offset + len` bytes of it, and [`Error::Store`] when
+    /// the store cannot be read.
+    pub fn blob_slice(&self, hash: Hash, offset: u64, len: u64) -> Result<Vec<u8>, Error> {
+        let blob = self.store.get(&hash)?.ok_or(Error::MissingBlob(hash))?;
+        let range = byte_range(offset, len, blob.len()).ok_or(Error::MissingBlob(hash))?;
+        match blob.get(range) {
+            Some(bytes) => Ok(bytes.to_vec()),
+            None => Err(Error::MissingBlob(hash)),
+        }
+    }
+
     /// The entry `name` of the tree node `node`, if it has one.
     fn find(&self, node: Hash, name: &str) -> Result<Option<Entry>, Error> {
         let blob = self.store.get(&node)?.ok_or(Error::MissingTree(node))?;
@@ -298,6 +328,14 @@ impl<'store> TreeView<'store> {
             }
         }
     }
+}
+
+/// The range `offset..offset + len` of a blob whose length is `blob_len`,
+/// when the blob has those bytes.
+fn byte_range(offset: u64, len: u64, blob_len: usize) -> Option<std::ops::Range<usize>> {
+    let start = usize::try_from(offset).ok()?;
+    let end = usize::try_from(offset.checked_add(len)?).ok()?;
+    (end <= blob_len).then_some(start..end)
 }
 
 /// The default content type of a path, from its extension (protocol §12).
@@ -492,7 +530,7 @@ mod tests {
     /// a test can tell the walk and the hiding rules apart from the filter.
     struct Fixture {
         dir: PathBuf,
-        store: Store,
+        store: Arc<Store>,
         cargo_root: Hash,
         pypi_root: Hash,
         raw_root: Hash,
@@ -508,7 +546,7 @@ mod tests {
         fn new(tag: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("agm-serve-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
-            let store = Store::open(&dir).unwrap();
+            let store = Arc::new(Store::open(&dir).unwrap());
 
             let (index_dot, index_dot_size) = blob(&store, b"<html>index</html>");
             let (names, names_size) = blob(&store, b"numpy\nserde\n");
@@ -584,21 +622,21 @@ mod tests {
             }
         }
 
-        fn cargo(&self) -> TreeView<'_> {
-            TreeView::open(&self.store, self.cargo_root).unwrap()
+        fn cargo(&self) -> TreeView {
+            TreeView::open(Arc::clone(&self.store), self.cargo_root).unwrap()
         }
 
-        fn pypi(&self) -> TreeView<'_> {
-            TreeView::open(&self.store, self.pypi_root).unwrap()
+        fn pypi(&self) -> TreeView {
+            TreeView::open(Arc::clone(&self.store), self.pypi_root).unwrap()
         }
 
-        fn raw(&self) -> TreeView<'_> {
-            TreeView::open(&self.store, self.raw_root).unwrap()
+        fn raw(&self) -> TreeView {
+            TreeView::open(Arc::clone(&self.store), self.raw_root).unwrap()
         }
 
         /// A cargo view with `missing` as its missing set (protocol §4.1).
-        fn cargo_with_holes(&self, missing: &BTreeSet<Hash>) -> TreeView<'_> {
-            TreeView::open(&self.store, self.cargo_root)
+        fn cargo_with_holes(&self, missing: &BTreeSet<Hash>) -> TreeView {
+            TreeView::open(Arc::clone(&self.store), self.cargo_root)
                 .unwrap()
                 .with_holes(missing)
         }
@@ -948,7 +986,7 @@ mod tests {
         // (protocol §3.2); the walk follows the hash prefix to the child.
         let dir = std::env::temp_dir().join(format!("agm-serve-bucket-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let store = Store::open(&dir).unwrap();
+        let store = Arc::new(Store::open(&dir).unwrap());
         let names: Vec<String> = (0..=agm_core::tree::BUCKET_THRESHOLD)
             .map(|i| format!("entry{i:04}"))
             .collect();
@@ -960,7 +998,7 @@ mod tests {
         let bucket = node(&store, entries);
         let top = node(&store, vec![Entry::tree("big.example", bucket, 0)]);
         let root = root(&store, Kind::Http, "http-test", top);
-        let view = TreeView::open(&store, root).unwrap();
+        let view = TreeView::open(Arc::clone(&store), root).unwrap();
         let last = names.last().unwrap();
         let (hash, _, _) = file(view.lookup("big.example", last).unwrap());
         assert_eq!(hash, Hash::of(last.as_bytes()));
@@ -978,7 +1016,7 @@ mod tests {
         // must be an error, never a panic.
         let dir = std::env::temp_dir().join(format!("agm-serve-depth-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let store = Store::open(&dir).unwrap();
+        let store = Arc::new(Store::open(&dir).unwrap());
         let deep = Node::Bucket {
             depth: 200,
             children: Vec::new(),
@@ -987,7 +1025,7 @@ mod tests {
         let bucket = store.insert(&Hash::of(&blob), &blob).unwrap();
         let top = node(&store, vec![Entry::tree("big.example", bucket, 0)]);
         let root = root(&store, Kind::Http, "http-test", top);
-        let view = TreeView::open(&store, root).unwrap();
+        let view = TreeView::open(Arc::clone(&store), root).unwrap();
         assert!(matches!(
             view.lookup("big.example", "entry"),
             Err(Error::BucketDepth(200))
@@ -1001,7 +1039,7 @@ mod tests {
         let fixture = Fixture::new("missing");
         let absent = Hash::of(b"no such root");
         assert!(matches!(
-            TreeView::open(&fixture.store, absent),
+            TreeView::open(Arc::clone(&fixture.store), absent),
             Err(Error::MissingRoot(hash)) if hash == absent
         ));
         // Structural blobs must be present for a snapshot to be usable
@@ -1011,7 +1049,7 @@ mod tests {
             vec![Entry::tree("dangling.example", Hash::of(b"absent"), 0)],
         );
         let root = root(&fixture.store, Kind::Http, "http-test", dangling);
-        let view = TreeView::open(&fixture.store, root).unwrap();
+        let view = TreeView::open(Arc::clone(&fixture.store), root).unwrap();
         assert!(matches!(
             view.lookup("dangling.example", "x"),
             Err(Error::MissingTree(_))
@@ -1022,16 +1060,16 @@ mod tests {
     fn a_root_that_is_not_a_root_document_is_an_error() {
         let dir = std::env::temp_dir().join(format!("agm-serve-root-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let store = Store::open(&dir).unwrap();
+        let store = Arc::new(Store::open(&dir).unwrap());
         let id = store.insert(&Hash::of(b"not cjson"), b"not cjson").unwrap();
         assert!(matches!(
-            TreeView::open(&store, id),
+            TreeView::open(Arc::clone(&store), id),
             Err(Error::Root(agm_core::root::Error::Cjson(_)))
         ));
         let not_utf8 = [0xffu8];
         let id = store.insert(&Hash::of(&not_utf8), &not_utf8).unwrap();
         assert!(matches!(
-            TreeView::open(&store, id),
+            TreeView::open(Arc::clone(&store), id),
             Err(Error::RootNotUtf8)
         ));
         let _ = std::fs::remove_dir_all(&dir);

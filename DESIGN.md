@@ -220,6 +220,11 @@ The online side uses the same sha256-named blob store as the offline side.
   - The one open known issue is the `rsa` crate's exposure to the Marvin timing attack. It concerns RSA keys only; `agm` uses ML-DSA-65+Ed25519 exclusively, and the trust policy accepts no RSA or SHA-1 signatures (protocol §9.2).
   - `cargo deny check advisories` is clean on the workspace. The `ml-dsa` advisory is ignored once, as planned, and is unmatched until `pgp` becomes a dependency; re-run the check when `agm-sign` lands.
   - Consequence for the code: verification is bounded like every other read from transfer media (a maximum signature and key size, no unbounded parsing), since a signature file arrives from the same disks as the payload.
+  - **2026-12-10, once `agm-sign` existed:** `cargo deny check advisories` reports four advisories in rPGP 0.22's crypto stack, and no fixed rPGP release exists. Each is ignored in `deny.toml` with its reason, and the reasoning is:
+    - RUSTSEC-2023-0071 (`rsa`, Marvin) and RUSTSEC-2026-0387 (`crypto-bigint`, constant-time ops): both are reached only through rPGP's RSA support, which `agm` never uses. It makes and accepts algorithm-30 keys and signatures only, and the trust policy refuses everything else (`PolicyNotMet`), so the RSA code path is never entered.
+    - RUSTSEC-2025-0144 (`ml-dsa`, timing in decomposition): decomposition runs only when **signing**, on the sign host, over `volume.json` that `agm` built itself. Verifying an untrusted volume does not exercise it, so an attacker watching the air gap gains nothing from it.
+    - RUSTSEC-2026-0620 (`curve25519-dalek`, AVX-512 arithmetic): only builds with the non-default AVX-512 backend (`--cfg curve25519_dalek_backend=\"unstable_avx512\"`, nightly) are affected. `agm` builds on stable with the default backend.
+    - Revisit all four when rPGP 0.23 lands; that is the trigger to re-run C1. Recorded as an open question in §13.
 - **Key rotation, bootstrap and verification time** are specified in [`docs/protocol.md`](docs/protocol.md) §9.
 - **Derived files are generated offline.** The filtered indexes (§7) are computed by the offline side from the raw upstream indexes in its own store.
 
@@ -751,3 +756,5 @@ No design decision is open. Four checks remain, each scheduled in a phase (§11.
 | C2 | concatenated multi-signer signatures with rPGP and `sqv --signatures N` | 1b, first |
 | C3 | uv's Python download metadata: embedded or fetched at run time | 3, before `agm-src-uv` |
 | C4 | rPGP without default features verifies RSA (`InRelease`, rustup `.asc`) | 7, before the sign host |
+
+One follow-up is recorded from C1: rPGP 0.22's crypto stack carries four advisories with no fixed release. They are ignored with reasons in `deny.toml` and analysed in §4; re-run C1 when rPGP 0.23 appears, and treat a cryptography fix in `ml-dsa` or `curve25519-dalek` as a reason to patch the dependency tree even without a new rPGP release.

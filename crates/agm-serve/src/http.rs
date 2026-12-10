@@ -241,7 +241,7 @@ pub trait Wishlist {
 /// that the caller logs it and answers a server error itself; every
 /// protocol outcome is an `Ok` response.
 pub fn respond(
-    view: &TreeView<'_>,
+    view: &TreeView,
     request: &Request,
     wishlist: &dyn Wishlist,
 ) -> Result<HttpResponse, Error> {
@@ -418,6 +418,7 @@ mod tests {
 
     use std::cell::RefCell;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     use agm_core::root::{Kind, Root};
     use agm_core::store::Store;
@@ -443,7 +444,7 @@ mod tests {
     /// ```
     struct Fixture {
         dir: PathBuf,
-        store: Store,
+        store: Arc<Store>,
         root: Hash,
         page: Hash,
         data: Hash,
@@ -455,7 +456,7 @@ mod tests {
         fn new(tag: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("agm-http-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
-            let store = Store::open(&dir).unwrap();
+            let store = Arc::new(Store::open(&dir).unwrap());
 
             let (page, page_size) = blob(&store, b"<html>page</html>");
             let (data, data_len) = blob(&store, b"0123456789");
@@ -504,13 +505,13 @@ mod tests {
             }
         }
 
-        fn view(&self) -> TreeView<'_> {
-            TreeView::open(&self.store, self.root).unwrap()
+        fn view(&self) -> TreeView {
+            TreeView::open(Arc::clone(&self.store), self.root).unwrap()
         }
 
         /// The view of a site whose single hole is the `crate` leaf.
-        fn holed(&self) -> TreeView<'_> {
-            TreeView::open(&self.store, self.root)
+        fn holed(&self) -> TreeView {
+            TreeView::open(Arc::clone(&self.store), self.root)
                 .unwrap()
                 .with_holes(&std::collections::BTreeSet::from([self.hole]))
         }
@@ -587,7 +588,7 @@ mod tests {
             .map(|(_, value)| value.as_str())
     }
 
-    fn answer(view: &TreeView<'_>, request: &Request) -> HttpResponse {
+    fn answer(view: &TreeView, request: &Request) -> HttpResponse {
         respond(view, request, &Wishes::default()).unwrap()
     }
 
@@ -802,7 +803,7 @@ mod tests {
             vec![Entry::tree("dangling.test", Hash::of(b"absent"), 0)],
         );
         let root = root(&fixture.store, Kind::Http, "http-test", top);
-        let view = TreeView::open(&fixture.store, root).unwrap();
+        let view = TreeView::open(Arc::clone(&fixture.store), root).unwrap();
         let mut request = request(Method::Get, "x");
         request.host = "dangling.test".to_string();
         let wishes = Wishes::default();
