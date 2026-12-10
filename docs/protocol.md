@@ -54,7 +54,7 @@ There are several offline sites, and **the protocol carries no site identity**, 
   - In binary formats: 32 raw bytes.
   - In text: 64 lowercase hex characters.
 - **Integers in binary formats:** unsigned, big-endian (`u8`, `u16`, `u32`, `u64`).
-- **Timestamps:** RFC 3339 UTC with second precision, e.g. `2026-12-08T19:47:50Z`.
+- **Timestamps:** RFC 3339 UTC with second precision in the `Z` form, e.g. `2026-12-08T19:47:50Z`. Offsets such as `+00:00` are not used, so a timestamp is always exactly 20 characters.
 - **Canonical JSON (CJSON):** used wherever bytes are hashed. It is the subset of RFC 8785 (JCS) below:
   - UTF-8;
   - object keys sorted by their UTF-16 code units (JCS); all keys are ASCII here, so this is plain byte order;
@@ -299,12 +299,12 @@ It leaves the air gap only on outbound media, preferably write-once, as the only
 | `created` | offline clock. Informative only. |
 | `formats` | the formats the offline `agm` can read. The export for this run MUST use only these. |
 | `repositories` | the repositories this report is about. Include only those concerned: a report about one repository says nothing about the others. |
-| `imports` | volumes processed since the previous report. `result` is `applied`, `pending` or `rejected`. `errors` holds codes from §6.5 (at most 32 per volume). |
+| `imports` | volumes processed since the previous report. `result` is `applied`, `pending` or `rejected`. `errors` holds codes from §6.5 only (at most 32 per volume); any other string is a parse error. |
 | `pending` | verified volumes waiting in staging (§6.3). |
 | `held` | repositories whose new root could not go live, so their previous root stays live (§6.3). |
 | `repair` | holes the offline side wants handled, by blob hash, each in `M`. At most 10,000 hashes. |
 | `wishlist` | at most 10,000 entries. `url` is `https://` on a **mirrored host** only, at most 2048 printable ASCII characters, with no query string or fragment. `hits` is an integer. |
-| `scan` | entries collected by `agm status --scan` that passed the filters in §11.2. Names and versions must match each ecosystem's syntax. At most 50,000 entries in total. |
+| `scan` | entries collected by `agm status --scan` that passed the filters in §11.2. Names and versions must match each ecosystem's syntax: Cargo names are 1–64 characters of `[A-Za-z0-9_-]`, PyPI names 1–128 characters of `[A-Za-z0-9._-]`, and versions 1–64 printable ASCII characters without spaces; `cargo-git` entries are an `https` URL and a 40- or 64-character commit id. At most 50,000 entries in total. |
 
 ### 4.4 Have list (tier 2, recovery, per repository)
 
@@ -549,6 +549,7 @@ Archives are **only a transport layer**. The signed `files` list (with logical p
 - It reads at most the listed `size + 1` bytes of a payload entry, or `max_blob + 1` bytes of a structural entry, then stops. Decompression bombs and oversized entries are therefore cut off: they become `payload-modified`, or are discarded.
 - Entries that are not listed are ignored and logged. So are symlinks, hardlinks, device files and absolute or `..` paths.
 - Accepted compression: stored, deflate (ZIP), gzip (whole tar). Anything else, and encrypted entries, are ignored and logged; their files become holes.
+- The archive kind is recognised by **content** first (ZIP `PK\x03\x04` or `PK\x05\x06`, gzip `1F 8B`, `ustar` at offset 257) and only then by file name, since a repacked archive may travel under any name. A plain directory is read as a tree (`layout = "tree"`).
 - Implementation: the `zip` crate with only pure-Rust deflate (about 20 crates in total), and the `tar` crate (about 5), plus `flate2`, which is already a dependency.
 
 ### 5.6 Channels (feedback-free)
