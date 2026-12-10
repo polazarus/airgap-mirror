@@ -10,6 +10,10 @@ members = [
     "crates/agm-export",
     "crates/agm-sign",
     "crates/agm-src-cargo",
+    "crates/agm-src-pypi",
+    "crates/agm-src-apt",
+    "crates/agm-src-git",
+    "crates/agm-src-rustup",
 ]
 resolver = "3"
 

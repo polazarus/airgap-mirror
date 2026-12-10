@@ -1,0 +1,12 @@
+[package]
+name = "agm-src-apt"
+version = "0.1.0"
+edition = "2024"
+# Not published; the license is chosen by the operator.
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+agm-core = { path = "../agm-core" }

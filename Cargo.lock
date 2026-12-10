@@ -118,6 +118,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "agm-src-apt"
+version = "0.1.0"
+dependencies = [
+ "agm-core",
+]
+
+[[package]]
 name = "agm-src-cargo"
 version = "0.1.0"
 dependencies = [
@@ -125,7 +132,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "agm-src-git"
+version = "0.1.0"
+dependencies = [
+ "agm-core",
+]
+
+[[package]]
 name = "agm-src-http"
+version = "0.1.0"
+dependencies = [
+ "agm-core",
+]
+
+[[package]]
+name = "agm-src-pypi"
+version = "0.1.0"
+dependencies = [
+ "agm-core",
+]
+
+[[package]]
+name = "agm-src-rustup"
 version = "0.1.0"
 dependencies = [
  "agm-core",
