@@ -88,13 +88,32 @@ pub enum Source {
 }
 
 impl Source {
-    /// Decide the kind from a path: a directory is a tree, `.zip` is ZIP,
-    /// and anything else named `.tar`, `.tar.gz` or `.tgz` is tar. A
-    /// regular file that is neither is an error at open time.
+    /// Decide the kind from the content, then from the name (protocol
+    /// §5.5: an archive may travel repacked and under another name).
+    ///
+    /// A directory is a tree. A file starting with a ZIP or gzip magic, or
+    /// holding `ustar` at offset 257, is recognised whatever its name;
+    /// otherwise `.zip` means ZIP and everything else is treated as tar,
+    /// which fails cleanly if it is neither.
     #[must_use]
     pub fn of(path: &Path) -> Self {
         if path.is_dir() {
             return Source::Directory;
+        }
+        if let Ok(mut file) = File::open(path) {
+            let mut head = [0u8; 512];
+            if let Ok(read) = file.read(&mut head) {
+                let head = &head[..read];
+                if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
+                    return Source::Zip;
+                }
+                if head.starts_with(&[0x1f, 0x8b]) {
+                    return Source::Tar;
+                }
+                if head.len() >= 262 && &head[257..262] == b"ustar" {
+                    return Source::Tar;
+                }
+            }
         }
         let name = path
             .file_name()

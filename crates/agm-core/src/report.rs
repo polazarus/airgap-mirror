@@ -41,6 +41,65 @@ pub const MAX_REPAIR_HASHES: usize = 10_000;
 /// The longest import, in errors (protocol §4.3).
 pub const MAX_IMPORT_ERRORS: usize = 32;
 
+/// The error codes of protocol §6.5.
+pub const ERROR_CODES: [&str; 20] = [
+    "bad-signature",
+    "untrusted-signer",
+    "policy-not-met",
+    "policy-loosening-unconfirmed",
+    "signature-too-old",
+    "trust-statement-invalid",
+    "unsupported-format",
+    "parse-error",
+    "structural-missing",
+    "file-hash-mismatch",
+    "seq-mismatch",
+    "payload-missing",
+    "payload-modified",
+    "missing-prerequisites",
+    "git-error",
+    "incomplete-snapshot",
+    "totals-mismatch",
+    "waiting-for-base",
+    "repository-held",
+    "not-subscribed",
+];
+
+/// Whether `text` is one of the error codes of protocol §6.5.
+#[must_use]
+pub fn is_error_code(text: &str) -> bool {
+    ERROR_CODES.contains(&text)
+}
+
+/// Whether `text` looks like a Cargo crate name: 1–64 characters of
+/// ASCII alphanumerics, `-` and `_` (protocol §4.3).
+#[must_use]
+pub fn is_cargo_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+/// Whether `text` looks like a `PyPI` project name: 1–128 characters of
+/// ASCII alphanumerics, `.`, `-` and `_` (protocol §4.3).
+#[must_use]
+pub fn is_pypi_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 128
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+}
+
+/// Whether `text` is a version as the scan records it: 1–64 printable
+/// ASCII characters without spaces (protocol §4.3).
+#[must_use]
+pub fn is_version_text(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 64 && text.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
 /// The longest scan, in entries in total (protocol §4.3).
 pub const MAX_SCAN_ENTRIES: usize = 50_000;
 
@@ -430,7 +489,13 @@ impl Import {
         let errors = array(object, "errors", path)?
             .iter()
             .enumerate()
-            .map(|(i, value)| string_at(value, &format!("{path}.errors[{i}]")))
+            .map(|(i, value)| {
+                let code = string_at(value, &format!("{path}.errors[{i}]"))?;
+                if !is_error_code(&code) {
+                    return Err(invalid(&format!("{path}.errors[{i}]"), code));
+                }
+                Ok(code)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             bundle,
@@ -752,10 +817,16 @@ impl Report {
         if entries > MAX_SCAN_ENTRIES {
             return Err(too_many("scan", MAX_SCAN_ENTRIES));
         }
+        self.scan.validate()?;
         for (i, import) in self.imports.iter().enumerate() {
             let path = format!("imports[{i}]");
             if import.errors.len() > MAX_IMPORT_ERRORS {
                 return Err(too_many(&format!("{path}.errors"), MAX_IMPORT_ERRORS));
+            }
+            for (j, code) in import.errors.iter().enumerate() {
+                if !is_error_code(code) {
+                    return Err(invalid(&format!("{path}.errors[{j}]"), code));
+                }
             }
             if !is_bundle_id(&import.bundle) {
                 return Err(invalid(&format!("{path}.bundle"), &import.bundle));
@@ -874,6 +945,59 @@ fn strings_list(object: &Map<String, Value>, name: &str, path: &str) -> Result<V
         .collect()
 }
 
+impl Scan {
+    /// Validate the entries' syntax (protocol §4.3) and the total count.
+    ///
+    /// # Errors
+    /// Returns an error for an entry that does not match its ecosystem's
+    /// syntax, or for more than [`MAX_SCAN_ENTRIES`] entries in total.
+    pub fn validate(&self) -> Result<(), Error> {
+        let total = self.cargo.len()
+            + self.cargo_git.len()
+            + self.pypi.len()
+            + self.rust_toolchain.len()
+            + self.python.len();
+        if total > MAX_SCAN_ENTRIES {
+            return Err(too_many("scan", MAX_SCAN_ENTRIES));
+        }
+        for (i, [name, version]) in self.cargo.iter().enumerate() {
+            if !is_cargo_name(name) {
+                return Err(invalid(&format!("scan.cargo[{i}][0]"), name));
+            }
+            if !is_version_text(version) {
+                return Err(invalid(&format!("scan.cargo[{i}][1]"), version));
+            }
+        }
+        for (i, [url, commit]) in self.cargo_git.iter().enumerate() {
+            if !is_wish_url(url) {
+                return Err(invalid(&format!("scan.cargo-git[{i}][0]"), url));
+            }
+            if !crate::volume::is_object_id(commit) {
+                return Err(invalid(&format!("scan.cargo-git[{i}][1]"), commit));
+            }
+        }
+        for (i, [name, version]) in self.pypi.iter().enumerate() {
+            if !is_pypi_name(name) {
+                return Err(invalid(&format!("scan.pypi[{i}][0]"), name));
+            }
+            if !is_version_text(version) {
+                return Err(invalid(&format!("scan.pypi[{i}][1]"), version));
+            }
+        }
+        for (i, version) in self.rust_toolchain.iter().enumerate() {
+            if !is_version_text(version) {
+                return Err(invalid(&format!("scan.rust-toolchain[{i}]"), version));
+            }
+        }
+        for (i, version) in self.python.iter().enumerate() {
+            if !is_version_text(version) {
+                return Err(invalid(&format!("scan.python[{i}]"), version));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The two-element string arrays at `path.name`, or an error.
 fn pairs_list(
     object: &Map<String, Value>,
@@ -968,10 +1092,15 @@ fn is_host(authority: &str) -> bool {
 
 /// Whether `label` is a non-empty run of unreserved characters, `_` or `%`.
 fn is_label(label: &str) -> bool {
+    // A DNS label: 1–63 characters, alphanumeric and '-', and it neither
+    // starts nor ends with '-'.
     !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
         && label
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'%'))
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 /// Whether `host` is a non-empty host name: labels separated by dots. The
@@ -1095,7 +1224,7 @@ mod tests {
         let report = sample();
         let text = report.to_cjson()?;
         // The document is CJSON: canonical, keys sorted, no insignificant
-        // whitespace, and the fields in the order of protocol §4.3.
+        // whitespace.
         assert!(
             text.starts_with(
                 r#"{"agm":"report/1","agm_version":"0.1.0","created":"2026-12-09T08:00:00Z","formats":{"archive":["zip","tar"],"snapshot":[1],"tree":[1],"volume":[1]},"#,
@@ -1143,7 +1272,7 @@ mod tests {
     #[test]
     fn too_many_import_errors_are_rejected() {
         let errors = (0..=MAX_IMPORT_ERRORS)
-            .map(|i| format!("\"e{i}\""))
+            .map(|_| "\"parse-error\"".to_string())
             .collect::<Vec<_>>()
             .join(",");
         let text = document(
@@ -1222,5 +1351,108 @@ mod tests {
         // A document with every collection empty is valid too.
         assert!(Report::from_cjson(&document("", "")).is_ok());
         Ok(())
+    }
+
+    #[test]
+    fn scan_entries_must_match_their_ecosystem() {
+        let mut report = sample();
+        report.scan.cargo = vec![[String::new(), "1.0.0".to_string()]];
+        assert!(report.to_cjson().is_err());
+        let mut report = sample();
+        report.scan.cargo = vec![["not a name".to_string(), "1.0.0".to_string()]];
+        assert!(report.to_cjson().is_err());
+        let mut report = sample();
+        report.scan.cargo = vec![["serde".to_string(), String::new()]];
+        assert!(report.to_cjson().is_err());
+        let mut report = sample();
+        report.scan.pypi = vec![["numpy".to_string(), "1.26.4".to_string()]];
+        assert!(report.to_cjson().is_ok());
+        let mut report = sample();
+        report.scan.cargo_git = vec![["https://example.com/r".to_string(), "xyz".to_string()]];
+        assert!(report.to_cjson().is_err());
+        let mut report = sample();
+        report.scan.rust_toolchain = vec!["1.83.0".to_string()];
+        report.scan.python = vec!["3.12".to_string()];
+        assert!(report.to_cjson().is_ok());
+    }
+
+    #[test]
+    fn only_the_documented_error_codes_are_accepted() {
+        let mut report = sample();
+        report.imports[0].errors = vec!["parse-error".to_string()];
+        let text = report.to_cjson().unwrap();
+        assert_eq!(Report::from_cjson(&text).unwrap(), report);
+        report.imports[0].errors = vec!["made-up".to_string()];
+        assert!(report.to_cjson().is_err());
+        assert!(is_error_code("payload-missing"));
+        assert!(!is_error_code("Payload-Missing"));
+        assert_eq!(ERROR_CODES.len(), 20);
+    }
+
+    #[test]
+    fn the_documented_limits_have_exact_boundaries() {
+        // Imports: 32 errors are allowed, 33 are not.
+        let mut report = sample();
+        report.imports[0].errors = vec!["parse-error".to_string(); MAX_IMPORT_ERRORS];
+        assert!(report.to_cjson().is_ok());
+        report.imports[0].errors = vec!["parse-error".to_string(); MAX_IMPORT_ERRORS + 1];
+        assert!(report.to_cjson().is_err());
+        // Repair: 10 000 hashes in total, counting both lists.
+        let mut report = sample();
+        report.repair.retry.clear();
+        report.repair.alternatives = vec![Hash::of(b"a"); MAX_REPAIR_HASHES];
+        assert!(report.to_cjson().is_ok());
+        report.repair.retry = vec![Hash::of(b"b")];
+        assert!(report.to_cjson().is_err());
+        // Wishlist: 10 000 entries.
+        let mut report = sample();
+        report.wishlist = vec![
+            Wish {
+                url: "https://mirror.example.com/x".to_string(),
+                hits: 1,
+            };
+            MAX_WISHLIST
+        ];
+        assert!(report.to_cjson().is_ok());
+        report.wishlist.push(Wish {
+            url: "https://mirror.example.com/y".to_string(),
+            hits: 0,
+        });
+        assert!(report.to_cjson().is_err());
+        // Scan: 50 000 entries in total across the five lists.
+        let mut report = sample();
+        report.scan = Scan {
+            cargo: vec![["serde".to_string(), "1.0.0".to_string()]; MAX_SCAN_ENTRIES],
+            cargo_git: Vec::new(),
+            pypi: Vec::new(),
+            rust_toolchain: Vec::new(),
+            python: Vec::new(),
+        };
+        assert!(report.to_cjson().is_ok());
+        report.scan.python = vec!["3.12".to_string()];
+        assert!(report.to_cjson().is_err());
+    }
+
+    #[test]
+    fn wrong_types_and_nested_unknown_fields_are_rejected() {
+        let text = sample().to_cjson().unwrap();
+        // A string where a number belongs.
+        let broken = text.replace(r#""hits":3"#, r#""hits":"3""#);
+        assert!(Report::from_cjson(&broken).is_err());
+        // An unknown field inside `formats`.
+        let broken = text.replace(r#""volume":[1]"#, r#""volume":[1],"extra":1"#);
+        assert!(Report::from_cjson(&broken).is_err());
+        // An unknown field inside `repair`.
+        let broken = text.replace(r#""retry":["#, r#""extra":1,"retry":["#);
+        assert!(Report::from_cjson(&broken).is_err());
+        // An unknown field inside `scan`.
+        let broken = text.replace(r#""python":["#, r#""extra":1,"python":["#);
+        assert!(Report::from_cjson(&broken).is_err());
+        // An invalid repository id in `repositories`.
+        let broken = text.replace(r#""crates-top5000""#, r#""Crates-Top""#);
+        assert!(Report::from_cjson(&broken).is_err());
+        // Volume zero is not a volume.
+        let broken = text.replace(r#""volume":1"#, r#""volume":0"#);
+        assert!(Report::from_cjson(&broken).is_err());
     }
 }

@@ -322,4 +322,67 @@ mod tests {
             assert!(check(&path, &want, LIMIT).is_err(), "{name} truncated");
         }
     }
+
+    #[test]
+    fn a_gzipped_tar_is_checked() {
+        let dir = temp_dir("targz");
+        let plain = dir.join("volume.tar");
+        let entries: &[(&str, &[u8])] = &[("payload/aa/bb.bin", b"payload bytes")];
+        let want = build(&plain, ArchiveFormat::Tar, entries);
+        let gz = dir.join("volume.tar.gz");
+        let mut encoder = flate2::write::GzEncoder::new(
+            std::fs::File::create(&gz).unwrap(),
+            flate2::Compression::fast(),
+        );
+        std::io::Write::write_all(&mut encoder, &std::fs::read(&plain).unwrap()).unwrap();
+        encoder.finish().unwrap();
+        let verdict = check(&gz, &want, LIMIT).unwrap();
+        assert!(verdict.complete, "{verdict:?}");
+    }
+
+    #[test]
+    fn an_extracted_tree_is_checked() {
+        // `layout = "tree"` writes the same logical paths as plain files.
+        let dir = temp_dir("tree");
+        let want = vec![
+            Expected {
+                path: "payload/aa/bb-one.bin".to_string(),
+                size: 3,
+                sha256: digest(b"one"),
+            },
+            Expected {
+                path: "payload/cc/dd-two.bin".to_string(),
+                size: 3,
+                sha256: digest(b"two"),
+            },
+        ];
+        for (path, bytes) in [
+            ("payload/aa/bb-one.bin", &b"one"[..]),
+            ("payload/cc/dd-two.bin", &b"two"[..]),
+        ] {
+            let full = dir.join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(&full, bytes).unwrap();
+        }
+        let verdict = check(&dir, &want, LIMIT).unwrap();
+        assert!(verdict.complete, "{verdict:?}");
+        // Removing one file makes it missing.
+        std::fs::remove_file(dir.join("payload/cc/dd-two.bin")).unwrap();
+        let verdict = check(&dir, &want, LIMIT).unwrap();
+        assert!(!verdict.complete);
+        assert_eq!(verdict.missing, ["payload/cc/dd-two.bin".to_string()]);
+    }
+
+    #[test]
+    fn a_renamed_archive_is_recognised_by_its_content() {
+        // Protocol §5.5: an archive may be repacked and renamed.
+        let dir = temp_dir("renamed");
+        let zip = dir.join("volume.zip");
+        let entries: &[(&str, &[u8])] = &[("payload/aa/bb.bin", b"bytes")];
+        let want = build(&zip, ArchiveFormat::Zip, entries);
+        let renamed = dir.join("volume.bin");
+        std::fs::rename(&zip, &renamed).unwrap();
+        let verdict = check(&renamed, &want, LIMIT).unwrap();
+        assert!(verdict.complete, "{verdict:?}");
+    }
 }
