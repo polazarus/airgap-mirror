@@ -10,4 +10,5 @@ workspace = true
 
 [dependencies]
 redb = "5"
+serde_json = "1"
 sha2 = "0.10"

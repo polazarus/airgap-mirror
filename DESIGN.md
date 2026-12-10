@@ -568,7 +568,7 @@ keep_catchups      = false    # protocol §4.0
 | certificates | `rcgen` | |
 | hashing | `sha2` | |
 | bundle signatures | `pgp` (rPGP) with `default-features = false, features = ["pqc"]` | OpenPGP v6, ML-DSA-65+Ed25519 (§4). About 157 crates in total, no C. Chosen over `sequoia-openpgp` (about 172 crates), whose pure-Rust backend Sequoia itself still calls "not production ready" |
-| formats | `serde`, `serde_json`, `toml` | |
+| formats | `serde_json` for CJSON (§1 of the protocol); `serde`, `toml` when the first document types land | CJSON is written and parsed by `agm-core` itself, so no document is ever hashed in a non-canonical form |
 | version requirements | `semver` (no dependencies) | the Cargo rules of §6; other ecosystems plug in through the planner's `Ecosystem` trait |
 | decompression | `flate2` (miniz_oxide backend) | Debian ships `.gz` indexes; rustup `.tar.xz` and Python archives are stored as-is, never unpacked |
 | transport archives | `zip` with only pure-Rust deflate (about 20 crates); `tar` for reading and writing (about 5); `infer` for magic-byte detection | ZIP is the default; entries are stored or deflated at level 1, decided per entry; the list of already-compressed types stays ours |
