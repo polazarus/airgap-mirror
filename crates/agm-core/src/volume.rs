@@ -18,9 +18,6 @@ use crate::store::Hash;
 /// The format tag of a volume document.
 pub const FORMAT: &str = "volume/1";
 
-/// The Crockford base32 alphabet, without the letters that look alike.
-pub const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-
 /// A volume document (protocol §5.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Volume {
@@ -552,27 +549,12 @@ impl Transition {
     }
 }
 
-/// The Crockford base32 encoding of the first `chars` characters of
-/// `H(bytes)` (protocol §4.2.2 and §4.1).
+/// The transition id of a CJSON document: the first 40 bits of its hash,
+/// in Crockford base32 (protocol §4.2.2).
 #[must_use]
 pub fn tid_of(bytes: &[u8]) -> String {
     let digest = <sha2::Sha256 as sha2::Digest>::digest(bytes);
-    let mut out = String::with_capacity(8);
-    let mut accumulator = 0u32;
-    let mut bits = 0u32;
-    for byte in digest {
-        accumulator = (accumulator << 8) | u32::from(byte);
-        bits += 8;
-        while bits >= 5 && out.len() < 8 {
-            bits -= 5;
-            let index = ((accumulator >> bits) & 0x1f) as usize;
-            out.push(CROCKFORD[index] as char);
-        }
-        if out.len() == 8 {
-            break;
-        }
-    }
-    out
+    crate::crockford::encode(&digest, 8)
 }
 
 impl Base {
@@ -1024,7 +1006,7 @@ mod tests {
         let transition = &volume.transitions[0];
         let tid = transition.tid().unwrap();
         assert_eq!(tid.len(), 8);
-        assert!(tid.bytes().all(|b| CROCKFORD.contains(&b)));
+        assert!(tid.bytes().all(|b| crate::crockford::ALPHABET.contains(&b)));
         // It is stable, and the two transitions differ.
         assert_eq!(tid, transition.tid().unwrap());
         assert_ne!(tid, volume.transitions[1].tid().unwrap());
@@ -1039,7 +1021,9 @@ mod tests {
             bits += 8;
             while bits >= 5 && expected.len() < 8 {
                 bits -= 5;
-                expected.push(CROCKFORD[((accumulator >> bits) & 0x1f) as usize] as char);
+                expected.push(
+                    crate::crockford::ALPHABET[((accumulator >> bits) & 0x1f) as usize] as char,
+                );
             }
             if expected.len() == 8 {
                 break;
@@ -1053,7 +1037,7 @@ mod tests {
         for input in [vec![0u8; 32], vec![0xff; 32], b"transition".to_vec()] {
             let tid = tid_of(&input);
             assert_eq!(tid.len(), 8);
-            assert!(tid.bytes().all(|b| CROCKFORD.contains(&b)));
+            assert!(tid.bytes().all(|b| crate::crockford::ALPHABET.contains(&b)));
         }
         // The encoding is the first 40 bits of the hash, most significant
         // first, in the Crockford alphabet.
@@ -1066,7 +1050,9 @@ mod tests {
             bits += 8;
             while bits >= 5 && expected.len() < 8 {
                 bits -= 5;
-                expected.push(CROCKFORD[((accumulator >> bits) & 0x1f) as usize] as char);
+                expected.push(
+                    crate::crockford::ALPHABET[((accumulator >> bits) & 0x1f) as usize] as char,
+                );
             }
             if expected.len() == 8 {
                 break;

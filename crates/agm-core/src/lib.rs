@@ -6,6 +6,8 @@
 //! volume file names (protocol §5.2, §5.8).
 
 pub mod cjson;
+pub mod crockford;
+pub mod lines;
 pub mod naming;
 pub mod root;
 pub mod store;
