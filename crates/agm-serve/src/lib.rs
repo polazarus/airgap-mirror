@@ -7,8 +7,10 @@
 //! are never served, a filtered path is only answered by an overlay, and a
 //! hole answers `410 Gone`.
 //!
-//! TLS (`agm-pki`), HTTP itself, the blocked log and the wishlist log are
-//! later steps of §11.3.
+//! [`http`] maps a request to a response on top of the lookup; the socket,
+//! TLS (`agm-pki`), and the wishlist log itself are later steps of §11.3.
+
+pub mod http;
 
 use std::collections::BTreeSet;
 
@@ -52,6 +54,9 @@ pub enum Response {
         /// The content type: the node's attribute if it has one, else the
         /// extension's, else `None`.
         content_type: Option<String>,
+        /// The node's `last-modified` attribute (protocol §3.2), for the
+        /// response's `Last-Modified`: the server has no clock of its own.
+        last_modified: Option<String>,
     },
     /// A tree node was requested without its trailing slash; the caller
     /// answers with a redirect so that the directory URL is used.
@@ -182,7 +187,8 @@ impl<'store> TreeView<'store> {
     ///
     /// The answers, in protocol terms:
     /// - [`Response::File`] for a leaf, with the content type from its
-    ///   attribute (§3.2) or else from [`content_type`] (§12);
+    ///   attribute (§3.2) or else from [`content_type`] (§12), and the
+    ///   node's `last-modified` when it has one;
     /// - [`Response::Redirect`] for a tree node requested without its
     ///   trailing slash, so the caller can send the directory URL;
     /// - [`Response::Gone`] for a leaf in the missing set (§6.1, §7.1.1);
@@ -255,14 +261,19 @@ impl<'store> TreeView<'store> {
         if self.missing.contains(&entry.hash) {
             return Response::Gone(entry.hash);
         }
-        let attribute = entry.attrs.iter().find_map(|attr| match attr {
-            Attr::ContentType(value) => Some(value.clone()),
-            Attr::LastModified(_) => None,
-        });
+        let mut node_type = None;
+        let mut last_modified = None;
+        for attr in &entry.attrs {
+            match attr {
+                Attr::ContentType(value) => node_type = Some(value.clone()),
+                Attr::LastModified(value) => last_modified = Some(value.clone()),
+            }
+        }
         Response::File {
             hash: entry.hash,
             size: entry.size,
-            content_type: attribute.or_else(|| content_type(path)),
+            content_type: node_type.or_else(|| content_type(path)),
+            last_modified,
         }
     }
 
@@ -634,6 +645,7 @@ mod tests {
                 hash,
                 size,
                 content_type,
+                ..
             } => (hash, size, content_type),
             other => panic!("expected a file, got {other:?}"),
         }

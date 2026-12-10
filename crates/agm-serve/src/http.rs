@@ -1,0 +1,877 @@
+//! The HTTP mapping layer: one request in, one response out (DESIGN §5.3,
+//! protocol §10, §12).
+//!
+//! [`respond`] resolves a [`Request`] with [`TreeView::lookup`] and applies
+//! the serving defaults of protocol §12: the content type, the length, byte
+//! ranges, `Last-Modified`, the redirect for a directory URL, `410 Gone`
+//! for a hole, and `404` recorded on the wishlist. There is no socket and
+//! no clock here: a leaf body is described by [`Body::Blob`] so that the
+//! network layer streams it from the store, and `Last-Modified` comes from
+//! the tree node's attribute.
+
+use agm_core::store::Hash;
+
+use crate::{Error as ServeError, Response, TreeView};
+
+/// The content type of a leaf with neither an attribute nor a known
+/// extension (protocol §12).
+const DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
+
+/// The `Allow` header of a `405` response.
+const ALLOW: &str = "GET, HEAD";
+
+/// The status of a complete leaf.
+const OK: u16 = 200;
+/// The status of a byte range of a leaf.
+const PARTIAL_CONTENT: u16 = 206;
+/// The status of a directory requested without its trailing slash.
+const MOVED_PERMANENTLY: u16 = 301;
+/// The status of a path that cannot name anything in a tree.
+const BAD_REQUEST: u16 = 400;
+/// The status of a path that no repository answers.
+const NOT_FOUND: u16 = 404;
+/// The status of a method other than `GET` or `HEAD`.
+const METHOD_NOT_ALLOWED: u16 = 405;
+/// The status of a hole (protocol §6.1, §7.1.1).
+const GONE: u16 = 410;
+/// The status of a range the leaf cannot satisfy (RFC 9110 §15.5.17).
+const RANGE_NOT_SATISFIABLE: u16 = 416;
+
+/// One request, as the network layer hands it to [`respond`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    /// The request method.
+    pub method: Method,
+    /// The host of the `Host` header, without a port: a host name of the
+    /// snapshot (protocol §3.3).
+    pub host: String,
+    /// The URL path, as it arrived, with or without its leading `/`.
+    pub path: String,
+    /// The first byte range of the `Range` header, if there was one.
+    pub range: Option<Range>,
+}
+
+/// The request methods the server tells apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// `GET`: the body is the leaf, or the requested range of it.
+    Get,
+    /// `HEAD`: the headers of the `GET` response, with no body.
+    Head,
+    /// Anything else, which answers `405` with the methods that are served.
+    Other,
+}
+
+/// One requested byte range (RFC 9110 §14.1).
+///
+/// The server serves a single range; [`parse_range`] builds these from a
+/// `Range` header value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Range {
+    /// For an absolute range, the first byte wanted; for a suffix range,
+    /// the number of bytes counted back from the end of the leaf.
+    pub first: u64,
+    /// The last byte, inclusive. `None` runs to the end of the leaf, and is
+    /// the only value a suffix range has.
+    pub last: Option<u64>,
+    /// Whether [`Range::first`] counts bytes back from the end, the
+    /// `bytes=-suffix` form, which is resolved against the leaf's size.
+    /// [`Range::last`] must then be `None`: a range with both set cannot be
+    /// satisfied.
+    pub suffix: bool,
+}
+
+/// Why [`respond`] or [`parse_range`] could not answer a request.
+#[derive(Debug)]
+pub enum Error {
+    /// The `Range` header is not one byte range of the `bytes` unit (see
+    /// [`parse_range`]).
+    BadRange,
+    /// The tree walk failed: the store or a tree node is unusable, so the
+    /// caller logs it and answers `500` (there is no status for it here).
+    Lookup(ServeError),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::BadRange => write!(f, "the range header is not one byte range"),
+            Error::Lookup(e) => write!(f, "lookup failed: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::BadRange => None,
+            Error::Lookup(e) => Some(e),
+        }
+    }
+}
+
+impl From<ServeError> for Error {
+    fn from(e: ServeError) -> Self {
+        Error::Lookup(e)
+    }
+}
+
+/// Parse a `Range` header value (RFC 9110 §14.1).
+///
+/// One byte range is served: `bytes=start-end`, `bytes=start-` (to the end
+/// of the leaf), and `bytes=-suffix` (the last `suffix` bytes). A range
+/// that is only syntactically out of reach, such as `bytes=-0` or a start
+/// past the end, parses; [`respond`] answers it `416`.
+///
+/// # Errors
+/// Returns [`Error::BadRange`] for a range unit other than `bytes`, for
+/// several ranges, and for anything else that is not one byte range: no
+/// `-`, an empty, overflowing or non-numeric number, or an end before its
+/// start.
+pub fn parse_range(header: &str) -> Result<Option<Range>, Error> {
+    let value = header.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let Some((unit, set)) = value.split_once('=') else {
+        return Err(Error::BadRange);
+    };
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return Err(Error::BadRange);
+    }
+    let set = set.trim();
+    if set.contains(',') {
+        return Err(Error::BadRange);
+    }
+    let Some((first, last)) = set.split_once('-') else {
+        return Err(Error::BadRange);
+    };
+    let (first, last) = (first.trim(), last.trim());
+    match (first.is_empty(), last.is_empty()) {
+        (true, true) => Err(Error::BadRange),
+        (true, false) => Ok(Some(Range {
+            first: parse_bytes(last)?,
+            last: None,
+            suffix: true,
+        })),
+        (false, true) => Ok(Some(Range {
+            first: parse_bytes(first)?,
+            last: None,
+            suffix: false,
+        })),
+        (false, false) => {
+            let first = parse_bytes(first)?;
+            let last = parse_bytes(last)?;
+            if last < first {
+                return Err(Error::BadRange);
+            }
+            Ok(Some(Range {
+                first,
+                last: Some(last),
+                suffix: false,
+            }))
+        }
+    }
+}
+
+/// A byte offset or byte count of a range header.
+fn parse_bytes(value: &str) -> Result<u64, Error> {
+    value.parse::<u64>().map_err(|_| Error::BadRange)
+}
+
+/// Where the body of a response comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Body {
+    /// No body: `HEAD`, `404`, `405`, `410` and `416` answers.
+    Empty,
+    /// Stream `len` bytes of the blob `hash`, starting at byte `offset`.
+    Blob {
+        /// The blob to stream, which is also the leaf's `ETag`.
+        hash: Hash,
+        /// The first byte of the body within the blob.
+        offset: u64,
+        /// The number of bytes to stream.
+        len: u64,
+    },
+    /// The `location` of a redirect, which the [`HttpResponse`] repeats in
+    /// its `location` header. Nothing is streamed for it.
+    Redirect(String),
+}
+
+/// One response, ready for the network layer to send.
+// `http::HttpResponse` is the name the caller sees, next to `http::Request`.
+#[allow(clippy::module_name_repetitions)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpResponse {
+    /// The HTTP status code.
+    pub status: u16,
+    /// The response headers, sorted by name.
+    pub headers: Vec<(String, String)>,
+    /// Where the body comes from.
+    pub body: Body,
+}
+
+/// The wishlist log (protocol §10): the record of the requests no
+/// repository answers.
+///
+/// [`respond`] calls [`Wishlist::wish`] for every `404` it produces; the
+/// caller owns the log and applies the filters of protocol §10 and §11.2,
+/// so that nothing outside the air gap is recorded here.
+pub trait Wishlist {
+    /// Record one request for `host` and `path`.
+    fn wish(&self, host: &str, path: &str);
+}
+
+/// Answer `request` from the snapshot behind `view`.
+///
+/// The mapping is the one of protocol §12:
+/// - a file leaf is `200` with its content type, its length, and its
+///   `Last-Modified` when the node has one; a `Range` makes it `206` with
+///   its length and its `Content-Range`, and a range the leaf cannot
+///   satisfy is `416` with `Content-Range: bytes */<size>`; a `GET` streams
+///   the blob, a `HEAD` sends the headers alone;
+/// - a directory URL answers `301` to the location;
+/// - a hole answers `410` with the hash in `x-agm-hole`;
+/// - an unknown path answers `404`, and is recorded on `wishlist`;
+/// - a path that cannot name anything in a tree answers `400`;
+/// - a method other than `GET` and `HEAD` answers `405`.
+///
+/// # Errors
+/// Returns [`Error::Lookup`] when the store or a tree node is unusable, so
+/// that the caller logs it and answers a server error itself; every
+/// protocol outcome is an `Ok` response.
+pub fn respond(
+    view: &TreeView<'_>,
+    request: &Request,
+    wishlist: &dyn Wishlist,
+) -> Result<HttpResponse, Error> {
+    if request.method == Method::Other {
+        return Ok(HttpResponse {
+            status: METHOD_NOT_ALLOWED,
+            headers: headers(vec![("allow", ALLOW.to_string())]),
+            body: Body::Empty,
+        });
+    }
+    let response = view.lookup(&request.host, &request.path)?;
+    Ok(match response {
+        Response::File {
+            hash,
+            size,
+            content_type,
+            last_modified,
+        } => file(
+            request,
+            hash,
+            size,
+            content_type.as_deref(),
+            last_modified.as_deref(),
+        ),
+        Response::Redirect { location } => HttpResponse {
+            status: MOVED_PERMANENTLY,
+            headers: headers(vec![("location", location.clone())]),
+            body: Body::Redirect(location),
+        },
+        Response::NotFound => {
+            wishlist.wish(&request.host, &request.path);
+            empty(NOT_FOUND)
+        }
+        Response::Gone(hash) => HttpResponse {
+            status: GONE,
+            headers: headers(vec![("x-agm-hole", hash.to_string())]),
+            body: Body::Empty,
+        },
+        Response::BadRequest => empty(BAD_REQUEST),
+    })
+}
+
+/// The response for the file leaf `hash`, of `size` bytes, for a request
+/// whose range applies to it.
+fn file(
+    request: &Request,
+    hash: Hash,
+    size: u64,
+    content_type: Option<&str>,
+    last_modified: Option<&str>,
+) -> HttpResponse {
+    let Some(selection) = select(request.range, size) else {
+        return HttpResponse {
+            status: RANGE_NOT_SATISFIABLE,
+            headers: headers(vec![("content-range", format!("bytes */{size}"))]),
+            body: Body::Empty,
+        };
+    };
+    let mut pairs = Vec::new();
+    let (status, offset, len) = match selection {
+        Selection::Whole { len } => (OK, 0, len),
+        Selection::Part {
+            offset,
+            len,
+            first,
+            last,
+        } => {
+            pairs.push(("content-range", format!("bytes {first}-{last}/{size}")));
+            (PARTIAL_CONTENT, offset, len)
+        }
+    };
+    pairs.push(("content-length", len.to_string()));
+    pairs.push((
+        "content-type",
+        content_type.unwrap_or(DEFAULT_CONTENT_TYPE).to_string(),
+    ));
+    if let Some(value) = last_modified {
+        pairs.push(("last-modified", value.to_string()));
+    }
+    HttpResponse {
+        status,
+        headers: headers(pairs),
+        body: if request.method == Method::Head {
+            Body::Empty
+        } else {
+            Body::Blob { hash, offset, len }
+        },
+    }
+}
+
+/// The part of a leaf one response covers.
+enum Selection {
+    /// The whole leaf, from its first byte.
+    Whole {
+        /// The number of bytes, which is the leaf's size.
+        len: u64,
+    },
+    /// A satisfiable range.
+    Part {
+        /// The first byte of the body within the leaf.
+        offset: u64,
+        /// The number of bytes.
+        len: u64,
+        /// The first byte of the leaf the range covers, for
+        /// `Content-Range`.
+        first: u64,
+        /// The last byte the range covers, inclusive, for `Content-Range`.
+        last: u64,
+    },
+}
+
+/// The part of a leaf of `size` bytes that `range` covers, or `None` when
+/// the leaf cannot satisfy the range (RFC 9110 §14.1.1, §14.2).
+fn select(range: Option<Range>, size: u64) -> Option<Selection> {
+    let Some(range) = range else {
+        return Some(Selection::Whole { len: size });
+    };
+    if range.suffix {
+        // A suffix range has no `last`, and the last `len` bytes are nothing
+        // to serve when the suffix is empty or the leaf is.
+        if range.last.is_some() {
+            return None;
+        }
+        let len = range.first.min(size);
+        if len == 0 {
+            return None;
+        }
+        let offset = size - len;
+        return Some(Selection::Part {
+            offset,
+            len,
+            first: offset,
+            last: size - 1,
+        });
+    }
+    if range.first >= size {
+        return None;
+    }
+    let last = range.last.map_or(size - 1, |last| last.min(size - 1));
+    if last < range.first {
+        return None;
+    }
+    Some(Selection::Part {
+        offset: range.first,
+        len: last - range.first + 1,
+        first: range.first,
+        last,
+    })
+}
+
+/// A response with no headers and no body.
+fn empty(status: u16) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: Vec::new(),
+        body: Body::Empty,
+    }
+}
+
+/// The header list of a response, sorted by name so that the output of
+/// [`respond`] is deterministic.
+fn headers(pairs: Vec<(&str, String)>) -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = pairs
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value))
+        .collect();
+    headers.sort();
+    headers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    use agm_core::root::{Kind, Root};
+    use agm_core::store::Store;
+    use agm_core::tree::{Attr, Entry, write_node};
+
+    const HOST: &str = "example.test";
+    const INDEX_HOST: &str = "index.crates.io";
+    const LAST_MODIFIED: &str = "2026-12-08T19:47:50Z";
+    const PAGE: &str = "docs/page.html";
+    const DATA: &str = "api/data";
+    const HOLE: &str = "crates/gone-1.0.0.crate";
+
+    /// A store with one tree, reachable through an `http` root:
+    ///
+    /// ```text
+    /// example.test/
+    ///     docs/page.html              a page, typed by its extension
+    ///     api/data                    a leaf with both attributes
+    ///     api/.                       the directory URL of `api/`
+    ///     crates/gone-1.0.0.crate     a leaf that is a hole
+    /// index.crates.io/
+    ///     .agm-names                  never served
+    /// ```
+    struct Fixture {
+        dir: PathBuf,
+        store: Store,
+        root: Hash,
+        page: Hash,
+        data: Hash,
+        hole: Hash,
+        data_len: u64,
+    }
+
+    impl Fixture {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("agm-http-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let store = Store::open(&dir).unwrap();
+
+            let (page, page_size) = blob(&store, b"<html>page</html>");
+            let (data, data_len) = blob(&store, b"0123456789");
+            let (hole, hole_size) = blob(&store, b"crate bytes");
+            let (api_dot, api_dot_size) = blob(&store, b"<html>api</html>");
+            let (names, names_size) = blob(&store, b"serde\n");
+
+            let mut api_dot_entry = Entry::file(".", api_dot, api_dot_size);
+            api_dot_entry.attrs = vec![Attr::ContentType("text/html".to_string())];
+            let mut data_entry = Entry::file("data", data, data_len);
+            data_entry.attrs = vec![
+                Attr::ContentType("application/json".to_string()),
+                Attr::LastModified(LAST_MODIFIED.to_string()),
+            ];
+            let api = node(&store, vec![api_dot_entry, data_entry]);
+            let crates = node(
+                &store,
+                vec![Entry::file("gone-1.0.0.crate", hole, hole_size)],
+            );
+            let docs = node(&store, vec![Entry::file("page.html", page, page_size)]);
+            let host = node(
+                &store,
+                vec![
+                    Entry::tree("api", api, api_dot_size + data_len),
+                    Entry::tree("crates", crates, hole_size),
+                    Entry::tree("docs", docs, page_size),
+                ],
+            );
+            let index = node(&store, vec![Entry::file(".agm-names", names, names_size)]);
+            let top = node(
+                &store,
+                vec![
+                    Entry::tree(HOST, host, api_dot_size + data_len + hole_size + page_size),
+                    Entry::tree(INDEX_HOST, index, names_size),
+                ],
+            );
+            let root = root(&store, Kind::Http, "http-test", top);
+            Self {
+                dir,
+                store,
+                root,
+                page,
+                data,
+                hole,
+                data_len,
+            }
+        }
+
+        fn view(&self) -> TreeView<'_> {
+            TreeView::open(&self.store, self.root).unwrap()
+        }
+
+        /// The view of a site whose single hole is the `crate` leaf.
+        fn holed(&self) -> TreeView<'_> {
+            TreeView::open(&self.store, self.root)
+                .unwrap()
+                .with_holes(&std::collections::BTreeSet::from([self.hole]))
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Store a payload leaf and return its hash and size.
+    fn blob(store: &Store, bytes: &[u8]) -> (Hash, u64) {
+        let hash = store.insert(&Hash::of(bytes), bytes).unwrap();
+        (hash, u64::try_from(bytes.len()).unwrap())
+    }
+
+    fn node(store: &Store, entries: Vec<Entry>) -> Hash {
+        write_node(store, entries).unwrap()
+    }
+
+    /// Write a snapshot root document and return its id.
+    fn root(store: &Store, kind: Kind, repository: &str, tree: Hash) -> Hash {
+        let root = Root {
+            repository: repository.to_string(),
+            kind,
+            seq: 1,
+            created: LAST_MODIFIED.to_string(),
+            upstream_point: "test".to_string(),
+            parent: None,
+            tree,
+            files: 0,
+            bytes: 0,
+        };
+        let text = root.to_cjson().unwrap();
+        store
+            .insert(&Hash::of(text.as_bytes()), text.as_bytes())
+            .unwrap()
+    }
+
+    /// The wishlist log of one test.
+    #[derive(Default)]
+    struct Wishes(RefCell<Vec<(String, String)>>);
+
+    impl Wishlist for Wishes {
+        fn wish(&self, host: &str, path: &str) {
+            self.0
+                .borrow_mut()
+                .push((host.to_string(), path.to_string()));
+        }
+    }
+
+    impl Wishes {
+        fn taken(&self) -> Vec<(String, String)> {
+            self.0.borrow().clone()
+        }
+    }
+
+    fn request(method: Method, path: &str) -> Request {
+        Request {
+            method,
+            host: HOST.to_string(),
+            path: path.to_string(),
+            range: None,
+        }
+    }
+
+    /// The value of the header `name`, if the response has it.
+    fn header<'a>(response: &'a HttpResponse, name: &str) -> Option<&'a str> {
+        response
+            .headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn answer(view: &TreeView<'_>, request: &Request) -> HttpResponse {
+        respond(view, request, &Wishes::default()).unwrap()
+    }
+
+    #[test]
+    fn a_leaf_is_served_with_its_type_and_length() {
+        let fixture = Fixture::new("leaf");
+        let view = fixture.view();
+        let response = answer(&view, &request(Method::Get, PAGE));
+        assert_eq!(response.status, OK);
+        assert_eq!(header(&response, "content-type"), Some("text/html"));
+        assert_eq!(header(&response, "content-length"), Some("17"));
+        assert_eq!(header(&response, "last-modified"), None);
+        assert_eq!(
+            response.body,
+            Body::Blob {
+                hash: fixture.page,
+                offset: 0,
+                len: 17
+            }
+        );
+        // The node's attributes win over the extension, and carry
+        // `Last-Modified` from the node (no clock is read).
+        let response = answer(&view, &request(Method::Get, DATA));
+        assert_eq!(response.status, OK);
+        assert_eq!(header(&response, "content-type"), Some("application/json"));
+        assert_eq!(header(&response, "last-modified"), Some(LAST_MODIFIED));
+        assert_eq!(
+            response.body,
+            Body::Blob {
+                hash: fixture.data,
+                offset: 0,
+                len: fixture.data_len
+            }
+        );
+    }
+
+    #[test]
+    fn head_has_the_headers_and_no_body() {
+        let fixture = Fixture::new("head");
+        let view = fixture.view();
+        let get = answer(&view, &request(Method::Get, DATA));
+        let head = answer(&view, &request(Method::Head, DATA));
+        assert_eq!(head.status, get.status);
+        assert_eq!(head.headers, get.headers);
+        assert_eq!(head.body, Body::Empty);
+    }
+
+    #[test]
+    fn a_range_is_a_partial_response() {
+        let fixture = Fixture::new("range");
+        let view = fixture.view();
+        let mut request = request(Method::Get, DATA);
+        request.range = parse_range("bytes=2-5").unwrap();
+        let response = answer(&view, &request);
+        assert_eq!(response.status, PARTIAL_CONTENT);
+        assert_eq!(header(&response, "content-range"), Some("bytes 2-5/10"));
+        assert_eq!(header(&response, "content-length"), Some("4"));
+        assert_eq!(header(&response, "content-type"), Some("application/json"));
+        assert_eq!(
+            response.body,
+            Body::Blob {
+                hash: fixture.data,
+                offset: 2,
+                len: 4
+            }
+        );
+        // `bytes=start-` runs to the end of the leaf.
+        request.range = parse_range("bytes=7-").unwrap();
+        let response = answer(&view, &request);
+        assert_eq!(header(&response, "content-range"), Some("bytes 7-9/10"));
+        assert_eq!(
+            response.body,
+            Body::Blob {
+                hash: fixture.data,
+                offset: 7,
+                len: 3
+            }
+        );
+        // `bytes=-suffix` counts back from the end.
+        request.range = parse_range("bytes=-4").unwrap();
+        let response = answer(&view, &request);
+        assert_eq!(response.status, PARTIAL_CONTENT);
+        assert_eq!(header(&response, "content-range"), Some("bytes 6-9/10"));
+        assert_eq!(
+            response.body,
+            Body::Blob {
+                hash: fixture.data,
+                offset: 6,
+                len: 4
+            }
+        );
+        // A range past the end of the leaf is cut at its last byte.
+        request.range = parse_range("bytes=8-99").unwrap();
+        let response = answer(&view, &request);
+        assert_eq!(header(&response, "content-range"), Some("bytes 8-9/10"));
+        assert_eq!(header(&response, "content-length"), Some("2"));
+        // A `HEAD` of a range has the headers of the `GET`.
+        request.method = Method::Head;
+        let head = answer(&view, &request);
+        assert_eq!(head.headers, response.headers);
+        assert_eq!(head.body, Body::Empty);
+    }
+
+    #[test]
+    fn a_range_the_leaf_cannot_satisfy_is_416() {
+        let fixture = Fixture::new("unsatisfiable");
+        let view = fixture.view();
+        let mut request = request(Method::Get, DATA);
+        for header_value in ["bytes=10-", "bytes=10-20", "bytes=-0"] {
+            request.range = parse_range(header_value).unwrap();
+            let response = answer(&view, &request);
+            assert_eq!(response.status, RANGE_NOT_SATISFIABLE, "{header_value}");
+            assert_eq!(
+                header(&response, "content-range"),
+                Some("bytes */10"),
+                "{header_value}"
+            );
+            assert_eq!(response.body, Body::Empty, "{header_value}");
+        }
+    }
+
+    #[test]
+    fn other_methods_are_not_allowed() {
+        let fixture = Fixture::new("method");
+        let view = fixture.view();
+        let response = answer(&view, &request(Method::Other, DATA));
+        assert_eq!(response.status, METHOD_NOT_ALLOWED);
+        assert_eq!(header(&response, "allow"), Some("GET, HEAD"));
+        assert_eq!(response.body, Body::Empty);
+    }
+
+    #[test]
+    fn a_directory_without_its_slash_redirects() {
+        let fixture = Fixture::new("redirect");
+        let view = fixture.view();
+        let response = answer(&view, &request(Method::Get, "docs"));
+        assert_eq!(response.status, MOVED_PERMANENTLY);
+        assert_eq!(header(&response, "location"), Some("/docs/"));
+        assert_eq!(response.body, Body::Redirect("/docs/".to_string()));
+        // With the slash it is the directory's `.` entry.
+        let response = answer(&view, &request(Method::Get, "api/"));
+        assert_eq!(response.status, OK);
+        assert_eq!(header(&response, "content-type"), Some("text/html"));
+    }
+
+    #[test]
+    fn a_hole_answers_gone_with_its_hash() {
+        let fixture = Fixture::new("hole");
+        let holed = fixture.holed();
+        let response = answer(&holed, &request(Method::Get, HOLE));
+        assert_eq!(response.status, GONE);
+        let hole_hash = fixture.hole.to_string();
+        assert_eq!(header(&response, "x-agm-hole"), Some(hole_hash.as_str()));
+        assert_eq!(response.body, Body::Empty);
+        // Without the hole the same leaf is served.
+        assert_eq!(
+            answer(&fixture.view(), &request(Method::Get, HOLE)).status,
+            OK
+        );
+    }
+
+    #[test]
+    fn an_unknown_path_is_recorded_once() {
+        let fixture = Fixture::new("wish");
+        let view = fixture.view();
+        let wishes = Wishes::default();
+        let unknown = request(Method::Get, "crates/nope");
+        let response = respond(&view, &unknown, &wishes).unwrap();
+        assert_eq!(response.status, NOT_FOUND);
+        assert_eq!(response.body, Body::Empty);
+        assert_eq!(
+            wishes.taken(),
+            vec![(HOST.to_string(), "crates/nope".to_string())]
+        );
+        // A hosted but unknown host is a `404` too, and is the caller's to
+        // filter (protocol §10).
+        let response = respond(
+            &view,
+            &request(Method::Get, "other.test"),
+            &Wishes::default(),
+        );
+        assert_eq!(response.unwrap().status, NOT_FOUND);
+    }
+
+    #[test]
+    fn agm_names_are_not_served() {
+        let fixture = Fixture::new("hidden");
+        let view = fixture.view();
+        let mut request = request(Method::Get, "/.agm-names");
+        request.host = INDEX_HOST.to_string();
+        assert_eq!(answer(&view, &request).status, NOT_FOUND);
+    }
+
+    #[test]
+    fn a_bad_path_answers_400_without_a_wish() {
+        let fixture = Fixture::new("bad");
+        let view = fixture.view();
+        let wishes = Wishes::default();
+        let response = respond(&view, &request(Method::Get, "../etc/passwd"), &wishes).unwrap();
+        assert_eq!(response.status, BAD_REQUEST);
+        assert_eq!(response.body, Body::Empty);
+        assert_eq!(wishes.taken(), Vec::new());
+    }
+
+    #[test]
+    fn an_unusable_tree_is_an_error_not_a_status() {
+        // Structural blobs must be present for a snapshot to be usable
+        // (protocol §2): the walk fails, and the caller hears about it.
+        let fixture = Fixture::new("dangling");
+        let top = node(
+            &fixture.store,
+            vec![Entry::tree("dangling.test", Hash::of(b"absent"), 0)],
+        );
+        let root = root(&fixture.store, Kind::Http, "http-test", top);
+        let view = TreeView::open(&fixture.store, root).unwrap();
+        let mut request = request(Method::Get, "x");
+        request.host = "dangling.test".to_string();
+        let wishes = Wishes::default();
+        assert!(matches!(
+            respond(&view, &request, &wishes),
+            Err(Error::Lookup(ServeError::MissingTree(_)))
+        ));
+        assert_eq!(wishes.taken(), Vec::new());
+    }
+
+    #[test]
+    fn one_byte_range_is_parsed() {
+        assert_eq!(parse_range("").unwrap(), None);
+        assert_eq!(parse_range("   ").unwrap(), None);
+        assert_eq!(
+            parse_range("bytes=0-499").unwrap(),
+            Some(Range {
+                first: 0,
+                last: Some(499),
+                suffix: false
+            })
+        );
+        assert_eq!(
+            parse_range(" bytes=500- ").unwrap(),
+            Some(Range {
+                first: 500,
+                last: None,
+                suffix: false
+            })
+        );
+        assert_eq!(
+            parse_range("Bytes=-500").unwrap(),
+            Some(Range {
+                first: 500,
+                last: None,
+                suffix: true
+            })
+        );
+        assert_eq!(
+            parse_range("bytes=7-7").unwrap(),
+            Some(Range {
+                first: 7,
+                last: Some(7),
+                suffix: false
+            })
+        );
+    }
+
+    #[test]
+    fn malformed_and_multiple_ranges_are_rejected() {
+        for value in [
+            "bytes=0-1,3-4",
+            "bytes=0-1, 3-4",
+            "items=0-1",
+            "bytes",
+            "bytes=",
+            "bytes=-",
+            "bytes=1",
+            "bytes=5-2",
+            "bytes=a-b",
+            "bytes=0-1-2",
+            "bytes=--1",
+            "bytes=0x10-20",
+            "bytes=18446744073709551616-",
+        ] {
+            assert!(
+                matches!(parse_range(value), Err(Error::BadRange)),
+                "{value:?} parsed"
+            );
+        }
+    }
+}
