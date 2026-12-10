@@ -38,6 +38,7 @@ workspace = true
 [dependencies]
 agm-core = { path = "crates/agm-core" }
 agm-import = { path = "crates/agm-import" }
+agm-sign = { path = "crates/agm-sign" }
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 

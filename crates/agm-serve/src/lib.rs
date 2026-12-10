@@ -1,1 +1,1027 @@
 //! Serving: tree lookup, SNI certificates, holes and the wishlist log (DESIGN 5, 11.3).
+//!
+//! This is the request-to-response part of DESIGN §5.3, without a network
+//! stack: [`TreeView::lookup`] turns a `(host, path)` pair into the leaf to
+//! stream by walking a snapshot's tree nodes (protocol §3.2). It enforces
+//! the serving rules of protocol §3.3, §6.1, §7.1.1 and §12: `.agm-` names
+//! are never served, a filtered path is only answered by an overlay, and a
+//! hole answers `410 Gone`.
+//!
+//! TLS (`agm-pki`), HTTP itself, the blocked log and the wishlist log are
+//! later steps of §11.3.
+
+use std::collections::BTreeSet;
+
+use agm_core::root::{Kind, Root};
+use agm_core::store::{Hash, Store};
+use agm_core::tree::{Attr, Entry, EntryKind, Node, is_valid_name, name_prefix};
+
+/// The name prefix of `agm`'s own tree entries, which are never served
+/// (protocol §3.3).
+pub const HIDDEN_PREFIX: &str = ".agm-";
+
+/// The entry name that holds the content of a directory URL (protocol §3.2).
+pub const DIRECTORY_ENTRY: &str = ".";
+
+/// The cargo sparse-index host (protocol §3.3).
+pub const CARGO_INDEX_HOST: &str = "index.crates.io";
+
+/// The one cargo sparse-index path served raw (protocol §3.3).
+pub const CARGO_CONFIG_PATH: &str = "config.json";
+
+/// The `PyPI` host (protocol §3.3).
+pub const PYPI_HOST: &str = "pypi.org";
+
+/// The first path segments of `PyPI` that are filtered (protocol §3.3).
+pub const PYPI_FILTERED_SEGMENTS: [&str; 2] = ["simple", "pypi"];
+
+/// The length of a hash, in bytes, and so the deepest useful bucket.
+const HASH_LEN: usize = 32;
+
+/// What one request resolves to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Response {
+    /// A file leaf: stream the blob `hash`, with `Content-Type`
+    /// `content_type` (protocol §12), defaulting to
+    /// `application/octet-stream` when it is `None`.
+    File {
+        /// The leaf's blob hash, which is also its `ETag`.
+        hash: Hash,
+        /// The file's byte length.
+        size: u64,
+        /// The content type: the node's attribute if it has one, else the
+        /// extension's, else `None`.
+        content_type: Option<String>,
+    },
+    /// A tree node was requested without its trailing slash; the caller
+    /// answers with a redirect so that the directory URL is used.
+    Redirect {
+        /// The target path: the request path with a trailing slash.
+        location: String,
+    },
+    /// Nothing serves this path, so the caller logs it to the wishlist
+    /// (protocol §4.3, §12). See [`TreeView::lookup`] for the paths that
+    /// answer this by rule.
+    NotFound,
+    /// A hole: the leaf is in the missing set (protocol §6.1, §7.1.1).
+    /// Answers `410 Gone` with the "blocked in transfer" body, and goes to
+    /// the blocked log rather than the wishlist.
+    Gone(Hash),
+    /// The path cannot name anything in a tree. Answers `400`.
+    BadRequest,
+}
+
+/// An error while opening a snapshot or walking its tree.
+#[derive(Debug)]
+pub enum Error {
+    /// The store does not hold the snapshot root blob.
+    MissingRoot(Hash),
+    /// The snapshot root blob is not UTF-8.
+    RootNotUtf8,
+    /// The snapshot root document is invalid (protocol §3.1).
+    Root(agm_core::root::Error),
+    /// The store does not hold a tree node the walk needed. Structural
+    /// blobs must be present for a snapshot to go live (protocol §2), so
+    /// this is a corrupt or incomplete store.
+    MissingTree(Hash),
+    /// A tree node the walk needed is invalid (protocol §3.2).
+    Tree(agm_core::tree::Error),
+    /// A bucket node keys on a hash byte past the 32 bytes of a hash.
+    BucketDepth(u8),
+    /// The store failed.
+    Store(agm_core::store::Error),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::MissingRoot(hash) => write!(f, "snapshot root {hash} is not in the store"),
+            Error::RootNotUtf8 => write!(f, "the snapshot root is not UTF-8"),
+            Error::Root(e) => write!(f, "invalid snapshot root: {e}"),
+            Error::MissingTree(hash) => write!(f, "tree node {hash} is not in the store"),
+            Error::Tree(e) => write!(f, "invalid tree node: {e}"),
+            Error::BucketDepth(depth) => {
+                write!(f, "bucket node keys on byte {depth}, past the hash")
+            }
+            Error::Store(e) => write!(f, "store error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<agm_core::store::Error> for Error {
+    fn from(e: agm_core::store::Error) -> Self {
+        Error::Store(e)
+    }
+}
+
+impl From<agm_core::tree::Error> for Error {
+    fn from(e: agm_core::tree::Error) -> Self {
+        Error::Tree(e)
+    }
+}
+
+impl From<agm_core::root::Error> for Error {
+    fn from(e: agm_core::root::Error) -> Self {
+        Error::Root(e)
+    }
+}
+
+/// One snapshot, opened for lookup.
+///
+/// The view owns nothing: it borrows the store and keeps the parsed root
+/// document (protocol §3.1), so a live snapshot is a root id and a
+/// pointer swap is a new view (protocol §7.3).
+pub struct TreeView<'store> {
+    store: &'store Store,
+    root: Root,
+    missing: BTreeSet<Hash>,
+}
+
+impl<'store> TreeView<'store> {
+    /// Open the snapshot whose root id is `root`.
+    ///
+    /// The view starts with an empty missing set: every leaf resolves.
+    ///
+    /// # Errors
+    /// Returns [`Error::MissingRoot`] when the store has no blob for
+    /// `root`, [`Error::RootNotUtf8`] or [`Error::Root`] when the blob is
+    /// not a valid root document (protocol §3.1), and [`Error::Store`]
+    /// when the store cannot be read.
+    pub fn open(store: &'store Store, root: Hash) -> Result<Self, Error> {
+        let blob = store.get(&root)?.ok_or(Error::MissingRoot(root))?;
+        let text = std::str::from_utf8(&blob).map_err(|_| Error::RootNotUtf8)?;
+        let root = Root::from_cjson(text)?;
+        Ok(Self {
+            store,
+            root,
+            missing: BTreeSet::new(),
+        })
+    }
+
+    /// Record the missing set `M` of the repository this snapshot belongs
+    /// to (protocol §4.1), so that a leaf in it answers [`Response::Gone`]
+    /// instead of being streamed (protocol §6.1, §7.1.1).
+    ///
+    /// The set replaces any earlier one; a site that fills a hole (protocol
+    /// §6.2) passes the smaller set to a new view.
+    #[must_use]
+    pub fn with_holes(mut self, missing: &BTreeSet<Hash>) -> Self {
+        self.missing.clone_from(missing);
+        self
+    }
+
+    /// Resolve one request against the snapshot tree.
+    ///
+    /// `host` is a host name of the snapshot, i.e. an entry of the top tree
+    /// level (protocol §3.2, §3.3). `path` is the URL path as it arrived,
+    /// with or without its leading `/`: it is percent-decoded and split on
+    /// `/`. A path ending in `/` selects the `.` entry of the directory it
+    /// names (protocol §3.2, §12).
+    ///
+    /// The answers, in protocol terms:
+    /// - [`Response::File`] for a leaf, with the content type from its
+    ///   attribute (§3.2) or else from [`content_type`] (§12);
+    /// - [`Response::Redirect`] for a tree node requested without its
+    ///   trailing slash, so the caller can send the directory URL;
+    /// - [`Response::Gone`] for a leaf in the missing set (§6.1, §7.1.1);
+    /// - [`Response::NotFound`] for an unknown path, for a path with an
+    ///   `.agm-` name (§3.3), and for a filtered path (§3.3), which only an
+    ///   overlay may answer, never the raw upstream file;
+    /// - [`Response::BadRequest`] for a path that does not decode to entry
+    ///   names: an empty segment, `..`, a NUL, an invalid escape or
+    ///   invalid UTF-8, and for a `host` that is not an entry name.
+    ///
+    /// # Errors
+    /// Returns an error when the store cannot be read, when the store lacks
+    /// a tree node the walk needed, or when a tree node is invalid.
+    pub fn lookup(&self, host: &str, path: &str) -> Result<Response, Error> {
+        let Some(requested) = RequestedPath::parse(path) else {
+            return Ok(Response::BadRequest);
+        };
+        if !is_valid_host(host) {
+            return Ok(Response::BadRequest);
+        }
+        if is_hidden(host, &requested.segments) {
+            return Ok(Response::NotFound);
+        }
+        if is_filtered_segments(self.root.kind, host, &requested.segments) {
+            return Ok(Response::NotFound);
+        }
+        let Some(host_entry) = self.find(self.root.tree, host)? else {
+            return Ok(Response::NotFound);
+        };
+        if host_entry.kind != EntryKind::Tree {
+            return Ok(Response::NotFound);
+        }
+        let mut node = host_entry.hash;
+        let Some((last, rest)) = requested.segments.split_last() else {
+            return self.directory_entry(node, path);
+        };
+        for segment in rest {
+            let Some(entry) = self.find(node, segment)? else {
+                return Ok(Response::NotFound);
+            };
+            if entry.kind != EntryKind::Tree {
+                return Ok(Response::NotFound);
+            }
+            node = entry.hash;
+        }
+        let Some(entry) = self.find(node, last)? else {
+            return Ok(Response::NotFound);
+        };
+        match entry.kind {
+            EntryKind::File if requested.directory_url => Ok(Response::NotFound),
+            EntryKind::File => Ok(self.leaf(&entry, path)),
+            EntryKind::Tree if requested.directory_url => self.directory_entry(entry.hash, path),
+            EntryKind::Tree => Ok(Response::Redirect {
+                location: redirect_location(path),
+            }),
+        }
+    }
+
+    /// The response for the content of the directory `node`.
+    fn directory_entry(&self, node: Hash, path: &str) -> Result<Response, Error> {
+        match self.find(node, DIRECTORY_ENTRY)? {
+            Some(entry) if entry.kind == EntryKind::File => Ok(self.leaf(&entry, path)),
+            _ => Ok(Response::NotFound),
+        }
+    }
+
+    /// The response for the file leaf `entry`, for a request path whose
+    /// extension names the default content type.
+    fn leaf(&self, entry: &Entry, path: &str) -> Response {
+        if self.missing.contains(&entry.hash) {
+            return Response::Gone(entry.hash);
+        }
+        let attribute = entry.attrs.iter().find_map(|attr| match attr {
+            Attr::ContentType(value) => Some(value.clone()),
+            Attr::LastModified(_) => None,
+        });
+        Response::File {
+            hash: entry.hash,
+            size: entry.size,
+            content_type: attribute.or_else(|| content_type(path)),
+        }
+    }
+
+    /// The entry `name` of the tree node `node`, if it has one.
+    fn find(&self, node: Hash, name: &str) -> Result<Option<Entry>, Error> {
+        let blob = self.store.get(&node)?.ok_or(Error::MissingTree(node))?;
+        match Node::decode(&blob)? {
+            Node::Directory(entries) => Ok(entries.into_iter().find(|entry| entry.name == name)),
+            Node::Bucket { depth, children } => {
+                if usize::from(depth) >= HASH_LEN {
+                    return Err(Error::BucketDepth(depth));
+                }
+                let prefix = name_prefix(name, usize::from(depth));
+                let child = children
+                    .binary_search_by_key(&prefix, |child| child.prefix)
+                    .ok()
+                    .and_then(|index| children.get(index));
+                match child {
+                    Some(child) => self.find(child.hash, name),
+                    None => Ok(None),
+                }
+            }
+        }
+    }
+}
+
+/// The default content type of a path, from its extension (protocol §12).
+///
+/// The tree node's `content-type` attribute wins over this; `None` means
+/// the caller sends `application/octet-stream`.
+#[must_use]
+pub fn content_type(path: &str) -> Option<String> {
+    let name = path.rsplit('/').next()?;
+    let (_, extension) = name.rsplit_once('.')?;
+    let media_type = match extension {
+        "json" => "application/json",
+        "html" => "text/html",
+        "txt" => "text/plain",
+        "gz" => "application/gzip",
+        "xz" => "application/x-xz",
+        "zst" => "application/zstd",
+        "deb" => "application/vnd.debian.binary-package",
+        "crate" => "application/x-tar",
+        "whl" => "application/zip",
+        _ => return None,
+    };
+    Some(media_type.to_string())
+}
+
+/// Whether a source derives the served content of `host` and `path`
+/// offline, so that only an overlay may answer there (protocol §3.3).
+///
+/// The rules are exactly the source's:
+/// - `cargo`: everything under [`CARGO_INDEX_HOST`] except
+///   [`CARGO_CONFIG_PATH`];
+/// - `pypi`: everything whose first path segment is one of
+///   [`PYPI_FILTERED_SEGMENTS`], under [`PYPI_HOST`];
+/// - every other kind: nothing.
+///
+/// `path` is decoded like a request path, so `%73imple` is `simple`. A path
+/// that [`TreeView::lookup`] rejects as a bad request is not filtered.
+#[must_use]
+pub fn is_filtered(kind: Kind, host: &str, path: &str) -> bool {
+    match RequestedPath::parse(path) {
+        Some(requested) => is_filtered_segments(kind, host, &requested.segments),
+        None => false,
+    }
+}
+
+/// [`is_filtered`], on already decoded path segments.
+fn is_filtered_segments(kind: Kind, host: &str, segments: &[String]) -> bool {
+    match kind {
+        Kind::Cargo => {
+            host == CARGO_INDEX_HOST && !matches!(segments, [only] if only == CARGO_CONFIG_PATH)
+        }
+        Kind::Pypi => {
+            host == PYPI_HOST
+                && matches!(
+                    segments.first().map(String::as_str),
+                    Some(segment) if PYPI_FILTERED_SEGMENTS.contains(&segment)
+                )
+        }
+        _ => false,
+    }
+}
+
+/// A URL path, decoded into tree entry names (protocol §3.2, §12).
+struct RequestedPath {
+    /// The path segments, percent-decoded; empty for a host's root.
+    segments: Vec<String>,
+    /// Whether the path ends in `/`, so the content of the directory URL is
+    /// wanted and not the directory itself.
+    directory_url: bool,
+}
+
+impl RequestedPath {
+    /// Parse a URL path; `None` when no tree path can match it.
+    fn parse(path: &str) -> Option<Self> {
+        let rest = path.strip_prefix('/').unwrap_or(path);
+        let (body, trailing) = match rest.strip_suffix('/') {
+            Some(body) => (body, true),
+            None => (rest, false),
+        };
+        if body.is_empty() {
+            // "", "/" and "//" all name the host's root.
+            return Some(Self {
+                segments: Vec::new(),
+                directory_url: true,
+            });
+        }
+        let mut segments = Vec::new();
+        for raw in body.split('/') {
+            let segment = percent_decode(raw)?;
+            if !is_valid_name(&segment) {
+                return None;
+            }
+            segments.push(segment);
+        }
+        Some(Self {
+            segments,
+            directory_url: trailing,
+        })
+    }
+}
+
+/// Percent-decode one path segment (RFC 3986); `None` for an invalid
+/// escape or a result that is not UTF-8.
+fn percent_decode(raw: &str) -> Option<String> {
+    if !raw.contains('%') {
+        return Some(raw.to_string());
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while let Some(byte) = bytes.get(at) {
+        if *byte == b'%' {
+            let high = hex_digit(*bytes.get(at + 1)?)?;
+            let low = hex_digit(*bytes.get(at + 2)?)?;
+            out.push((high << 4) | low);
+            at += 3;
+        } else {
+            out.push(*byte);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The value of one hex digit, in either case.
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Whether `host` can be an entry name of the top tree level.
+fn is_valid_host(host: &str) -> bool {
+    is_valid_name(host) && host != DIRECTORY_ENTRY
+}
+
+/// Whether the request names an entry that `agm` never serves (protocol
+/// §3.3): any segment, or the host itself, starting with
+/// [`HIDDEN_PREFIX`].
+fn is_hidden(host: &str, segments: &[String]) -> bool {
+    host.starts_with(HIDDEN_PREFIX)
+        || segments
+            .iter()
+            .any(|segment| segment.starts_with(HIDDEN_PREFIX))
+}
+
+/// Where to send a request for a directory named without its trailing
+/// slash: the same path with one. A leading slash is added if the request
+/// had none, and the request's own escaping is kept.
+fn redirect_location(path: &str) -> String {
+    let mut location = String::with_capacity(path.len() + 2);
+    if !path.starts_with('/') {
+        location.push('/');
+    }
+    location.push_str(path);
+    location.push('/');
+    location
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    const CARGO_REPOSITORY: &str = "crates-top5000";
+    const PYPI_REPOSITORY: &str = "pypi-top1000";
+    const STATIC_HOST: &str = "static.crates.io";
+    const CRATE_PATH: &str = "crates/serde/serde-1.0.210.crate";
+
+    /// A store with one tree, reachable through a cargo root and a `PyPI`
+    /// root:
+    ///
+    /// ```text
+    /// index.crates.io/
+    ///     .                     the index page
+    ///     .agm-names
+    ///     config.json
+    ///     se/rd/serde
+    ///     se/rd/.agm-refs
+    /// pypi.org/
+    ///     .                     the PyPI home page
+    ///     api/x
+    ///     simple/numpy/.        the filtered project page
+    /// static.crates.io/
+    ///     crates/serde/serde-1.0.210.crate
+    /// ```
+    ///
+    /// `raw()` is the same tree under a source type that filters nothing, so
+    /// a test can tell the walk and the hiding rules apart from the filter.
+    struct Fixture {
+        dir: PathBuf,
+        store: Store,
+        cargo_root: Hash,
+        pypi_root: Hash,
+        raw_root: Hash,
+        index_dot: Hash,
+        pypi_dot: Hash,
+        config_json: Hash,
+        sparse_serde: Hash,
+        api_x: Hash,
+        crate_file: Hash,
+    }
+
+    impl Fixture {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("agm-serve-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let store = Store::open(&dir).unwrap();
+
+            let (index_dot, index_dot_size) = blob(&store, b"<html>index</html>");
+            let (names, names_size) = blob(&store, b"numpy\nserde\n");
+            let (config_json, config_size) = blob(&store, br#"{"dl":"static.crates.io"}"#);
+            let (sparse_serde, sparse_size) = blob(&store, br#"{"name":"serde"}"#);
+            let (refs, refs_size) = blob(&store, b"refs\n");
+            let (pypi_dot, pypi_dot_size) = blob(&store, b"<html>pypi</html>");
+            let (api_x, api_size) = blob(&store, br#"{"info":{}}"#);
+            let (numpy_page, numpy_page_size) = blob(&store, b"<html>numpy</html>");
+            let (crate_file, crate_size) = blob(&store, b"crate bytes");
+
+            let rd = node(
+                &store,
+                vec![
+                    Entry::file(".agm-refs", refs, refs_size),
+                    Entry::file("serde", sparse_serde, sparse_size),
+                ],
+            );
+            let se = node(&store, vec![Entry::tree("rd", rd, sparse_size + refs_size)]);
+            let crates_index = node(
+                &store,
+                vec![
+                    Entry::file(".", index_dot, index_dot_size),
+                    Entry::file(".agm-names", names, names_size),
+                    Entry::file(CARGO_CONFIG_PATH, config_json, config_size),
+                    Entry::tree("se", se, sparse_size + refs_size),
+                ],
+            );
+            let numpy = node(&store, vec![Entry::file(".", numpy_page, numpy_page_size)]);
+            let simple = node(&store, vec![Entry::tree("numpy", numpy, numpy_page_size)]);
+            let api = node(&store, vec![Entry::file("x", api_x, api_size)]);
+            let pypi = node(
+                &store,
+                vec![
+                    Entry::file(".", pypi_dot, pypi_dot_size),
+                    Entry::tree("api", api, api_size),
+                    Entry::tree("simple", simple, numpy_page_size),
+                ],
+            );
+            let serde_crate = node(
+                &store,
+                vec![Entry::file("serde-1.0.210.crate", crate_file, crate_size)],
+            );
+            let crates = node(&store, vec![Entry::tree("serde", serde_crate, crate_size)]);
+            let static_host = node(&store, vec![Entry::tree("crates", crates, crate_size)]);
+            let top = node(
+                &store,
+                vec![
+                    Entry::tree(
+                        CARGO_INDEX_HOST,
+                        crates_index,
+                        index_dot_size + names_size + config_size + sparse_size + refs_size,
+                    ),
+                    Entry::tree(PYPI_HOST, pypi, pypi_dot_size + api_size + numpy_page_size),
+                    Entry::tree(STATIC_HOST, static_host, crate_size),
+                ],
+            );
+            let cargo_root = root(&store, Kind::Cargo, CARGO_REPOSITORY, top);
+            let pypi_root = root(&store, Kind::Pypi, PYPI_REPOSITORY, top);
+            let raw_root = root(&store, Kind::Http, "http-test", top);
+            Self {
+                dir,
+                store,
+                cargo_root,
+                pypi_root,
+                raw_root,
+                index_dot,
+                pypi_dot,
+                config_json,
+                sparse_serde,
+                api_x,
+                crate_file,
+            }
+        }
+
+        fn cargo(&self) -> TreeView<'_> {
+            TreeView::open(&self.store, self.cargo_root).unwrap()
+        }
+
+        fn pypi(&self) -> TreeView<'_> {
+            TreeView::open(&self.store, self.pypi_root).unwrap()
+        }
+
+        fn raw(&self) -> TreeView<'_> {
+            TreeView::open(&self.store, self.raw_root).unwrap()
+        }
+
+        /// A cargo view with `missing` as its missing set (protocol §4.1).
+        fn cargo_with_holes(&self, missing: &BTreeSet<Hash>) -> TreeView<'_> {
+            TreeView::open(&self.store, self.cargo_root)
+                .unwrap()
+                .with_holes(missing)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Store a payload leaf and return its hash and size.
+    fn blob(store: &Store, bytes: &[u8]) -> (Hash, u64) {
+        let hash = store.insert(&Hash::of(bytes), bytes).unwrap();
+        (hash, u64::try_from(bytes.len()).unwrap())
+    }
+
+    fn node(store: &Store, entries: Vec<Entry>) -> Hash {
+        agm_core::tree::write_node(store, entries).unwrap()
+    }
+
+    /// Write a snapshot root document and return its id.
+    fn root(store: &Store, kind: Kind, repository: &str, tree: Hash) -> Hash {
+        let root = Root {
+            repository: repository.to_string(),
+            kind,
+            seq: 1,
+            created: "2026-12-08T19:47:50Z".to_string(),
+            upstream_point: "test".to_string(),
+            parent: None,
+            tree,
+            files: 0,
+            bytes: 0,
+        };
+        let text = root.to_cjson().unwrap();
+        store
+            .insert(&Hash::of(text.as_bytes()), text.as_bytes())
+            .unwrap()
+    }
+
+    fn file(response: Response) -> (Hash, u64, Option<String>) {
+        match response {
+            Response::File {
+                hash,
+                size,
+                content_type,
+            } => (hash, size, content_type),
+            other => panic!("expected a file, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn config_json_is_served_with_its_type() {
+        let fixture = Fixture::new("config");
+        let view = fixture.cargo();
+        for path in [CARGO_CONFIG_PATH, "/config.json"] {
+            let (hash, size, content_type) = file(view.lookup(CARGO_INDEX_HOST, path).unwrap());
+            assert_eq!(hash, fixture.config_json);
+            // The hash names the blob to stream, and is the `ETag`.
+            let bytes = fixture.store.get(&hash).unwrap().unwrap();
+            assert_eq!(size, u64::try_from(bytes.len()).unwrap());
+            assert_eq!(content_type.as_deref(), Some("application/json"));
+        }
+    }
+
+    #[test]
+    fn a_sparse_index_path_resolves() {
+        let fixture = Fixture::new("sparse");
+        // Through the raw tree: under the Cargo root the same path is
+        // filtered (see `filtered_paths_are_not_served_raw`).
+        let (hash, _, content_type) = file(
+            fixture
+                .raw()
+                .lookup(CARGO_INDEX_HOST, "se/rd/serde")
+                .unwrap(),
+        );
+        assert_eq!(hash, fixture.sparse_serde);
+        // No extension on the path and no attribute: the caller sends
+        // `application/octet-stream`.
+        assert_eq!(content_type, None);
+    }
+
+    #[test]
+    fn a_crate_file_takes_its_type_from_the_extension() {
+        let fixture = Fixture::new("crate");
+        let view = fixture.cargo();
+        let (hash, _, content_type) = file(view.lookup(STATIC_HOST, CRATE_PATH).unwrap());
+        assert_eq!(hash, fixture.crate_file);
+        assert_eq!(content_type.as_deref(), Some("application/x-tar"));
+    }
+
+    #[test]
+    fn a_directory_without_a_trailing_slash_redirects() {
+        let fixture = Fixture::new("redirect");
+        let view = fixture.cargo();
+        for (path, location) in [
+            ("crates", "/crates/"),
+            ("/crates", "/crates/"),
+            ("crates/serde", "/crates/serde/"),
+            ("/crates/serde", "/crates/serde/"),
+        ] {
+            assert_eq!(
+                view.lookup(STATIC_HOST, path).unwrap(),
+                Response::Redirect {
+                    location: location.to_string()
+                },
+                "path {path}"
+            );
+        }
+        // A file with a trailing slash names no directory content.
+        assert_eq!(
+            view.lookup(STATIC_HOST, "serde-1.0.0.crate/").unwrap(),
+            Response::NotFound
+        );
+    }
+
+    #[test]
+    fn a_directory_url_returns_the_dot_entry() {
+        let fixture = Fixture::new("dot");
+        let pypi = fixture.pypi();
+        for path in ["/", ""] {
+            let (hash, _, _) = file(pypi.lookup(PYPI_HOST, path).unwrap());
+            assert_eq!(hash, fixture.pypi_dot, "path {path:?}");
+        }
+        // A directory with no `.` entry has no directory URL content.
+        assert_eq!(pypi.lookup(PYPI_HOST, "api/").unwrap(), Response::NotFound);
+        // The cargo index has a `.` entry, but its whole host is filtered,
+        // so the raw one is not served either.
+        assert_eq!(
+            fixture.cargo().lookup(CARGO_INDEX_HOST, "/").unwrap(),
+            Response::NotFound
+        );
+        let (hash, _, _) = file(fixture.raw().lookup(CARGO_INDEX_HOST, "/").unwrap());
+        assert_eq!(hash, fixture.index_dot);
+    }
+
+    #[test]
+    fn bad_paths_are_rejected() {
+        let fixture = Fixture::new("bad");
+        let view = fixture.cargo();
+        for path in [
+            "../etc/passwd",
+            "%2e%2e/x",
+            "/..",
+            "se/%2E%2E/rd",
+            "crates//serde",
+            "crates/serde\0",
+            "crates%2fserde",
+            "%zz",
+            "%",
+            "config.json%00",
+        ] {
+            assert_eq!(
+                view.lookup(STATIC_HOST, path).unwrap(),
+                Response::BadRequest,
+                "path {path:?}"
+            );
+        }
+        // A host is an entry name of the top level too.
+        let long = "a".repeat(256);
+        for host in ["", "..", "static/crates.io", "static.crates.io\0", &long] {
+            assert_eq!(
+                view.lookup(host, CRATE_PATH).unwrap(),
+                Response::BadRequest,
+                "host {host:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn agm_names_are_never_served() {
+        let fixture = Fixture::new("hidden");
+        // The raw tree holds them all; the hidden rule answers anyway.
+        let raw = fixture.raw();
+        let (hash, _, _) = file(raw.lookup(CARGO_INDEX_HOST, "se/rd/serde").unwrap());
+        assert_eq!(hash, fixture.sparse_serde);
+        for path in [".agm-names", "/.agm-names", "se/rd/.agm-refs"] {
+            assert_eq!(
+                raw.lookup(CARGO_INDEX_HOST, path).unwrap(),
+                Response::NotFound,
+                "path {path} was served"
+            );
+        }
+        // Hidden names at the top level, as a host and as a segment.
+        assert_eq!(raw.lookup(".agm-names", "x").unwrap(), Response::NotFound);
+        assert_eq!(
+            fixture.pypi().lookup(PYPI_HOST, ".agm-anything").unwrap(),
+            Response::NotFound
+        );
+    }
+
+    #[test]
+    fn filtered_paths_are_not_served_raw() {
+        let fixture = Fixture::new("filtered");
+        // cargo: the raw sparse index is in the tree, but filtered, so only
+        // an overlay may answer it (protocol §3.3).
+        let cargo = fixture.cargo();
+        assert_eq!(
+            cargo.lookup(CARGO_INDEX_HOST, "se/rd/serde").unwrap(),
+            Response::NotFound
+        );
+        // PyPI: `simple/` and `pypi/` are filtered; other paths are not.
+        let pypi = fixture.pypi();
+        assert_eq!(
+            pypi.lookup(PYPI_HOST, "simple/numpy/").unwrap(),
+            Response::NotFound
+        );
+        assert_eq!(
+            pypi.lookup(PYPI_HOST, "pypi/numpy/json").unwrap(),
+            Response::NotFound
+        );
+        let (hash, _, _) = file(pypi.lookup(PYPI_HOST, "/api/x").unwrap());
+        assert_eq!(hash, fixture.api_x);
+        // Another host of the same snapshot is untouched by these rules.
+        let (hash, _, _) = file(cargo.lookup(STATIC_HOST, CRATE_PATH).unwrap());
+        assert_eq!(hash, fixture.crate_file);
+    }
+
+    #[test]
+    fn the_filter_rules_match_the_protocol() {
+        // cargo: everything under the sparse-index host except config.json.
+        assert!(!is_filtered(Kind::Cargo, CARGO_INDEX_HOST, "config.json"));
+        assert!(!is_filtered(Kind::Cargo, CARGO_INDEX_HOST, "/config.json"));
+        assert!(is_filtered(Kind::Cargo, CARGO_INDEX_HOST, "se/rd/serde"));
+        assert!(is_filtered(Kind::Cargo, CARGO_INDEX_HOST, ""));
+        assert!(!is_filtered(Kind::Cargo, STATIC_HOST, CRATE_PATH));
+        // pypi: the first path segment decides.
+        assert!(is_filtered(Kind::Pypi, PYPI_HOST, "simple/numpy/"));
+        assert!(is_filtered(Kind::Pypi, PYPI_HOST, "simple/"));
+        assert!(is_filtered(Kind::Pypi, PYPI_HOST, "pypi/numpy/json"));
+        assert!(!is_filtered(Kind::Pypi, PYPI_HOST, "api/x"));
+        assert!(!is_filtered(
+            Kind::Pypi,
+            "files.pythonhosted.org",
+            "packages/numpy-1.26.4-cp312.whl"
+        ));
+        // The same paths under another source type are not filtered.
+        for kind in [Kind::Apt, Kind::Rustup, Kind::Uv, Kind::Git, Kind::Http] {
+            assert!(!is_filtered(
+                kind,
+                "deb.debian.org",
+                "dists/bookworm/Release"
+            ));
+            assert!(!is_filtered(kind, CARGO_INDEX_HOST, "se/rd/serde"));
+            assert!(!is_filtered(kind, PYPI_HOST, "simple/numpy/"));
+        }
+        // The path is decoded first, so an escape cannot dodge the rule.
+        assert!(is_filtered(Kind::Pypi, PYPI_HOST, "%73imple/numpy/"));
+        assert!(is_filtered(Kind::Cargo, CARGO_INDEX_HOST, "se/%72d/serde"));
+        // A path that is a bad request is not filtered; the lookup answers
+        // `BadRequest` before any of this applies.
+        assert!(!is_filtered(Kind::Pypi, PYPI_HOST, "simple//numpy"));
+    }
+
+    #[test]
+    fn a_hole_answers_gone() {
+        let fixture = Fixture::new("holes");
+        let missing = BTreeSet::from([fixture.config_json]);
+        let holed = fixture.cargo_with_holes(&missing);
+        assert_eq!(
+            holed.lookup(CARGO_INDEX_HOST, "config.json").unwrap(),
+            Response::Gone(fixture.config_json)
+        );
+        // Everything that does not depend on the hole keeps working.
+        let (hash, _, _) = file(holed.lookup(STATIC_HOST, CRATE_PATH).unwrap());
+        assert_eq!(hash, fixture.crate_file);
+        // Without the hole the same leaf is a file again.
+        assert!(matches!(
+            fixture
+                .cargo()
+                .lookup(CARGO_INDEX_HOST, "config.json")
+                .unwrap(),
+            Response::File { .. }
+        ));
+        // The missing set is the site's: an unrelated hash changes nothing.
+        let other = BTreeSet::from([Hash::of(b"unrelated")]);
+        let (hash, _, _) = file(
+            fixture
+                .cargo_with_holes(&other)
+                .lookup(STATIC_HOST, CRATE_PATH)
+                .unwrap(),
+        );
+        assert_eq!(hash, fixture.crate_file);
+    }
+
+    #[test]
+    fn content_types_follow_the_extension() {
+        for (path, expected) in [
+            ("config.json", Some("application/json")),
+            ("/a/b/page.html", Some("text/html")),
+            ("NOTES.txt", Some("text/plain")),
+            ("Packages.gz", Some("application/gzip")),
+            ("Packages.xz", Some("application/x-xz")),
+            ("a.tar.zst", Some("application/zstd")),
+            (
+                "pool/main/a/apt/apt.2.6.1.deb",
+                Some("application/vnd.debian.binary-package"),
+            ),
+            (
+                "crates/serde/serde-1.0.210.crate",
+                Some("application/x-tar"),
+            ),
+            ("packages/numpy-1.26.4-cp312.whl", Some("application/zip")),
+            ("se/rd/serde", None),
+            ("simple/numpy/", None),
+            (".json", Some("application/json")),
+            ("a.JSON", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                content_type(path).as_deref(),
+                expected,
+                "content type of {path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_host_or_path_is_not_found() {
+        let fixture = Fixture::new("unknown");
+        let view = fixture.cargo();
+        assert_eq!(
+            view.lookup("example.invalid", CRATE_PATH).unwrap(),
+            Response::NotFound
+        );
+        for path in [
+            "nope",
+            "crates/nope",
+            "crates/serde/nope.crate",
+            // A file is not a directory, so it has no children.
+            "crates/serde/serde-1.0.210.crate/x",
+            // Nor is the host root a directory of the two-level path.
+            "crates/serde/serde-1.0.210.crate/.",
+        ] {
+            assert_eq!(
+                view.lookup(STATIC_HOST, path).unwrap(),
+                Response::NotFound,
+                "path {path} resolved"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bucket_node_is_walked() {
+        // A directory over the bucket threshold is stored as a bucket node
+        // (protocol §3.2); the walk follows the hash prefix to the child.
+        let dir = std::env::temp_dir().join(format!("agm-serve-bucket-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let names: Vec<String> = (0..=agm_core::tree::BUCKET_THRESHOLD)
+            .map(|i| format!("entry{i:04}"))
+            .collect();
+        let mut entries = Vec::new();
+        for name in &names {
+            let (hash, size) = blob(&store, name.as_bytes());
+            entries.push(Entry::file(name, hash, size));
+        }
+        let bucket = node(&store, entries);
+        let top = node(&store, vec![Entry::tree("big.example", bucket, 0)]);
+        let root = root(&store, Kind::Http, "http-test", top);
+        let view = TreeView::open(&store, root).unwrap();
+        let last = names.last().unwrap();
+        let (hash, _, _) = file(view.lookup("big.example", last).unwrap());
+        assert_eq!(hash, Hash::of(last.as_bytes()));
+        assert_eq!(
+            view.lookup("big.example", "entry9999").unwrap(),
+            Response::NotFound
+        );
+        drop(view);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bucket_deeper_than_a_hash_is_rejected() {
+        // `name_prefix` indexes the hash, so a node claiming a deeper bucket
+        // must be an error, never a panic.
+        let dir = std::env::temp_dir().join(format!("agm-serve-depth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let deep = Node::Bucket {
+            depth: 200,
+            children: Vec::new(),
+        };
+        let blob = deep.encode().unwrap();
+        let bucket = store.insert(&Hash::of(&blob), &blob).unwrap();
+        let top = node(&store, vec![Entry::tree("big.example", bucket, 0)]);
+        let root = root(&store, Kind::Http, "http-test", top);
+        let view = TreeView::open(&store, root).unwrap();
+        assert!(matches!(
+            view.lookup("big.example", "entry"),
+            Err(Error::BucketDepth(200))
+        ));
+        drop(view);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_root_or_node_is_an_error() {
+        let fixture = Fixture::new("missing");
+        let absent = Hash::of(b"no such root");
+        assert!(matches!(
+            TreeView::open(&fixture.store, absent),
+            Err(Error::MissingRoot(hash)) if hash == absent
+        ));
+        // Structural blobs must be present for a snapshot to be usable
+        // (protocol §2), so a dangling child is an error, not a `404`.
+        let dangling = node(
+            &fixture.store,
+            vec![Entry::tree("dangling.example", Hash::of(b"absent"), 0)],
+        );
+        let root = root(&fixture.store, Kind::Http, "http-test", dangling);
+        let view = TreeView::open(&fixture.store, root).unwrap();
+        assert!(matches!(
+            view.lookup("dangling.example", "x"),
+            Err(Error::MissingTree(_))
+        ));
+    }
+
+    #[test]
+    fn a_root_that_is_not_a_root_document_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("agm-serve-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let id = store.insert(&Hash::of(b"not cjson"), b"not cjson").unwrap();
+        assert!(matches!(
+            TreeView::open(&store, id),
+            Err(Error::Root(agm_core::root::Error::Cjson(_)))
+        ));
+        let not_utf8 = [0xffu8];
+        let id = store.insert(&Hash::of(&not_utf8), &not_utf8).unwrap();
+        assert!(matches!(
+            TreeView::open(&store, id),
+            Err(Error::RootNotUtf8)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
