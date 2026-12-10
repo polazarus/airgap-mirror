@@ -16,6 +16,7 @@ members = [
     "crates/agm-src-rustup",
     "crates/agm-src-uv",
     "crates/agm-src-ghrel",
+    "crates/agm-serve",
 ]
 resolver = "3"
 

@@ -108,6 +108,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "agm-serve"
+version = "0.1.0"
+dependencies = [
+ "agm-core",
+]
+
+[[package]]
 name = "agm-sign"
 version = "0.1.0"
 dependencies = [
