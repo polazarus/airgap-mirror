@@ -28,15 +28,16 @@ pub struct ReadBack {
     pub bad: Vec<String>,
 }
 
-/// Re-read every archive of `volume` and check its payload files against
-/// the manifest (protocol §5.8).
+/// Re-read every archive of `volume`, or its plain files for
+/// `layout = "tree"`, and check the payload files against the manifest
+/// (protocol §5.8).
 ///
 /// Structural blobs are not checked here: they need no byte-exact
 /// identity, since each is authenticated by being reachable from a root the
 /// importer holds (protocol §5.2).
 ///
 /// # Errors
-/// Returns an error if an archive cannot be opened or read.
+/// Returns an error if a source cannot be opened or read.
 pub fn read_back(volume: &BuiltVolume) -> Result<ReadBack, Error> {
     let mut pending: BTreeMap<String, (Hash, u64)> = BTreeMap::new();
     for transition in &volume.manifest.transitions {
@@ -54,7 +55,7 @@ pub fn read_back(volume: &BuiltVolume) -> Result<ReadBack, Error> {
         .saturating_add(1);
     let mut checked = 0usize;
     let mut bad = Vec::new();
-    for (path, limit) in archives(volume, payload_limit) {
+    for (path, limit) in sources(volume, payload_limit) {
         reader::scan(
             &path,
             Limits {
@@ -84,9 +85,14 @@ pub fn read_back(volume: &BuiltVolume) -> Result<ReadBack, Error> {
     })
 }
 
-/// The archives of the volume to re-read, with the byte limit for each
-/// (protocol §5.5).
-fn archives(volume: &BuiltVolume, payload_limit: u64) -> Vec<(PathBuf, u64)> {
+/// The files of the volume to re-read, with the byte limit for each
+/// (protocol §5.2, §5.5).
+fn sources(volume: &BuiltVolume, payload_limit: u64) -> Vec<(PathBuf, u64)> {
+    if volume.manifest.archives.is_empty() && volume.manifest.meta.is_empty() {
+        // `layout = "tree"`: the files are plain files below the volume
+        // directory, so the directory itself is read as a tree.
+        return vec![(volume.path.clone(), payload_limit)];
+    }
     let mut out: Vec<(PathBuf, u64)> = volume
         .manifest
         .archives

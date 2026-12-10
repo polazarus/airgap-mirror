@@ -20,6 +20,21 @@ pub enum Error {
     /// The name of a payload file comes from its served path, which only
     /// the caller knows, so the plan has to set the path.
     UnnamedFile(Hash),
+    /// Two files of the plan want the same logical path but are not the
+    /// same blob, so one of them would be silently lost (protocol §5.2).
+    DuplicatePath(String),
+    /// A payload file's logical path does not start with
+    /// `files/<hh>/<h12>` for its own `sha256`, so the importer could not
+    /// match it by the name the manifest gives (protocol §5.2).
+    PathMismatch {
+        /// The path the plan lists.
+        path: String,
+        /// The hash the plan lists for it.
+        sha256: Hash,
+    },
+    /// The plan declares a blob structural that no kept root reaches, so
+    /// nothing would authenticate it (protocol §2, §5.2).
+    ExtraBlob(Hash),
     /// The bytes the source returned do not hash to the file's `sha256`,
     /// so writing them would make the manifest lie about the volume.
     HashMismatch {
@@ -76,6 +91,18 @@ impl fmt::Display for Error {
         match self {
             Error::MissingBlob(hash) => write!(f, "the source does not hold blob {hash}"),
             Error::UnnamedFile(hash) => write!(f, "file {hash} has no logical path"),
+            Error::DuplicatePath(path) => {
+                write!(f, "two files want the logical path {path}")
+            }
+            Error::PathMismatch { path, sha256 } => {
+                write!(f, "path {path} does not belong to {sha256}")
+            }
+            Error::ExtraBlob(hash) => {
+                write!(
+                    f,
+                    "declared structural blob {hash} is not reachable from keep"
+                )
+            }
             Error::HashMismatch { expected, actual } => {
                 write!(f, "the bytes of {expected} hash to {actual}")
             }

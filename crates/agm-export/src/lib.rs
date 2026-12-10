@@ -11,9 +11,10 @@
 //! the reference time. Nothing here reads a clock, so the same plan and the
 //! same blobs always give the same volume (DESIGN §3.3).
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use agm_archive::options::ArchiveFormat;
+use agm_archive::options::{ArchiveFormat, Layout};
 
 mod error;
 mod readback;
@@ -42,6 +43,14 @@ pub struct VolumePlan {
     /// The transitions this volume carries, each with its payload files and
     /// their logical paths (protocol §5.3).
     pub transitions: Vec<agm_core::volume::Transition>,
+    /// The blobs the source declares structural (protocol §2).
+    ///
+    /// Roots and tree nodes are structural wherever they are reached; a
+    /// leaf is structural only when it is listed here, because everything
+    /// else reachable from `keep` is a payload file that at least one base
+    /// may already supply (protocol §5.3). A listed blob that no kept root
+    /// reaches is refused, since nothing would authenticate it.
+    pub structural: BTreeSet<agm_core::store::Hash>,
 }
 
 /// A volume that was written.
@@ -65,15 +74,19 @@ pub struct WriteOptions {
     /// The bytes one volume may hold, structural and payload together;
     /// 0 means no limit (protocol §5.3).
     pub max_volume_bytes: u64,
+    /// Whether the files travel inside transport archives or as plain files
+    /// at their logical paths (protocol §5.2).
+    pub layout: Layout,
 }
 
 impl Default for WriteOptions {
-    /// ZIP, about 1 GiB per archive, no volume limit (protocol §5.5).
+    /// ZIP archives, about 1 GiB each, no volume limit (protocol §5.2, §5.5).
     fn default() -> Self {
         Self {
             archive: ArchiveFormat::Zip,
             max_archive_bytes: 1_073_741_824,
             max_volume_bytes: 0,
+            layout: Layout::Archives,
         }
     }
 }

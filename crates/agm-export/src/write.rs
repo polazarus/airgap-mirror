@@ -3,9 +3,13 @@
 //!
 //! The volume directory is filled in the order an interrupted export
 //! leaves it: the archives first, each under its final name only once it is
-//! complete, and `volume.json` last. A volume without a manifest is a
-//! volume that was never finished, so the importer never sees a partial
-//! one.
+//! complete, then `volume.json`, then `README.txt`. A volume without a
+//! manifest is a volume that was never finished, so the importer never sees
+//! a partial one.
+//!
+//! A re-run skips every archive that already exists and holds the entries
+//! it should, so an interrupted export resumes where it stopped
+//! (protocol §5.5).
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,13 +18,14 @@ use std::io::{self, Write as _};
 use std::ops::Range;
 use std::path::Path;
 
-use agm_archive::options::ArchiveFormat;
+use agm_archive::options::{ArchiveFormat, Layout};
+use agm_archive::resume::{self, Expected};
 use agm_archive::writer::ArchiveWriter;
 use agm_core::naming::{self, Category};
-use agm_core::root::{Root, is_rfc3339_utc};
+use agm_core::root::{Kind, Root, is_rfc3339_utc};
 use agm_core::store::Hash;
 use agm_core::tree::{EntryKind, Node};
-use agm_core::volume::{self, File, MetaArchive, Totals, Volume, is_bundle_id};
+use agm_core::volume::{self, File, FileKind, MetaArchive, Totals, Volume, is_bundle_id};
 
 use crate::error::Error;
 use crate::source::BlobSource;
@@ -32,6 +37,21 @@ const VOLUME_JSON: &str = "volume.json";
 /// The name a manifest is written under before it is renamed, chosen so
 /// that a scan of an extracted volume ignores it.
 const MANIFEST_TMP: &str = ".tmp-volume.json";
+
+/// The human instructions beside the manifest (protocol §5.2).
+const README_FILE: &str = "README.txt";
+
+/// What `README.txt` says (protocol §5.2).
+const README: &str = "\
+This directory is one agm transfer volume. It carries snapshot transitions
+for offline import, and `agm import` reads it as a whole.
+
+Do not edit, rename, add or remove anything here. `volume.json` is signed and
+every file is checked against it, so a change makes the volume unreadable. A
+scanner or an operator may remove payload files under `payload/` or `files/`;
+the importer records them as holes. The structural data under `meta/` must
+stay complete.
+";
 
 /// The directory of the structural archives (protocol §5.2).
 const META_DIR: &str = "meta";
@@ -45,27 +65,42 @@ const ROOT_NAME: &str = "snapshot.json";
 /// The readable name of a tree node (protocol §5.2).
 const TREE_NAME: &str = "tree.bin";
 
-/// The source type's default extension for an upstream index file
-/// (protocol §5.2).
-const INDEX_EXTENSION: &str = "txt";
-
 /// One structural blob and the logical path it is written under.
 struct Structural {
     path: String,
     bytes: Vec<u8>,
 }
 
+/// One archive of a volume: its path relative to the volume directory and
+/// the range of the sorted entry list it holds (protocol §5.2, §5.5).
+struct ArchiveBatch {
+    path: String,
+    range: Range<usize>,
+}
+
 /// Write one volume into `dir` and return its directory and manifest.
 ///
 /// The volume directory is `dir/agm-<bundle>-v<k>/`. Structural blobs are
-/// derived by walking the trees of the transitions' kept roots, so the
-/// caller supplies only the payload files of each transition
-/// (protocol §5.2, §5.3).
+/// derived by walking the trees of the transitions' kept roots: roots and
+/// tree nodes are always structural, a leaf only when `VolumePlan::structural`
+/// declares it (protocol §2, §5.2, §5.3).
+///
+/// The manifest is built and validated before the volume directory is
+/// created, so an invalid plan never reaches the file system. An archive
+/// that already exists and holds the entries it should is left alone, so an
+/// interrupted export resumes (protocol §5.5).
+///
+/// This verifies nothing: the caller must run [`crate::read_back`] after a
+/// write unless it deliberately skips verification, which is what the
+/// `--no-verify` mode of `agm export` does (protocol §5.8). Without that
+/// step a volume can leave the online side with bad payload bytes.
 ///
 /// # Errors
-/// Returns an error for a plan that cannot make a valid volume, for a blob
-/// the source does not hold, for bytes that do not match the `sha256` the
-/// plan lists, and for a file or directory that cannot be written.
+/// Returns an error for a plan that cannot make a valid volume, for a
+/// structural blob the plan declares that no kept root reaches, for two
+/// files that want one logical path, for a blob the source does not hold,
+/// for bytes that do not match the `sha256` the plan lists, and for a file
+/// or directory that cannot be written.
 pub fn write_volume(
     plan: &VolumePlan,
     source: &dyn BlobSource,
@@ -77,26 +112,59 @@ pub fn write_volume(
     let listed: BTreeSet<Hash> = payload.values().map(|file| file.sha256).collect();
     let structural = structural_entries(plan, source, &listed)?;
     check_size(&payload, &structural, options)?;
-    let path = dir.join(volume_dir_name(plan));
-    fs::create_dir_all(&path)?;
-    let archives = write_payload_archives(&path, &payload, source, options)?;
-    let meta = write_meta_archives(&path, &structural, options)?;
+
+    let files: Vec<&File> = payload.values().collect();
+    let blobs: Vec<&Structural> = structural.values().collect();
+    let payload_batches = match options.layout {
+        Layout::Archives => {
+            archive_batches(PAYLOAD_DIR, files.iter().map(|file| file.size), options)
+        }
+        Layout::Tree => Vec::new(),
+    };
+    let meta_batches = match options.layout {
+        Layout::Archives => archive_batches(
+            META_DIR,
+            blobs.iter().map(|blob| length(&blob.bytes)),
+            options,
+        ),
+        Layout::Tree => Vec::new(),
+    };
     let manifest = Volume {
         bundle: plan.bundle.clone(),
         volume: plan.volume,
         volumes: plan.volumes,
         created: plan.created.clone(),
         transitions: plan.transitions.clone(),
-        meta,
-        archives,
+        meta: meta_archives(&meta_batches, &blobs),
+        archives: payload_batches
+            .iter()
+            .map(|batch| batch.path.clone())
+            .collect(),
         trust: Vec::new(),
         totals: Totals {
             blobs: count(payload.len()),
             bytes: total(payload.values().map(|file| file.size)),
         },
     };
+    // The manifest is what the importer trusts, so it is complete and
+    // valid before anything is created (protocol §5.3).
     manifest.validate().map_err(Error::Volume)?;
+
+    let path = dir.join(volume_dir_name(plan));
+    fs::create_dir_all(&path)?;
+    match options.layout {
+        // A volume whose archives are all complete only needs its manifest
+        // and README written again, so no archive is touched (protocol §5.5).
+        Layout::Archives => {
+            if !all_archives_complete(&path, &files, &payload_batches, &blobs, &meta_batches) {
+                write_payload_archives(&path, &files, &payload_batches, source, options)?;
+                write_meta_archives(&path, &blobs, &meta_batches, options)?;
+            }
+        }
+        Layout::Tree => write_tree(&path, &files, &blobs, source)?,
+    }
     write_manifest(&path, &manifest)?;
+    write_readme(&path)?;
     Ok(BuiltVolume { path, manifest })
 }
 
@@ -136,8 +204,10 @@ fn volume_dir_name(plan: &VolumePlan) -> String {
 /// (protocol §5.3).
 ///
 /// A file shared by several transitions is written once. A path can hold
-/// only one file, so if a plan lists two hashes under one path the smaller
-/// hash wins, which keeps the volume the same on every run.
+/// only one file, so a plan that puts two different blobs under one path is
+/// refused rather than dropping one of them. Every payload path has to
+/// start with `files/<hh>/<h12>` for its own `sha256`, so the importer can
+/// match it by name (protocol §5.2).
 fn payload_entries(plan: &VolumePlan) -> Result<BTreeMap<String, File>, Error> {
     let mut by_path: BTreeMap<String, File> = BTreeMap::new();
     for transition in &plan.transitions {
@@ -147,17 +217,35 @@ fn payload_entries(plan: &VolumePlan) -> Result<BTreeMap<String, File>, Error> {
             }
             match by_path.entry(file.path.clone()) {
                 Entry::Vacant(slot) => {
+                    check_file_path(file)?;
                     slot.insert(file.clone());
                 }
-                Entry::Occupied(mut slot) => {
-                    if file.sha256 < slot.get().sha256 {
-                        slot.insert(file.clone());
+                Entry::Occupied(slot) => {
+                    if slot.get().sha256 != file.sha256 {
+                        return Err(Error::DuplicatePath(file.path.clone()));
                     }
                 }
             }
         }
     }
     Ok(by_path)
+}
+
+/// Check that a payload file's logical path carries its own `sha256`
+/// (protocol §5.2).
+fn check_file_path(file: &File) -> Result<(), Error> {
+    if file.kind != FileKind::Blob {
+        return Ok(());
+    }
+    let hex = file.sha256.to_hex();
+    let prefix = format!("files/{}/{}", &hex[..2], &hex[2..14]);
+    if !file.path.starts_with(&prefix) {
+        return Err(Error::PathMismatch {
+            path: file.path.clone(),
+            sha256: file.sha256,
+        });
+    }
+    Ok(())
 }
 
 /// The structural blobs of the volume (protocol §5.2, §5.3).
@@ -170,56 +258,123 @@ fn structural_entries(
     source: &dyn BlobSource,
     payload: &BTreeSet<Hash>,
 ) -> Result<BTreeMap<Hash, Structural>, Error> {
-    let mut structural = BTreeMap::new();
+    let mut set = StructuralSet::new(source, payload, &plan.structural);
     for transition in &plan.transitions {
         let mut roots = transition.keep.clone();
         roots.sort_unstable();
         for hash in roots {
-            let bytes = source.blob(&hash)?.ok_or(Error::MissingBlob(hash))?;
-            let text = std::str::from_utf8(&bytes).map_err(|_| Error::RootNotUtf8(hash))?;
-            let root = Root::from_cjson(text).map_err(|source| Error::Root { hash, source })?;
-            insert_structural(&mut structural, hash, root_path(&hash), bytes);
-            walk_tree(root.tree, source, payload, &mut structural)?;
+            set.add_root(hash)?;
         }
     }
-    Ok(structural)
+    set.finish()
 }
 
-/// Walk the tree below `hash`, adding every node and every leaf that is not
-/// a payload file to `structural` (protocol §5.2).
-fn walk_tree(
-    hash: Hash,
-    source: &dyn BlobSource,
-    payload: &BTreeSet<Hash>,
-    structural: &mut BTreeMap<Hash, Structural>,
-) -> Result<(), Error> {
-    let mut stack = vec![hash];
-    let mut visited: BTreeSet<Hash> = BTreeSet::new();
-    while let Some(hash) = stack.pop() {
-        if !visited.insert(hash) {
-            continue;
+/// The structural blobs of a volume while they are collected.
+///
+/// A blob reached from `keep` is structural when it is a root, a tree node,
+/// or a leaf the plan declares structural; every other leaf is a payload
+/// file that at least one allowed base may already supply, so it is not
+/// carried in `meta/` (protocol §2, §5.3).
+struct StructuralSet<'a> {
+    /// Where the blobs are read from.
+    source: &'a dyn BlobSource,
+    /// The volume's listed payload files.
+    payload: &'a BTreeSet<Hash>,
+    /// The leaves the source declares structural.
+    declared: &'a BTreeSet<Hash>,
+    /// Every hash reached from `keep`, for the declared-blob check.
+    reachable: BTreeSet<Hash>,
+    /// The structural blobs found so far.
+    blobs: BTreeMap<Hash, Structural>,
+}
+
+impl<'a> StructuralSet<'a> {
+    /// A set over `source`, with the volume's `payload` files and the
+    /// blobs its source `declared` structural.
+    fn new(
+        source: &'a dyn BlobSource,
+        payload: &'a BTreeSet<Hash>,
+        declared: &'a BTreeSet<Hash>,
+    ) -> Self {
+        Self {
+            source,
+            payload,
+            declared,
+            reachable: BTreeSet::new(),
+            blobs: BTreeMap::new(),
         }
-        let bytes = source.blob(&hash)?.ok_or(Error::MissingBlob(hash))?;
-        let node = Node::decode(&bytes).map_err(|source| Error::Tree { hash, source })?;
-        insert_structural(structural, hash, tree_path(&hash), bytes);
-        match node {
-            Node::Directory(entries) => {
-                for entry in entries {
-                    match entry.kind {
-                        EntryKind::Tree => stack.push(entry.hash),
-                        EntryKind::File if payload.contains(&entry.hash) => {}
-                        EntryKind::File => {
-                            insert_leaf(structural, source, entry.hash, &entry.name)?;
+    }
+
+    /// Add one kept root and the tree below it (protocol §5.2).
+    fn add_root(&mut self, hash: Hash) -> Result<(), Error> {
+        let bytes = self.source.blob(&hash)?.ok_or(Error::MissingBlob(hash))?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| Error::RootNotUtf8(hash))?;
+        let root = Root::from_cjson(text).map_err(|source| Error::Root { hash, source })?;
+        self.reachable.insert(hash);
+        insert_structural(&mut self.blobs, hash, root_path(&hash), bytes);
+        self.walk(root.tree, root.kind)
+    }
+
+    /// Walk the tree below `hash`, adding every node and every declared
+    /// leaf; `kind` is the source type of the root the walk started from,
+    /// which decides a leaf's default extension (protocol §5.2).
+    fn walk(&mut self, hash: Hash, kind: Kind) -> Result<(), Error> {
+        let mut stack = vec![hash];
+        while let Some(hash) = stack.pop() {
+            if !self.reachable.insert(hash) {
+                continue;
+            }
+            let bytes = self.source.blob(&hash)?.ok_or(Error::MissingBlob(hash))?;
+            let node = Node::decode(&bytes).map_err(|source| Error::Tree { hash, source })?;
+            insert_structural(&mut self.blobs, hash, tree_path(&hash), bytes);
+            match node {
+                Node::Directory(entries) => {
+                    for entry in entries {
+                        match entry.kind {
+                            EntryKind::Tree => stack.push(entry.hash),
+                            EntryKind::File => self.add_leaf(entry.hash, &entry.name, kind)?,
                         }
                     }
                 }
-            }
-            Node::Bucket { children, .. } => {
-                stack.extend(children.into_iter().map(|child| child.hash));
+                Node::Bucket { children, .. } => {
+                    stack.extend(children.into_iter().map(|child| child.hash));
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
+
+    /// Add one leaf the tree reaches, when the source declares it
+    /// structural and it is not already a listed payload file
+    /// (protocol §2, §5.2).
+    fn add_leaf(&mut self, hash: Hash, name: &str, kind: Kind) -> Result<(), Error> {
+        self.reachable.insert(hash);
+        if self.payload.contains(&hash) || !self.declared.contains(&hash) {
+            return Ok(());
+        }
+        let bytes = self.source.blob(&hash)?.ok_or(Error::MissingBlob(hash))?;
+        let is_text = std::str::from_utf8(&bytes).is_ok();
+        let path = naming::logical_path(
+            Category::Structural,
+            &hash,
+            name,
+            Some(index_extension(kind, name)),
+            is_text,
+        );
+        insert_structural(&mut self.blobs, hash, path, bytes);
+        Ok(())
+    }
+
+    /// The collected blobs. A declared blob that no kept root reaches is
+    /// an error: nothing would authenticate it (protocol §5.2).
+    fn finish(self) -> Result<BTreeMap<Hash, Structural>, Error> {
+        for hash in self.declared {
+            if !self.reachable.contains(hash) {
+                return Err(Error::ExtraBlob(*hash));
+            }
+        }
+        Ok(self.blobs)
+    }
 }
 
 /// Add one tree node or root, keeping the smallest logical path if it is
@@ -239,30 +394,17 @@ fn insert_structural(
     structural.insert(hash, Structural { path, bytes });
 }
 
-/// Add one structural leaf, an upstream index file, under the name the tree
-/// gives it (protocol §5.2).
-fn insert_leaf(
-    structural: &mut BTreeMap<Hash, Structural>,
-    source: &dyn BlobSource,
-    hash: Hash,
-    name: &str,
-) -> Result<(), Error> {
-    let path = naming::logical_path(
-        Category::Structural,
-        &hash,
-        name,
-        Some(INDEX_EXTENSION),
-        true,
-    );
-    if let Some(existing) = structural.get_mut(&hash) {
-        if path < existing.path {
-            existing.path = path;
-        }
-        return Ok(());
+/// The default extension of an upstream index file for `kind`, used when
+/// its served name has none (protocol §5.2).
+fn index_extension(kind: Kind, name: &str) -> &'static str {
+    match kind {
+        // PyPI serves a page for the directory URL itself (`.`) and JSON
+        // metadata for every other file.
+        Kind::Pypi if name == "." => "html",
+        // crates.io index files and PyPI JSON.
+        Kind::Cargo | Kind::Pypi => "json",
+        _ => "txt",
     }
-    let bytes = source.blob(&hash)?.ok_or(Error::MissingBlob(hash))?;
-    structural.insert(hash, Structural { path, bytes });
-    Ok(())
 }
 
 /// The logical path of a snapshot root (protocol §5.2).
@@ -296,25 +438,59 @@ fn check_size(
     Ok(())
 }
 
-/// Write the payload archives of one volume and return their paths,
-/// relative to the volume directory (protocol §5.2, §5.5).
-fn write_payload_archives(
-    dir: &Path,
-    payload: &BTreeMap<String, File>,
-    source: &dyn BlobSource,
+/// The archives one volume will hold for entries of the given sizes, in
+/// order (protocol §5.5).
+fn archive_batches(
+    directory: &str,
+    sizes: impl IntoIterator<Item = u64>,
     options: &WriteOptions,
-) -> Result<Vec<String>, Error> {
-    let ordered: Vec<&File> = payload.values().collect();
-    let sizes: Vec<u64> = ordered.iter().map(|file| file.size).collect();
-    let mut archives = Vec::new();
-    for (index, range) in split(&sizes, options.max_archive_bytes)
+) -> Vec<ArchiveBatch> {
+    let sizes: Vec<u64> = sizes.into_iter().collect();
+    split(&sizes, options.max_archive_bytes)
         .into_iter()
         .enumerate()
-    {
-        let path = archive_path(PAYLOAD_DIR, index, options.archive);
+        .map(|(index, range)| ArchiveBatch {
+            path: archive_path(directory, index, options.archive),
+            range,
+        })
+        .collect()
+}
+
+/// Describe the structural archives for the manifest (protocol §5.3).
+fn meta_archives(batches: &[ArchiveBatch], blobs: &[&Structural]) -> Vec<MetaArchive> {
+    batches
+        .iter()
+        .map(|batch| {
+            let entries = &blobs[batch.range.clone()];
+            let sizes = || entries.iter().map(|blob| length(&blob.bytes));
+            MetaArchive {
+                file: batch.path.clone(),
+                blobs: count(entries.len()),
+                bytes: total(sizes()),
+                max_blob: sizes().max().unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+/// Write the payload archives of one volume, leaving complete ones alone
+/// (protocol §5.2, §5.5).
+fn write_payload_archives(
+    dir: &Path,
+    files: &[&File],
+    batches: &[ArchiveBatch],
+    source: &dyn BlobSource,
+    options: &WriteOptions,
+) -> Result<(), Error> {
+    for batch in batches {
+        let entries = &files[batch.range.clone()];
+        let expected = expected_files(entries);
+        if archive_is_complete(dir, batch, &expected) {
+            continue;
+        }
         let mut writer =
-            ArchiveWriter::create(dir.join(&path), options.archive).map_err(Error::Io)?;
-        for file in &ordered[range] {
+            ArchiveWriter::create(dir.join(&batch.path), options.archive).map_err(Error::Io)?;
+        for file in entries {
             let bytes = source
                 .blob(&file.sha256)?
                 .ok_or(Error::MissingBlob(file.sha256))?;
@@ -328,46 +504,135 @@ fn write_payload_archives(
             writer.add(&file.path, &bytes).map_err(Error::Io)?;
         }
         writer.finish().map_err(Error::Io)?;
-        archives.push(path);
     }
-    Ok(archives)
+    Ok(())
 }
 
-/// Write the structural archives of one volume and describe them for the
-/// manifest (protocol §5.2, §5.3).
+/// Write the structural archives of one volume, leaving complete ones
+/// alone (protocol §5.2, §5.5).
 fn write_meta_archives(
     dir: &Path,
-    structural: &BTreeMap<Hash, Structural>,
+    blobs: &[&Structural],
+    batches: &[ArchiveBatch],
     options: &WriteOptions,
-) -> Result<Vec<MetaArchive>, Error> {
-    let ordered: Vec<&Structural> = structural.values().collect();
-    let sizes: Vec<u64> = ordered.iter().map(|blob| length(&blob.bytes)).collect();
-    let mut archives = Vec::new();
-    for (index, range) in split(&sizes, options.max_archive_bytes)
-        .into_iter()
-        .enumerate()
-    {
-        let path = archive_path(META_DIR, index, options.archive);
+) -> Result<(), Error> {
+    for batch in batches {
+        let entries = &blobs[batch.range.clone()];
+        let expected = expected_blobs(entries);
+        if archive_is_complete(dir, batch, &expected) {
+            continue;
+        }
         let mut writer =
-            ArchiveWriter::create(dir.join(&path), options.archive).map_err(Error::Io)?;
-        let blobs_in_archive = count(range.len());
-        let mut bytes = 0u64;
-        let mut max_blob = 0u64;
-        for &blob in &ordered[range] {
+            ArchiveWriter::create(dir.join(&batch.path), options.archive).map_err(Error::Io)?;
+        for blob in entries {
             writer.add(&blob.path, &blob.bytes).map_err(Error::Io)?;
-            let blob_size = length(&blob.bytes);
-            bytes = bytes.saturating_add(blob_size);
-            max_blob = max_blob.max(blob_size);
         }
         writer.finish().map_err(Error::Io)?;
-        archives.push(MetaArchive {
-            file: path,
-            blobs: blobs_in_archive,
-            bytes,
-            max_blob,
-        });
     }
-    Ok(archives)
+    Ok(())
+}
+
+/// Write every entry as a plain file at its logical path, for
+/// `layout = "tree"` (protocol §5.2).
+fn write_tree(
+    dir: &Path,
+    files: &[&File],
+    blobs: &[&Structural],
+    source: &dyn BlobSource,
+) -> Result<(), Error> {
+    for file in files {
+        let bytes = source
+            .blob(&file.sha256)?
+            .ok_or(Error::MissingBlob(file.sha256))?;
+        let actual = Hash::of(&bytes);
+        if actual != file.sha256 {
+            return Err(Error::HashMismatch {
+                expected: file.sha256,
+                actual,
+            });
+        }
+        write_plain(dir, &file.path, &bytes)?;
+    }
+    for blob in blobs {
+        write_plain(dir, &blob.path, &blob.bytes)?;
+    }
+    Ok(())
+}
+
+/// Write `bytes` at `logical` below `dir`, creating the directories it
+/// needs.
+fn write_plain(dir: &Path, logical: &str, bytes: &[u8]) -> Result<(), Error> {
+    let path = dir.join(logical);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&path, bytes)?;
+    Ok(())
+}
+
+/// The entries a payload archive should hold, for the resume check
+/// (protocol §5.5).
+fn expected_files(files: &[&File]) -> Vec<Expected> {
+    files
+        .iter()
+        .map(|file| Expected {
+            path: file.path.clone(),
+            size: file.size,
+            sha256: *file.sha256.as_bytes(),
+        })
+        .collect()
+}
+
+/// The entries a structural archive should hold, for the resume check
+/// (protocol §5.5).
+fn expected_blobs(blobs: &[&Structural]) -> Vec<Expected> {
+    blobs
+        .iter()
+        .map(|blob| {
+            let sha256 = Hash::of(&blob.bytes);
+            Expected {
+                path: blob.path.clone(),
+                size: length(&blob.bytes),
+                sha256: *sha256.as_bytes(),
+            }
+        })
+        .collect()
+}
+
+/// Whether every planned archive of the volume is already complete, so a
+/// re-run writes none of them (protocol §5.5).
+fn all_archives_complete(
+    dir: &Path,
+    files: &[&File],
+    payload_batches: &[ArchiveBatch],
+    blobs: &[&Structural],
+    meta_batches: &[ArchiveBatch],
+) -> bool {
+    let payload = payload_batches
+        .iter()
+        .all(|batch| archive_is_complete(dir, batch, &expected_files(&files[batch.range.clone()])));
+    payload
+        && meta_batches.iter().all(|batch| {
+            archive_is_complete(dir, batch, &expected_blobs(&blobs[batch.range.clone()]))
+        })
+}
+
+/// Whether `batch` already exists under its final name and holds every
+/// entry it should (protocol §5.5).
+///
+/// An archive that cannot be read is rewritten rather than trusted.
+fn archive_is_complete(dir: &Path, batch: &ArchiveBatch, expected: &[Expected]) -> bool {
+    let path = dir.join(&batch.path);
+    if !path.is_file() {
+        return false;
+    }
+    let limit = expected
+        .iter()
+        .map(|entry| entry.size)
+        .max()
+        .unwrap_or_default()
+        .saturating_add(1);
+    resume::check(&path, expected, limit).is_ok_and(|verdict| verdict.complete)
 }
 
 /// The path of one archive, relative to the volume directory:
@@ -417,6 +682,14 @@ fn write_manifest(dir: &Path, volume: &Volume) -> Result<(), Error> {
         let _ = fs::remove_file(&temporary);
     }
     written.map_err(Error::Io)
+}
+
+/// Write `README.txt`, the human instructions beside `volume.json`
+/// (protocol §5.2). It is written after the manifest, so a volume with a
+/// manifest but no README is still a finished one.
+fn write_readme(dir: &Path) -> Result<(), Error> {
+    fs::write(dir.join(README_FILE), README)?;
+    Ok(())
 }
 
 /// A count as a `u64`.

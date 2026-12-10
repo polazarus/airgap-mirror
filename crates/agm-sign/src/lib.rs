@@ -18,11 +18,19 @@
 //! sqv --keyring signer.pgp volume.json.sig volume.json
 //! ```
 //!
-//! [`TrustStore`] is the offline trust store at epoch 0 (protocol §9.3): the
-//! known signers with their certificates, labels, `added_at` and `revoked_at`
-//! times. A revoked key stays in the document, so the revocation survives a
-//! round trip; [`verify_volume_signature`] refuses a volume whose only valid
-//! signatures are by revoked signers.
+//! [`TrustStore`] is the offline trust store (protocol §9.2, §9.3): the
+//! `trust/1` index over `trust/signers/`, `trust/groups.json` and
+//! `trust/policy.json`, holding the current epoch and the known signers with
+//! their certificates, labels, `added_at` and `revoked_at` times. A revoked key
+//! stays in the document, so the revocation survives a round trip;
+//! [`verify_volume_signature`] refuses a volume whose only valid signatures are
+//! by revoked signers.
+//
+//! A verified signature also reports its algorithm, and that report is
+//! enforced: [`verify_detached`] and [`verify_volume_signature`] take the
+//! algorithms the verification policy requires and refuse a signature that
+//! does not report all of them (protocol §9.2). Callers pass
+//! [`REQUIRED_ALGORITHMS`], since protocol §9.1 allows only algorithm 30.
 //!
 //! # Bounds
 //!
@@ -42,10 +50,11 @@
 //! # Not implemented yet
 //!
 //! This is the first step of `agm-sign` in DESIGN §11.3: single-signer signing
-//! and verification with the trust store at epoch 0. Still open: the trust
-//! policy with groups and quorums and the age bound on signatures (protocol
-//! §9.2), trust statements with epochs (protocol §9.3), co-signing, and the
-//! optional `SLH-DSA-SHAKE-128s` signature (algorithm 32).
+//! and verification, the trust store, and the signing algorithms the policy
+//! requires. Still open: the `trust/policy.json` clauses with groups and
+//! quorums and the age bound on signatures (protocol §9.2), trust statements
+//! with epochs (protocol §9.3), co-signing, and the optional
+//! `SLH-DSA-SHAKE-128s` signature (algorithm 32).
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
@@ -75,9 +84,17 @@ pub const MAX_CERTIFICATE: usize = 1024 * 1024;
 /// The format tag of a trust store document.
 pub const TRUST_FORMAT: &str = "trust/1";
 
-/// The epoch of the trust store this crate reads and writes (protocol §9.3,
-/// §9.4).
+/// The epoch [`TrustStore::new`] starts at (protocol §9.3, §9.4), and so the
+/// epoch a bootstrap store is written with. A parsed store keeps the epoch its
+/// document carries.
 pub const TRUST_EPOCH: u64 = 0;
+
+/// The signing algorithms a verified signature must report: algorithm 30,
+/// `ML-DSA-65+Ed25519` (RFC 9980). Protocol §9.1 permits no other signing
+/// algorithm, and protocol §9.2 says the algorithm a signature file declares
+/// never relaxes the policy, so a trusted certificate that signs with another
+/// algorithm satisfies nothing.
+pub const REQUIRED_ALGORITHMS: [u8; 1] = [30];
 
 /// The length of a v6 fingerprint in lowercase hexadecimal: a SHA-256.
 pub const FINGERPRINT_LEN: usize = 64;
@@ -112,6 +129,16 @@ pub enum Error {
     NotSignedByCertificate,
     /// The signature file holds no signature made by a trusted signer.
     Untrusted,
+    /// The accepted signature does not report every algorithm the verification
+    /// policy requires.
+    PolicyNotMet {
+        /// The fingerprint of the signer whose signature was accepted.
+        fingerprint: String,
+        /// The decimal algorithm ids (RFC 9580 §9.1) the accepted signatures
+        /// reported, sorted and without duplicates. At least one required
+        /// algorithm is missing from this list.
+        algorithms: Vec<String>,
+    },
     /// The signature was made by a signer the trust store marks as revoked.
     Revoked {
         /// The revoked signer's fingerprint.
@@ -154,6 +181,15 @@ impl fmt::Display for Error {
                 )
             }
             Error::Untrusted => write!(f, "no signature is made by a trusted signer"),
+            Error::PolicyNotMet {
+                fingerprint,
+                algorithms,
+            } => write!(
+                f,
+                "the signer {fingerprint} signed with algorithm(s) [{}], \
+                 not every algorithm the policy requires",
+                algorithms.join(", ")
+            ),
             Error::Revoked { fingerprint } => {
                 write!(f, "the signer {fingerprint} is revoked")
             }
@@ -182,6 +218,7 @@ impl std::error::Error for Error {
             | Error::Trust(_)
             | Error::NotSignedByCertificate
             | Error::Untrusted
+            | Error::PolicyNotMet { .. }
             | Error::Revoked { .. }
             | Error::AlreadyTrusted { .. }
             | Error::UnknownKey { .. }
@@ -332,17 +369,26 @@ impl SigningKey {
 /// result is [`Error::NotSignedByCertificate`]. The certificate's
 /// self-signatures are verified too.
 ///
+/// `required` lists the algorithm ids the verification policy requires, which
+/// callers take from [`REQUIRED_ALGORITHMS`]. The algorithms a packet declares
+/// are part of the signed data, so they cannot be forged, but they must be
+/// checked: a trusted certificate that signs with another algorithm must not
+/// satisfy a policy that requires algorithm 30 (protocol §9.2).
+///
 /// # Errors
 /// Returns [`Error::TooLarge`] for a signature file above [`MAX_SIGNATURE`] or
 /// a certificate above [`MAX_CERTIFICATE`], [`Error::Certificate`] for a
 /// certificate that does not parse or does not verify,
 /// [`Error::Signature`] for a signature file that does not parse or a
-/// signature that does not verify, and [`Error::NotSignedByCertificate`] when
-/// the certificate issued none of the signatures.
+/// signature that does not verify, [`Error::NotSignedByCertificate`] when the
+/// certificate issued none of the signatures, and [`Error::PolicyNotMet`] when
+/// the signatures of the certificate do not report every algorithm in
+/// `required`.
 pub fn verify_detached(
     signature: &[u8],
     bytes: &[u8],
     certificate_armored: &str,
+    required: &[u8],
 ) -> Result<Verification, Error> {
     let packets = parse_signatures(signature)?;
     let certificate = parse_certificate(certificate_armored)?;
@@ -355,34 +401,45 @@ pub fn verify_detached(
     if seen.is_empty() {
         return Err(Error::NotSignedByCertificate);
     }
+    let fingerprint = certificate.fingerprint().to_string();
+    check_required(&fingerprint, &seen, required)?;
     Ok(Verification {
-        fingerprint: certificate.fingerprint().to_string(),
+        fingerprint,
         algorithms: seen.iter().map(ToString::to_string).collect(),
     })
 }
 
 /// Verify that a trusted, non-revoked signer signed the volume.
 ///
-/// The trust store decides which signers count (protocol §9.2, epoch 0): a
-/// signature by a key that is not in the store is ignored, and a signature by
-/// a revoked key does not authorise anything. Any packet that names a trusted
-/// key must verify over `volume_json`; a forged or stale packet therefore
-/// fails the whole check instead of being skipped. With several valid trusted
-/// signers the report is for the first in fingerprint order (the epoch-0 store
-/// holds one signer in practice); the quorum policy of protocol §9.2 comes
-/// later.
+/// The trust store decides which signers count (protocol §9.2): a signature by
+/// a key that is not in the store is ignored, and a signature by a revoked key
+/// does not authorise anything. Any packet that names a trusted key must verify
+/// over `volume_json`; a forged or stale packet therefore fails the whole check
+/// instead of being skipped. With several valid trusted signers the report is
+/// for the first in fingerprint order (a store with one signer, as bootstrap
+/// leaves it, cannot tell them apart); the quorum clauses of `trust/policy.json`
+/// come later.
+///
+/// `required` lists the algorithm ids the verification policy requires, which
+/// callers take from [`REQUIRED_ALGORITHMS`]; the accepted signer must report
+/// all of them (protocol §9.2).
 ///
 /// # Errors
 /// Returns [`Error::TooLarge`] or [`Error::Signature`] as [`verify_detached`]
 /// does, [`Error::Trust`] or [`Error::Certificate`] when a stored certificate
 /// is unusable, [`Error::Untrusted`] when no trusted signer signed the volume,
-/// and [`Error::Revoked`] when the only valid signatures are by revoked
-/// signers.
+/// [`Error::PolicyNotMet`] when the accepted signature does not report every
+/// algorithm in `required`, and [`Error::Revoked`] when the only valid
+/// signatures are by revoked signers.
 pub fn verify_volume_signature(
     signature: &[u8],
     volume_json: &[u8],
     trust: &TrustStore,
+    required: &[u8],
 ) -> Result<Verification, Error> {
+    // TODO(protocol 9.2): check every signature at its own creation time and
+    // reject one created more than `max_age` (90 days) before the newest
+    // accepted volume; the trust store carries no creation times yet.
     let packets = parse_signatures(signature)?;
     let mut known = Vec::with_capacity(trust.entries.len());
     for entry in trust.entries.values() {
@@ -405,6 +462,7 @@ pub fn verify_volume_signature(
         }
     }
     if let Some(hit) = hits.values().find(|hit| !hit.revoked) {
+        check_required(&hit.fingerprint, &hit.algorithms, required)?;
         return Ok(Verification {
             fingerprint: hit.fingerprint.clone(),
             algorithms: hit.algorithms.iter().map(ToString::to_string).collect(),
@@ -426,6 +484,30 @@ struct SignerHit {
     revoked: bool,
     /// The algorithms of the signatures that verified.
     algorithms: BTreeSet<u8>,
+}
+
+/// Reject an accepted signature that does not report every required algorithm.
+///
+/// `reported` holds the algorithm ids of the signatures of one signer that
+/// verified. The algorithm sits inside the signed packet, so it is authentic,
+/// but it is the signer's choice: without this check a trusted certificate that
+/// signs with algorithm 27 (`Ed25519`) would satisfy a policy that requires
+/// algorithm 30 (protocol §9.2).
+fn check_required(
+    fingerprint: &str,
+    reported: &BTreeSet<u8>,
+    required: &[u8],
+) -> Result<(), Error> {
+    if required
+        .iter()
+        .all(|algorithm| reported.contains(algorithm))
+    {
+        return Ok(());
+    }
+    Err(Error::PolicyNotMet {
+        fingerprint: fingerprint.to_string(),
+        algorithms: reported.iter().map(ToString::to_string).collect(),
+    })
 }
 
 /// Parse a signature file, enforcing [`MAX_SIGNATURE`].
@@ -645,24 +727,35 @@ const TRUSTED_KEY_FIELDS: [&str; 5] = [
 /// The fields of the trust store document.
 const TRUST_FIELDS: [&str; 3] = ["agm", "epoch", "keys"];
 
-/// The offline trust store (protocol §9.2), at epoch 0.
+/// The offline trust store (protocol §9.2), the `trust/1` index over
+/// `trust/signers/`, `trust/groups.json` and `trust/policy.json`.
 ///
 /// Entries are keyed and sorted by fingerprint. [`TrustStore::to_cjson`] and
 /// [`TrustStore::from_cjson`] read and write the `trust/1` document strictly:
-/// unknown fields, a wrong format tag, an epoch other than 0, a wrong type and
-/// an entry whose certificate is not its fingerprint are errors.
+/// unknown fields, a wrong format tag, a missing epoch or one that is not a
+/// non-negative integer, a wrong type and an entry whose certificate is not its
+/// fingerprint are errors.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrustStore {
+    /// The current epoch of the trust chain (protocol §9.3).
+    epoch: u64,
     entries: BTreeMap<String, TrustedKey>,
 }
 
 impl TrustStore {
-    /// An empty trust store.
+    /// An empty trust store at [`TRUST_EPOCH`].
     #[must_use]
     pub fn new() -> Self {
         Self {
+            epoch: TRUST_EPOCH,
             entries: BTreeMap::new(),
         }
+    }
+
+    /// The current epoch of the store (protocol §9.3).
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     /// Add a signer.
@@ -732,7 +825,7 @@ impl TrustStore {
     /// Serialise the store as a `trust/1` CJSON document.
     ///
     /// Entries are emitted sorted by fingerprint and revoked ones keep their
-    /// `revoked_at` field.
+    /// `revoked_at` field; `epoch` is the store's current epoch.
     ///
     /// # Errors
     /// Returns [`Error::Trust`] for an invalid entry, [`Error::Certificate`]
@@ -747,7 +840,7 @@ impl TrustStore {
         }
         let mut object = Map::new();
         object.insert("agm".to_string(), Value::String(TRUST_FORMAT.to_string()));
-        object.insert("epoch".to_string(), Value::from(TRUST_EPOCH));
+        object.insert("epoch".to_string(), Value::from(self.epoch));
         object.insert("keys".to_string(), Value::Array(keys));
         Ok(cjson::to_cjson(&Value::Object(object))?)
     }
@@ -756,10 +849,10 @@ impl TrustStore {
     ///
     /// # Errors
     /// Returns [`Error::Cjson`] when the text is not CJSON, [`Error::Trust`]
-    /// for a wrong format tag, an epoch other than 0, a missing or unknown
-    /// field, a wrong type, a duplicate fingerprint or an entry whose
-    /// certificate is not its fingerprint, [`Error::Certificate`] for an
-    /// unusable certificate, [`Error::TooLarge`] for a certificate above
+    /// for a wrong format tag, a missing or unknown field, an `epoch` that is
+    /// not a non-negative integer, a wrong type, a duplicate fingerprint or an
+    /// entry whose certificate is not its fingerprint, [`Error::Certificate`]
+    /// for an unusable certificate, [`Error::TooLarge`] for a certificate above
     /// [`MAX_CERTIFICATE`], and [`Error::AlreadyTrusted`] for a duplicate
     /// fingerprint.
     pub fn from_cjson(text: &str) -> Result<Self, Error> {
@@ -777,11 +870,6 @@ impl TrustStore {
             )));
         }
         let epoch = integer_field(&object, "epoch", "")?;
-        if epoch != TRUST_EPOCH {
-            return Err(Error::Trust(format!(
-                "the epoch {epoch} is not {TRUST_EPOCH}"
-            )));
-        }
         let items = match object.get("keys") {
             Some(Value::Array(items)) => items,
             Some(_) => {
@@ -789,7 +877,10 @@ impl TrustStore {
             }
             None => return Err(Error::Trust("keys is missing".to_string())),
         };
-        let mut store = Self::new();
+        let mut store = Self {
+            epoch,
+            entries: BTreeMap::new(),
+        };
         for (index, item) in items.iter().enumerate() {
             store.add(TrustedKey::from_value(item, &format!("keys[{index}]"))?)?;
         }
@@ -901,11 +992,52 @@ mod tests {
         store
     }
 
+    /// Mint a v6 `Ed25519` key (algorithm 27) and its certificate with `rPGP`
+    /// itself.
+    ///
+    /// [`SigningKey`] only makes and accepts algorithm-30 keys (protocol §9.1),
+    /// so the test for the algorithm check needs a key of another algorithm
+    /// from the `rPGP` builder.
+    fn ed25519_v6(user_id: &str) -> (SignedSecretKey, String) {
+        let params = SecretKeyParamsBuilder::default()
+            .version(KeyVersion::V6)
+            .key_type(KeyType::Ed25519)
+            .can_sign(true)
+            .can_certify(true)
+            .primary_user_id(user_id.to_string())
+            .build()
+            .unwrap();
+        let key = params.generate(rand::thread_rng()).unwrap();
+        key.verify_bindings().unwrap();
+        let certificate = key
+            .to_public_key()
+            .to_armored_string(ArmorOptions::default())
+            .unwrap();
+        (key, certificate)
+    }
+
+    /// Sign the bytes with the primary key of a test key made by
+    /// [`ed25519_v6`].
+    fn sign_with(key: &SignedSecretKey, bytes: &[u8]) -> Vec<u8> {
+        let hash = key.primary_key.public_params().hash_alg();
+        DetachedSignature::sign_binary_data(
+            rand::thread_rng(),
+            &key.primary_key,
+            &Password::empty(),
+            hash,
+            bytes,
+        )
+        .unwrap()
+        .to_bytes()
+        .unwrap()
+    }
+
     #[test]
     fn sign_and_verify_roundtrip() {
         let key = generate("AGM Test <sign@example.com>");
         let signature = signature(&key, VOLUME);
-        let verification = verify_detached(&signature, VOLUME, &certificate(&key)).unwrap();
+        let verification =
+            verify_detached(&signature, VOLUME, &certificate(&key), &REQUIRED_ALGORITHMS).unwrap();
         assert_eq!(verification.fingerprint, key.fingerprint());
         assert_eq!(verification.algorithms, vec!["30".to_string()]);
     }
@@ -916,7 +1048,13 @@ mod tests {
         let mut volume = VOLUME.to_vec();
         let signature = signature(&key, &volume);
         volume[0] ^= 0x01;
-        let error = verify_detached(&signature, &volume, &certificate(&key)).unwrap_err();
+        let error = verify_detached(
+            &signature,
+            &volume,
+            &certificate(&key),
+            &REQUIRED_ALGORITHMS,
+        )
+        .unwrap_err();
         assert!(matches!(error, Error::Signature(_)), "{error}");
     }
 
@@ -925,7 +1063,13 @@ mod tests {
         let signer = generate("Signer <signer@example.com>");
         let other = generate("Other <other@example.com>");
         let signature = signature(&signer, VOLUME);
-        let error = verify_detached(&signature, VOLUME, &certificate(&other)).unwrap_err();
+        let error = verify_detached(
+            &signature,
+            VOLUME,
+            &certificate(&other),
+            &REQUIRED_ALGORITHMS,
+        )
+        .unwrap_err();
         assert_eq!(error, Error::NotSignedByCertificate);
     }
 
@@ -933,7 +1077,8 @@ mod tests {
     fn oversized_signature_is_too_large() {
         let key = generate("AGM Test <sign@example.com>");
         let signature = vec![0u8; 70 * 1024];
-        let error = verify_detached(&signature, VOLUME, &certificate(&key)).unwrap_err();
+        let error = verify_detached(&signature, VOLUME, &certificate(&key), &REQUIRED_ALGORITHMS)
+            .unwrap_err();
         assert!(
             matches!(
                 error,
@@ -951,7 +1096,8 @@ mod tests {
         let key = generate("AGM Test <sign@example.com>");
         let signature = signature(&key, VOLUME);
         let certificate = "A".repeat(MAX_CERTIFICATE + 1);
-        let error = verify_detached(&signature, VOLUME, &certificate).unwrap_err();
+        let error =
+            verify_detached(&signature, VOLUME, &certificate, &REQUIRED_ALGORITHMS).unwrap_err();
         assert!(
             matches!(
                 error,
@@ -970,7 +1116,7 @@ mod tests {
         let parsed = SigningKey::from_armored(&key.to_armored().unwrap()).unwrap();
         assert_eq!(parsed.fingerprint(), key.fingerprint());
         let signature = signature(&parsed, VOLUME);
-        verify_detached(&signature, VOLUME, &certificate(&key)).unwrap();
+        verify_detached(&signature, VOLUME, &certificate(&key), &REQUIRED_ALGORITHMS).unwrap();
     }
 
     #[test]
@@ -1040,14 +1186,121 @@ mod tests {
         let key = generate("AGM Test <sign@example.com>");
         let mut store = store_with(&key);
         let signature = signature(&key, VOLUME);
-        verify_volume_signature(&signature, VOLUME, &store).unwrap();
+        verify_volume_signature(&signature, VOLUME, &store, &REQUIRED_ALGORITHMS).unwrap();
         store.revoke(&key.fingerprint(), REVOKED_AT).unwrap();
         assert_eq!(
             store.get(&key.fingerprint()).unwrap().revoked_at.as_deref(),
             Some(REVOKED_AT)
         );
-        let error = verify_volume_signature(&signature, VOLUME, &store).unwrap_err();
+        let error =
+            verify_volume_signature(&signature, VOLUME, &store, &REQUIRED_ALGORITHMS).unwrap_err();
         assert!(matches!(error, Error::Revoked { .. }), "{error}");
+    }
+
+    #[test]
+    fn an_ed25519_signature_fails_the_required_algorithms() {
+        // Algorithm 27 is Ed25519: a certificate that is trusted still must
+        // not satisfy a policy that requires algorithm 30 (protocol §9.2).
+        let (key, certificate) = ed25519_v6("Ed25519 <ed25519@example.com>");
+        let signature = sign_with(&key, VOLUME);
+        let error =
+            verify_detached(&signature, VOLUME, &certificate, &REQUIRED_ALGORITHMS).unwrap_err();
+        assert_eq!(
+            error,
+            Error::PolicyNotMet {
+                fingerprint: key.fingerprint().to_string(),
+                algorithms: vec!["27".to_string()],
+            }
+        );
+    }
+
+    #[test]
+    fn an_ed25519_signer_fails_the_volume_signature() {
+        let (key, certificate) = ed25519_v6("Ed25519 <ed25519@example.com>");
+        let signature = sign_with(&key, VOLUME);
+        let mut store = TrustStore::new();
+        store
+            .add(TrustedKey::from_certificate(&certificate, "site", ADDED_AT).unwrap())
+            .unwrap();
+        let error =
+            verify_volume_signature(&signature, VOLUME, &store, &REQUIRED_ALGORITHMS).unwrap_err();
+        assert_eq!(
+            error,
+            Error::PolicyNotMet {
+                fingerprint: key.fingerprint().to_string(),
+                algorithms: vec!["27".to_string()],
+            }
+        );
+    }
+
+    #[test]
+    fn a_hash_only_hedge_policy_is_not_met_by_algorithm_30_alone() {
+        let key = generate("AGM Test <sign@example.com>");
+        let signature = signature(&key, VOLUME);
+        let error = verify_detached(&signature, VOLUME, &certificate(&key), &[30, 32]).unwrap_err();
+        assert_eq!(
+            error,
+            Error::PolicyNotMet {
+                fingerprint: key.fingerprint(),
+                algorithms: vec!["30".to_string()],
+            }
+        );
+    }
+
+    #[test]
+    fn an_empty_required_list_accepts_algorithm_30() {
+        let key = generate("AGM Test <sign@example.com>");
+        let signature = signature(&key, VOLUME);
+        let verification = verify_detached(&signature, VOLUME, &certificate(&key), &[]).unwrap();
+        assert_eq!(verification.algorithms, vec!["30".to_string()]);
+    }
+
+    #[test]
+    fn trust_store_keeps_a_later_epoch() {
+        let key = generate("AGM Test <sign@example.com>");
+        let store = store_with(&key);
+        assert_eq!(store.epoch(), TRUST_EPOCH);
+        let text = store.to_cjson().unwrap();
+        let tampered = text.replace(r#""epoch":0"#, r#""epoch":7"#);
+        assert_ne!(tampered, text);
+        let parsed = TrustStore::from_cjson(&tampered).unwrap();
+        assert_eq!(parsed.epoch(), 7);
+        assert_eq!(parsed.to_cjson().unwrap(), tampered);
+    }
+
+    #[test]
+    fn trust_store_requires_an_epoch() {
+        let key = generate("AGM Test <sign@example.com>");
+        let text = store_with(&key)
+            .to_cjson()
+            .unwrap()
+            .replace(r#""epoch":0,"#, "");
+        let error = TrustStore::from_cjson(&text).unwrap_err();
+        assert!(matches!(error, Error::Trust(_)), "{error}");
+    }
+
+    #[test]
+    fn trust_store_rejects_an_epoch_that_is_not_an_integer() {
+        let key = generate("AGM Test <sign@example.com>");
+        let text = store_with(&key)
+            .to_cjson()
+            .unwrap()
+            .replace(r#""epoch":0,"#, r#""epoch":"0","#);
+        let error = TrustStore::from_cjson(&text).unwrap_err();
+        assert!(matches!(error, Error::Trust(_)), "{error}");
+    }
+
+    #[test]
+    fn trust_store_rejects_a_negative_epoch() {
+        // CJSON has no negative integers, so the parser refuses it before the
+        // store's own non-negative check can.
+        let key = generate("AGM Test <sign@example.com>");
+        let text = store_with(&key)
+            .to_cjson()
+            .unwrap()
+            .replace(r#""epoch":0"#, r#""epoch":-1"#);
+        let error = TrustStore::from_cjson(&text).unwrap_err();
+        assert!(matches!(error, Error::Cjson(_)), "{error}");
     }
 
     #[test]
@@ -1056,7 +1309,8 @@ mod tests {
         let trusted_key = generate("Trusted <trusted@example.com>");
         let store = store_with(&trusted_key);
         let signature = signature(&signer, VOLUME);
-        let error = verify_volume_signature(&signature, VOLUME, &store).unwrap_err();
+        let error =
+            verify_volume_signature(&signature, VOLUME, &store, &REQUIRED_ALGORITHMS).unwrap_err();
         assert_eq!(error, Error::Untrusted);
     }
 }

@@ -5,8 +5,9 @@
 //! published version; [`parse_index_file`] reads such a file into
 //! [`CrateEntry`] values. [`plan_snapshot`] turns those entries into the
 //! raw files a snapshot of a crates.io repository carries (protocol §3.3):
-//! the upstream index file of every crate, `config.json`, and the `.crate`
-//! file of every version that is not yanked.
+//! the `.agm-names` name list, `config.json`, the upstream index file of
+//! every crate, and the `.crate` file of every version that is not yanked,
+//! plus a yanked version a pin names.
 //!
 //! A snapshot path starts with the host the file is served from, because
 //! the top level of a snapshot tree is the host name. There is no network
@@ -30,6 +31,12 @@ pub const DEFAULT_BASE_URL: &str = "https://static.crates.io";
 
 /// The longest crate name, in bytes (crates.io).
 const MAX_NAME_LEN: usize = 64;
+
+/// The longest version string, in bytes.
+const MAX_VERSION_LEN: usize = 64;
+
+/// The public name list, a structural leaf (protocol §3.3).
+const NAMES_FILE: &str = ".agm-names";
 
 // ---------------------------------------------------------------------------
 // index entries
@@ -98,7 +105,10 @@ pub enum Error {
     },
     /// A name the sparse-index layout cannot carry.
     InvalidCrateName(String),
-    /// A URL that is not `https` with a host, so it has no snapshot path.
+    /// A version a `.crate` URL, and so a snapshot path, cannot carry.
+    InvalidVersion(String),
+    /// A URL that is not `https` with a plain host name, so it has no
+    /// snapshot path.
     NotAnHttpsUrl(String),
 }
 
@@ -129,6 +139,7 @@ impl fmt::Display for Error {
             Error::MissingField { line, field } => write!(f, "line {line}: missing {field:?}"),
             Error::Field { line, field, what } => write!(f, "line {line}: {field:?}: {what}"),
             Error::InvalidCrateName(name) => write!(f, "invalid crate name {name:?}"),
+            Error::InvalidVersion(version) => write!(f, "invalid version {version:?}"),
             Error::NotAnHttpsUrl(url) => write!(f, "not an https URL with a host: {url:?}"),
         }
     }
@@ -142,6 +153,7 @@ impl std::error::Error for Error {
             | Error::MissingField { .. }
             | Error::Field { .. }
             | Error::InvalidCrateName(_)
+            | Error::InvalidVersion(_)
             | Error::NotAnHttpsUrl(_) => None,
         }
     }
@@ -264,7 +276,7 @@ fn parse_line(line: &str, line_number: usize) -> Result<CrateEntry, Error> {
 }
 
 // ---------------------------------------------------------------------------
-// names, index paths and crate URLs
+// names, versions, index paths and crate URLs
 // ---------------------------------------------------------------------------
 
 /// Whether `name` is a crate name the sparse-index layout can carry.
@@ -277,6 +289,27 @@ pub fn is_valid_crate_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// Whether `text` is a version string a `.crate` URL can carry.
+///
+/// 1 to 64 ASCII characters, none of them `/`, `\`, whitespace or a
+/// control character, and not `.` or `..`: the version becomes the last
+/// segment of a snapshot path, where a `/` would add a tree level and
+/// `..` is forbidden (protocol §3.2).
+#[must_use]
+pub fn is_valid_version(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_VERSION_LEN
+        && text.bytes().all(|byte| {
+            byte.is_ascii()
+                && !byte.is_ascii_whitespace()
+                && !byte.is_ascii_control()
+                && byte != b'/'
+                && byte != b'\\'
+        })
+        && text != "."
+        && text != ".."
 }
 
 /// The sparse-index path of a crate, below the index host.
@@ -307,10 +340,46 @@ pub fn index_path(name: &str) -> Result<String, Error> {
 /// `base_url` is used as given, apart from a trailing `/`, which is
 /// dropped: [`DEFAULT_BASE_URL`] gives
 /// `https://static.crates.io/crates/<name>/<name>-<version>.crate`.
-#[must_use]
-pub fn crate_url(name: &str, version: &str, base_url: &str) -> String {
+///
+/// # Errors
+/// Returns [`Error::InvalidVersion`] when [`is_valid_version`] says no,
+/// and [`Error::NotAnHttpsUrl`] when `base_url` is not `https` with a
+/// plain host name: both the version and the host of `base_url` become
+/// path segments of the file's snapshot path.
+pub fn crate_url(name: &str, version: &str, base_url: &str) -> Result<String, Error> {
+    if !is_valid_version(version) {
+        return Err(Error::InvalidVersion(version.to_string()));
+    }
+    base_url_host(base_url)?;
     let base_url = base_url.trim_end_matches('/');
-    format!("{base_url}/crates/{name}/{name}-{version}.crate")
+    Ok(format!("{base_url}/crates/{name}/{name}-{version}.crate"))
+}
+
+/// The host of `base_url`: the part after `https://` and before the first
+/// `/`.
+///
+/// The host is the first segment of every `.crate` path in the snapshot,
+/// so it has to be a plain lower-case DNS name, one of `[a-z0-9.-]`. A
+/// colon, and so a port or a user name, marks the authority a snapshot
+/// path has no place for: its first segment is a host name only (protocol
+/// §3.2, §3.3).
+///
+/// # Errors
+/// Returns [`Error::NotAnHttpsUrl`] unless `base_url` starts with
+/// `https://` and names such a host.
+fn base_url_host(base_url: &str) -> Result<&str, Error> {
+    let rest = base_url
+        .strip_prefix("https://")
+        .ok_or_else(|| Error::NotAnHttpsUrl(base_url.to_string()))?;
+    let host = rest.split_once('/').map_or(rest, |(host, _)| host);
+    let plain = !host.is_empty()
+        && host.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'.' || byte == b'-'
+        });
+    if !plain {
+        return Err(Error::NotAnHttpsUrl(base_url.to_string()));
+    }
+    Ok(host)
 }
 
 /// A snapshot path from a URL: the URL without its scheme (protocol §3.3).
@@ -342,8 +411,9 @@ pub struct SnapshotFile {
     /// The SHA-256 the content must have, when it is known before the
     /// fetch: a `.crate` file's is its index `cksum`.
     pub sha256: Option<String>,
-    /// The byte length, when it is known before the fetch. The sparse
-    /// index gives no sizes, so this is `None` here.
+    /// The byte length, when it is known before the fetch: the
+    /// `.agm-names` leaf's. The sparse index gives no sizes, so this is
+    /// `None` for the other files.
     pub size: Option<u64>,
 }
 
@@ -357,28 +427,64 @@ pub struct SnapshotPlan {
     pub names: Vec<String>,
 }
 
+/// The bytes of the `.agm-names` leaf (protocol §3.3).
+///
+/// Every name as UTF-8, one per line, sorted by bytes, with a final `\n`.
+/// A duplicate name is dropped; an empty list gives no bytes.
+/// [`SnapshotPlan::names`] is already such a list, so
+/// `names_bytes(&plan.names)` is the content that
+/// `index.crates.io/.agm-names` has.
+#[must_use]
+pub fn names_bytes(names: &[String]) -> Vec<u8> {
+    let mut sorted: Vec<&str> = names.iter().map(String::as_str).collect();
+    sorted.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+    sorted.dedup();
+    let mut bytes = Vec::with_capacity(sorted.iter().map(|name| name.len() + 1).sum());
+    for name in sorted {
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(b'\n');
+    }
+    bytes
+}
+
 /// Plan the raw files of one crates.io snapshot (protocol §3.3).
 ///
-/// One index file per crate, one `.crate` file per version that is not
-/// yanked, and `config.json`: `config.json` first, then the index files,
-/// then the `.crate` files, each group sorted by path. [`SnapshotPlan::names`]
-/// holds the crate names for `.agm-names`.
+/// The name list `.agm-names`, `config.json`, one index file per crate,
+/// then one `.crate` file per version that is not yanked, plus a yanked
+/// version `pinned` names: each group sorted by path.
+/// [`SnapshotPlan::names`] holds the crate names that [`names_bytes`] turns
+/// into the `.agm-names` content.
 ///
-/// A path is the file's URL without its scheme. The index files are below
-/// `index.crates.io`, and the `.crate` files below the host of `base_url`:
-/// with [`DEFAULT_BASE_URL`] that is `static.crates.io`, and a base URL of
-/// one's own moves them to its host.
+/// A path is the file's URL without its scheme. `.agm-names`, `config.json`
+/// and the index files are below `index.crates.io`, and the `.crate` files
+/// below the host of `base_url`: with [`DEFAULT_BASE_URL`] that is
+/// `static.crates.io`, and a base URL of one's own moves them to its host.
 ///
-/// Only the `.crate` checksums are known before the fetch;
-/// [`SnapshotFile::sha256`] is `None` for the index files and
-/// `config.json`, and [`SnapshotFile::size`] is `None` throughout.
+/// A version is mirrored when it is not yanked, or when `pinned` names it:
+/// a `Cargo.lock` may pin a yanked version, and Cargo then installs it
+/// (DESIGN §7.3). `pinned` holds `(name, version)` pairs, and a pair the
+/// index does not list changes nothing here.
+///
+/// `.agm-names` is the only file whose hash and length are known before
+/// the fetch. A `.crate` file's hash is its index `cksum`, and
+/// [`SnapshotFile::size`] is `None` for it; the index files and
+/// `config.json` have neither, because the sparse index gives no sizes.
 ///
 /// A crate whose name the sparse-index layout cannot carry (see
-/// [`index_path`]) is left out entirely, and so is a `.crate` URL that
-/// [`Error::NotAnHttpsUrl`] describes, because neither has a path in the
+/// [`index_path`]) is left out entirely, because it has no path in the
 /// tree.
-#[must_use]
-pub fn plan_snapshot(crates: &[CrateEntry], base_url: &str) -> SnapshotPlan {
+///
+/// # Errors
+/// Returns [`Error::InvalidVersion`] for a version [`is_valid_version`]
+/// rejects, and [`Error::NotAnHttpsUrl`] when `base_url` is not `https`
+/// with a plain host name: neither `.crate` URL gives a path a snapshot
+/// tree can carry then.
+pub fn plan_snapshot(
+    crates: &[CrateEntry],
+    pinned: &BTreeSet<(String, String)>,
+    base_url: &str,
+) -> Result<SnapshotPlan, Error> {
+    base_url_host(base_url)?;
     let mut names: BTreeSet<String> = BTreeSet::new();
     let mut index_paths: BTreeSet<String> = BTreeSet::new();
     // Path to checksum: a version in the input twice keeps the first
@@ -390,16 +496,21 @@ pub fn plan_snapshot(crates: &[CrateEntry], base_url: &str) -> SnapshotPlan {
         };
         names.insert(entry.name.clone());
         index_paths.insert(format!("{INDEX_HOST}/{layout}"));
-        if entry.yanked {
+        if entry.yanked && !pinned.contains(&(entry.name.clone(), entry.version.clone())) {
             continue;
         }
-        let url = crate_url(&entry.name, &entry.version, base_url);
-        let Ok(path) = url_without_scheme(&url) else {
-            continue;
-        };
+        let url = crate_url(&entry.name, &entry.version, base_url)?;
+        let path = url_without_scheme(&url)?;
         crate_files.entry(path).or_insert(entry.checksum.clone());
     }
-    let mut files = Vec::with_capacity(1 + index_paths.len() + crate_files.len());
+    let names: Vec<String> = names.into_iter().collect();
+    let names_leaf = names_bytes(&names);
+    let mut files = Vec::with_capacity(2 + index_paths.len() + crate_files.len());
+    files.push(SnapshotFile {
+        path: format!("{INDEX_HOST}/{NAMES_FILE}"),
+        sha256: Some(Hash::of(&names_leaf).to_hex()),
+        size: Some(names_leaf.len() as u64),
+    });
     files.push(SnapshotFile {
         path: format!("{INDEX_HOST}/{CONFIG_FILE}"),
         sha256: None,
@@ -419,10 +530,7 @@ pub fn plan_snapshot(crates: &[CrateEntry], base_url: &str) -> SnapshotPlan {
                 size: None,
             }),
     );
-    SnapshotPlan {
-        files,
-        names: names.into_iter().collect(),
-    }
+    Ok(SnapshotPlan { files, names })
 }
 
 // ---------------------------------------------------------------------------
@@ -454,6 +562,18 @@ mod tests {
             yanked,
             deps,
         }
+    }
+
+    /// No pins: no `Cargo.lock` constraint on the plan.
+    fn no_pins() -> BTreeSet<(String, String)> {
+        BTreeSet::new()
+    }
+
+    /// One pin of `name` at `version`.
+    fn pin(name: &str, version: &str) -> BTreeSet<(String, String)> {
+        [(name.to_string(), version.to_string())]
+            .into_iter()
+            .collect()
     }
 
     #[test]
@@ -497,15 +617,70 @@ mod tests {
     }
 
     #[test]
+    fn versions_are_one_to_sixty_four_ascii_characters_with_no_slash() {
+        assert!(is_valid_version("1.0.0"));
+        assert!(is_valid_version("1.0.0-alpha.1+build.5"));
+        assert!(is_valid_version("v1_2"));
+        assert!(is_valid_version(&"1".repeat(64)));
+        assert!(!is_valid_version(""));
+        assert!(!is_valid_version(&"1".repeat(65)));
+        // A `/` adds a tree level, `..` is a forbidden segment.
+        assert!(!is_valid_version("1.0.0/x"));
+        assert!(!is_valid_version("1.0.0/../../x"));
+        assert!(!is_valid_version(".."));
+        assert!(!is_valid_version("."));
+        assert!(!is_valid_version("1.0.0\\x"));
+        assert!(!is_valid_version("1.0.0 x"));
+        assert!(!is_valid_version("1.0.0\tx"));
+        assert!(!is_valid_version("1.0.0\nx"));
+        assert!(!is_valid_version("1.0.0\u{7f}"));
+        assert!(!is_valid_version("1.0.0-é"));
+    }
+
+    #[test]
     fn crate_url_uses_the_base_url() {
         assert_eq!(
             crate_url("serde", "1.0.0", DEFAULT_BASE_URL),
-            "https://static.crates.io/crates/serde/serde-1.0.0.crate"
+            Ok("https://static.crates.io/crates/serde/serde-1.0.0.crate".to_string())
         );
         assert_eq!(
             crate_url("serde", "1.0.0", "https://mirror.example/crates/"),
-            "https://mirror.example/crates/crates/serde/serde-1.0.0.crate"
+            Ok("https://mirror.example/crates/crates/serde/serde-1.0.0.crate".to_string())
         );
+    }
+
+    #[test]
+    fn crate_url_rejects_a_version_without_a_place_in_the_tree() {
+        for version in ["1.0.0/x", "1.0.0/../../x", "..", "1.0.0 x"] {
+            assert!(
+                matches!(
+                    crate_url("serde", version, DEFAULT_BASE_URL),
+                    Err(Error::InvalidVersion(_))
+                ),
+                "accepted version {version:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn crate_url_rejects_a_base_url_with_a_port_or_another_scheme() {
+        for base_url in [
+            "https://static.crates.io:8443",
+            "https://mirror.example:443/crates",
+            "http://static.crates.io",
+            "static.crates.io",
+            "https://Mirror.Example",
+            "https://mirror_example",
+            "https://",
+        ] {
+            assert!(
+                matches!(
+                    crate_url("serde", "1.0.0", base_url),
+                    Err(Error::NotAnHttpsUrl(_))
+                ),
+                "accepted base URL {base_url:?}"
+            );
+        }
     }
 
     #[test]
@@ -668,15 +843,17 @@ mod tests {
     }
 
     #[test]
-    fn plan_snapshot_lists_config_the_index_and_the_crate_files() {
+    fn plan_snapshot_lists_the_names_config_the_index_and_the_crate_files() {
         let serde_old = entry("serde", "0.9.0", true, vec![]);
         let serde = entry("serde", "1.0.0", false, vec![]);
         let short = entry("ab", "1.0.0", false, vec![]);
-        let plan = plan_snapshot(&[serde_old, serde, short], DEFAULT_BASE_URL);
+        let plan = plan_snapshot(&[serde_old, serde, short], &no_pins(), DEFAULT_BASE_URL)
+            .expect("the plan builds");
         let paths: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(
             paths,
             vec![
+                "index.crates.io/.agm-names",
                 "index.crates.io/config.json",
                 "index.crates.io/2/ab",
                 "index.crates.io/se/rd/serde",
@@ -690,10 +867,36 @@ mod tests {
     }
 
     #[test]
+    fn the_plan_carries_the_names_leaf_with_its_hash_and_size() {
+        let plan = plan_snapshot(
+            &[
+                entry("serde", "1.0.0", false, vec![]),
+                entry("ab", "1.0.0", false, vec![]),
+            ],
+            &no_pins(),
+            DEFAULT_BASE_URL,
+        )
+        .expect("the plan builds");
+        let names_file = plan
+            .files
+            .iter()
+            .find(|file| file.path == "index.crates.io/.agm-names")
+            .expect("the plan has the name list");
+        assert_eq!(names_file.sha256, Some(checksum("ab\nserde\n")));
+        assert_eq!(names_file.size, Some(9));
+        assert_eq!(names_file.size, Some(names_bytes(&plan.names).len() as u64));
+    }
+
+    #[test]
     fn plan_snapshot_keeps_the_known_checksums_only() {
         let serde = entry("serde", "1.0.0", false, vec![]);
-        let plan = plan_snapshot(std::slice::from_ref(&serde), DEFAULT_BASE_URL);
-        let config = &plan.files[0];
+        let plan = plan_snapshot(std::slice::from_ref(&serde), &no_pins(), DEFAULT_BASE_URL)
+            .expect("the plan builds");
+        let config = plan
+            .files
+            .iter()
+            .find(|file| file.path == "index.crates.io/config.json")
+            .expect("the plan has config.json");
         assert_eq!(config.sha256, None);
         assert_eq!(config.size, None);
         let crate_file = plan
@@ -713,8 +916,10 @@ mod tests {
     fn plan_snapshot_follows_the_host_of_a_custom_base_url() {
         let plan = plan_snapshot(
             &[entry("serde", "1.0.0", false, vec![])],
+            &no_pins(),
             "https://mirror.example/crates",
-        );
+        )
+        .expect("the plan builds");
         let crate_paths: Vec<&str> = plan
             .files
             .iter()
@@ -735,8 +940,10 @@ mod tests {
                 entry("serde", "1.0.0", false, vec![]),
                 entry("ab", "1.0.0", false, vec![]),
             ],
+            &no_pins(),
             DEFAULT_BASE_URL,
-        );
+        )
+        .expect("the plan builds");
         assert_eq!(plan.names, vec!["ab".to_string(), "serde".to_string()]);
         let crate_files = plan
             .files
@@ -748,7 +955,79 @@ mod tests {
             })
             .count();
         assert_eq!(crate_files, 2);
-        assert_eq!(plan.files.len(), 5);
+        assert_eq!(plan.files.len(), 6);
+    }
+
+    #[test]
+    fn plan_snapshot_rejects_a_version_without_a_place_in_the_tree() {
+        let bad = entry("serde", "1.0.0/../../x", false, vec![]);
+        assert!(matches!(
+            plan_snapshot(&[bad], &no_pins(), DEFAULT_BASE_URL),
+            Err(Error::InvalidVersion(_))
+        ));
+    }
+
+    #[test]
+    fn plan_snapshot_rejects_a_base_url_with_a_port() {
+        assert!(matches!(
+            plan_snapshot(&[], &no_pins(), "https://static.crates.io:8443"),
+            Err(Error::NotAnHttpsUrl(_))
+        ));
+    }
+
+    #[test]
+    fn plan_snapshot_mirrors_a_yanked_version_only_when_it_is_pinned() {
+        let yanked = entry("serde", "0.9.0", true, vec![]);
+        let pinned = plan_snapshot(
+            std::slice::from_ref(&yanked),
+            &pin("serde", "0.9.0"),
+            DEFAULT_BASE_URL,
+        )
+        .expect("the plan builds");
+        assert!(
+            pinned
+                .files
+                .iter()
+                .any(|file| file.path == "static.crates.io/crates/serde/serde-0.9.0.crate"),
+            "a pinned yanked version has no `.crate` file"
+        );
+        let unpinned = plan_snapshot(std::slice::from_ref(&yanked), &no_pins(), DEFAULT_BASE_URL)
+            .expect("the plan builds");
+        assert!(
+            !unpinned
+                .files
+                .iter()
+                .any(|file| file.path == "static.crates.io/crates/serde/serde-0.9.0.crate"),
+            "an unpinned yanked version has a `.crate` file"
+        );
+        // The pin of another version does not bring the yanked one back.
+        let other = plan_snapshot(
+            std::slice::from_ref(&yanked),
+            &pin("serde", "1.0.0"),
+            DEFAULT_BASE_URL,
+        )
+        .expect("the plan builds");
+        assert!(
+            !other
+                .files
+                .iter()
+                .any(|file| file.path.ends_with("serde-0.9.0.crate"))
+        );
+    }
+
+    #[test]
+    fn names_bytes_are_sorted_one_per_line_with_a_final_newline() {
+        assert_eq!(
+            names_bytes(&["ab".to_string(), "serde".to_string()]),
+            b"ab\nserde\n"
+        );
+        // Unsorted input and a duplicate give the same bytes.
+        assert_eq!(
+            names_bytes(&["serde".to_string(), "ab".to_string(), "ab".to_string(),]),
+            b"ab\nserde\n"
+        );
+        assert_eq!(names_bytes(&[]), b"");
+        assert_eq!(names_bytes(&["ab".to_string()]), b"ab\n");
     }
 
     #[test]

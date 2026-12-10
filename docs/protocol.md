@@ -789,6 +789,21 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
     - hash-only hedge: `"algorithms": [30, 32]`;
     - two-person rule: `{ "signers": 2, "algorithms": [30] }`.
   - The algorithm a signature file declares never relaxes this policy.
+
+- **Trust index:** `trust/1` is the index over those files. It is what an implementation writes and reads to find the trust store:
+
+  ```json
+  { "agm": "trust/1", "epoch": 0,
+    "keys": [ { "fingerprint": "<fp>", "certificate": "<armored cert>",
+                "label": "bootstrap", "added_at": "<RFC 3339 UTC>",
+                "revoked_at": null } ] }
+  ```
+
+  - `epoch` is the current trust epoch of §9.3, a non-negative integer, `0` at bootstrap (§9.4). `keys` holds one entry per trusted signer, sorted by `fingerprint`, revoked ones included with `revoked_at` set; each entry's `fingerprint` must be the fingerprint of its `certificate`.
+  - The certificates may live in this index, in `trust/signers/<fingerprint>.pgp`, or in both; where both exist they must agree, and the index is what names the signers.
+  - Groups and the policy stay in their own documents, `trust/groups.json` and `trust/policy.json`; the index carries neither.
+  - Parsed strictly, like every document of §1: unknown fields are errors.
+
 - **Reference time:**
   - Each signature is checked at **its own creation time**, not the offline clock.
   - At that time, the key must be valid (created before it, not expired) and not revoked in the trust store.

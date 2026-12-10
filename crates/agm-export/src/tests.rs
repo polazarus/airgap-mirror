@@ -1,9 +1,9 @@
 //! Tests of the volume writer against protocol §5.2, §5.3 and §5.5.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use agm_archive::options::ArchiveFormat;
+use agm_archive::options::{ArchiveFormat, Layout};
 use agm_archive::reader::{self, Limits};
 use agm_archive::writer::ArchiveWriter;
 use agm_core::naming::{self, Category};
@@ -112,6 +112,10 @@ fn fixture(files: &[(&str, &[u8])]) -> Fixture {
         needs: Vec::new(),
         files: plan_files,
     };
+    // Roots and tree nodes are structural wherever they are reached; the
+    // `Packages` index file is structural only because its source declares
+    // it (protocol §2).
+    let structural = BTreeSet::from([root_hash, tree, index_hash]);
     Fixture {
         source,
         plan: VolumePlan {
@@ -120,8 +124,49 @@ fn fixture(files: &[(&str, &[u8])]) -> Fixture {
             volumes: 1,
             created: CREATED.to_string(),
             transitions: vec![transition],
+            structural,
         },
         payload: payload_paths,
+    }
+}
+
+/// Build a snapshot root whose tree holds `leaves`, and return the root
+/// hash and the tree hash. The leaves must be sorted by name.
+fn root_with(
+    source: &mut Memory,
+    seq: u64,
+    parent: Option<Hash>,
+    leaves: &[(&str, Hash, u64)],
+) -> (Hash, Hash) {
+    let entries = leaves
+        .iter()
+        .map(|(name, hash, size)| Entry::file(*name, *hash, *size))
+        .collect();
+    let tree = source.put(&Node::Directory(entries).encode().unwrap());
+    let root = Root {
+        repository: REPOSITORY.to_string(),
+        kind: Kind::Cargo,
+        seq,
+        created: CREATED.to_string(),
+        upstream_point: "index".to_string(),
+        parent,
+        tree,
+        files: u64::try_from(leaves.len()).unwrap(),
+        bytes: 0,
+    };
+    (source.put(root.to_cjson().unwrap().as_bytes()), tree)
+}
+
+/// A payload file at the logical path its hash gives it.
+fn payload_file(name: &str, hash: Hash, size: u64) -> File {
+    File {
+        kind: FileKind::Blob,
+        path: naming::logical_path(Category::Payload, &hash, name, None, false),
+        sha256: hash,
+        size,
+        repo: None,
+        prerequisites: Vec::new(),
+        tips: Vec::new(),
     }
 }
 
@@ -183,6 +228,11 @@ fn writes_the_volume_layout_of_protocol_5_2() {
     assert!(!built.path.join("payload/0001.zip.tmp").exists());
     assert!(!built.path.join(".tmp-volume.json").exists());
 
+    // `README.txt` explains the directory and asks not to edit it.
+    let readme = std::fs::read_to_string(built.path.join("README.txt")).unwrap();
+    assert!(readme.contains("volume"), "{readme}");
+    assert!(readme.contains("Do not edit"), "{readme}");
+
     // The payload archive holds the file at its logical path.
     let payload = entries(&built.path.join("payload/0001.zip"), 1 << 30);
     assert_eq!(payload.len(), 1);
@@ -204,7 +254,8 @@ fn writes_the_volume_layout_of_protocol_5_2() {
         "{meta:?}"
     );
     assert!(
-        meta.iter().any(|(path, _)| path.ends_with("-Packages.txt")),
+        meta.iter()
+            .any(|(path, _)| path.ends_with("-Packages.json")),
         "{meta:?}"
     );
     assert!(!meta.iter().any(|(path, _)| *path == case.payload[0]));
@@ -269,7 +320,7 @@ fn payload_archives_are_split_by_max_archive_bytes() {
     let options = WriteOptions {
         archive: ArchiveFormat::Zip,
         max_archive_bytes: 13,
-        max_volume_bytes: 0,
+        ..WriteOptions::default()
     };
     let built = write_volume(&case.plan, &case.source, &dir, &options).unwrap();
     assert_eq!(
@@ -349,6 +400,209 @@ fn read_back_reports_files_that_are_missing_or_altered() {
 }
 
 #[test]
+fn a_payload_blob_a_base_supplies_is_not_structural() {
+    let mut source = Memory::default();
+    let shared = b"shared payload";
+    let shared_hash = source.put(shared);
+    let shared_size = u64::try_from(shared.len()).unwrap();
+    let fresh = b"only in B";
+    let fresh_hash = source.put(fresh);
+    let fresh_size = u64::try_from(fresh.len()).unwrap();
+
+    // A is a seed transition from nothing (`bases = [null]`) in an earlier
+    // volume of the bundle, and it carries the shared payload.
+    let (root_a, tree_a) = root_with(
+        &mut source,
+        1,
+        None,
+        &[("serde-1.0.210.crate", shared_hash, shared_size)],
+    );
+    let a = Transition {
+        repository: REPOSITORY.to_string(),
+        bases: vec![None],
+        result: Base {
+            seq: 1,
+            root: root_a,
+        },
+        keep: vec![root_a],
+        needs: Vec::new(),
+        files: vec![payload_file(
+            "serde-1.0.210.crate",
+            shared_hash,
+            shared_size,
+        )],
+    };
+    let a_plan = VolumePlan {
+        bundle: BUNDLE.to_string(),
+        volume: 1,
+        volumes: 2,
+        created: CREATED.to_string(),
+        transitions: vec![a],
+        structural: BTreeSet::from([root_a, tree_a]),
+    };
+    let a_dir = temp_dir("shared-base-a");
+    write_volume(&a_plan, &source, &a_dir, &WriteOptions::default()).unwrap();
+
+    // B starts from A and keeps A as its fallback. It reaches the shared
+    // payload again, but every allowed base already has it, so this volume
+    // does not carry it (protocol §5.1).
+    let (root_b, tree_b) = root_with(
+        &mut source,
+        2,
+        Some(root_a),
+        &[
+            ("fresh-1.0.0.crate", fresh_hash, fresh_size),
+            ("serde-1.0.210.crate", shared_hash, shared_size),
+        ],
+    );
+    let b = Transition {
+        repository: REPOSITORY.to_string(),
+        bases: vec![Some(Base {
+            seq: 1,
+            root: root_a,
+        })],
+        result: Base {
+            seq: 2,
+            root: root_b,
+        },
+        keep: vec![root_b, root_a],
+        needs: Vec::new(),
+        files: vec![payload_file("fresh-1.0.0.crate", fresh_hash, fresh_size)],
+    };
+
+    // B's structural set names only B's root and nodes: the shared payload
+    // is no more structural for B than it was for A (protocol §5.3).
+    let b_plan = VolumePlan {
+        bundle: BUNDLE.to_string(),
+        volume: 2,
+        volumes: 2,
+        created: CREATED.to_string(),
+        transitions: vec![b],
+        structural: BTreeSet::from([root_b, tree_b]),
+    };
+    let b_dir = temp_dir("shared-base-b");
+    let built = write_volume(&b_plan, &source, &b_dir, &WriteOptions::default()).unwrap();
+
+    // Only B's new payload is carried, and the blob A supplies never lands
+    // in meta.
+    let payload = entries(&built.path.join("payload/0001.zip"), 1 << 30);
+    assert_eq!(payload.len(), 1, "{payload:?}");
+    let hex = shared_hash.to_hex();
+    let shared_meta = format!("meta/{}/{}", &hex[..2], &hex[2..14]);
+    let meta = entries(&built.path.join("meta/0001.zip"), 1 << 30);
+    assert!(
+        !meta.iter().any(|(path, _)| path.starts_with(&shared_meta)),
+        "the shared payload blob is in meta: {meta:?}"
+    );
+    assert_eq!(meta.len(), 4, "{meta:?}");
+    assert_eq!(built.manifest.totals.blobs, 1);
+
+    let read = read_back(&built).unwrap();
+    assert_eq!(read.checked, 1);
+    assert!(read.missing.is_empty() && read.bad.is_empty());
+
+    let _ = std::fs::remove_dir_all(&a_dir);
+    let _ = std::fs::remove_dir_all(&b_dir);
+}
+
+#[test]
+fn a_second_run_resumes_and_skips_complete_archives() {
+    let case = fixture(&[("serde-1.0.210.crate", b"crate bytes")]);
+    let dir = temp_dir("resume");
+    let built = write_volume(&case.plan, &case.source, &dir, &WriteOptions::default()).unwrap();
+    let archive = built.path.join("payload/0001.zip");
+
+    // An archive that holds the entry it should plus an unlisted one still
+    // passes the check, and a re-run leaves it untouched (protocol §5.5).
+    let mut writer = ArchiveWriter::create(&archive, ArchiveFormat::Zip).unwrap();
+    writer.add(&case.payload[0], b"crate bytes").unwrap();
+    writer
+        .add("files/00/0123456789ab-unlisted.bin", b"extra")
+        .unwrap();
+    writer.finish().unwrap();
+    let marked = std::fs::read(&archive).unwrap();
+    let second = write_volume(&case.plan, &case.source, &dir, &WriteOptions::default()).unwrap();
+    assert_eq!(second.manifest, built.manifest);
+    assert_eq!(
+        std::fs::read(&archive).unwrap(),
+        marked,
+        "a complete archive was rewritten"
+    );
+
+    // A missing archive is written again, and read back verified.
+    std::fs::remove_file(&archive).unwrap();
+    write_volume(&case.plan, &case.source, &dir, &WriteOptions::default()).unwrap();
+    let read = read_back(&second).unwrap();
+    assert_eq!(read.checked, 1);
+    assert!(read.missing.is_empty(), "{:?}", read.missing);
+    assert!(read.bad.is_empty(), "{:?}", read.bad);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tree_layout_writes_plain_files_at_their_logical_paths() {
+    let case = fixture(&[("serde-1.0.210.crate", b"crate bytes")]);
+    let dir = temp_dir("tree-layout");
+    let options = WriteOptions {
+        layout: Layout::Tree,
+        ..WriteOptions::default()
+    };
+    let built = write_volume(&case.plan, &case.source, &dir, &options).unwrap();
+
+    // No archives are written or listed; every entry is a plain file.
+    assert!(
+        built.manifest.archives.is_empty(),
+        "{:?}",
+        built.manifest.archives
+    );
+    assert!(built.manifest.meta.is_empty(), "{:?}", built.manifest.meta);
+    assert!(!built.path.join("payload").exists());
+    assert_eq!(
+        std::fs::read(built.path.join(&case.payload[0])).unwrap(),
+        b"crate bytes"
+    );
+    let root = case.plan.transitions[0].keep[0];
+    let root_path = naming::logical_path(Category::Structural, &root, "snapshot.json", None, false);
+    assert!(built.path.join(root_path).is_file());
+
+    // Reading back a plain tree verifies the payload files too.
+    let read = read_back(&built).unwrap();
+    assert_eq!(read.checked, 1);
+    assert!(read.missing.is_empty(), "{:?}", read.missing);
+    assert!(read.bad.is_empty(), "{:?}", read.bad);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn payload_paths_are_checked() {
+    let case = fixture(&[("a.crate", b"payload")]);
+    let dir = temp_dir("paths");
+    let options = WriteOptions::default();
+
+    // Two different blobs under one logical path: one would be lost.
+    let mut plan = case.plan.clone();
+    let mut other = plan.transitions[0].files[0].clone();
+    other.sha256 = Hash::of(b"other bytes");
+    plan.transitions[0].files.push(other);
+    let err = write_volume(&plan, &case.source, &dir, &options).unwrap_err();
+    assert!(
+        matches!(err, Error::DuplicatePath(ref path) if *path == case.payload[0]),
+        "{err}"
+    );
+
+    // A path that does not carry the file's own hash.
+    let mut plan = case.plan.clone();
+    plan.transitions[0].files[0].path = "files/00/000000000000-a.crate".to_string();
+    let err = write_volume(&plan, &case.source, &dir, &options).unwrap_err();
+    assert!(matches!(err, Error::PathMismatch { .. }), "{err}");
+    assert!(!dir.exists(), "an invalid path reached the file system");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn invalid_plans_are_rejected() {
     let case = fixture(&[("a.crate", b"payload")]);
     let dir = temp_dir("plan");
@@ -388,6 +642,25 @@ fn invalid_plans_are_rejected() {
     assert!(
         matches!(err, Error::UnnamedFile(unnamed) if unnamed == hash),
         "{err}"
+    );
+
+    // A structural blob that no kept root reaches would be carried
+    // without anything authenticating it.
+    let mut plan = case.plan.clone();
+    plan.structural.insert(Hash::of(b"orphan"));
+    let err = write_volume(&plan, &case.source, &dir, &options).unwrap_err();
+    assert!(matches!(err, Error::ExtraBlob(_)), "{err}");
+    assert!(!dir.exists(), "the extra blob reached the file system");
+
+    // A manifest that does not validate is refused before the volume
+    // directory exists (protocol §5.3).
+    let mut plan = case.plan.clone();
+    plan.transitions[0].result.root = Hash::of(b"another root");
+    let err = write_volume(&plan, &case.source, &dir, &options).unwrap_err();
+    assert!(matches!(err, Error::Volume(_)), "{err}");
+    assert!(
+        !dir.exists(),
+        "the invalid manifest reached the file system"
     );
 
     // A volume over the limit is not split here: the plan decides what one
