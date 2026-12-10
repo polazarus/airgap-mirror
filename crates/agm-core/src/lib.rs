@@ -2,15 +2,19 @@
 //!
 //! Phase 1a implements the hybrid blob store (protocol §2, DESIGN §3.1),
 //! canonical JSON (protocol §1), snapshot roots (protocol §3.1), tree
-//! nodes (protocol §3.2), `volume.json` (protocol §5.3) and readable
-//! volume file names (protocol §5.2, §5.8).
+//! nodes (protocol §3.2), `volume.json` (protocol §5.3), readable volume
+//! file names (protocol §5.2, §5.8), git ref lists and have lists
+//! (protocol §3.4, §4.4), and the tier-1 report (protocol §4.3).
 
 pub mod carry;
 pub mod cjson;
 pub mod crockford;
+pub mod have;
 pub mod history;
 pub mod lines;
 pub mod naming;
+pub mod refs;
+pub mod report;
 pub mod root;
 pub mod store;
 pub mod tree;

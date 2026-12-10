@@ -4,4 +4,5 @@
 pub mod compression;
 pub mod options;
 pub mod reader;
+pub mod resume;
 pub mod writer;
