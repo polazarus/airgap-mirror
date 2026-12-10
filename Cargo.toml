@@ -7,6 +7,9 @@ members = [
     "crates/agm-import",
     "crates/agm-pki",
     "crates/agm-src-http",
+    "crates/agm-export",
+    "crates/agm-sign",
+    "crates/agm-src-cargo",
 ]
 resolver = "3"
 
