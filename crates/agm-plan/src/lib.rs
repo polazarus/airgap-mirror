@@ -62,6 +62,10 @@ pub trait Ecosystem: Clone + Copy + Debug + PartialEq + Eq + PartialOrd + Ord + 
     /// A human readable form of a version.
     #[must_use]
     fn version_text(version: &Self::Version) -> String;
+
+    /// The major series of a version, for [`VersionPolicy::LatestPerMajor`].
+    #[must_use]
+    fn major(version: &Self::Version) -> u64;
 }
 
 /// The Cargo ecosystem: `semver` versions and Cargo's requirement rules.
@@ -114,6 +118,10 @@ impl Ecosystem for Cargo {
 
     fn version_text(version: &Self::Version) -> String {
         version.to_string()
+    }
+
+    fn major(version: &Self::Version) -> u64 {
+        version.major
     }
 }
 
@@ -206,12 +214,14 @@ pub struct PkgVersionInfo<E: Ecosystem = Cargo> {
 #[derive(Debug)]
 pub struct Registry<E: Ecosystem = Cargo> {
     map: BTreeMap<Name, Vec<PkgVersionInfo<E>>>,
+    recent_downloads: BTreeMap<PkgVer<E>, u64>,
 }
 
 impl<E: Ecosystem> Default for Registry<E> {
     fn default() -> Self {
         Self {
             map: BTreeMap::new(),
+            recent_downloads: BTreeMap::new(),
         }
     }
 }
@@ -272,6 +282,92 @@ impl<E: Ecosystem> Registry<E> {
         self.get(&dep.name, &pinned)
     }
 
+    /// Record a version's recent (90-day) download count, which
+    /// [`VersionPolicy::CoverRecent`] uses.
+    pub fn set_recent_downloads(&mut self, ver: PkgVer<E>, downloads: u64) {
+        self.recent_downloads.insert(ver, downloads);
+    }
+
+    /// A version's recent download count, zero when it is unknown.
+    #[must_use]
+    pub fn recent_downloads(&self, ver: &PkgVer<E>) -> u64 {
+        self.recent_downloads.get(ver).copied().unwrap_or(0)
+    }
+
+    /// The versions a root keeps under `policy` (DESIGN §6.1).
+    ///
+    /// Matching, non-yanked and non-dropped versions are considered
+    /// newest first. [`VersionPolicy::CoverRecent`] takes the fewest of
+    /// them whose recent downloads reach the given share of the package's
+    /// total, and always at least one.
+    #[must_use]
+    pub fn policy_seeds(
+        &self,
+        dep: &Dep<E>,
+        policy: VersionPolicy,
+        drop: &[PkgVer<E>],
+    ) -> Vec<PkgVer<E>> {
+        let Some(versions) = self.map.get(&dep.name) else {
+            return Vec::new();
+        };
+        let mut matching: Vec<&PkgVersionInfo<E>> = versions
+            .iter()
+            .filter(|info| !info.yanked)
+            .filter(|info| !is_dropped(drop, &info.ver))
+            .filter(|info| E::req_matches(&dep.req, &info.ver.version))
+            .collect();
+        matching.sort_by(|a, b| b.ver.version.cmp(&a.ver.version));
+        match policy {
+            VersionPolicy::Latest => matching
+                .into_iter()
+                .take(1)
+                .map(|i| i.ver.clone())
+                .collect(),
+            VersionPolicy::LatestN(n) => matching
+                .into_iter()
+                .take(usize::try_from(n).unwrap_or(usize::MAX))
+                .map(|i| i.ver.clone())
+                .collect(),
+            VersionPolicy::LatestPerMajor => {
+                let mut seen: BTreeSet<u64> = BTreeSet::new();
+                matching
+                    .into_iter()
+                    .filter(|info| seen.insert(E::major(&info.ver.version)))
+                    .map(|info| info.ver.clone())
+                    .collect()
+            }
+            VersionPolicy::CoverRecent {
+                numerator,
+                denominator,
+            } => {
+                let total: u64 = matching
+                    .iter()
+                    .map(|info| self.recent_downloads(&info.ver))
+                    .sum();
+                if total == 0 || denominator == 0 {
+                    return matching
+                        .into_iter()
+                        .take(1)
+                        .map(|i| i.ver.clone())
+                        .collect();
+                }
+                let mut selected = Vec::new();
+                let mut covered = 0u64;
+                for info in matching {
+                    selected.push(info.ver.clone());
+                    covered = covered.saturating_add(self.recent_downloads(&info.ver));
+                    // covered / total >= numerator / denominator
+                    if u128::from(covered) * u128::from(denominator)
+                        >= u128::from(numerator) * u128::from(total)
+                    {
+                        break;
+                    }
+                }
+                selected
+            }
+        }
+    }
+
     /// Resolve a dependency to a version key.
     #[must_use]
     pub fn resolve_dep(&self, dep: &Dep<E>) -> Option<PkgVer<E>> {
@@ -307,6 +403,26 @@ impl Default for PlanConfig {
     }
 }
 
+/// Which versions of a root the planner keeps (DESIGN §6.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum VersionPolicy {
+    /// The newest matching version.
+    #[default]
+    Latest,
+    /// The newest version of every major series.
+    LatestPerMajor,
+    /// The `n` newest matching versions.
+    LatestN(u32),
+    /// The fewest newest versions that together account for at least
+    /// `numerator / denominator` of the package's recent downloads.
+    CoverRecent {
+        /// The share's numerator.
+        numerator: u64,
+        /// The share's denominator; must not be zero.
+        denominator: u64,
+    },
+}
+
 /// A root candidate: a package plus a popularity score.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Root<E: Ecosystem = Cargo> {
@@ -314,6 +430,21 @@ pub struct Root<E: Ecosystem = Cargo> {
     pub dep: Dep<E>,
     /// Its popularity score.
     pub score: u64,
+    /// Which versions of the root are kept; [`VersionPolicy::Latest`]
+    /// unless the repository configuration says otherwise.
+    pub policy: VersionPolicy,
+}
+
+impl<E: Ecosystem> Root<E> {
+    /// A root with the default (latest) version policy.
+    #[must_use]
+    pub fn new(dep: Dep<E>, score: u64) -> Self {
+        Self {
+            dep,
+            score,
+            policy: VersionPolicy::Latest,
+        }
+    }
 }
 
 /// A version of the previous snapshot, with the time it was last chosen.
@@ -483,6 +614,23 @@ impl<E: Ecosystem> Closures<E> {
         }
     }
 
+    /// The closure of a root under its version policy: the union of the
+    /// closures of the versions the policy keeps, or `None` when any of
+    /// them is unresolved or the policy keeps nothing.
+    fn for_root(&mut self, input: &PlanInput<E>, root: &Root<E>) -> Option<BTreeSet<PkgVer<E>>> {
+        let seeds = input
+            .registry
+            .policy_seeds(&root.dep, root.policy, &input.drop);
+        if seeds.is_empty() {
+            return None;
+        }
+        let mut union: BTreeSet<PkgVer<E>> = BTreeSet::new();
+        for seed in &seeds {
+            union.extend(self.get(input, seed)?.iter().cloned());
+        }
+        Some(union)
+    }
+
     /// The closure of `seed`, or `None` when it is incomplete.
     fn get(&mut self, input: &PlanInput<E>, seed: &PkgVer<E>) -> Option<&BTreeSet<PkgVer<E>>> {
         if !self.map.contains_key(seed) {
@@ -633,12 +781,10 @@ fn apply_budget<E: Ecosystem>(
 ) {
     let mut candidates: Vec<Candidate<'_, E>> = Vec::new();
     for (index, root) in input.roots.iter().enumerate() {
-        let Some(seed) = input.registry.resolve_dep_skipping(&root.dep, &input.drop) else {
-            continue;
-        };
         // A root whose closure is incomplete is never added: it is cut as
-        // unresolved instead (DESIGN §7.1).
-        let Some(closure) = closures.get(input, &seed).cloned() else {
+        // unresolved instead (DESIGN §7.1). The closure covers every
+        // version the root's policy keeps (DESIGN §6.1).
+        let Some(closure) = closures.for_root(input, root) else {
             continue;
         };
         let marginal: BTreeSet<PkgVer<E>> = closure.difference(selected).cloned().collect();
@@ -741,11 +887,12 @@ fn cut_roots<E: Ecosystem>(
 ) -> Vec<Cut> {
     let mut cut: Vec<Cut> = Vec::new();
     for root in ranked_roots(input) {
-        let seed = input.registry.resolve_dep_skipping(&root.dep, &input.drop);
-        let resolvable = seed
-            .as_ref()
-            .is_some_and(|seed| closures.get(input, seed).is_some());
-        let Some(seed) = seed.filter(|_| resolvable) else {
+        let seeds = input
+            .registry
+            .policy_seeds(&root.dep, root.policy, &input.drop);
+        let resolvable =
+            !seeds.is_empty() && seeds.iter().all(|seed| closures.get(input, seed).is_some());
+        if !resolvable {
             let text = format!("{} {}", root.dep.name, root.dep.req_text());
             if !unresolved.contains(&text) {
                 unresolved.insert(text);
@@ -755,8 +902,8 @@ fn cut_roots<E: Ecosystem>(
                 reason: CutReason::Unresolved,
             });
             continue;
-        };
-        if selected.contains(&seed) {
+        }
+        if seeds.iter().all(|seed| selected.contains(seed)) {
             continue;
         }
         cut.push(Cut {
@@ -1123,10 +1270,12 @@ mod tests {
             roots: vec![
                 Root {
                     dep: dep("r1", "*"),
+                    policy: VersionPolicy::Latest,
                     score: 100,
                 },
                 Root {
                     dep: dep("r2", "*"),
+                    policy: VersionPolicy::Latest,
                     score: 90,
                 },
             ],
@@ -1162,10 +1311,12 @@ mod tests {
             roots: vec![
                 Root {
                     dep: dep("big", "*"),
+                    policy: VersionPolicy::Latest,
                     score: 100,
                 },
                 Root {
                     dep: dep("small", "*"),
+                    policy: VersionPolicy::Latest,
                     score: 10,
                 },
             ],
@@ -1217,6 +1368,7 @@ mod tests {
             registry,
             vec![Root {
                 dep: dep("nope", "*"),
+                policy: VersionPolicy::Latest,
                 score: 5,
             }],
             vec![],
@@ -1271,6 +1423,7 @@ mod tests {
             registry,
             vec![Root {
                 dep: dep("a", "*"),
+                policy: VersionPolicy::Latest,
                 score: 10,
             }],
             vec![],
@@ -1297,10 +1450,12 @@ mod tests {
             roots: vec![
                 Root {
                     dep: dep("broken", "*"),
+                    policy: VersionPolicy::Latest,
                     score: 100,
                 },
                 Root {
                     dep: dep("ok", "*"),
+                    policy: VersionPolicy::Latest,
                     score: 1,
                 },
             ],
@@ -1346,6 +1501,7 @@ mod tests {
         PlanInput {
             registry: Registry {
                 map: registry.map.clone(),
+                recent_downloads: registry.recent_downloads.clone(),
             },
             roots,
             mandatory: vec![],
@@ -1373,11 +1529,13 @@ mod tests {
         // Run 1: x is a root, so it is chosen at t0.
         let roots = vec![Root {
             dep: dep("x", "*"),
+            policy: VersionPolicy::Latest,
             score: 10,
         }];
         let run1 = plan(&PlanInput {
             registry: Registry {
                 map: registry.map.clone(),
+                recent_downloads: registry.recent_downloads.clone(),
             },
             roots: roots.clone(),
             mandatory: vec![],
@@ -1409,11 +1567,13 @@ mod tests {
         let stick = DEFAULT_STICK_SECS;
         let roots = vec![Root {
             dep: dep("x", "*"),
+            policy: VersionPolicy::Latest,
             score: 10,
         }];
         let run1 = plan(&PlanInput {
             registry: Registry {
                 map: registry.map.clone(),
+                recent_downloads: registry.recent_downloads.clone(),
             },
             roots: roots.clone(),
             mandatory: vec![],
@@ -1445,9 +1605,11 @@ mod tests {
         let run1 = plan(&PlanInput {
             registry: Registry {
                 map: registry.map.clone(),
+                recent_downloads: registry.recent_downloads.clone(),
             },
             roots: vec![Root {
                 dep: dep("x", "*"),
+                policy: VersionPolicy::Latest,
                 score: 10,
             }],
             mandatory: vec![],
@@ -1617,6 +1779,7 @@ mod tests {
             }
             roots.push(Root {
                 dep: dep(&format!("p{p}"), "*"),
+                policy: VersionPolicy::Latest,
                 score: rng.below(1000) + 1,
             });
         }
@@ -1670,6 +1833,7 @@ mod tests {
         let roots = (0..packages)
             .map(|p| Root {
                 dep: dep(&format!("p{p}"), "*"),
+                policy: VersionPolicy::Latest,
                 score: 1_000_000 - p,
             })
             .collect();
@@ -1734,18 +1898,22 @@ mod tests {
         let roots = vec![
             Root {
                 dep: dep("a", "*"),
+                policy: VersionPolicy::Latest,
                 score: 100,
             },
             Root {
                 dep: dep("e", "*"),
+                policy: VersionPolicy::Latest,
                 score: 90,
             },
             Root {
                 dep: dep("c", "*"),
+                policy: VersionPolicy::Latest,
                 score: 80,
             },
             Root {
                 dep: dep("b", "^1"),
+                policy: VersionPolicy::Latest,
                 score: 70,
             },
         ];
@@ -1762,5 +1930,155 @@ mod tests {
         let mut sorted = selected.clone();
         sorted.sort();
         assert_eq!(selected, sorted);
+    }
+
+    #[test]
+    fn latest_policy_keeps_one_version() {
+        let mut registry = Registry::new();
+        for version in ["1.0.0", "1.5.0", "2.0.0", "2.1.0"] {
+            registry.insert(info(pv("x", version), vec![], 1));
+        }
+        let seeds = registry.policy_seeds(&dep("x", "*"), VersionPolicy::Latest, &[]);
+        assert_eq!(seeds, vec![pv("x", "2.1.0")]);
+    }
+
+    #[test]
+    fn latest_per_major_keeps_the_newest_of_each_series() {
+        let mut registry = Registry::new();
+        for version in ["0.9.0", "1.0.0", "1.5.0", "2.0.0", "2.1.0", "3.0.0"] {
+            registry.insert(info(pv("x", version), vec![], 1));
+        }
+        let seeds = registry.policy_seeds(&dep("x", "*"), VersionPolicy::LatestPerMajor, &[]);
+        assert_eq!(
+            seeds,
+            vec![
+                pv("x", "3.0.0"),
+                pv("x", "2.1.0"),
+                pv("x", "1.5.0"),
+                pv("x", "0.9.0")
+            ]
+        );
+    }
+
+    #[test]
+    fn latest_n_keeps_the_newest_n() {
+        let mut registry = Registry::new();
+        for version in ["1.0.0", "1.1.0", "2.0.0", "3.0.0"] {
+            registry.insert(info(pv("x", version), vec![], 1));
+        }
+        let seeds = registry.policy_seeds(&dep("x", "*"), VersionPolicy::LatestN(2), &[]);
+        assert_eq!(seeds, vec![pv("x", "3.0.0"), pv("x", "2.0.0")]);
+    }
+
+    #[test]
+    fn cover_recent_takes_the_fewest_versions_for_the_share() {
+        let mut registry = Registry::new();
+        for (version, downloads) in [("1.0.0", 10u64), ("1.1.0", 30), ("2.0.0", 60)] {
+            let ver = pv("x", version);
+            registry.insert(info(ver.clone(), vec![], 1));
+            registry.set_recent_downloads(ver, downloads);
+        }
+        // The newest 60 of 100 already cover half.
+        let seeds = registry.policy_seeds(
+            &dep("x", "*"),
+            VersionPolicy::CoverRecent {
+                numerator: 1,
+                denominator: 2,
+            },
+            &[],
+        );
+        assert_eq!(seeds, vec![pv("x", "2.0.0")]);
+        // 90 % needs two (60 + 30).
+        let seeds = registry.policy_seeds(
+            &dep("x", "*"),
+            VersionPolicy::CoverRecent {
+                numerator: 9,
+                denominator: 10,
+            },
+            &[],
+        );
+        assert_eq!(seeds, vec![pv("x", "2.0.0"), pv("x", "1.1.0")]);
+        // Without download data it behaves like `latest`.
+        let bare = {
+            let mut registry = Registry::new();
+            registry.insert(info(pv("x", "1.0.0"), vec![], 1));
+            registry.insert(info(pv("x", "2.0.0"), vec![], 1));
+            registry
+        };
+        let seeds = bare.policy_seeds(
+            &dep("x", "*"),
+            VersionPolicy::CoverRecent {
+                numerator: 9,
+                denominator: 10,
+            },
+            &[],
+        );
+        assert_eq!(seeds, vec![pv("x", "2.0.0")]);
+    }
+
+    #[test]
+    fn a_policy_respects_drop_and_yanking() {
+        let mut registry = Registry::new();
+        registry.insert(info(pv("x", "1.0.0"), vec![], 1));
+        registry.insert(yanked(pv("x", "1.5.0"), 1));
+        registry.insert(info(pv("x", "2.0.0"), vec![], 1));
+        let seeds = registry.policy_seeds(
+            &dep("x", "*"),
+            VersionPolicy::LatestN(3),
+            &[pv("x", "2.0.0")],
+        );
+        assert_eq!(seeds, vec![pv("x", "1.0.0")]);
+    }
+
+    #[test]
+    fn the_planner_keeps_every_version_a_policy_selects() {
+        let mut registry = Registry::new();
+        registry.insert(info(pv("x", "1.0.0"), vec![], 5));
+        registry.insert(info(pv("x", "2.0.0"), vec![], 5));
+        registry.insert(info(pv("x", "2.1.0"), vec![], 5));
+        let input = PlanInput {
+            registry,
+            roots: vec![Root {
+                dep: dep("x", "*"),
+                score: 10,
+                policy: VersionPolicy::LatestPerMajor,
+            }],
+            mandatory: vec![],
+            previous: vec![],
+            drop: vec![],
+            config: PlanConfig::default(),
+            reference_time: 0,
+        };
+        let outcome = plan(&input);
+        assert!(outcome.selected.contains_key(&pv("x", "2.1.0")));
+        assert!(outcome.selected.contains_key(&pv("x", "1.0.0")));
+        assert_closure_complete(&input, &outcome);
+    }
+
+    #[test]
+    fn a_policy_that_selects_nothing_is_cut_as_unresolved() {
+        let mut registry = Registry::new();
+        registry.insert(info(pv("x", "1.0.0"), vec![], 1));
+        let input = PlanInput {
+            registry,
+            roots: vec![Root {
+                dep: dep("x", "*"),
+                score: 10,
+                policy: VersionPolicy::LatestPerMajor,
+            }],
+            mandatory: vec![],
+            previous: vec![],
+            drop: vec![pv("x", "1.0.0")],
+            config: PlanConfig::default(),
+            reference_time: 0,
+        };
+        let outcome = plan(&input);
+        assert!(outcome.selected.is_empty());
+        assert!(
+            outcome
+                .cut
+                .iter()
+                .any(|c| c.name == "x" && c.reason == CutReason::Unresolved)
+        );
     }
 }

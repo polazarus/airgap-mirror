@@ -236,6 +236,7 @@ mod tests {
             registry,
             roots: vec![Root {
                 dep: dep("app", "*"),
+                policy: crate::VersionPolicy::Latest,
                 score: 100,
             }],
             mandatory: vec![],
@@ -258,10 +259,12 @@ mod tests {
             roots: vec![
                 Root {
                     dep: dep("big", "*"),
+                    policy: crate::VersionPolicy::Latest,
                     score: 100,
                 },
                 Root {
                     dep: dep("missing", "*"),
+                    policy: crate::VersionPolicy::Latest,
                     score: 90,
                 },
             ],
@@ -343,6 +346,7 @@ mod tests {
             registry,
             roots: vec![Root {
                 dep: dep("big", "*"),
+                policy: crate::VersionPolicy::Latest,
                 score: 100,
             }],
             mandatory: vec![],
