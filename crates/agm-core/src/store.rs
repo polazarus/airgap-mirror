@@ -158,6 +158,10 @@ impl redb::Key for Hash {
 
 const BLOBS_TABLE: TableDefinition<Hash, Vec<u8>> = TableDefinition::new("blobs");
 
+/// Repository histories, keyed by repository id, as CJSON bytes
+/// (protocol §4.0).
+const HISTORIES_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("histories");
+
 /// The error type of the store.
 #[derive(Debug)]
 pub enum Error {
@@ -276,7 +280,7 @@ impl Store {
         fs::create_dir_all(root.join(OBJECTS_DIR))?;
         remove_stale_tmp_files(root)?;
         let db = Database::create(root.join(DB_FILE)).map_err(redb_err)?;
-        ensure_blob_table(&db)?;
+        ensure_tables(&db)?;
         let inline_max = options.inline_max;
         Ok(Self {
             db,
@@ -292,7 +296,7 @@ impl Store {
         let db = Database::builder()
             .create_with_backend(redb::backends::InMemoryBackend::new())
             .map_err(redb_err)?;
-        ensure_blob_table(&db)?;
+        ensure_tables(&db)?;
         Ok(Self {
             db,
             objects_root: std::env::temp_dir().join(format!("agm-mem-{}", tmp_counter())),
@@ -481,6 +485,41 @@ impl Store {
         Ok(())
     }
 
+    /// The stored history of `repository`, parsed (protocol §4.0).
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be read or the document does
+    /// not parse.
+    pub fn history(&self, repository: &str) -> Result<Option<crate::history::History>, Error> {
+        let txn = self.db.begin_read().map_err(redb_err)?;
+        let table = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
+        let Some(guard) = table.get(repository).map_err(redb_err)? else {
+            return Ok(None);
+        };
+        let bytes = guard.value();
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
+        Ok(Some(
+            crate::history::History::from_cjson(text).map_err(|e| history_err(&e))?,
+        ))
+    }
+
+    /// The ids of the repositories that have a stored history, sorted.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be read.
+    pub fn histories(&self) -> Result<Vec<String>, Error> {
+        let txn = self.db.begin_read().map_err(redb_err)?;
+        let table = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
+        let range = table.iter().map_err(redb_err)?;
+        let mut ids = Vec::new();
+        for item in range {
+            let (key, _value) = item.map_err(redb_err)?;
+            ids.push(key.value().to_string());
+        }
+        Ok(ids)
+    }
+
     /// The hashes of all blobs in the store, sorted.
     ///
     /// # Errors
@@ -648,6 +687,20 @@ impl WriteTxn<'_> {
         Ok(())
     }
 
+    /// Stage a repository history (protocol §4.0). The document is
+    /// validated and encoded as CJSON first.
+    ///
+    /// # Errors
+    /// Returns an error if the history is invalid or cannot be staged.
+    pub fn put_history(&mut self, history: &crate::history::History) -> Result<(), Error> {
+        let text = history.to_cjson().map_err(|e| history_err(&e))?;
+        let mut table = self.txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
+        table
+            .insert(history.repository.as_str(), text.into_bytes())
+            .map_err(redb_err)?;
+        Ok(())
+    }
+
     /// Commit the transaction, persisting all staged changes.
     ///
     /// # Errors
@@ -694,13 +747,23 @@ fn remove_stale_tmp_files(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn ensure_blob_table(db: &Database) -> Result<(), Error> {
+fn ensure_tables(db: &Database) -> Result<(), Error> {
     let txn = db.begin_write().map_err(redb_err)?;
     {
-        let _table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
+        let _blobs = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
+        let _histories = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
     }
     txn.commit().map_err(redb_err)?;
     Ok(())
+}
+
+/// Wrap a history error as an I/O error: the store only ever reads
+/// documents it wrote, so this is a corruption report.
+fn history_err(e: &crate::history::Error) -> Error {
+    Error::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        e.to_string(),
+    ))
 }
 
 /// Convert a redb error into the store error type.
@@ -1049,5 +1112,84 @@ mod tests {
         use redb::Value;
         // 32-byte keys instead of 64-byte hex strings (S6).
         assert_eq!(<Hash as Value>::fixed_width(), Some(32));
+    }
+
+    #[test]
+    fn histories_roundtrip_through_the_store() {
+        use crate::history::{History, Snapshot};
+        let root = temp_root("history");
+        let store = Store::open(&root).unwrap();
+        let mut history = History::new("crates-top5000");
+        history
+            .push_snapshot(Snapshot {
+                seq: 1,
+                root: Hash::of(b"snapshot 1"),
+                created_at: 1_000,
+            })
+            .unwrap();
+        {
+            let mut txn = store.begin_write().unwrap();
+            txn.put_history(&history).unwrap();
+            txn.commit().unwrap();
+        }
+        assert_eq!(store.history("crates-top5000").unwrap(), Some(history));
+        assert_eq!(store.history("git-rust").unwrap(), None);
+        assert_eq!(
+            store.histories().unwrap(),
+            vec!["crates-top5000".to_string()]
+        );
+        drop(store);
+        // Reopening keeps it.
+        let store = Store::open(&root).unwrap();
+        assert_eq!(
+            store.history("crates-top5000").unwrap().unwrap().repository,
+            "crates-top5000"
+        );
+    }
+
+    #[test]
+    fn an_uncommitted_history_is_not_visible() {
+        use crate::history::{History, Snapshot};
+        let root = temp_root("history_rollback");
+        let store = Store::open(&root).unwrap();
+        let mut history = History::new("debian-bookworm");
+        history
+            .push_snapshot(Snapshot {
+                seq: 1,
+                root: Hash::of(b"snapshot 1"),
+                created_at: 5,
+            })
+            .unwrap();
+        {
+            let mut txn = store.begin_write().unwrap();
+            txn.put_history(&history).unwrap();
+            // Dropped without commit.
+        }
+        assert_eq!(store.history("debian-bookworm").unwrap(), None);
+    }
+
+    #[test]
+    fn blobs_and_a_history_share_one_transaction() {
+        use crate::history::{History, Snapshot};
+        let root = temp_root("history_txn");
+        let store = Store::open(&root).unwrap();
+        let bytes = b"payload of a snapshot".to_vec();
+        let hash = Hash::of(&bytes);
+        let mut history = History::new("pypi-top");
+        history
+            .push_snapshot(Snapshot {
+                seq: 1,
+                root: hash,
+                created_at: 7,
+            })
+            .unwrap();
+        {
+            let mut txn = store.begin_write().unwrap();
+            txn.insert(&hash, &bytes).unwrap();
+            txn.put_history(&history).unwrap();
+            txn.commit().unwrap();
+        }
+        assert!(store.contains(&hash).unwrap());
+        assert_eq!(store.history("pypi-top").unwrap(), Some(history));
     }
 }

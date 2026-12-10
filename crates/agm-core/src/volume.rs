@@ -205,14 +205,14 @@ const FILE_FIELDS: [&str; 7] = [
     "tips",
 ];
 
-fn field(path: &str, what: &'static str) -> Error {
+pub(crate) fn field(path: &str, what: &'static str) -> Error {
     Error::Field {
         path: path.to_string(),
         what,
     }
 }
 
-fn invalid(path: &str, value: impl std::fmt::Display) -> Error {
+pub(crate) fn invalid(path: &str, value: impl std::fmt::Display) -> Error {
     Error::Value {
         path: path.to_string(),
         value: value.to_string(),
@@ -364,7 +364,7 @@ impl Volume {
 }
 
 impl Transition {
-    fn to_value(&self) -> Value {
+    pub(crate) fn to_value(&self) -> Value {
         let mut object = Map::new();
         object.insert(
             "repository".to_string(),
@@ -537,6 +537,14 @@ impl Transition {
         Ok(())
     }
 
+    /// The transition id of the object as it stands, without validation
+    /// (used when recording a history entry).
+    #[cfg(test)]
+    pub(crate) fn raw_tid(&self) -> String {
+        let text = cjson::to_cjson(&self.to_value()).unwrap_or_default();
+        tid_of(text.as_bytes())
+    }
+
     /// The transition id: the first 40 bits of the hash of this transition
     /// object, in Crockford base32 (protocol §4.2.2).
     ///
@@ -619,14 +627,16 @@ pub fn compact_timestamp(rfc3339: &str) -> Option<String> {
 }
 
 impl Base {
-    fn to_value(self) -> Value {
+    /// The base as a JSON value (also used by the history document).
+    #[must_use]
+    pub(crate) fn to_value(self) -> Value {
         let mut object = Map::new();
         object.insert("seq".to_string(), Value::from(self.seq));
         object.insert("root".to_string(), Value::String(self.root.to_hex()));
         Value::Object(object)
     }
 
-    fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
+    pub(crate) fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
         let Value::Object(object) = value else {
             return Err(field(path, "expected an object"));
         };
@@ -640,7 +650,7 @@ impl Base {
 }
 
 impl File {
-    fn to_value(&self) -> Value {
+    pub(crate) fn to_value(&self) -> Value {
         let mut object = Map::new();
         object.insert(
             "kind".to_string(),
@@ -676,7 +686,7 @@ impl File {
         Value::Object(object)
     }
 
-    fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
+    pub(crate) fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
         let Value::Object(object) = value else {
             return Err(field(path, "expected an object"));
         };
@@ -727,7 +737,7 @@ impl File {
         })
     }
 
-    fn validate(&self, path: &str) -> Result<(), Error> {
+    pub(crate) fn validate(&self, path: &str) -> Result<(), Error> {
         if !is_logical_path(&self.path) {
             return Err(invalid(&format!("{path}.path"), &self.path));
         }
@@ -774,7 +784,11 @@ impl MetaArchive {
     }
 }
 
-fn check_fields(object: &Map<String, Value>, known: &[&str], path: &str) -> Result<(), Error> {
+pub(crate) fn check_fields(
+    object: &Map<String, Value>,
+    known: &[&str],
+    path: &str,
+) -> Result<(), Error> {
     for key in object.keys() {
         if !known.contains(&key.as_str()) {
             let field_path = if path.is_empty() {
@@ -788,7 +802,11 @@ fn check_fields(object: &Map<String, Value>, known: &[&str], path: &str) -> Resu
     Ok(())
 }
 
-fn string(object: &Map<String, Value>, field_name: &str, path: &str) -> Result<String, Error> {
+pub(crate) fn string(
+    object: &Map<String, Value>,
+    field_name: &str,
+    path: &str,
+) -> Result<String, Error> {
     let full = if path.is_empty() {
         field_name.to_string()
     } else {
@@ -801,7 +819,11 @@ fn string(object: &Map<String, Value>, field_name: &str, path: &str) -> Result<S
     }
 }
 
-fn integer(object: &Map<String, Value>, field_name: &str, path: &str) -> Result<u64, Error> {
+pub(crate) fn integer(
+    object: &Map<String, Value>,
+    field_name: &str,
+    path: &str,
+) -> Result<u64, Error> {
     let full = if path.is_empty() {
         field_name.to_string()
     } else {
@@ -816,7 +838,7 @@ fn integer(object: &Map<String, Value>, field_name: &str, path: &str) -> Result<
     }
 }
 
-fn array<'a>(
+pub(crate) fn array<'a>(
     object: &'a Map<String, Value>,
     field_name: &str,
     path: &str,
@@ -876,6 +898,14 @@ pub fn is_logical_path(text: &str) -> bool {
 
 fn is_printable(text: &str, max: usize) -> bool {
     text.len() <= max && text.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+
+/// Parse a [`Base`] from a JSON value (used by the history document).
+///
+/// # Errors
+/// Returns an error for a missing or malformed field.
+pub(crate) fn from_value_base(value: &Value, path: &str) -> Result<Base, Error> {
+    Base::from_value(value, path)
 }
 
 #[cfg(test)]

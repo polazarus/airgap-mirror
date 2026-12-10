@@ -8,6 +8,7 @@
 pub mod carry;
 pub mod cjson;
 pub mod crockford;
+pub mod history;
 pub mod lines;
 pub mod naming;
 pub mod root;
