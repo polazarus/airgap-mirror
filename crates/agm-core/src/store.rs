@@ -285,6 +285,21 @@ impl Store {
         })
     }
 
+    /// An in-memory store for tests: the same code paths, but no fsync
+    /// per commit.
+    #[cfg(test)]
+    pub(crate) fn open_in_memory() -> Result<Self, Error> {
+        let db = Database::builder()
+            .create_with_backend(redb::backends::InMemoryBackend::new())
+            .map_err(redb_err)?;
+        ensure_blob_table(&db)?;
+        Ok(Self {
+            db,
+            objects_root: std::env::temp_dir().join(format!("agm-mem-{}", tmp_counter())),
+            inline_max: usize::MAX,
+        })
+    }
+
     /// Begin a write transaction (S2).
     ///
     /// `WriteTxn::insert` and `WriteTxn::remove` stage changes in the
