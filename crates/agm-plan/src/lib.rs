@@ -11,7 +11,8 @@
 //! ordering ([`Cargo`] uses the `semver` crate and Cargo's rules). The
 //! planner core only knows "a version", "a requirement" and "matches".
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fmt::Debug;
 use std::hash::Hash as StdHash;
 
@@ -429,15 +430,17 @@ pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
 
     // 4. Budget: greedy by marginal cost (score / cost), all or nothing.
     //    Without a budget every root is taken, in rank order.
+    let mut closures = Closures::new();
     apply_budget(
         input,
         &mut selected,
         &mut chosen,
         input.config.budget.unwrap_or(u64::MAX),
+        &mut closures,
     );
 
     // 5. Cut roots.
-    let cut = cut_roots(input, &selected, &mut unresolved);
+    let cut = cut_roots(input, &selected, &mut unresolved, &mut closures);
 
     // 6. The last-chosen time of every selected version (DESIGN §6.3).
     let selected = selected
@@ -464,62 +467,265 @@ pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
     }
 }
 
-/// A budget candidate: the root, its marginal closure and its cost.
-type Candidate<'a, E> = (&'a Root<E>, BTreeSet<PkgVer<E>>, u64);
+/// A cache of closures per seed version, shared by the budget loop and
+/// the cut computation so each closure is computed once per run.
+#[derive(Debug)]
+struct Closures<E: Ecosystem> {
+    map: BTreeMap<PkgVer<E>, Option<BTreeSet<PkgVer<E>>>>,
+}
 
-/// Greedy budget loop: take the best score/cost root whose marginal
-/// closure still fits, all or nothing.
+impl<E: Ecosystem> Closures<E> {
+    fn new() -> Self {
+        Self {
+            map: BTreeMap::new(),
+        }
+    }
+
+    /// The closure of `seed`, or `None` when it is incomplete.
+    fn get(&mut self, input: &PlanInput<E>, seed: &PkgVer<E>) -> Option<&BTreeSet<PkgVer<E>>> {
+        if !self.map.contains_key(seed) {
+            let closure = closure_set(input, seed);
+            self.map.insert(seed.clone(), closure);
+        }
+        self.map.get(seed).and_then(Option::as_ref)
+    }
+}
+
+/// A budget candidate: a root plus its marginal closure, kept up to date
+/// (P7).
+///
+/// The full closures are computed once, at the start. After a root is
+/// taken, only the versions that were taken are removed from the other
+/// candidates' marginal sets, so a round costs one pass over the roots
+/// instead of one closure per root.
+struct Candidate<'a, E: Ecosystem> {
+    root: &'a Root<E>,
+    /// Position in the input, to keep the ordering total and stable.
+    index: usize,
+    /// Position in the candidate list.
+    pos: usize,
+    /// The root's full closure.
+    closure: BTreeSet<PkgVer<E>>,
+    /// The versions of the closure that are not selected yet.
+    marginal: BTreeSet<PkgVer<E>>,
+    /// The cost of `marginal`, in bytes.
+    cost: u64,
+    /// Whether its chosen time was already refreshed in this run.
+    refreshed: bool,
+    /// Bumped whenever `cost` changes, to invalidate stale heap entries.
+    version: u64,
+}
+
+impl<E: Ecosystem> PartialEq for Candidate<'_, E> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl<E: Ecosystem> Eq for Candidate<'_, E> {}
+
+impl<E: Ecosystem> PartialOrd for Candidate<'_, E> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<E: Ecosystem> Ord for Candidate<'_, E> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        compare_ratio(self.root.score, self.cost, other.root.score, other.cost)
+            .then_with(|| self.root.score.cmp(&other.root.score))
+            .then_with(|| other.root.dep.name.cmp(&self.root.dep.name))
+            .then_with(|| other.index.cmp(&self.index))
+    }
+}
+
+/// Compare two score/cost ratios; a zero cost beats any other.
+fn compare_ratio(score_a: u64, cost_a: u64, score_b: u64, cost_b: u64) -> Ordering {
+    match (cost_a, cost_b) {
+        (0, 0) => score_a.cmp(&score_b),
+        (0, _) => Ordering::Greater,
+        (_, 0) => Ordering::Less,
+        _ => (u128::from(score_a) * u128::from(cost_b))
+            .cmp(&(u128::from(score_b) * u128::from(cost_a))),
+    }
+}
+
+/// Record that a root was chosen this run: its whole selection is
+/// refreshed to the reference time.
+fn refresh_chosen<E: Ecosystem>(
+    candidate: &Candidate<'_, E>,
+    selected: &BTreeSet<PkgVer<E>>,
+    chosen: &mut BTreeSet<PkgVer<E>>,
+) {
+    for ver in &candidate.closure {
+        if selected.contains(ver) {
+            chosen.insert(ver.clone());
+        }
+    }
+}
+
+/// A priority-queue entry: a snapshot of a candidate's cached ratio.
+///
+/// A take changes the costs of the candidates that contain the taken
+/// versions, so their entries are re-pushed with a new `version`; stale
+/// entries are skipped when popped (P7).
+struct Entry<E: Ecosystem> {
+    root_score: u64,
+    cost: u64,
+    name: Name,
+    pos: usize,
+    version: u64,
+    _eco: std::marker::PhantomData<E>,
+}
+
+impl<E: Ecosystem> Entry<E> {
+    fn new(candidate: &Candidate<'_, E>) -> Self {
+        Self {
+            root_score: candidate.root.score,
+            cost: candidate.cost,
+            name: candidate.root.dep.name.clone(),
+            pos: candidate.pos,
+            version: candidate.version,
+            _eco: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<E: Ecosystem> PartialEq for Entry<E> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl<E: Ecosystem> Eq for Entry<E> {}
+
+impl<E: Ecosystem> PartialOrd for Entry<E> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<E: Ecosystem> Ord for Entry<E> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        compare_ratio(self.root_score, self.cost, other.root_score, other.cost)
+            .then_with(|| self.root_score.cmp(&other.root_score))
+            .then_with(|| other.name.cmp(&self.name))
+            .then_with(|| other.pos.cmp(&self.pos))
+    }
+}
+
+/// Greedy budget loop, lazily (P7).
+///
+/// A priority queue over the cached ratios yields the best candidate; its
+/// marginal closure is exact, so it is taken when it fits the budget and
+/// skipped (not dropped) when it does not, to be reconsidered after the
+/// selection grew. Marginal sets and the queue are maintained
+/// incrementally through a version-to-candidate index, so no round
+/// recomputes a closure and no round scans every root.
 fn apply_budget<E: Ecosystem>(
     input: &PlanInput<E>,
     selected: &mut BTreeSet<PkgVer<E>>,
     chosen: &mut BTreeSet<PkgVer<E>>,
     budget: u64,
+    closures: &mut Closures<E>,
 ) {
+    let mut candidates: Vec<Candidate<'_, E>> = Vec::new();
+    for (index, root) in input.roots.iter().enumerate() {
+        let Some(seed) = input.registry.resolve_dep_skipping(&root.dep, &input.drop) else {
+            continue;
+        };
+        // A root whose closure is incomplete is never added: it is cut as
+        // unresolved instead (DESIGN §7.1).
+        let Some(closure) = closures.get(input, &seed).cloned() else {
+            continue;
+        };
+        let marginal: BTreeSet<PkgVer<E>> = closure.difference(selected).cloned().collect();
+        let cost: u64 = marginal.iter().map(|v| size_of(input, v)).sum();
+        let pos = candidates.len();
+        candidates.push(Candidate {
+            root,
+            index,
+            pos,
+            closure,
+            marginal,
+            cost,
+            version: 0,
+            refreshed: false,
+        });
+    }
+    // Which candidates contain which version, so a take only touches the
+    // candidates it can affect.
+    let mut holders: BTreeMap<PkgVer<E>, Vec<usize>> = BTreeMap::new();
+    for candidate in &candidates {
+        for ver in &candidate.closure {
+            holders.entry(ver.clone()).or_default().push(candidate.pos);
+        }
+    }
+    let mut heap: BinaryHeap<Entry<E>> = BinaryHeap::new();
+    let mut total = total_size(input, selected);
+    for candidate in &mut candidates {
+        if candidate.marginal.is_empty() {
+            // The whole closure is already selected: the root is chosen
+            // again, so its last-chosen time is refreshed.
+            if !candidate.closure.is_empty() {
+                refresh_chosen(candidate, selected, chosen);
+                candidate.refreshed = true;
+            }
+            continue;
+        }
+        heap.push(Entry::new(candidate));
+    }
     loop {
-        let total = total_size(input, selected);
-        let mut best: Option<Candidate<'_, E>> = None;
-        for root in ranked_roots(input) {
-            let Some(seed) = input.registry.resolve_dep_skipping(&root.dep, &input.drop) else {
-                continue;
-            };
-            // A root whose closure is incomplete is never added: it is cut
-            // as unresolved instead (DESIGN §7.1).
-            let Some(closure) = closure_set(input, &seed) else {
-                continue;
-            };
-            if selected.contains(&seed) {
-                // Already present, but choosing the root again refreshes
-                // the last-chosen time of everything in its closure.
-                for ver in closure {
-                    if selected.contains(&ver) {
-                        chosen.insert(ver);
-                    }
-                }
-                continue;
+        let mut deferred: Vec<Entry<E>> = Vec::new();
+        let mut best: Option<usize> = None;
+        while let Some(entry) = heap.pop() {
+            let candidate = &candidates[entry.pos];
+            if entry.version != candidate.version || candidate.marginal.is_empty() {
+                continue; // a stale entry from before the last update
             }
-            let marginal: BTreeSet<PkgVer<E>> = closure.difference(selected).cloned().collect();
-            let cost: u64 = marginal.iter().map(|v| size_of(input, v)).sum();
-            if total.saturating_add(cost) > budget {
-                continue;
+            if total.saturating_add(candidate.cost) <= budget {
+                best = Some(entry.pos);
+                break;
             }
-            match &best {
-                None => best = Some((root, marginal, cost)),
-                Some((best_root, _, best_cost)) => {
-                    if ratio_better(root.score, cost, best_root.score, *best_cost) {
-                        best = Some((root, marginal, cost));
+            deferred.push(entry);
+        }
+        heap.extend(deferred);
+        let Some(pos) = best else {
+            return;
+        };
+        let marginal = candidates[pos].marginal.clone();
+        for ver in &marginal {
+            let size = size_of(input, ver);
+            selected.insert(ver.clone());
+            // A root taken by the budget is chosen this run.
+            chosen.insert(ver.clone());
+            total = total.saturating_add(size);
+            if let Some(positions) = holders.get(ver) {
+                for &holder in positions {
+                    if candidates[holder].marginal.remove(ver) {
+                        candidates[holder].cost -= size;
+                        candidates[holder].version += 1;
+                        heap.push(Entry::new(&candidates[holder]));
                     }
                 }
             }
         }
-        match best {
-            Some((_, marginal, _)) => {
-                for ver in marginal {
-                    selected.insert(ver.clone());
-                    // A root taken by the budget is chosen this run.
-                    chosen.insert(ver);
+        // The taken root is chosen this run.
+        candidates[pos].marginal.clear();
+        candidates[pos].cost = 0;
+        candidates[pos].version += 1;
+        refresh_chosen(&candidates[pos], selected, chosen);
+        candidates[pos].refreshed = true;
+        // Any candidate that just became fully selected was chosen again.
+        for ver in &marginal {
+            if let Some(positions) = holders.get(ver) {
+                for &holder in positions {
+                    if candidates[holder].marginal.is_empty() && !candidates[holder].refreshed {
+                        refresh_chosen(&candidates[holder], selected, chosen);
+                        candidates[holder].refreshed = true;
+                    }
                 }
             }
-            None => break,
         }
     }
 }
@@ -529,13 +735,14 @@ fn cut_roots<E: Ecosystem>(
     input: &PlanInput<E>,
     selected: &BTreeSet<PkgVer<E>>,
     unresolved: &mut BTreeSet<String>,
+    closures: &mut Closures<E>,
 ) -> Vec<Cut> {
     let mut cut: Vec<Cut> = Vec::new();
     for root in ranked_roots(input) {
         let seed = input.registry.resolve_dep_skipping(&root.dep, &input.drop);
         let resolvable = seed
             .as_ref()
-            .is_some_and(|seed| closure_set(input, seed).is_some());
+            .is_some_and(|seed| closures.get(input, seed).is_some());
         let Some(seed) = seed.filter(|_| resolvable) else {
             let text = format!("{} {}", root.dep.name, root.dep.req_text());
             if !unresolved.contains(&text) {
@@ -567,19 +774,6 @@ fn ranked_roots<E: Ecosystem>(input: &PlanInput<E>) -> Vec<&Root<E>> {
             .then_with(|| a.dep.name.cmp(&b.dep.name))
     });
     roots
-}
-
-/// Whether `(score_a, cost_a)` is a better ratio than `(score_b, cost_b)`.
-fn ratio_better(score_a: u64, cost_a: u64, score_b: u64, cost_b: u64) -> bool {
-    if cost_a == 0 && cost_b == 0 {
-        score_a > score_b
-    } else if cost_a == 0 {
-        true
-    } else if cost_b == 0 {
-        false
-    } else {
-        u128::from(score_a) * u128::from(cost_b) > u128::from(score_b) * u128::from(cost_a)
-    }
 }
 
 fn is_dropped<E: Ecosystem>(drop: &[PkgVer<E>], ver: &PkgVer<E>) -> bool {
@@ -1324,5 +1518,182 @@ mod tests {
         assert!(!outcome.selected.contains_key(&pv("a", "1.0.0")));
         assert!(outcome.unresolved.contains("dependency b of ^1"));
         assert!(outcome.conflicts.is_empty());
+    }
+
+    /// The straightforward greedy loop, used to check the fast one (P7):
+    /// every round recomputes every root's marginal closure.
+    fn apply_budget_naive(
+        input: &PlanInput,
+        selected: &mut BTreeSet<PkgVer>,
+        budget: u64,
+    ) -> BTreeSet<PkgVer> {
+        loop {
+            let total: u64 = selected.iter().map(|v| size_of(input, v)).sum();
+            let mut best: Option<(BTreeSet<PkgVer>, u64, u64)> = None;
+            for root in ranked_roots(input) {
+                let Some(seed) = input.registry.resolve_dep_skipping(&root.dep, &input.drop) else {
+                    continue;
+                };
+                let Some(closure) = closure_set(input, &seed) else {
+                    continue;
+                };
+                if selected.contains(&seed) {
+                    continue;
+                }
+                let marginal: BTreeSet<PkgVer> = closure.difference(selected).cloned().collect();
+                let cost: u64 = marginal.iter().map(|v| size_of(input, v)).sum();
+                if total.saturating_add(cost) > budget {
+                    continue;
+                }
+                let better = match &best {
+                    None => true,
+                    Some((_, best_cost, best_score)) => {
+                        compare_ratio(root.score, cost, *best_score, *best_cost)
+                            == Ordering::Greater
+                    }
+                };
+                if better {
+                    best = Some((marginal, cost, root.score));
+                }
+            }
+            match best {
+                Some((marginal, _, _)) => {
+                    for ver in marginal {
+                        selected.insert(ver);
+                    }
+                }
+                None => return selected.clone(),
+            }
+        }
+    }
+
+    /// A tiny deterministic PRNG (xorshift64*), so the random test is
+    /// reproducible.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    fn random_input(seed: u64) -> PlanInput {
+        let mut rng = Rng(seed);
+        let mut registry = Registry::new();
+        let packages = 12;
+        // Each package has a few versions; dependencies point at lower
+        // package numbers, so every closure terminates.
+        for p in 0..packages {
+            for v in 0..3 {
+                let mut deps = Vec::new();
+                for _ in 0..rng.below(3) {
+                    if p == 0 {
+                        break;
+                    }
+                    let target = rng.below(p);
+                    deps.push(dep(&format!("p{target}"), "*"));
+                }
+                registry.insert(PkgVersionInfo {
+                    ver: pv(&format!("p{p}"), &format!("1.{v}.0")),
+                    deps,
+                    yanked: rng.below(10) == 0,
+                    size: rng.below(20) + 1,
+                });
+            }
+        }
+        let mut roots = Vec::new();
+        for p in 0..packages {
+            if rng.below(3) != 0 {
+                continue;
+            }
+            roots.push(Root {
+                dep: dep(&format!("p{p}"), "*"),
+                score: rng.below(1000) + 1,
+            });
+        }
+        PlanInput {
+            registry,
+            roots,
+            mandatory: vec![],
+            previous: vec![],
+            drop: vec![],
+            config: PlanConfig {
+                stick_secs: DEFAULT_STICK_SECS,
+                budget: Some(rng.below(150) + 10),
+            },
+            reference_time: 0,
+        }
+    }
+
+    #[test]
+    fn lazy_budget_matches_the_naive_loop() {
+        for seed in 1..200u64 {
+            let input = random_input(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let outcome = plan(&input);
+            let mut naive = BTreeSet::new();
+            settle_closure(&input, &mut naive, &mut BTreeSet::new());
+            let naive = apply_budget_naive(&input, &mut naive, input.config.budget.unwrap());
+            let lazy: BTreeSet<PkgVer> = outcome.selected.keys().cloned().collect();
+            assert_eq!(lazy, naive, "seed {seed} diverged");
+            assert_closure_complete(&input, &outcome);
+        }
+    }
+
+    #[test]
+    fn budget_scales_to_five_thousand_roots() {
+        // 5,000 roots over 5,000 packages; each package depends on two
+        // much smaller ones, so closures stay small and shared.
+        let mut registry = Registry::new();
+        let packages = 5_000u64;
+        for p in 0..packages {
+            let mut deps = Vec::new();
+            if p >= 2 {
+                deps.push(dep(&format!("p{}", p / 2), "*"));
+                deps.push(dep(&format!("p{}", p / 3), "*"));
+            }
+            registry.insert(PkgVersionInfo {
+                ver: pv(&format!("p{p}"), "1.0.0"),
+                deps,
+                yanked: false,
+                size: 10,
+            });
+        }
+        let roots = (0..packages)
+            .map(|p| Root {
+                dep: dep(&format!("p{p}"), "*"),
+                score: 1_000_000 - p,
+            })
+            .collect();
+        let input = PlanInput {
+            registry,
+            roots,
+            mandatory: vec![],
+            previous: vec![],
+            drop: vec![],
+            config: PlanConfig {
+                stick_secs: DEFAULT_STICK_SECS,
+                budget: Some(50_000),
+            },
+            reference_time: 0,
+        };
+        let started = std::time::Instant::now();
+        let outcome = plan(&input);
+        let elapsed = started.elapsed();
+        assert!(!outcome.selected.is_empty());
+        // The naive loop recomputed every closure in every round and took
+        // minutes on this input; the lazy loop stays in the seconds even in
+        // a debug build.
+        assert!(
+            elapsed < std::time::Duration::from_secs(30),
+            "planning took {elapsed:?}"
+        );
+        assert_closure_complete(&input, &outcome);
     }
 }

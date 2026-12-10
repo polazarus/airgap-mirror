@@ -119,7 +119,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
 - [x] **P6. Report conflicts.**
   - A mandatory entry that is also in `drop` is currently skipped silently. Report it (e.g. `PlanOutcome.conflicts`), and decide which wins. DESIGN §6.3 says `drop` removes at once, so `drop` wins, but it must be visible.
 
-- [ ] **P7. Scale the budget loop.**
+- [x] **P7. Scale the budget loop.**
   - *Problem:* each round recomputes every root's closure, which is quadratic in the number of roots. That's too slow for top-5000 with large closures.
   - *Fix:* lazy greedy. Keep a priority queue of roots by score/cost. Pop the best, recompute its marginal cost, and take it if it still beats the next entry's cached ratio; otherwise push it back. Marginal costs only shrink as the selection grows, so this gives the same result as the naive loop.
   - *Done when:* there's a test that compares lazy and naive results on random inputs (deterministic seed), and a benchmark-style test with 5,000 roots finishes in seconds.
