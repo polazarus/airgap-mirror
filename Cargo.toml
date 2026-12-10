@@ -11,8 +11,16 @@ version = "0.1.0"
 edition = "2024"
 # Not published; the license is chosen by the operator.
 publish = false
+# The CLI is the explicit `agm` target below.
+autobins = false
 
 [lints]
 workspace = true
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+
+[[bin]]
+name = "agm"
+path = "src/main.rs"

@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fmt::Debug;
 use std::hash::Hash as StdHash;
 
+pub mod explain;
+
 /// A package name.
 pub type Name = String;
 
