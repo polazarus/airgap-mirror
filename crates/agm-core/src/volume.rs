@@ -557,6 +557,67 @@ pub fn tid_of(bytes: &[u8]) -> String {
     crate::crockford::encode(&digest, 8)
 }
 
+/// The bundle id of an export (protocol §5.1):
+/// `<YYYYMMDDTHHMMZ>-<8 hex>`, where the hex part is the first 32 bits of
+/// the hash over the CJSON array of `[repository, bases, result]` of every
+/// transition in the bundle, sorted.
+///
+/// # Errors
+/// Returns an error for an invalid timestamp or an invalid transition.
+pub fn bundle_id(reference_time: &str, transitions: &[Transition]) -> Result<String, Error> {
+    let stamp =
+        compact_timestamp(reference_time).ok_or_else(|| invalid("created", reference_time))?;
+    let mut keyed = Vec::with_capacity(transitions.len());
+    for transition in transitions {
+        transition.validate("transition")?;
+        let key = Value::Array(vec![
+            Value::String(transition.repository.clone()),
+            Value::Array(
+                transition
+                    .bases
+                    .iter()
+                    .map(|base| match base {
+                        Some(base) => base.to_value(),
+                        None => Value::Null,
+                    })
+                    .collect(),
+            ),
+            transition.result.to_value(),
+        ]);
+        let text = cjson::to_cjson(&key)?;
+        keyed.push((text, key));
+    }
+    // Sorting the serialised elements sorts by the repository, then by the
+    // bases and the result, which is the same on every run.
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    let elements: Vec<Value> = keyed.into_iter().map(|(_, value)| value).collect();
+    let text = cjson::to_cjson(&Value::Array(elements))?;
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(text.as_bytes());
+    let mut hex = String::with_capacity(8);
+    for byte in &digest[..4] {
+        use std::fmt::Write as _;
+        // Writing to a `String` cannot fail.
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(format!("{stamp}-{hex}"))
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` → `YYYYMMDDTHHMMZ` (protocol §5.1).
+#[must_use]
+pub fn compact_timestamp(rfc3339: &str) -> Option<String> {
+    if !is_rfc3339_utc(rfc3339) {
+        return None;
+    }
+    Some(format!(
+        "{}{}{}T{}{}Z",
+        &rfc3339[0..4],
+        &rfc3339[5..7],
+        &rfc3339[8..10],
+        &rfc3339[11..13],
+        &rfc3339[14..16],
+    ))
+}
+
 impl Base {
     fn to_value(self) -> Value {
         let mut object = Map::new();
@@ -1080,5 +1141,46 @@ mod tests {
         ] {
             assert!(!is_logical_path(bad), "{bad:?} accepted");
         }
+    }
+
+    #[test]
+    fn bundle_ids_are_deterministic_and_order_independent() {
+        let volume = sample();
+        let id = bundle_id("2026-12-08T19:47:50Z", &volume.transitions).unwrap();
+        assert_eq!(&id[..14], "20261208T1947Z");
+        assert_eq!(id.len(), 23);
+        assert_eq!(&id[14..15], "-");
+        assert!(
+            id[15..]
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        );
+        // Same transitions, other order: the same id.
+        let mut reversed = volume.transitions.clone();
+        reversed.reverse();
+        assert_eq!(bundle_id("2026-12-08T19:47:50Z", &reversed).unwrap(), id);
+        // A different reference time changes the prefix; different
+        // transitions change the hex part.
+        let later = bundle_id("2026-12-15T10:10:10Z", &volume.transitions).unwrap();
+        assert_eq!(&later[..14], "20261215T1010Z");
+        assert_eq!(&later[15..], &id[15..]);
+        let other = bundle_id("2026-12-08T19:47:50Z", &volume.transitions[..1]).unwrap();
+        assert_ne!(&other[15..], &id[15..]);
+    }
+
+    #[test]
+    fn bundle_ids_need_a_valid_timestamp() {
+        let volume = sample();
+        assert!(bundle_id("2026-12-08 19:47:50", &volume.transitions).is_err());
+        assert!(bundle_id("", &volume.transitions).is_err());
+        assert_eq!(
+            compact_timestamp("2026-12-08T19:47:50Z").unwrap(),
+            "20261208T1947Z"
+        );
+        assert_eq!(
+            compact_timestamp("1970-01-01T00:00:00Z").unwrap(),
+            "19700101T0000Z"
+        );
+        assert!(compact_timestamp("2026-12-08T19:47:50+00:00").is_none());
     }
 }
