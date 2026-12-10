@@ -591,9 +591,12 @@ The only external runtime dependency is `git`, plus `xorriso` if ISO images are 
 
 ```
 crates/
-  agm-core/       blob store, CJSON, snapshot roots and tree nodes, repository histories,
-                  transitions, volume.json, state and repair lines
-  agm-archive/    ZIP transport writer (per-entry compression), bounded ZIP/tar/directory reader
+  agm-core/       blob store, CJSON, snapshot roots and tree nodes, repository histories, transitions,
+                  volume.json, bundle ids, readable names, state and repair lines, refs and have
+                  lists, report.json
+  agm-archive/    ZIP transport writer (per-entry compression), bounded ZIP/tar/directory reader,
+                  resume check
+  agm-export/     channel releases and seeds: volume layout, archives, volume.json, read-back
   agm-import/     staging, settling, holes, applying transitions, activation, GC, verify
   agm-sign/       OpenPGP signing and co-signing (rPGP), trust store, groups and quorum policy
   agm-pki/        offline CA, leaf issuing, client trust-setup generation
