@@ -215,6 +215,11 @@ The online side uses the same sha256-named blob store as the offline side.
   - **independent fetches** over a second network path, for sources without upstream signatures;
   - **several signers:** a trust policy with groups and quorums (e.g. two distinct signers), applied to trust changes too.
 - **The returned state is not signed.** The online side rejects unknown hashes (§3.3), so a tampered state can only make the next export larger or smaller.
+- **Check C1 (2026-12-10): rPGP's security status is acceptable.**
+  - `docs/SECURITY_STATUS.md` lists two independent audits (2019 for Delta Chat, 2024 by Radically Open Security) plus an ETH security analysis. The 2024 audit's two findings (panics on malformed input, CVE-2024-53856; resource exhaustion, CVE-2024-53857) are fixed in the versions we use.
+  - The one open known issue is the `rsa` crate's exposure to the Marvin timing attack. It concerns RSA keys only; `agm` uses ML-DSA-65+Ed25519 exclusively, and the trust policy accepts no RSA or SHA-1 signatures (protocol §9.2).
+  - `cargo deny check advisories` is clean on the workspace. The `ml-dsa` advisory is ignored once, as planned, and is unmatched until `pgp` becomes a dependency; re-run the check when `agm-sign` lands.
+  - Consequence for the code: verification is bounded like every other read from transfer media (a maximum signature and key size, no unbounded parsing), since a signature file arrives from the same disks as the payload.
 - **Key rotation, bootstrap and verification time** are specified in [`docs/protocol.md`](docs/protocol.md) §9.
 - **Derived files are generated offline.** The filtered indexes (§7) are computed by the offline side from the raw upstream indexes in its own store.
 
