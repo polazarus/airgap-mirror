@@ -1696,4 +1696,69 @@ mod tests {
         );
         assert_closure_complete(&input, &outcome);
     }
+
+    #[test]
+    fn planning_is_deterministic() {
+        // Protocol §1: the same input gives the same outcome, and the order
+        // of the roots does not matter.
+        fn make(roots: Vec<Root>) -> PlanInput {
+            let mut registry = Registry::new();
+            registry.insert(info(
+                pv("a", "1.0.0"),
+                vec![dep("b", "^1"), dep("c", "*")],
+                10,
+            ));
+            registry.insert(info(pv("b", "1.0.0"), vec![], 5));
+            registry.insert(info(pv("b", "1.5.0"), vec![], 5));
+            registry.insert(info(pv("c", "2.0.0"), vec![dep("d", "^0.3")], 7));
+            registry.insert(info(pv("d", "0.3.1"), vec![], 3));
+            registry.insert(info(pv("e", "1.0.0"), vec![], 4));
+            PlanInput {
+                registry,
+                roots,
+                mandatory: vec![dep("d", "^0.3")],
+                previous: vec![PrevVer {
+                    ver: pv("e", "1.0.0"),
+                    since: 500,
+                }],
+                drop: vec![],
+                config: PlanConfig {
+                    stick_secs: DEFAULT_STICK_SECS,
+                    budget: Some(30),
+                },
+                reference_time: 1_000,
+            }
+        }
+        let roots = vec![
+            Root {
+                dep: dep("a", "*"),
+                score: 100,
+            },
+            Root {
+                dep: dep("e", "*"),
+                score: 90,
+            },
+            Root {
+                dep: dep("c", "*"),
+                score: 80,
+            },
+            Root {
+                dep: dep("b", "^1"),
+                score: 70,
+            },
+        ];
+        let first = plan(&make(roots.clone()));
+        // The same input twice: identical outcomes.
+        assert_eq!(first, plan(&make(roots.clone())));
+        // The same roots in a different order: the same outcome.
+        let mut reversed = roots;
+        reversed.reverse();
+        assert_eq!(first, plan(&make(reversed)));
+        // The outcome itself is ordered, so it compares and serialises
+        // deterministically.
+        let selected: Vec<&PkgVer> = first.selected.keys().collect();
+        let mut sorted = selected.clone();
+        sorted.sort();
+        assert_eq!(selected, sorted);
+    }
 }

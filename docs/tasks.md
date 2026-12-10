@@ -124,7 +124,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
   - *Fix:* lazy greedy. Keep a priority queue of roots by score/cost. Pop the best, recompute its marginal cost, and take it if it still beats the next entry's cached ratio; otherwise push it back. Marginal costs only shrink as the selection grows, so this gives the same result as the naive loop.
   - *Done when:* there's a test that compares lazy and naive results on random inputs (deterministic seed), and a benchmark-style test with 5,000 roots finishes in seconds.
 
-- [ ] **P8. Determinism test.**
+- [x] **P8. Determinism test.**
   - Running `plan()` twice on the same input, and on inputs with roots in a different order, must give identical outcomes (protocol §1).
 
 ## Workspace
