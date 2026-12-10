@@ -530,8 +530,11 @@ mod tests {
 
     impl Fixture {
         fn open(test: &str) -> Self {
-            let root =
-                std::env::temp_dir().join(format!("agm-import-{test}-{}", std::process::id()));
+            // A prefix of its own: `state::tests::temp_dir` uses
+            // `agm-import-state-<name>-<pid>`, which would otherwise
+            // collide with the tag `state-<name>` here.
+            let root = std::env::temp_dir()
+                .join(format!("agm-import-fixture-{test}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
             let store = ImportStore::open(&root).expect("open the import store");
             Self { root, store }

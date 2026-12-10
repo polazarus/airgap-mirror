@@ -36,6 +36,7 @@ pub mod staging;
 pub mod state;
 
 mod fsutil;
+pub mod gc;
 pub mod import;
 
 pub use error::Error;

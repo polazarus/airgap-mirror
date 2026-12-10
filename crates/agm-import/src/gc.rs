@@ -1,0 +1,564 @@
+//! Garbage collection and the store invariant (protocol §2, §7.4).
+//!
+//! The main store holds exactly the blobs reachable from the kept roots of
+//! the subscribed repositories, minus the missing set. [`gc`] restores
+//! that by mark and sweep, and [`verify`] checks it by walking every kept
+//! root.
+
+use std::collections::BTreeSet;
+
+use agm_core::root::Root;
+use agm_core::store::Hash;
+use agm_core::tree::{EntryKind, Node};
+
+use crate::error::Error;
+use crate::import::ImportStore;
+
+/// What one garbage-collection run did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GcReport {
+    /// Blobs reachable from a kept root, and therefore kept.
+    pub kept: usize,
+    /// Blobs that were not reachable and were removed.
+    pub removed: usize,
+    /// How many bytes the removed blobs occupied.
+    pub bytes_freed: u64,
+    /// Blobs a kept root reaches but the store lacks (they stay in the
+    /// missing set; nothing can be done about them here).
+    pub already_missing: Vec<Hash>,
+    /// Whether a root or tree node could not be read, in which case the
+    /// sweep was skipped and nothing was removed.
+    pub damaged: bool,
+}
+
+/// What one verification run found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VerifyReport {
+    /// Repositories checked.
+    pub repositories: usize,
+    /// Kept roots checked.
+    pub roots: usize,
+    /// Blobs visited.
+    pub blobs: usize,
+    /// Problems found, sorted: a kept root that is unreadable, a node that
+    /// does not decode or does not hash to its id, a leaf that is neither
+    /// present nor in the missing set, or totals that disagree with the
+    /// root.
+    pub problems: Vec<String>,
+}
+
+impl VerifyReport {
+    /// Whether the store satisfies the invariant.
+    #[must_use]
+    pub fn ok(&self) -> bool {
+        self.problems.is_empty()
+    }
+}
+
+impl ImportStore {
+    /// Remove every blob that no kept root reaches (protocol §7.4).
+    ///
+    /// The marking phase never deletes: a blob a kept root reaches is kept
+    /// even when a node cannot be read, so a damaged store is not made
+    /// worse. Staging is a separate area and is untouched.
+    ///
+    /// # Errors
+    /// Returns an error if the state or the store cannot be read, or a
+    /// blob cannot be removed.
+    pub fn gc(&self) -> Result<GcReport, Error> {
+        let mut report = GcReport::default();
+        let marked = self.mark(&mut report)?;
+        report.kept = marked.len();
+        if report.damaged {
+            // A root or node could not be read, so the reachable set is
+            // unknown: deleting anything now could make the damage worse.
+            report.already_missing.sort();
+            return Ok(report);
+        }
+        for hash in self.store().list()? {
+            if !marked.contains(&hash) {
+                let size = self
+                    .store()
+                    .get(&hash)?
+                    .map_or(0, |bytes| bytes.len() as u64);
+                self.store().remove(&hash)?;
+                report.removed += 1;
+                report.bytes_freed += size;
+            }
+        }
+        Ok(report)
+    }
+
+    /// Check the store invariant (protocol §2, §7.4).
+    ///
+    /// Every kept root of every subscribed repository is read and walked:
+    /// each blob must be present, each node must decode and hash to its
+    /// id, every leaf must be present or listed in the missing set, and
+    /// the root's totals must match the walk.
+    ///
+    /// # Errors
+    /// Returns an error if the state cannot be read.
+    pub fn verify(&self) -> Result<VerifyReport, Error> {
+        let mut report = VerifyReport::default();
+        for repository in self.repositories()? {
+            let Some(state) = self.state(&repository)? else {
+                continue;
+            };
+            report.repositories += 1;
+            for root in &state.keep {
+                report.roots += 1;
+                let mut problems = Vec::new();
+                let missing: BTreeSet<Hash> = state.missing.iter().copied().collect();
+                let totals = self.walk_root(root, &missing, &mut report, &mut problems)?;
+                if let Some((files, bytes)) = totals {
+                    let document = self.root_document(root)?;
+                    if let Some(document) = document
+                        && (document.files != files || document.bytes != bytes)
+                    {
+                        problems.push(format!(
+                            "{repository}: root {} totals say {} files and {} bytes, the tree has {files} and {bytes}",
+                            root.to_hex(),
+                            document.files,
+                            document.bytes
+                        ));
+                    }
+                }
+                report.problems.extend(problems);
+            }
+        }
+        report.problems.sort();
+        Ok(report)
+    }
+
+    /// The root document of `hash`, if it is present and parses.
+    fn root_document(&self, hash: &Hash) -> Result<Option<Root>, Error> {
+        let Some(bytes) = self.store().get(hash)? else {
+            return Ok(None);
+        };
+        let text = std::str::from_utf8(&bytes).map_err(|error| Error::State {
+            repository: "-".to_string(),
+            message: format!("an unreadable root: {error}"),
+        })?;
+        Root::from_cjson(text)
+            .map(Some)
+            .map_err(|error| Error::State {
+                repository: "-".to_string(),
+                message: format!("an invalid root: {error}"),
+            })
+    }
+
+    /// Mark every blob a kept root reaches.
+    fn mark(&self, report: &mut GcReport) -> Result<BTreeSet<Hash>, Error> {
+        let mut marked: BTreeSet<Hash> = BTreeSet::new();
+        let mut absent: Vec<Hash> = Vec::new();
+        for repository in self.repositories()? {
+            let Some(state) = self.state(&repository)? else {
+                continue;
+            };
+            for root in &state.keep {
+                let absent_set: BTreeSet<Hash> = state.missing.iter().copied().collect();
+                self.mark_root(
+                    root,
+                    &absent_set,
+                    &mut marked,
+                    &mut absent,
+                    &mut report.damaged,
+                )?;
+            }
+        }
+        absent.sort();
+        absent.dedup();
+        report.already_missing = absent;
+        Ok(marked)
+    }
+
+    fn mark_root(
+        &self,
+        root: &Hash,
+        missing: &BTreeSet<Hash>,
+        marked: &mut BTreeSet<Hash>,
+        absent: &mut Vec<Hash>,
+        damaged: &mut bool,
+    ) -> Result<(), Error> {
+        if !marked.insert(*root) {
+            return Ok(());
+        }
+        let Some(document) = self.root_document(root)? else {
+            absent.push(*root);
+            *damaged = true;
+            return Ok(());
+        };
+        self.mark_node(&document.tree, missing, marked, absent, damaged)?;
+        Ok(())
+    }
+
+    fn mark_node(
+        &self,
+        node: &Hash,
+        missing: &BTreeSet<Hash>,
+        marked: &mut BTreeSet<Hash>,
+        absent: &mut Vec<Hash>,
+        damaged: &mut bool,
+    ) -> Result<(), Error> {
+        if !marked.insert(*node) {
+            return Ok(());
+        }
+        let Some(bytes) = self.store().get(node)? else {
+            absent.push(*node);
+            *damaged = true;
+            return Ok(());
+        };
+        let Ok(node) = Node::decode(&bytes) else {
+            // A node that does not decode leaves its children unknown.
+            *damaged = true;
+            return Ok(());
+        };
+        match node {
+            Node::Directory(entries) => {
+                for entry in entries {
+                    match entry.kind {
+                        EntryKind::File => {
+                            if missing.contains(&entry.hash) {
+                                continue;
+                            }
+                            if !marked.insert(entry.hash) {
+                                continue;
+                            }
+                            if self.store().get(&entry.hash)?.is_none() {
+                                absent.push(entry.hash);
+                                *damaged = true;
+                            }
+                        }
+                        EntryKind::Tree => {
+                            self.mark_node(&entry.hash, missing, marked, absent, damaged)?;
+                        }
+                    }
+                }
+            }
+            Node::Bucket { children, .. } => {
+                for child in children {
+                    self.mark_node(&child.hash, missing, marked, absent, damaged)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Walk one kept root and check it, returning its leaf totals.
+    fn walk_root(
+        &self,
+        root: &Hash,
+        missing: &BTreeSet<Hash>,
+        report: &mut VerifyReport,
+        problems: &mut Vec<String>,
+    ) -> Result<Option<(u64, u64)>, Error> {
+        let Some(bytes) = self.store().get(root)? else {
+            problems.push(format!("root {} is missing", root.to_hex()));
+            return Ok(None);
+        };
+        report.blobs += 1;
+        if Hash::of(&bytes) != *root {
+            problems.push(format!("root {} does not hash to its id", root.to_hex()));
+        }
+        let Some(document) = self.root_document(root)? else {
+            problems.push(format!("root {} is unreadable", root.to_hex()));
+            return Ok(None);
+        };
+        let mut totals = (0u64, 0u64);
+        self.walk_node(&document.tree, missing, report, problems, &mut totals)?;
+        Ok(Some(totals))
+    }
+
+    fn walk_node(
+        &self,
+        node: &Hash,
+        missing: &BTreeSet<Hash>,
+        report: &mut VerifyReport,
+        problems: &mut Vec<String>,
+        totals: &mut (u64, u64),
+    ) -> Result<(), Error> {
+        let Some(bytes) = self.store().get(node)? else {
+            problems.push(format!("tree node {} is missing", node.to_hex()));
+            return Ok(());
+        };
+        report.blobs += 1;
+        if Hash::of(&bytes) != *node {
+            problems.push(format!(
+                "tree node {} does not hash to its id",
+                node.to_hex()
+            ));
+            return Ok(());
+        }
+        let node = match Node::decode(&bytes) {
+            Ok(node) => node,
+            Err(e) => {
+                problems.push(format!("tree node {} does not decode: {e}", node.to_hex()));
+                return Ok(());
+            }
+        };
+        match node {
+            Node::Directory(entries) => {
+                for entry in entries {
+                    match entry.kind {
+                        EntryKind::File => {
+                            totals.0 += 1;
+                            totals.1 += entry.size;
+                            if missing.contains(&entry.hash) {
+                                continue;
+                            }
+                            match self.store().get(&entry.hash)? {
+                                Some(bytes) => {
+                                    report.blobs += 1;
+                                    if Hash::of(&bytes) != entry.hash {
+                                        problems.push(format!(
+                                            "leaf {} does not hash to its id",
+                                            entry.hash.to_hex()
+                                        ));
+                                    } else if bytes.len() as u64 != entry.size {
+                                        problems.push(format!(
+                                            "leaf {} is {} bytes, the tree says {}",
+                                            entry.hash.to_hex(),
+                                            bytes.len(),
+                                            entry.size
+                                        ));
+                                    }
+                                }
+                                None => problems.push(format!(
+                                    "leaf {} is neither present nor in the missing set",
+                                    entry.hash.to_hex()
+                                )),
+                            }
+                        }
+                        EntryKind::Tree => {
+                            self.walk_node(&entry.hash, missing, report, problems, totals)?;
+                        }
+                    }
+                }
+            }
+            Node::Bucket { children, .. } => {
+                for child in children {
+                    self.walk_node(&child.hash, missing, report, problems, totals)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import::ImportStore;
+    use agm_core::root::Kind;
+    use agm_core::tree::{self, Entry};
+    use agm_core::volume::{Base, File, FileKind, Transition};
+    use std::path::PathBuf;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("agm-gc-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    }
+
+    fn hash(byte: u8) -> Hash {
+        Hash::from_bytes([byte; 32])
+    }
+
+    /// Build a one-file tree in the store and a root document over it.
+    fn build_snapshot(site: &ImportStore, payload: &[u8], name: &str) -> (Hash, Hash) {
+        let leaf = Hash::of(payload);
+        let root_doc = Root {
+            repository: "r".to_string(),
+            kind: Kind::Http,
+            seq: 1,
+            created: "2026-12-08T19:47:50Z".to_string(),
+            upstream_point: "test".to_string(),
+            parent: None,
+            tree: Hash::of(b"placeholder"),
+            files: 1,
+            bytes: payload.len() as u64,
+        };
+        let tree_hash = tree::write_node(
+            site.store(),
+            vec![Entry::file(name, leaf, payload.len() as u64)],
+        )
+        .expect("write the tree");
+        let mut document = root_doc;
+        document.tree = tree_hash;
+        let text = document.to_cjson().expect("root cjson");
+        let root = Hash::of(text.as_bytes());
+        site.store()
+            .insert(&root, text.as_bytes())
+            .expect("root blob");
+        (root, leaf)
+    }
+
+    fn apply_seed(store_handle: &ImportStore, snapshot: Hash, blob: Hash, size: u64) -> Transition {
+        let transition = Transition {
+            repository: "r".to_string(),
+            bases: vec![None],
+            result: Base {
+                seq: 1,
+                root: snapshot,
+            },
+            keep: vec![snapshot],
+            needs: vec![],
+            files: vec![File {
+                kind: FileKind::Blob,
+                path: "files/aa/bb-payload.bin".to_string(),
+                sha256: blob,
+                size,
+                repo: None,
+                prerequisites: vec![],
+                tips: vec![],
+            }],
+        };
+        let volume = agm_core::volume::Volume {
+            bundle: "20261208T1947Z-3f2a9c1e".to_string(),
+            volume: 1,
+            volumes: 1,
+            created: "2026-12-08T19:47:50Z".to_string(),
+            transitions: vec![transition.clone()],
+            meta: vec![],
+            archives: vec![],
+            trust: vec![],
+            totals: agm_core::volume::Totals {
+                blobs: 1,
+                bytes: size,
+            },
+        };
+        store_handle.apply(&volume, &transition).expect("apply");
+        transition
+    }
+
+    fn fixture(tag: &str) -> (PathBuf, ImportStore) {
+        let root = temp_root(tag);
+        let site = ImportStore::open(&root).expect("open");
+        (root, site)
+    }
+
+    #[test]
+    fn gc_keeps_what_the_kept_roots_reach() {
+        let (_root, site) = fixture("keep");
+        let payload = b"reachable bytes";
+        let (root, leaf) = build_snapshot(&site, payload, "payload.bin");
+        site.stage_blob(&leaf, payload).expect("stage the leaf");
+        apply_seed(&site, root, leaf, payload.len() as u64);
+        // An unreachable blob of the same size.
+        let stray = b"unreachable!!";
+        let stray_hash = Hash::of(stray);
+        site.store().insert(&stray_hash, stray).expect("stray");
+
+        let report = site.gc().expect("gc");
+        assert_eq!(report.removed, 1);
+        assert_eq!(report.bytes_freed, stray.len() as u64);
+        assert!(report.kept >= 3, "root, node and leaf are kept");
+        assert!(site.store().contains(&root).expect("root"));
+        assert!(site.store().contains(&leaf).expect("leaf"));
+        assert!(!site.store().contains(&stray_hash).expect("stray gone"));
+        assert_eq!(report.already_missing, Vec::new());
+    }
+
+    #[test]
+    fn gc_keeps_a_blob_whose_node_is_unreadable() {
+        let (_root, site) = fixture("damaged");
+        let payload = b"payload";
+        let (root, leaf) = build_snapshot(&site, payload, "payload.bin");
+        site.stage_blob(&leaf, payload).expect("stage the leaf");
+        apply_seed(&site, root, leaf, payload.len() as u64);
+        // Corrupt the tree node: gc must not delete what it cannot see
+        // through, and must not make the damage worse.
+        let document = site.root_document(&root).expect("root").expect("some root");
+        site.store()
+            .remove(&document.tree)
+            .expect("remove the node");
+        let report = site.gc().expect("gc");
+        assert!(
+            report.damaged,
+            "a missing node means the mark is incomplete"
+        );
+        assert!(report.already_missing.contains(&document.tree));
+        assert_eq!(report.removed, 0, "nothing is deleted from a damaged store");
+        assert!(site.store().contains(&leaf).expect("leaf kept"));
+    }
+
+    #[test]
+    fn verify_accepts_an_intact_store() {
+        let (_root, site) = fixture("verify-ok");
+        let payload = b"intact payload";
+        let (root, leaf) = build_snapshot(&site, payload, "payload.bin");
+        site.stage_blob(&leaf, payload).expect("stage the leaf");
+        apply_seed(&site, root, leaf, payload.len() as u64);
+        let report = site.verify().expect("verify");
+        assert!(report.ok(), "{:?}", report.problems);
+        assert_eq!(report.repositories, 1);
+        assert_eq!(report.roots, 1);
+        assert!(report.blobs >= 3);
+    }
+
+    #[test]
+    fn verify_accepts_a_leaf_that_is_in_the_missing_set() {
+        let (_root, site) = fixture("verify-hole");
+        let payload = b"never delivered";
+        let leaf = Hash::of(payload);
+        let (root, _) = build_snapshot(&site, payload, "payload.bin");
+        // Apply without staging the leaf: it becomes a hole.
+        apply_seed(&site, root, leaf, payload.len() as u64);
+        let state = site.state("r").expect("state").expect("some state");
+        assert_eq!(state.missing, vec![leaf]);
+        let report = site.verify().expect("verify");
+        assert!(report.ok(), "{:?}", report.problems);
+    }
+
+    #[test]
+    fn verify_reports_wrong_totals() {
+        let (_root, site) = fixture("verify-totals");
+        let payload = b"payload";
+        let (root, leaf) = build_snapshot(&site, payload, "payload.bin");
+        site.stage_blob(&leaf, payload).expect("stage the leaf");
+        apply_seed(&site, root, leaf, payload.len() as u64);
+        // Rewrite the root document with a wrong file count under its hash.
+        let document = site.root_document(&root).expect("root").expect("some root");
+        let mut broken = document;
+        broken.files = 99;
+        let text = broken.to_cjson().expect("cjson");
+        let new_root = Hash::of(text.as_bytes());
+        site.store()
+            .insert(&new_root, text.as_bytes())
+            .expect("insert");
+        let mut state = site.state("r").expect("state").expect("some state");
+        state.keep = vec![new_root];
+        state.root = Some(new_root);
+        state.live = Some(new_root);
+        crate::state::save(
+            &site.root.join(crate::import::STATE_DIR),
+            &crate::state::Document::from_repo(&state, &[]),
+        )
+        .expect("save");
+        let report = site.verify().expect("verify");
+        assert!(
+            report
+                .problems
+                .iter()
+                .any(|problem| problem.contains("totals say")),
+            "{:?}",
+            report.problems
+        );
+    }
+
+    #[test]
+    fn an_empty_store_verifies_and_gcs_to_nothing() {
+        let (_root, site) = fixture("empty");
+        let report = site.verify().expect("verify");
+        assert!(report.ok());
+        assert_eq!(report.repositories, 0);
+        let report = site.gc().expect("gc");
+        assert_eq!(report.removed, 0);
+    }
+
+    #[test]
+    fn an_unused_hash_helper_is_not_dead() {
+        // Keep the helper used by future fixtures.
+        assert_eq!(hash(0x01).to_hex().len(), 64);
+    }
+}
