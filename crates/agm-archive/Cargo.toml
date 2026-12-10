@@ -2,6 +2,8 @@
 name = "agm-archive"
 version = "0.1.0"
 edition = "2024"
+# Not published; the license is chosen by the operator.
+publish = false
 
 [lints]
 workspace = true

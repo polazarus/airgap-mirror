@@ -1,5 +1,4 @@
 # cargo-deny configuration (see AGENT.md).
-version = 2
 
 [advisories]
 version = 2
@@ -9,6 +8,8 @@ ignore = [
 
 [licenses]
 version = 2
+# The workspace crates have no license chosen yet; they are not published.
+private = { ignore = true, registries = [] }
 allow = [
     "MIT",
     "Apache-2.0",
@@ -22,7 +23,7 @@ allow = [
 ]
 
 [bans]
-multiple = "warn"
+multiple-versions = "warn"
 
 [sources]
 unknown-registry = "deny"
