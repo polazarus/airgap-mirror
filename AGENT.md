@@ -7,7 +7,7 @@
 - `docs/protocol.md`: normative spec for everything that crosses the gap. It wins over `DESIGN.md` on details.
 - `DESIGN.md`: model, reasons, phases (§11.3), decisions (§12), open questions (§13).
 - `docs/modes.md`: operating modes by security level.
-- `docs/tasks.md`: open tasks from reviews. Pick from here, and tick a task in the same change that does it.
+- Reviews write their tasks to `docs/tasks.md`. Pick from there, and tick a task in the same change that does it.
 
 ## Rules
 

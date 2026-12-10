@@ -158,6 +158,8 @@ pub enum Error {
     AttrsNotSorted,
     /// A content type that is not ASCII or too long.
     InvalidContentType(String),
+    /// A last-modified value that is not RFC 3339 UTC.
+    InvalidTimestamp(String),
     /// A directory with more entries than [`BUCKET_THRESHOLD`].
     TooManyEntries(usize),
     /// A bucket with more than 255 children, or nesting deeper than 255.
@@ -187,6 +189,9 @@ impl std::fmt::Display for Error {
             Error::EntriesNotSorted => write!(f, "entries are not sorted by name"),
             Error::AttrsNotSorted => write!(f, "attributes are not sorted by tag"),
             Error::InvalidContentType(value) => write!(f, "invalid content type {value:?}"),
+            Error::InvalidTimestamp(value) => {
+                write!(f, "invalid last-modified {value:?}, want RFC 3339 UTC")
+            }
             Error::TooManyEntries(count) => {
                 write!(
                     f,
@@ -212,7 +217,8 @@ impl PartialEq for Error {
         // variants compare structurally.
         match (self, other) {
             (Error::InvalidName(a), Error::InvalidName(b))
-            | (Error::InvalidContentType(a), Error::InvalidContentType(b)) => a == b,
+            | (Error::InvalidContentType(a), Error::InvalidContentType(b))
+            | (Error::InvalidTimestamp(a), Error::InvalidTimestamp(b)) => a == b,
             (Error::TooManyEntries(a), Error::TooManyEntries(b)) => a == b,
             (Error::BadVersion(a), Error::BadVersion(b))
             | (Error::BadNodeType(a), Error::BadNodeType(b)) => a == b,
@@ -402,7 +408,11 @@ impl Node {
                     return Err(Error::ReservedNotZero);
                 }
                 let count = reader.u32()?;
-                let mut entries = Vec::with_capacity(count as usize);
+                let count = usize::try_from(count).map_err(|_| Error::UnexpectedEnd)?;
+                if count > BUCKET_THRESHOLD {
+                    return Err(Error::TooManyEntries(count));
+                }
+                let mut entries = Vec::with_capacity(count);
                 let mut previous: Option<Vec<u8>> = None;
                 for _ in 0..count {
                     let name_len = usize::from(reader.u16()?);
@@ -481,8 +491,16 @@ fn encode_attrs(attrs: &[Attr], out: &mut Vec<u8>) -> Result<(), Error> {
         }
         previous = Some(tag);
         let value = attr.value();
-        if tag == ATTR_CONTENT_TYPE && (value.len() > MAX_CONTENT_TYPE || !value.is_ascii()) {
-            return Err(Error::InvalidContentType(value.to_string()));
+        match tag {
+            ATTR_CONTENT_TYPE => {
+                if value.len() > MAX_CONTENT_TYPE || !value.is_ascii() {
+                    return Err(Error::InvalidContentType(value.to_string()));
+                }
+            }
+            ATTR_LAST_MODIFIED if !crate::root::is_rfc3339_utc(value) => {
+                return Err(Error::InvalidTimestamp(value.to_string()));
+            }
+            _ => {}
         }
         let len = u16::try_from(value.len()).map_err(|_| Error::AttrsNotSorted)?;
         body.push(tag);
@@ -518,7 +536,12 @@ fn decode_attrs(reader: &mut Reader<'_>) -> Result<Vec<Attr>, Error> {
                 }
                 Attr::ContentType(value)
             }
-            ATTR_LAST_MODIFIED => Attr::LastModified(value),
+            ATTR_LAST_MODIFIED => {
+                if !crate::root::is_rfc3339_utc(&value) {
+                    return Err(Error::InvalidTimestamp(value));
+                }
+                Attr::LastModified(value)
+            }
             _ => return Err(Error::ReservedNotZero),
         };
         attrs.push(attr);
@@ -699,6 +722,47 @@ mod tests {
         );
         // Not a node at all.
         assert_eq!(Node::decode(b"").unwrap_err(), Error::UnexpectedEnd);
+    }
+
+    #[test]
+    fn last_modified_must_be_rfc3339() {
+        let bad = Node::Directory(vec![Entry {
+            attrs: vec![Attr::LastModified("08 Dec 2026 19:47:50 GMT".to_string())],
+            ..entry("a", 1)
+        }]);
+        assert!(matches!(bad.encode(), Err(Error::InvalidTimestamp(_))));
+        let good = Node::Directory(vec![Entry {
+            attrs: vec![Attr::LastModified("2026-12-08T19:47:50Z".to_string())],
+            ..entry("a", 1)
+        }]);
+        assert!(good.encode().is_ok());
+    }
+
+    #[test]
+    fn decode_rejects_a_directory_over_the_bucket_threshold() {
+        // A directory node with T + 1 entries must have been a bucket.
+        let entries: Vec<Entry> = (0..=BUCKET_THRESHOLD)
+            .map(|i| entry(&format!("f{i}"), 1))
+            .collect();
+        // `encode` refuses it, so build the bytes by hand.
+        let mut blob = Vec::new();
+        blob.extend_from_slice(MAGIC);
+        blob.push(VERSION);
+        blob.push(0);
+        blob.extend_from_slice(&0u16.to_be_bytes());
+        blob.extend_from_slice(&u32::try_from(entries.len()).unwrap().to_be_bytes());
+        for e in &entries {
+            blob.extend_from_slice(&u16::try_from(e.name.len()).unwrap().to_be_bytes());
+            blob.extend_from_slice(e.name.as_bytes());
+            blob.push(0);
+            blob.extend_from_slice(e.hash.as_bytes());
+            blob.extend_from_slice(&e.size.to_be_bytes());
+            blob.extend_from_slice(&0u16.to_be_bytes());
+        }
+        assert_eq!(
+            Node::decode(&blob).unwrap_err(),
+            Error::TooManyEntries(BUCKET_THRESHOLD + 1)
+        );
     }
 
     #[test]

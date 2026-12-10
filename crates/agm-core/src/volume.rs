@@ -284,7 +284,7 @@ impl Volume {
             return Err(invalid("agm", string(&object, "agm", "")?));
         }
         let bundle = string(&object, "bundle", "")?;
-        if !is_printable(&bundle, 64) {
+        if !is_bundle_id(&bundle) {
             return Err(invalid("bundle", bundle));
         }
         let volume = integer(&object, "volume", "")?;
@@ -353,11 +353,22 @@ impl Volume {
     /// # Errors
     /// Returns an error for an empty transition list or an invalid one.
     pub fn validate(&self) -> Result<(), Error> {
+        if !is_bundle_id(&self.bundle) {
+            return Err(invalid("bundle", &self.bundle));
+        }
         if self.transitions.is_empty() {
             return Err(field("transitions", "a volume carries at least one"));
         }
         for (i, transition) in self.transitions.iter().enumerate() {
             transition.validate(&format!("transitions[{i}]"))?;
+        }
+        for (i, meta) in self.meta.iter().enumerate() {
+            meta.validate(&format!("meta[{i}]"))?;
+        }
+        for (i, archive) in self.archives.iter().enumerate() {
+            if !is_logical_path(archive) {
+                return Err(invalid(&format!("archives[{i}]"), archive));
+            }
         }
         Ok(())
     }
@@ -458,6 +469,9 @@ impl Transition {
                 };
                 check_fields(object, &["bundle", "volume"], &format!("{path}.needs[{i}]"))?;
                 let bundle = string(object, "bundle", &format!("{path}.needs[{i}]"))?;
+                if !is_bundle_id(&bundle) {
+                    return Err(invalid(&format!("{path}.needs[{i}].bundle"), bundle));
+                }
                 let volume = integer(object, "volume", &format!("{path}.needs[{i}]"))?;
                 let volume = u32::try_from(volume)
                     .map_err(|_| invalid(&format!("{path}.needs[{i}].volume"), volume))?;
@@ -525,6 +539,16 @@ impl Transition {
             return Err(field(
                 &format!("{path}.keep"),
                 "must contain the result root",
+            ));
+        }
+        // Protocol §5.3: `keep` must still contain the newest allowed base
+        // root, so a site at that base has a fallback.
+        if let Some(newest) = self.bases.iter().flatten().next_back()
+            && !self.keep.contains(&newest.root)
+        {
+            return Err(field(
+                &format!("{path}.keep"),
+                "must contain the newest base root",
             ));
         }
         let unique: std::collections::BTreeSet<&Hash> = self.keep.iter().collect();
@@ -741,6 +765,15 @@ impl File {
         if !is_logical_path(&self.path) {
             return Err(invalid(&format!("{path}.path"), &self.path));
         }
+        // Protocol §5.2: `files/<hh>/<h12>-<name>` for a payload blob,
+        // `git/<hh>/<h12>-<repo>.bundle` for a git bundle.
+        let shape_ok = match self.kind {
+            FileKind::Blob => self.path.starts_with("files/"),
+            FileKind::Git => self.path.starts_with("git/") && self.path.ends_with(".bundle"),
+        };
+        if !shape_ok {
+            return Err(invalid(&format!("{path}.path"), &self.path));
+        }
         match self.kind {
             FileKind::Git => {
                 if self.repo.is_none() {
@@ -766,13 +799,25 @@ impl File {
 }
 
 impl MetaArchive {
+    /// Validate the archive's path.
+    ///
+    /// # Errors
+    /// Returns an error if it is not a relative path under `meta/`.
+    pub fn validate(&self, path: &str) -> Result<(), Error> {
+        if !is_logical_path(&self.file) || !self.file.starts_with("meta/") {
+            return Err(invalid(&format!("{path}.file"), &self.file));
+        }
+        Ok(())
+    }
+
     fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
         let Value::Object(object) = value else {
             return Err(field(path, "expected an object"));
         };
         check_fields(object, &["file", "blobs", "bytes", "max_blob"], path)?;
         let file = string(object, "file", path)?;
-        if !is_logical_path(&file) {
+        // Protocol §5.2: structural archives live under `meta/`.
+        if !is_logical_path(&file) || !file.starts_with("meta/") {
             return Err(invalid(&format!("{path}.file"), file));
         }
         Ok(Self {
@@ -880,6 +925,32 @@ fn object_ids(
 pub fn is_object_id(text: &str) -> bool {
     (text.len() == 40 || text.len() == 64)
         && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether `text` is a bundle id: `YYYYMMDDTHHMMZ-` followed by eight
+/// lowercase hex characters (protocol §5.1).
+#[must_use]
+pub fn is_bundle_id(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 23 || bytes[14] != b'-' {
+        return false;
+    }
+    let stamp = &text[..14];
+    let date_ok = stamp[..8].bytes().all(|b| b.is_ascii_digit()) && stamp.as_bytes()[8] == b'T';
+    let time_ok = stamp[9..13].bytes().all(|b| b.is_ascii_digit()) && stamp.as_bytes()[13] == b'Z';
+    date_ok
+        && time_ok
+        && is_rfc3339_utc(&format!(
+            "{}-{}-{}T{}:{}:00Z",
+            &stamp[0..4],
+            &stamp[4..6],
+            &stamp[6..8],
+            &stamp[9..11],
+            &stamp[11..13],
+        ))
+        && text[15..]
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Whether `text` is a volume-relative logical path: printable ASCII, no
@@ -1074,6 +1145,10 @@ mod tests {
         let mut volume = sample();
         volume.transitions[0].keep = vec![hash(3), hash(3)];
         assert!(volume.to_cjson().is_err());
+        // keep must contain the newest base root, as a fallback.
+        let mut volume = sample();
+        volume.transitions[0].keep = vec![hash(3)];
+        assert!(volume.to_cjson().is_err());
     }
 
     #[test]
@@ -1152,6 +1227,33 @@ mod tests {
         assert_eq!(tid_of(b"transition"), expected);
         // Different inputs give different ids.
         assert_ne!(tid_of(b"a"), tid_of(b"b"));
+    }
+
+    #[test]
+    fn bundle_ids_have_the_protocol_shape() {
+        assert!(is_bundle_id("20261208T1947Z-3f2a9c1e"));
+        assert!(is_bundle_id("19700101T0000Z-00000000"));
+        assert!(!is_bundle_id("20261208T1947Z-3F2A9C1E")); // upper-case hex
+        assert!(!is_bundle_id("20261208T1947Z-3f2a9c1")); // short
+        assert!(!is_bundle_id("20261208T1947Z3f2a9c1e")); // no dash
+        assert!(!is_bundle_id("20261308T1947Z-3f2a9c1e")); // month 13
+        assert!(!is_bundle_id("20261208T1947-3f2a9c1e")); // no Z
+        assert!(!is_bundle_id(""));
+    }
+
+    #[test]
+    fn file_paths_must_have_the_shape_of_their_kind() {
+        // A blob must live under files/, a bundle under git/ and end in
+        // .bundle, a structural archive under meta/.
+        let mut volume = sample();
+        volume.transitions[0].files[0].path = "git/3f/2a9c1e0b7d44-serde.crate".to_string();
+        assert!(volume.to_cjson().is_err());
+        let mut volume = sample();
+        volume.transitions[1].files[0].path = "git/7c/41d09a2b3e5f-tokio.zip".to_string();
+        assert!(volume.to_cjson().is_err());
+        let mut volume = sample();
+        volume.meta[0].file = "files/0001.zip".to_string();
+        assert!(volume.to_cjson().is_err());
     }
 
     #[test]

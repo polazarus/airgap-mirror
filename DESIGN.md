@@ -99,6 +99,8 @@ What one snapshot covers, per source type (a repository has one source type):
 **Why per repository:** the online side is internet-exposed, so it must not hold an inventory of the air-gapped sites. **Even the combination of repositories a site follows identifies it**, so whole-site states, even anonymous ones, are ruled out.
 
 - **History:** each repository has a **linear history** online: snapshot `#1`, `#2`, …, shared by every site. Nothing links repositories to each other or to a site.
+  - It is one CJSON document per repository (`agm-core`): the snapshots with their root and reference time, and every release and seed transition with its bases, result, `keep`, `tid` and `files` (protocol §4.0).
+  - It is stored in the same `redb` transaction as the blobs of the applied transition, so a crash can't separate the two.
 - **Transitions:** a volume carries **transitions**, each moving one repository to snapshot `#b` from one or several allowed bases `#a`. A transition holds every blob that at least one allowed base lacks, plus the roots to keep (retention is decided online). Any site at an allowed base can apply it, so one set of disks serves every site.
 - **Subscriptions:** each site chooses offline which repositories it imports. Its name exists only offline.
 - **Store invariant:** the offline store holds exactly what the kept roots of its subscribed repositories reach, minus holes.

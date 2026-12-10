@@ -1124,7 +1124,7 @@ mod tests {
             .push_snapshot(Snapshot {
                 seq: 1,
                 root: Hash::of(b"snapshot 1"),
-                created_at: 1_000,
+                created: "2026-12-08T19:47:50Z".to_string(),
             })
             .unwrap();
         {
@@ -1157,7 +1157,7 @@ mod tests {
             .push_snapshot(Snapshot {
                 seq: 1,
                 root: Hash::of(b"snapshot 1"),
-                created_at: 5,
+                created: "2026-12-08T19:47:50Z".to_string(),
             })
             .unwrap();
         {
@@ -1180,7 +1180,7 @@ mod tests {
             .push_snapshot(Snapshot {
                 seq: 1,
                 root: hash,
-                created_at: 7,
+                created: "2026-12-08T19:47:50Z".to_string(),
             })
             .unwrap();
         {

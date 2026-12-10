@@ -76,7 +76,18 @@ pub fn logical_path(
     format!("{}/{}/{file_name}", category.directory(), &hex[..2])
 }
 
-/// The sanitised name for a served path segment (protocol §5.2).
+/// The logical path of a git bundle in a volume (protocol §5.2):
+/// `git/<hh>/<h12>-<repo>.bundle`, where `<repo>` is the last path segment
+/// of the repository, e.g. `tokio` for `github.com/tokio-rs/tokio`.
+#[must_use]
+pub fn git_bundle_path(hash: &Hash, repo: &str) -> String {
+    let hex = hash.to_hex();
+    let last = repo.rsplit('/').next().unwrap_or(repo);
+    let last = last.strip_suffix(".git").unwrap_or(last);
+    let name = readable_name(last, Some("bundle"), false);
+    let prefix = format!("{}-", &hex[2..14]);
+    format!("git/{}/{}", &hex[..2], fit_with_extension(&prefix, &name))
+}
 #[must_use]
 pub fn readable_name(raw_name: &str, source_extension: Option<&str>, is_text: bool) -> String {
     let segment = raw_name.rsplit('/').next().unwrap_or_default();
@@ -253,6 +264,18 @@ mod tests {
         // A leading dot is not an extension separator, so the name gets
         // the content extension like any other.
         assert_eq!(readable_name(".agm-names", None, true), ".agm-names.txt");
+    }
+
+    #[test]
+    fn git_bundles_use_the_repository_name() {
+        let path = git_bundle_path(&hash(), "github.com/tokio-rs/tokio");
+        assert_eq!(path, "git/00/112233445566-tokio.bundle");
+        // A `.git` suffix and an odd name are normalised like any other.
+        let path = git_bundle_path(&hash(), "git.example.org/team/repo.git");
+        assert_eq!(path, "git/00/112233445566-repo.bundle");
+        let path = git_bundle_path(&hash(), "host/with space");
+        assert_eq!(path, "git/00/112233445566-with_space.bundle");
+        assert!(is_volume_path(&path), "{path} rejected");
     }
 
     #[test]

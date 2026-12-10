@@ -19,14 +19,14 @@ use crate::volume::{Base, File, Transition, check_fields, from_value_base, integ
 pub const FORMAT: &str = "history/1";
 
 /// One snapshot of a repository.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     /// The sequence number, starting at 1.
     pub seq: u64,
     /// The snapshot root.
     pub root: Hash,
-    /// When the run that produced it used its reference time (informative).
-    pub created_at: u64,
+    /// The run's reference time, as RFC 3339 UTC (protocol §1).
+    pub created: String,
 }
 
 /// One exported transition of a repository.
@@ -127,7 +127,7 @@ fn invalid(path: &str, value: impl std::fmt::Display) -> Error {
 }
 
 const HISTORY_FIELDS: [&str; 4] = ["agm", "repository", "snapshots", "transitions"];
-const SNAPSHOT_FIELDS: [&str; 3] = ["seq", "root", "created_at"];
+const SNAPSHOT_FIELDS: [&str; 3] = ["seq", "root", "created"];
 const TRANSITION_FIELDS: [&str; 5] = ["bases", "result", "keep", "tid", "files"];
 
 impl History {
@@ -162,7 +162,10 @@ impl History {
                         let mut object = Map::new();
                         object.insert("seq".to_string(), Value::from(snapshot.seq));
                         object.insert("root".to_string(), Value::String(snapshot.root.to_hex()));
-                        object.insert("created_at".to_string(), Value::from(snapshot.created_at));
+                        object.insert(
+                            "created".to_string(),
+                            Value::String(snapshot.created.clone()),
+                        );
                         Value::Object(object)
                     })
                     .collect(),
@@ -257,6 +260,12 @@ impl History {
             return Err(invalid("repository", &self.repository));
         }
         for (i, snapshot) in self.snapshots.iter().enumerate() {
+            if !crate::root::is_rfc3339_utc(&snapshot.created) {
+                return Err(invalid(
+                    &format!("snapshots[{i}].created"),
+                    &snapshot.created,
+                ));
+            }
             let expected = u64::try_from(i).unwrap_or(u64::MAX) + 1;
             if snapshot.seq != expected {
                 return Err(invalid(
@@ -352,12 +361,11 @@ impl Snapshot {
         let root_text = string(object, "root", path)?;
         let root =
             Hash::from_hex(&root_text).map_err(|_| invalid(&format!("{path}.root"), &root_text))?;
-        let created_at = integer(object, "created_at", path)?;
-        Ok(Self {
-            seq,
-            root,
-            created_at,
-        })
+        let created = string(object, "created", path)?;
+        if !crate::root::is_rfc3339_utc(&created) {
+            return Err(invalid(&format!("{path}.created"), created));
+        }
+        Ok(Self { seq, root, created })
     }
 }
 
@@ -451,13 +459,15 @@ mod tests {
     }
 
     fn record(result_seq: u64, result_root: Hash, bases: Vec<Option<Base>>) -> TransitionRecord {
+        let mut keep: Vec<Hash> = bases.iter().flatten().map(|base| base.root).collect();
+        keep.push(result_root);
         let mut record = TransitionRecord {
             bases,
             result: Base {
                 seq: result_seq,
                 root: result_root,
             },
-            keep: vec![result_root],
+            keep,
             tid: String::new(),
             files: vec![File {
                 kind: FileKind::Blob,
@@ -480,14 +490,14 @@ mod tests {
             .push_snapshot(Snapshot {
                 seq: 1,
                 root: hash(1),
-                created_at: 1_000,
+                created: "2026-12-08T19:47:50Z".to_string(),
             })
             .unwrap();
         history
             .push_snapshot(Snapshot {
                 seq: 2,
                 root: hash(2),
-                created_at: 2_000,
+                created: "2026-12-08T19:47:50Z".to_string(),
             })
             .unwrap();
         history
@@ -520,7 +530,7 @@ mod tests {
                 .push_snapshot(Snapshot {
                     seq: 2,
                     root: hash(1),
-                    created_at: 0
+                    created: "2026-12-08T19:47:50Z".to_string()
                 })
                 .is_err()
         );
@@ -528,7 +538,7 @@ mod tests {
             .push_snapshot(Snapshot {
                 seq: 1,
                 root: hash(1),
-                created_at: 0,
+                created: "2026-12-08T19:47:50Z".to_string(),
             })
             .unwrap();
         assert!(
@@ -536,7 +546,7 @@ mod tests {
                 .push_snapshot(Snapshot {
                     seq: 3,
                     root: hash(3),
-                    created_at: 0
+                    created: "2026-12-08T19:47:50Z".to_string()
                 })
                 .is_err()
         );
@@ -544,7 +554,7 @@ mod tests {
             .push_snapshot(Snapshot {
                 seq: 2,
                 root: hash(2),
-                created_at: 0,
+                created: "2026-12-08T19:47:50Z".to_string(),
             })
             .unwrap();
         assert_eq!(history.latest().unwrap().seq, 2);
@@ -590,7 +600,7 @@ mod tests {
             .push_snapshot(Snapshot {
                 seq: 1,
                 root: hash(1),
-                created_at: 5,
+                created: "2026-12-08T19:47:50Z".to_string(),
             })
             .unwrap();
         history
@@ -619,11 +629,16 @@ mod tests {
             .is_err()
         );
         assert!(History::from_cjson(&text.replace(r#""keep":["#, r#""keep":"#)).is_err());
-        // A float is not CJSON.
+        // A timestamp must be RFC 3339 UTC.
         assert!(
-            History::from_cjson(&text.replace(r#""created_at":1000"#, r#""created_at":1.5"#))
-                .is_err()
+            History::from_cjson(&text.replace(
+                r#""created":"2026-12-08T19:47:50Z""#,
+                r#""created":"2026-12-08 19:47"#
+            ))
+            .is_err()
         );
+        // A float is not CJSON.
+        assert!(History::from_cjson(&text.replace(r#""seq":1"#, r#""seq":1.5"#)).is_err());
     }
 
     #[test]
