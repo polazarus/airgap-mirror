@@ -52,6 +52,9 @@ dependencies = [
 [[package]]
 name = "agm-src-http"
 version = "0.1.0"
+dependencies = [
+ "agm-core",
+]
 
 [[package]]
 name = "airgap-mirror"
