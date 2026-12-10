@@ -72,7 +72,7 @@ Read `AGENT.md` first. Each task names the files, the problem, the fix and how t
   - Rename `sample_shrinks_below_90` to `sample_compresses_enough`, keeping `SAMPLE_FRACTION`.
   - Fix the test comment "922 bytes is not below…", which sits above the 921-byte case.
 
-- [ ] **A3. The ZIP writer (next step, phase 1a).**
+- [x] **A3. The ZIP writer.**
   - Implement the writer that combines the decisions: sample with `flate2` at level 1, deflate the whole entry, and rewind to stored if it isn't smaller (protocol §5.4–§5.5).
   - `flate2` (miniz_oxide backend) and `zip` with only pure-Rust deflate, as in DESIGN §11.1.
   - Out of scope for this review, listed so it isn't forgotten.

@@ -3,3 +3,4 @@
 
 pub mod compression;
 pub mod options;
+pub mod writer;
