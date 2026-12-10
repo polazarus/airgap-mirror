@@ -274,35 +274,35 @@ impl History {
                 ));
             }
         }
-        for (i, transition) in self.transitions.iter().enumerate() {
+        for (i, record) in self.transitions.iter().enumerate() {
             let path = format!("transitions[{i}]");
-            if self.snapshot_of(transition.result.seq).map(|s| s.root)
-                != Some(transition.result.root)
-            {
+            // The rules of a volume transition apply here too: sorted bases,
+            // a null base only alone, bases older than the result, a keep
+            // that holds the result and the newest base, valid files.
+            record
+                .as_transition(&self.repository)
+                .validate(&path)
+                .map_err(Error::from)?;
+            if !crate::crockford::is_valid(&record.tid, 8) {
+                return Err(invalid(&format!("{path}.tid"), &record.tid));
+            }
+            // On top of that, the history must know every snapshot named.
+            if self.snapshot_of(record.result.seq).map(|s| s.root) != Some(record.result.root) {
                 return Err(invalid(
                     &format!("{path}.result"),
                     format!(
                         "snapshot {} with that root is not in the history",
-                        transition.result.seq
+                        record.result.seq
                     ),
                 ));
             }
-            for base in transition.bases.iter().flatten() {
+            for base in record.bases.iter().flatten() {
                 if self.snapshot_of(base.seq).map(|s| s.root) != Some(base.root) {
                     return Err(invalid(
                         &format!("{path}.bases"),
                         format!("snapshot {} with that root is not in the history", base.seq),
                     ));
                 }
-            }
-            if !transition.keep.contains(&transition.result.root) {
-                return Err(field(
-                    &format!("{path}.keep"),
-                    "must contain the result root",
-                ));
-            }
-            if !crate::crockford::is_valid(&transition.tid, 8) {
-                return Err(invalid(&format!("{path}.tid"), &transition.tid));
             }
         }
         Ok(())
