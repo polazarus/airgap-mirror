@@ -5,6 +5,7 @@
 //! nodes (protocol §3.2), `volume.json` (protocol §5.3) and readable
 //! volume file names (protocol §5.2, §5.8).
 
+pub mod carry;
 pub mod cjson;
 pub mod crockford;
 pub mod lines;
