@@ -40,7 +40,11 @@ dependencies = [
 name = "agm-pki"
 version = "0.1.0"
 dependencies = [
+ "pem",
  "rcgen",
+ "sha2",
+ "time",
+ "x509-parser",
 ]
 
 [[package]]
