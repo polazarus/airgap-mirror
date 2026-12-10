@@ -11,3 +11,5 @@ workspace = true
 [dependencies]
 agm-core = { path = "../agm-core" }
 pgp = { version = "0.22", default-features = false, features = ["pqc"] }
+rand = "0.8"
+serde_json = "1"

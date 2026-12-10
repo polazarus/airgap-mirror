@@ -113,6 +113,8 @@ version = "0.1.0"
 dependencies = [
  "agm-core",
  "pgp",
+ "rand",
+ "serde_json",
 ]
 
 [[package]]
