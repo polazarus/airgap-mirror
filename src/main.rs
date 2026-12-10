@@ -1,10 +1,16 @@
 //! Command-line interface for `agm`.
 
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use agm_core::store::Hash;
+use agm_import::ImportStore;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
+
+/// The offline store directory when `--store` is not given.
+const DEFAULT_STORE: &str = "./agm-store";
 
 // Each group is an `Args` wrapper; flattening it into `Cli` merges its
 // subcommands into the top-level command tree.
@@ -90,22 +96,40 @@ enum OfflineSubcommands {
         path: Option<String>,
     },
     /// Show the offline store state.
-    Status,
+    Status {
+        /// Repository to show.
+        #[arg(value_name = "REPOSITORY")]
+        repository: Option<String>,
+        /// Offline store directory.
+        #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
+        store: PathBuf,
+    },
     /// List holes in the offline store.
     Holes,
     /// Activate a snapshot for a repository.
     Activate {
         /// Repository to activate.
         #[arg(value_name = "REPOSITORY")]
-        repository: Option<String>,
-        /// Snapshot to activate.
-        #[arg(value_name = "ID")]
-        id: Option<String>,
+        repository: String,
+        /// Root to activate.
+        #[arg(value_name = "ROOT")]
+        root: String,
+        /// Offline store directory.
+        #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
+        store: PathBuf,
     },
     /// Garbage-collect the offline store.
-    Gc,
+    Gc {
+        /// Offline store directory.
+        #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
+        store: PathBuf,
+    },
     /// Check the offline store invariant.
-    Verify,
+    Verify {
+        /// Offline store directory.
+        #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
+        store: PathBuf,
+    },
     /// Make a consistent copy of the offline store.
     Backup,
     /// Serve the offline store over HTTPS.
@@ -196,11 +220,17 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
         OfflineSubcommands::Subscribe { .. } => todo_command("subscribe"),
         OfflineSubcommands::Unsubscribe { .. } => todo_command("unsubscribe"),
         OfflineSubcommands::Import { .. } => todo_command("import"),
-        OfflineSubcommands::Status => todo_command("status"),
+        OfflineSubcommands::Status { repository, store } => {
+            run_status(repository.as_deref(), store)
+        }
         OfflineSubcommands::Holes => todo_command("holes"),
-        OfflineSubcommands::Activate { .. } => todo_command("activate"),
-        OfflineSubcommands::Gc => todo_command("gc"),
-        OfflineSubcommands::Verify => todo_command("verify"),
+        OfflineSubcommands::Activate {
+            repository,
+            root,
+            store,
+        } => run_activate(repository, root, store),
+        OfflineSubcommands::Gc { store } => run_gc(store),
+        OfflineSubcommands::Verify { store } => run_verify(store),
         OfflineSubcommands::Backup => todo_command("backup"),
         OfflineSubcommands::Serve => todo_command("serve"),
     }
@@ -221,6 +251,143 @@ fn run_both(commands: &BothSubcommands) -> ExitCode {
             Some(shell) => print_completions(*shell),
             None => todo_command("completions"),
         },
+    }
+}
+
+/// Print `ok: <n> repositories, <m> roots, <k> blobs`, or every problem
+/// found, one per line on stderr.
+fn run_verify(store_dir: &Path) -> ExitCode {
+    let store = match ImportStore::open(store_dir) {
+        Ok(store) => store,
+        Err(error) => return fail(&error),
+    };
+    let report = match store.verify() {
+        Ok(report) => report,
+        Err(error) => return fail(&error),
+    };
+    if report.ok() {
+        return finish(write_stdout(&format!(
+            "ok: {} repositories, {} roots, {} blobs",
+            report.repositories, report.roots, report.blobs
+        )));
+    }
+    for problem in &report.problems {
+        write_stderr(problem);
+    }
+    ExitCode::FAILURE
+}
+
+/// Print what garbage collection kept and removed, and fail when the store
+/// is damaged and the sweep was skipped.
+fn run_gc(store_dir: &Path) -> ExitCode {
+    let store = match ImportStore::open(store_dir) {
+        Ok(store) => store,
+        Err(error) => return fail(&error),
+    };
+    let report = match store.gc() {
+        Ok(report) => report,
+        Err(error) => return fail(&error),
+    };
+    if !write_stdout(&format!(
+        "kept {}, removed {} blobs ({} bytes)",
+        report.kept, report.removed, report.bytes_freed
+    )) {
+        return ExitCode::FAILURE;
+    }
+    if report.damaged {
+        write_stderr("warning: the store is damaged, nothing was removed");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+/// Print one line per repository, or only `repository` when it is given.
+fn run_status(repository: Option<&str>, store_dir: &Path) -> ExitCode {
+    let store = match ImportStore::open(store_dir) {
+        Ok(store) => store,
+        Err(error) => return fail(&error),
+    };
+    let repositories = match store.repositories() {
+        Ok(repositories) => repositories,
+        Err(error) => return fail(&error),
+    };
+    let selected = match repository {
+        Some(repository) if repositories.iter().any(|entry| entry == repository) => {
+            vec![repository.to_string()]
+        }
+        Some(repository) => {
+            write_stderr(&format!("the store has no state for {repository:?}"));
+            return ExitCode::FAILURE;
+        }
+        None => repositories,
+    };
+    for repository in &selected {
+        let state = match store.state(repository) {
+            Ok(Some(state)) => state,
+            Ok(None) => continue,
+            Err(error) => return fail(&error),
+        };
+        if !write_stdout(&format!(
+            "{} seq={} root={} live={} missing={}",
+            state.repository,
+            state.seq,
+            hex_or_none(state.root),
+            hex_or_none(state.live),
+            state.missing.len()
+        )) {
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Make `root` live for `repository` and print it.
+fn run_activate(repository: &str, root: &str, store_dir: &Path) -> ExitCode {
+    let root = match Hash::from_hex(root) {
+        Ok(hash) => hash,
+        Err(error) => return fail(&error),
+    };
+    let store = match ImportStore::open(store_dir) {
+        Ok(store) => store,
+        Err(error) => return fail(&error),
+    };
+    if let Err(error) = store.activate(repository, &root) {
+        return fail(&error);
+    }
+    finish(write_stdout(&root.to_hex()))
+}
+
+/// `hash` in lowercase hex, or `none`.
+fn hex_or_none(hash: Option<Hash>) -> String {
+    match hash {
+        Some(hash) => hash.to_hex(),
+        None => "none".to_string(),
+    }
+}
+
+/// Print `line` to stdout; `false` when it cannot be written.
+fn write_stdout(line: &str) -> bool {
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{line}").is_ok()
+}
+
+/// Print `line` to stderr, ignoring a failure to write it.
+fn write_stderr(line: &str) {
+    writeln!(io::stderr(), "{line}").ok();
+}
+
+/// Report `error` on stderr and fail.
+fn fail(error: &impl std::fmt::Display) -> ExitCode {
+    write_stderr(&error.to_string());
+    ExitCode::FAILURE
+}
+
+/// The exit code for a command whose output was written.
+fn finish(written: bool) -> ExitCode {
+    if written {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
@@ -328,6 +495,117 @@ mod tests {
             ),
             "`agm import /media/x` should parse"
         );
+    }
+
+    #[test]
+    fn parses_verify_with_store() {
+        assert!(
+            matches!(
+                Cli::try_parse_from(["agm", "verify", "--store", "/srv/agm"]),
+                Ok(Cli {
+                    offline: OfflineCommands {
+                        command: Some(OfflineSubcommands::Verify { store }),
+                    },
+                    ..
+                }) if store == std::path::Path::new("/srv/agm")
+            ),
+            "`agm verify --store /srv/agm` should parse"
+        );
+        // The default store is `./agm-store`.
+        assert!(
+            matches!(
+                Cli::try_parse_from(["agm", "verify"]),
+                Ok(Cli {
+                    offline: OfflineCommands {
+                        command: Some(OfflineSubcommands::Verify { store }),
+                    },
+                    ..
+                }) if store == std::path::Path::new(DEFAULT_STORE)
+            ),
+            "`agm verify` should default --store to ./agm-store"
+        );
+    }
+
+    #[test]
+    fn parses_gc_with_store() {
+        assert!(
+            matches!(
+                Cli::try_parse_from(["agm", "gc", "--store", "/srv/agm"]),
+                Ok(Cli {
+                    offline: OfflineCommands {
+                        command: Some(OfflineSubcommands::Gc { store }),
+                    },
+                    ..
+                }) if store == std::path::Path::new("/srv/agm")
+            ),
+            "`agm gc --store /srv/agm` should parse"
+        );
+    }
+
+    #[test]
+    fn parses_status_with_optional_repository_and_store() {
+        assert!(
+            matches!(
+                Cli::try_parse_from(["agm", "status", "--store", "/srv/agm"]),
+                Ok(Cli {
+                    offline: OfflineCommands {
+                        command: Some(OfflineSubcommands::Status {
+                            repository: None,
+                            store,
+                        }),
+                    },
+                    ..
+                }) if store == std::path::Path::new("/srv/agm")
+            ),
+            "`agm status --store /srv/agm` should parse"
+        );
+        assert!(
+            matches!(
+                Cli::try_parse_from(["agm", "status", "pypi", "--store", "/srv/agm"]),
+                Ok(Cli {
+                    offline: OfflineCommands {
+                        command: Some(OfflineSubcommands::Status {
+                            repository: Some(repository),
+                            store,
+                        }),
+                    },
+                    ..
+                }) if repository == "pypi" && store == std::path::Path::new("/srv/agm")
+            ),
+            "`agm status pypi --store /srv/agm` should parse"
+        );
+    }
+
+    #[test]
+    fn parses_activate_with_repository_and_root() {
+        let hex = "11".repeat(32);
+        assert!(
+            matches!(
+                Cli::try_parse_from([
+                    "agm",
+                    "activate",
+                    "pypi",
+                    hex.as_str(),
+                    "--store",
+                    "/srv/agm",
+                ]),
+                Ok(Cli {
+                    offline: OfflineCommands {
+                        command: Some(OfflineSubcommands::Activate {
+                            repository,
+                            root,
+                            store,
+                        }),
+                    },
+                    ..
+                }) if repository == "pypi"
+                    && root == hex.as_str()
+                    && store == std::path::Path::new("/srv/agm")
+            ),
+            "`agm activate <repository> <root> --store <dir>` should parse"
+        );
+        // Both positionals are required.
+        assert!(Cli::try_parse_from(["agm", "activate", "pypi"]).is_err());
     }
 
     #[test]

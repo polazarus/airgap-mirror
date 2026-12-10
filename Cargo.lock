@@ -177,6 +177,8 @@ dependencies = [
 name = "airgap-mirror"
 version = "0.1.0"
 dependencies = [
+ "agm-core",
+ "agm-import",
  "clap",
  "clap_complete",
 ]
