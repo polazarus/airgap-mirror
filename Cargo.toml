@@ -45,6 +45,8 @@ clap_complete = "4"
 
 [dev-dependencies]
 agm-export = { path = "crates/agm-export" }
+agm-plan = { path = "crates/agm-plan" }
+agm-src-http = { path = "crates/agm-src-http" }
 
 [[bin]]
 name = "agm"

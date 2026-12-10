@@ -250,14 +250,14 @@ git-rust 9-ZT
 Holes are only reported when the offline side **asks for a repair**: alternatives for packages whose dependencies were removed, or a retry of a file the scanner removed by mistake.
 
 ```
-crates-top5000 42 7KQ2M9XA A: 118, 4021-4023 /K7
+crates-top5000 42 7KQ2M9XA A: 118, 4021-4023 /AQ
 ```
 
 - **Format:** the repository, the `seq` of the transition's result, the transition id `tid`, a request letter, the **indices** of the files in that transition's signed `files` list (§5.3) with ranges, and a two-character check.
   - **`tid`:** the first 40 bits of `H(CJSON of the transition object in volume.json)`, as 8 Crockford base32 characters. Several transitions produce the same snapshot (a release, a seed, catch-ups), each with its own `files` list, so the result `seq` alone is ambiguous. `agm status` prints the `tid` with each repair line.
   - **`A`:** find alternatives for whatever depended on these files.
   - **`R`:** retry these files.
-  - **Check:** the first 10 bits of `H(line without the check)`, in two Crockford characters. The line is normalised first: upper case, single spaces.
+  - **Check:** the first 10 bits of `H(line without the check)`, in two Crockford characters. The line is normalised first: upper case, single spaces. The check covers everything before the ` /` separator, which is itself not hashed.
 - **Scope:** only transitions still in the repository's history can be named: release and seed transitions, and catch-ups only with `keep_catchups` (§4.0). Otherwise, the repair goes in `report.json`, by hash.
 - **Limit:** at most 50 lines and 500 indices in total. Beyond that, `agm status` asks for tier 1.
 

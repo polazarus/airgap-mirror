@@ -13,6 +13,8 @@ use agm_sign::{SigningKey, TrustStore, TrustedKey};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
+mod backup;
+mod copy;
 mod import;
 
 /// The offline store directory when `--store` is not given.
@@ -175,7 +177,18 @@ enum OfflineSubcommands {
         store: PathBuf,
     },
     /// Make a consistent copy of the offline store.
-    Backup,
+    ///
+    /// The source store must not be written during the copy: this command
+    /// does not lock it. A redb file copied mid-transaction is still
+    /// consistent because redb commits atomically.
+    Backup {
+        /// Offline store directory.
+        #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
+        store: PathBuf,
+        /// Destination directory, absent or empty.
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
+    },
     /// Serve the offline store over HTTPS.
     Serve,
 }
@@ -229,8 +242,15 @@ struct BothCommands {
 /// Commands available on both sides.
 #[derive(Subcommand)]
 enum BothSubcommands {
-    /// Copy a volume to another medium.
-    Copy,
+    /// Copy a volume to another medium and check the copy.
+    Copy {
+        /// Volume directory that holds volume.json.
+        #[arg(value_name = "VOLUME-DIR")]
+        volume: PathBuf,
+        /// Destination medium or directory.
+        #[arg(value_name = "MEDIUM-DIR")]
+        medium: PathBuf,
+    },
     /// Print shell completions for agm.
     Completions {
         /// Shell to generate completions for.
@@ -298,7 +318,7 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
         } => run_activate(repository, root, store),
         OfflineSubcommands::Gc { store } => run_gc(store),
         OfflineSubcommands::Verify { store } => run_verify(store),
-        OfflineSubcommands::Backup => todo_command("backup"),
+        OfflineSubcommands::Backup { store, to } => run_backup(store, to),
         OfflineSubcommands::Serve => todo_command("serve"),
     }
 }
@@ -322,11 +342,27 @@ fn run_trust(commands: &TrustCommands) -> ExitCode {
 
 fn run_both(commands: &BothSubcommands) -> ExitCode {
     match commands {
-        BothSubcommands::Copy => todo_command("copy"),
+        BothSubcommands::Copy { volume, medium } => run_copy(volume, medium),
         BothSubcommands::Completions { shell } => match shell {
             Some(shell) => print_completions(*shell),
             None => todo_command("completions"),
         },
+    }
+}
+
+/// Make a consistent copy of the offline store and print its figures.
+fn run_backup(store_dir: &Path, to_dir: &Path) -> ExitCode {
+    match backup::run(store_dir, to_dir) {
+        Ok(report) => finish(write_stdout(&report.summary())),
+        Err(lines) => fail_lines(&lines),
+    }
+}
+
+/// Copy a volume to another medium, check the copy and print its figures.
+fn run_copy(volume_dir: &Path, medium_dir: &Path) -> ExitCode {
+    match copy::run(volume_dir, medium_dir) {
+        Ok(report) => finish(write_stdout(&report.summary())),
+        Err(lines) => fail_lines(&lines),
     }
 }
 
@@ -731,6 +767,14 @@ fn fail(error: &impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Print every line to stderr and fail.
+fn fail_lines(lines: &[String]) -> ExitCode {
+    for line in lines {
+        write_stderr(line);
+    }
+    ExitCode::FAILURE
+}
+
 /// The exit code for a command whose output was written.
 fn finish(written: bool) -> ExitCode {
     if written {
@@ -760,12 +804,24 @@ fn todo_command(name: &str) -> ExitCode {
 #[allow(clippy::missing_panics_doc, reason = "tests assert, which fail loudly")]
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
+
+    use agm_archive::options::ArchiveFormat;
+    use agm_archive::writer::ArchiveWriter;
+    use agm_core::naming::{self, Category};
+    use agm_core::root::{Kind, Root};
+    use agm_core::tree::{Entry, Node};
+    use agm_core::volume::{Base, File, FileKind, Transition};
+    use agm_export::{BlobSource, VolumePlan, WriteOptions, write_volume};
 
     use super::*;
 
     const ADDED_AT: &str = "2026-12-10T00:00:00Z";
     const REVOKED_AT: &str = "2026-12-11T00:00:00Z";
+    const FIXTURE_BUNDLE: &str = "20261208T1947Z-3f2a9c1e";
+    const FIXTURE_CREATED: &str = "2026-12-08T19:47:50Z";
+    const FIXTURE_REPOSITORY: &str = "crates-top5000";
 
     /// A temporary store or volume directory of the test, cleaned first.
     fn temp_dir(name: &str) -> PathBuf {
@@ -1444,5 +1500,224 @@ mod tests {
         );
         assert_eq!(run_sign(&volume, &key_path, "tomorrow"), ExitCode::FAILURE);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// An in-memory blob source for a volume built by a test.
+    #[derive(Debug, Default)]
+    struct Memory {
+        blobs: BTreeMap<Hash, Vec<u8>>,
+    }
+
+    impl Memory {
+        /// Store `bytes` and return their hash.
+        fn put(&mut self, bytes: &[u8]) -> Hash {
+            let hash = Hash::of(bytes);
+            self.blobs.insert(hash, bytes.to_vec());
+            hash
+        }
+    }
+
+    impl BlobSource for Memory {
+        fn blob(&self, hash: &Hash) -> Result<Option<Vec<u8>>, agm_export::Error> {
+            Ok(self.blobs.get(hash).cloned())
+        }
+
+        fn blobs(&self) -> Result<Vec<Hash>, agm_export::Error> {
+            Ok(self.blobs.keys().copied().collect())
+        }
+    }
+
+    /// One small volume and the logical path of its payload file.
+    struct VolumeFixture {
+        built: agm_export::BuiltVolume,
+        payload: String,
+    }
+
+    /// Build one volume with one payload file and one structural index file.
+    fn build_volume(dir: &Path) -> VolumeFixture {
+        let mut source = Memory::default();
+        let payload_bytes: &[u8] = b"crate bytes";
+        let payload = source.put(payload_bytes);
+        let payload_size = u64::try_from(payload_bytes.len()).expect("the size fits");
+        let payload_path = naming::logical_path(
+            Category::Payload,
+            &payload,
+            "serde-1.0.210.crate",
+            None,
+            false,
+        );
+        let index_bytes: &[u8] = b"Package: serde\nVersion: 1.0.210\n";
+        let index = source.put(index_bytes);
+        let index_size = u64::try_from(index_bytes.len()).expect("the size fits");
+        let mut entries = vec![
+            Entry::file("serde-1.0.210.crate", payload, payload_size),
+            Entry::file("Packages", index, index_size),
+        ];
+        entries.sort_by(|left, right| left.name.as_bytes().cmp(right.name.as_bytes()));
+        let tree = source.put(&Node::Directory(entries).encode().expect("encode the tree"));
+        let root = Root {
+            repository: FIXTURE_REPOSITORY.to_string(),
+            kind: Kind::Cargo,
+            seq: 1,
+            created: FIXTURE_CREATED.to_string(),
+            upstream_point: "index".to_string(),
+            parent: None,
+            tree,
+            files: 2,
+            bytes: payload_size + index_size,
+        };
+        let root_hash = source.put(root.to_cjson().expect("render the root").as_bytes());
+        assert_eq!(root.id().expect("hash the root"), root_hash);
+        let transition = Transition {
+            repository: FIXTURE_REPOSITORY.to_string(),
+            bases: vec![None],
+            result: Base {
+                seq: 1,
+                root: root_hash,
+            },
+            keep: vec![root_hash],
+            needs: Vec::new(),
+            files: vec![File {
+                kind: FileKind::Blob,
+                path: payload_path.clone(),
+                sha256: payload,
+                size: payload_size,
+                repo: None,
+                prerequisites: Vec::new(),
+                tips: Vec::new(),
+            }],
+        };
+        let plan = VolumePlan {
+            bundle: FIXTURE_BUNDLE.to_string(),
+            volume: 1,
+            volumes: 1,
+            created: FIXTURE_CREATED.to_string(),
+            transitions: vec![transition],
+            structural: BTreeSet::from([root_hash, tree, index]),
+        };
+        let built =
+            write_volume(&plan, &source, dir, &WriteOptions::default()).expect("write the volume");
+        VolumeFixture {
+            built,
+            payload: payload_path,
+        }
+    }
+
+    #[test]
+    fn backup_copies_a_store_that_verifies() {
+        let store = temp_dir("backup-store");
+        let to = temp_dir("backup-to");
+        let volume = temp_dir("backup-volume");
+        let fixture = build_volume(&volume);
+        assert_eq!(run_subscribe(FIXTURE_REPOSITORY, &store), ExitCode::SUCCESS);
+        let imported = import::run(&fixture.built.path, &store, true).expect("import the volume");
+        assert!(imported.ok(), "{:?}", imported.notes);
+
+        let report = backup::run(&store, &to).expect("back up the store");
+        assert_eq!(report.repositories, 1);
+        assert_eq!(report.blobs, 4, "root, tree, index and payload");
+        assert!(report.bytes > 0, "{}", report.bytes);
+        assert_eq!(
+            report.summary(),
+            format!("backup: 4 blobs, {} bytes, 1 repositories", report.bytes)
+        );
+
+        // The copy opens, verifies, and holds the same state document byte
+        // for byte.
+        let copy = ImportStore::open(&to).expect("open the copy");
+        let verified = copy.verify().expect("verify the copy");
+        assert!(verified.ok(), "{:?}", verified.problems);
+        drop(copy);
+        let state = format!("{FIXTURE_REPOSITORY}.json");
+        assert_eq!(
+            fs::read(store.join(STATE_DIR).join(&state)).expect("read the source state"),
+            fs::read(to.join(STATE_DIR).join(&state)).expect("read the copied state")
+        );
+        assert!(to.join("store/store.redb").is_file());
+
+        let _ = fs::remove_dir_all(&store);
+        let _ = fs::remove_dir_all(&to);
+        let _ = fs::remove_dir_all(&volume);
+    }
+
+    #[test]
+    fn backup_refuses_a_non_empty_destination() {
+        let store = temp_dir("backup-full-store");
+        let to = temp_dir("backup-full-to");
+        assert_eq!(run_subscribe(FIXTURE_REPOSITORY, &store), ExitCode::SUCCESS);
+        fs::create_dir_all(&to).expect("create the destination");
+        fs::write(to.join("keep.txt"), b"keep").expect("write the destination");
+
+        let errors = backup::run(&store, &to).expect_err("the destination is not empty");
+        assert!(
+            errors.iter().any(|line| line.contains("not empty")),
+            "{errors:?}"
+        );
+        // Nothing was written: the destination still holds only its file and
+        // no temporary directory was left behind.
+        assert_eq!(
+            fs::read(to.join("keep.txt")).expect("read the destination"),
+            b"keep"
+        );
+        assert!(!to.join(agm_import::import::STORE_DIR).exists());
+        let mut temporary = to.file_name().expect("a destination name").to_os_string();
+        temporary.push(".tmp");
+        assert!(!to.with_file_name(temporary).exists());
+
+        let _ = fs::remove_dir_all(&store);
+        let _ = fs::remove_dir_all(&to);
+    }
+
+    #[test]
+    fn copy_writes_and_verifies_a_volume() {
+        let volume = temp_dir("copy-volume");
+        let medium = temp_dir("copy-medium");
+        let fixture = build_volume(&volume);
+
+        let report = copy::run(&fixture.built.path, &medium).expect("copy the volume");
+        let name = fixture.built.path.file_name().expect("a volume name");
+        let copy = medium.join(name);
+        assert!(copy.join(VOLUME_FILE).is_file());
+        assert!(copy.join("README.txt").is_file());
+        assert!(copy.join("payload/0001.zip").is_file());
+        assert!(copy.join("meta/0001.zip").is_file());
+        assert_eq!(report.files, 4);
+        assert!(report.bytes > 0, "{}", report.bytes);
+        assert_eq!(report.entries, 4, "one payload file and three meta entries");
+        assert_eq!(
+            report.summary(),
+            format!("copied 4 files, {} bytes; verified 4 entries", report.bytes)
+        );
+
+        let _ = fs::remove_dir_all(&volume);
+        let _ = fs::remove_dir_all(&medium);
+    }
+
+    #[test]
+    fn copy_reports_a_corrupted_payload_file() {
+        let volume = temp_dir("copy-bad-volume");
+        let medium = temp_dir("copy-bad-medium");
+        let fixture = build_volume(&volume);
+
+        // The same logical path, other bytes of the same length: the copy
+        // succeeds but the re-read does not match the manifest.
+        let mut writer = ArchiveWriter::create(
+            fixture.built.path.join("payload/0001.zip"),
+            ArchiveFormat::Zip,
+        )
+        .expect("rewrite the payload archive");
+        writer
+            .add(&fixture.payload, b"crate bytez")
+            .expect("add the altered file");
+        writer.finish().expect("finish the payload archive");
+
+        let errors = copy::run(&fixture.built.path, &medium).expect_err("the payload differs");
+        assert!(
+            errors.iter().any(|line| line.contains(&fixture.payload)),
+            "{errors:?}"
+        );
+
+        let _ = fs::remove_dir_all(&volume);
+        let _ = fs::remove_dir_all(&medium);
     }
 }

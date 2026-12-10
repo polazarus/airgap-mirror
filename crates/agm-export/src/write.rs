@@ -78,6 +78,18 @@ struct ArchiveBatch {
     range: Range<usize>,
 }
 
+/// The plan's transitions in a fixed order (DESIGN §11.3: the same
+/// export must give byte-identical output whatever order the caller used).
+fn sorted_transitions(plan: &VolumePlan) -> Vec<agm_core::volume::Transition> {
+    let mut transitions = plan.transitions.clone();
+    transitions.sort_by(|left, right| {
+        left.repository
+            .cmp(&right.repository)
+            .then_with(|| left.result.seq.cmp(&right.result.seq))
+    });
+    transitions
+}
+
 /// Write one volume into `dir` and return its directory and manifest.
 ///
 /// The volume directory is `dir/agm-<bundle>-v<k>/`. Structural blobs are
@@ -134,7 +146,7 @@ pub fn write_volume(
         volume: plan.volume,
         volumes: plan.volumes,
         created: plan.created.clone(),
-        transitions: plan.transitions.clone(),
+        transitions: sorted_transitions(plan),
         meta: meta_archives(&meta_batches, &blobs),
         archives: payload_batches
             .iter()

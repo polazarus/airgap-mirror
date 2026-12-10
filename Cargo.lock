@@ -197,7 +197,9 @@ dependencies = [
  "agm-core",
  "agm-export",
  "agm-import",
+ "agm-plan",
  "agm-sign",
+ "agm-src-http",
  "clap",
  "clap_complete",
 ]
