@@ -2,9 +2,11 @@
 //!
 //! Phase 1a implements the hybrid blob store (protocol §2, DESIGN §3.1),
 //! canonical JSON (protocol §1), snapshot roots (protocol §3.1), tree
-//! nodes (protocol §3.2) and `volume.json` (protocol §5.3).
+//! nodes (protocol §3.2), `volume.json` (protocol §5.3) and readable
+//! volume file names (protocol §5.2, §5.8).
 
 pub mod cjson;
+pub mod naming;
 pub mod root;
 pub mod store;
 pub mod tree;
