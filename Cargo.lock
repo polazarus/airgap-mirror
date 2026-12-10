@@ -33,6 +33,7 @@ name = "agm-import"
 version = "0.1.0"
 dependencies = [
  "agm-core",
+ "serde_json",
 ]
 
 [[package]]

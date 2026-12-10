@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 agm-core = { path = "../agm-core" }
+serde_json = "1"

@@ -1,0 +1,144 @@
+//! Errors of the import core.
+//!
+//! The variants name the protocol outcomes the caller needs to distinguish:
+//! a transition that waits for another base, a result the repository
+//! history cannot record, and the failures of the main store and of the
+//! CJSON documents.
+
+use std::fmt;
+
+use agm_core::cjson::Error as CjsonError;
+use agm_core::store::Error as StoreError;
+use agm_core::store::Hash;
+
+/// An error from the import core.
+#[derive(Debug)]
+pub enum Error {
+    /// The transition does not apply from the repository's current state,
+    /// or the repository is not subscribed (protocol §6.3).
+    ///
+    /// The list holds the roots of the transition's allowed bases, with a
+    /// `null` base (protocol §5.3) left out, sorted and unique. An empty
+    /// list means the transition only allows a start from nothing, which
+    /// does not match a repository that already has a state.
+    WaitingForBase(Vec<Hash>),
+    /// The repository history cannot record the transition's result: the
+    /// sequence is already taken by a different root, or a snapshot would
+    /// be skipped, which would corrupt the linear history (protocol
+    /// §3.1, §4.0). A result that is merely not above the current
+    /// sequence is ignored by `apply` instead.
+    SeqMismatch {
+        /// The sequence number of the transition's result.
+        seq: u64,
+        /// The root the transition produces.
+        root: Hash,
+    },
+    /// The transition is not valid: `keep` does not hold the result root,
+    /// or a file does not have the shape of its kind (protocol §5.3).
+    InvalidTransition(String),
+    /// The repository history cannot record the transition's result: for
+    /// example its snapshot time is not RFC 3339 UTC.
+    History(String),
+    /// The blob is not in the staging area.
+    NotStaged(Hash),
+    /// The root is not one of the repository's kept roots, so it cannot be
+    /// made live (protocol §7.2).
+    NotKept {
+        /// The root that was requested.
+        root: Hash,
+    },
+    /// The repository has no state document and the operation needs one.
+    UnknownRepository(String),
+    /// The repository id is not a valid configuration key (protocol §1),
+    /// so it cannot name a state document safely.
+    InvalidRepository(String),
+    /// A state document is corrupt or semantically invalid.
+    State {
+        /// The repository the document belongs to.
+        repository: String,
+        /// What is wrong with it.
+        message: String,
+    },
+    /// A blob, history or store error from `agm-core`.
+    Store(StoreError),
+    /// A CJSON error while reading or writing a state document.
+    Cjson(CjsonError),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::WaitingForBase(bases) => write!(
+                f,
+                "the transition does not apply from the current state; bases: {}",
+                list(bases)
+            ),
+            Error::SeqMismatch { seq, root } => {
+                write!(f, "sequence {seq} already has a different root: {root}")
+            }
+            Error::InvalidTransition(what) => write!(f, "invalid transition: {what}"),
+            Error::History(what) => write!(f, "history error: {what}"),
+            Error::NotStaged(hash) => write!(f, "the blob {hash} is not staged"),
+            Error::NotKept { root } => write!(f, "the root {root} is not kept"),
+            Error::UnknownRepository(repository) => {
+                write!(f, "the repository {repository:?} has no state")
+            }
+            Error::InvalidRepository(repository) => {
+                write!(f, "invalid repository id {repository:?}")
+            }
+            Error::State {
+                repository,
+                message,
+            } => {
+                write!(f, "the state of {repository:?}: {message}")
+            }
+            Error::Store(error) => write!(f, "store error: {error}"),
+            Error::Cjson(error) => write!(f, "CJSON error: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Store(error) => Some(error),
+            Error::Cjson(error) => Some(error),
+            Error::WaitingForBase(_)
+            | Error::SeqMismatch { .. }
+            | Error::InvalidTransition(_)
+            | Error::History(_)
+            | Error::NotStaged(_)
+            | Error::NotKept { .. }
+            | Error::UnknownRepository(_)
+            | Error::InvalidRepository(_)
+            | Error::State { .. } => None,
+        }
+    }
+}
+
+impl From<StoreError> for Error {
+    fn from(error: StoreError) -> Self {
+        Error::Store(error)
+    }
+}
+
+impl From<CjsonError> for Error {
+    fn from(error: CjsonError) -> Self {
+        Error::Cjson(error)
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        Error::Store(StoreError::Io(error))
+    }
+}
+
+/// The hashes as a lower-case, comma-separated list.
+fn list(hashes: &[Hash]) -> String {
+    hashes
+        .iter()
+        .map(agm_core::store::Hash::to_hex)
+        .collect::<Vec<String>>()
+        .join(", ")
+}
