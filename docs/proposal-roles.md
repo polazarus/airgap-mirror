@@ -1,6 +1,6 @@
 # Proposal: one binary per role, two CA modes, one server
 
-*Status: proposed 2026-12-11, revised the same day with the operator's answers (§8) a capacity estimate (§9), and off-the-shelf serving (§11). Not decided. It would change DESIGN §2 ("One binary, `agm`, is used on both sides") and §5.1–§5.3.*
+*Status: proposed 2026-12-11, revised the same day with the operator's answers (§8) a capacity estimate (§9), off-the-shelf serving (§11), and object storage (§12). Not decided. It would change DESIGN §2 ("One binary, `agm`, is used on both sides") and §5.1–§5.3.*
 
 ## 1. The question
 
@@ -282,4 +282,69 @@ For an infra team that must use an approved web server on port 443, and runs no 
 |---|---|---|---|
 | 5 | §11.2: `/.agm/health` and `/.agm/metrics`, `Cache-Control` per source, `--listen-plain` with `--trusted-proxy`, `agm-serve certs` | small | with step 2 (CA modes), before phase 2 |
 | 6 | §11.3: `--materialize` and `web-config` | medium | when an infra team requires its own web server; designed with the replica (step 4) so it is one more target |
+
+## 12. Object storage
+
+On-premises S3-compatible storage (Ceph RGW, MinIO, NetApp StorageGRID, Dell ECS, Garage, …) is what infra teams offer for terabytes. The question is where it fits.
+
+### 12.1 Why it fits
+
+- **The store is content-addressed:** a blob's key is its SHA-256, and a blob never changes once written. That is object storage's model: whole-object `PUT`, no rename, no overwrite, no partial update.
+- **Atomic writes:** a `PUT` appears whole or not at all. That replaces today's temporary file and rename, and S3-compatible stores give read-after-write consistency for a single object.
+- **The split already exists** (`agm-core` `store.rs`):
+  - blobs under 64 KiB live in the redb database: tree nodes, roots, most index files;
+  - larger ones are files under `objects/<hh>/<hex>`: the packages, toolchains and bundles, which is nearly all the bytes.
+  - Object storage replaces only `objects/`. The database stays on local disk: it is small, it holds the mutable state (histories, live pointers, holes), and its blobs are read on every request.
+- **The change is contained:** only `store.rs` and `backup.rs` touch `objects/`. A `BlobBackend` trait (put, open with range, head, list, delete) with a local and an S3 implementation covers it.
+
+### 12.2 Where it helps
+
+| Host | Use | Gain |
+|---|---|---|
+| Fetch host | the online store's large blobs | it grows for years (DESIGN §4.6 retention): scale-out storage instead of resizing a disk |
+| Site master and server | one bucket shared by both: the site writes at import, the server only reads | the replica (§6) carries only the small database part and the signed document, since the large blobs are already in the bucket. A standby server (§9.3) needs no copy of the terabytes, so adding one becomes nearly free |
+| Backups | `agm backup --to s3://…` | object lock (WORM) for retention, and no second copy of what never changes |
+
+**Access separation (§8) maps onto bucket policies:**
+- the site holds write credentials;
+- the servers hold read-only ones;
+- no one may delete except `agm gc` on the site.
+- **Object lock or versioning:** keys never need overwriting, so turning either on is free. A compromised writer then cannot swap the bytes under an existing key.
+
+### 12.3 How it is served
+
+- **Streamed through the server (default):** the server reads the object with a range request and streams it to the client, as from local disk today. At the peak of §9 (about 210 MB/s) the server moves the bytes twice, from the bucket and to the client: fine on 10–25 Gbit/s.
+  - Clients see only the mirrored host names, and the network policy stays simple.
+- **Redirect to the object store (optional):** `302` to a presigned URL takes the bytes off the server. But clients must reach the object store's address and trust its certificate, and they see a host name that is not mirrored. That breaks the transparent mirror, and some network policies forbid it. Off by default.
+- **Latency:** the first byte from object storage takes milliseconds, not microseconds. This is acceptable for packages, because index lookups stay local: tree nodes and small files are in the database, and R21 caches the decoded nodes.
+- **Local cache:** a read-through cache of recently served large blobs on the server's NVMe absorbs a release-day burst (every developer downloading the same toolchain). It is bounded, and keyed by hash, so it never needs invalidating.
+
+### 12.4 What does not fit
+
+- **The redb database on object storage:** it needs a local file system with locks and memory mapping.
+- **Serving straight from a bucket** (the §11.3 file tree written to object storage, behind a proxy): there is no hard link, so each path would be a second copy of its blob, and many keys cannot be switched at once.
+  - Consistency would rest on upload order: packages first, then indexes, then `Release` last, as apt's by-hash design allows.
+  - Possible, but worse than §11.2 with object storage behind `agm serve`.
+- **Staging during import:** it stays local, and committing a volume uploads its blobs.
+
+### 12.5 Integrity and operations
+
+- **Hash checks:** an S3 `ETag` is not a SHA-256. `agm` sends `x-amz-checksum-sha256` where the store supports it, and checks by hash on read anyway, as it does on local disk (`agm verify` re-hashes, R7).
+- **Garbage collection:** `agm gc` lists the bucket and deletes what no kept root reaches. A bucket lifecycle rule cannot know reachability, so it is not used for that; a lifecycle rule may still clean up incomplete multipart uploads.
+- **Large files:** above 5 GiB a blob is uploaded in multipart; parts of up to 2 GiB (§5.8 of the protocol) do not change this.
+- **Client library:** a minimal SigV4 signer over the HTTP client `agm` already has (as `rusty-s3` does), rather than `aws-sdk-s3` and its hundreds of crates. `ring` stays the only C dependency.
+- **Tests:** an in-process S3-compatible fake built on the existing hyper server. A test against MinIO or Ceph runs where one is available, and is skipped otherwise, like the `xorriso` test.
+
+### 12.6 Plan
+
+| Step | What | Size | When |
+|---|---|---|---|
+| 7 | `BlobBackend` in `agm-core`; local backend unchanged; S3 backend with streaming reads, range reads and multipart; `agm backup` to a bucket | medium | after R21 (the node cache): object storage latency needs it |
+| 8 | Shared bucket for site and server: the replica without large blobs; read-only server credentials; the read-through cache | small, once 4 and 7 exist | with the replica (step 4) |
+| later | Presigned redirects; the fetch host on object storage | small | on request |
+
+### 12.7 Questions
+
+1. Which object store does the infra team run, and does it support `x-amz-checksum-sha256` and object lock?
+2. Is the server allowed to reach the object store, and is the site? With separate machines for site and server (§8), both need a route to it, write for the site, read for the server.
 
