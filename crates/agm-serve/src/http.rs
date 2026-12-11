@@ -4,7 +4,7 @@
 //! [`respond`] resolves a [`Request`] with [`TreeView::lookup`] and applies
 //! the serving defaults of protocol §12: the content type, the length, byte
 //! ranges, `Last-Modified`, the redirect for a directory URL, `410 Gone`
-//! for a hole, and `404` recorded on the wishlist. There is no socket and
+//! for a hole, recorded on the blocked log, and `404` recorded on the wishlist. There is no socket and
 //! no clock here: a leaf body is described by [`Body::Blob`] so that the
 //! network layer streams it from the store, and `Last-Modified` comes from
 //! the tree node's attribute.
@@ -216,15 +216,23 @@ pub struct HttpResponse {
     pub body: Body,
 }
 
-/// The wishlist log (protocol §10): the record of the requests no
-/// repository answers.
+/// The two logs of requests the site could not answer: the wishlist
+/// (protocol §10), for paths no repository has, and the blocked log
+/// (protocol §7.1.1), for files removed in transit.
 ///
-/// [`respond`] calls [`Wishlist::wish`] for every `404` it produces; the
-/// caller owns the log and applies the filters of protocol §10 and §11.2,
-/// so that nothing outside the air gap is recorded here.
-pub trait Wishlist {
-    /// Record one request for `host` and `path`.
+/// [`respond`] calls [`RequestLog::wish`] for every `404` and
+/// [`RequestLog::blocked`] for every `410` it produces. The caller owns
+/// the logs and applies the filters of protocol §10 and §11.2, so that
+/// nothing outside the air gap is recorded here. They are kept apart
+/// because a blocked file is known and was refused, not missing: it must
+/// not be asked for again as if it were new.
+pub trait RequestLog {
+    /// Record one request for `host` and `path` that nothing answers.
     fn wish(&self, host: &str, path: &str);
+
+    /// Record one request for `host` and `path` whose blob `hash` was
+    /// removed in transit (a hole).
+    fn blocked(&self, host: &str, path: &str, hash: &Hash);
 }
 
 /// Answer `request` from the snapshot behind `view`.
@@ -236,7 +244,7 @@ pub trait Wishlist {
 ///   satisfy is `416` with `Content-Range: bytes */<size>`; a `GET` streams
 ///   the blob, a `HEAD` sends the headers alone;
 /// - a directory URL answers `301` to the location;
-/// - a hole answers `410` with the text "blocked in transfer" and the
+/// - a hole answers `410`, and is recorded on the blocked log, with the text "blocked in transfer" and the
 ///   blob hash in `x-agm-hole`, so an operator can match it with
 ///   `agm holes` (protocol §7.1.1); a `HEAD` gets the headers alone;
 /// - an unknown path answers `404`, and is recorded on `wishlist`;
@@ -250,7 +258,7 @@ pub trait Wishlist {
 pub fn respond(
     view: &TreeView,
     request: &Request,
-    wishlist: &dyn Wishlist,
+    log: &dyn RequestLog,
 ) -> Result<HttpResponse, Error> {
     if request.method == Method::Other {
         return Ok(HttpResponse {
@@ -279,21 +287,24 @@ pub fn respond(
             body: Body::Redirect(location),
         },
         Response::NotFound => {
-            wishlist.wish(&request.host, &request.path);
+            log.wish(&request.host, &request.path);
             empty(NOT_FOUND)
         }
-        Response::Gone(hash) => HttpResponse {
-            status: GONE,
-            headers: headers(vec![
-                ("content-type", "text/plain; charset=utf-8".to_string()),
-                ("x-agm-hole", hash.to_string()),
-            ]),
-            body: if request.method == Method::Head {
-                Body::Empty
-            } else {
-                Body::Text(BLOCKED)
-            },
-        },
+        Response::Gone(hash) => {
+            log.blocked(&request.host, &request.path, &hash);
+            HttpResponse {
+                status: GONE,
+                headers: headers(vec![
+                    ("content-type", "text/plain; charset=utf-8".to_string()),
+                    ("x-agm-hole", hash.to_string()),
+                ]),
+                body: if request.method == Method::Head {
+                    Body::Empty
+                } else {
+                    Body::Text(BLOCKED)
+                },
+            }
+        }
         Response::BadRequest => empty(BAD_REQUEST),
     })
 }
@@ -566,21 +577,29 @@ mod tests {
             .unwrap()
     }
 
-    /// The wishlist log of one test.
+    /// The request logs of one test.
     #[derive(Default)]
-    struct Wishes(RefCell<Vec<(String, String)>>);
+    struct Wishes(RefCell<Vec<(String, String)>>, RefCell<Vec<(String, Hash)>>);
 
-    impl Wishlist for Wishes {
+    impl RequestLog for Wishes {
         fn wish(&self, host: &str, path: &str) {
             self.0
                 .borrow_mut()
                 .push((host.to_string(), path.to_string()));
+        }
+
+        fn blocked(&self, host: &str, path: &str, hash: &Hash) {
+            self.1.borrow_mut().push((format!("{host}{path}"), *hash));
         }
     }
 
     impl Wishes {
         fn taken(&self) -> Vec<(String, String)> {
             self.0.borrow().clone()
+        }
+
+        fn blocked_taken(&self) -> Vec<(String, Hash)> {
+            self.1.borrow().clone()
         }
     }
 
@@ -752,8 +771,15 @@ mod tests {
     fn a_hole_answers_gone_with_its_hash() {
         let fixture = Fixture::new("hole");
         let holed = fixture.holed();
-        let response = answer(&holed, &request(Method::Get, HOLE));
+        let log = Wishes::default();
+        let response = respond(&holed, &request(Method::Get, HOLE), &log).unwrap();
         assert_eq!(response.status, GONE);
+        // On the blocked log, not the wishlist (protocol §7.1.1).
+        assert_eq!(
+            log.blocked_taken(),
+            vec![(format!("{HOST}{HOLE}"), fixture.hole)]
+        );
+        assert_eq!(log.taken(), Vec::<(String, String)>::new());
         let hole_hash = fixture.hole.to_string();
         assert_eq!(header(&response, "x-agm-hole"), Some(hole_hash.as_str()));
         assert_eq!(response.body, Body::Text(BLOCKED));

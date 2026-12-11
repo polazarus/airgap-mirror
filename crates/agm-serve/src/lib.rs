@@ -1,4 +1,4 @@
-//! Serving: tree lookup, SNI certificates, holes and the wishlist log (DESIGN 5, 11.3).
+//! Serving: tree lookup, SNI certificates, holes, and the wishlist and blocked logs (DESIGN 5, 11.3).
 //!
 //! This is the request-to-response part of DESIGN §5.3, without a network
 //! stack: [`TreeView::lookup`] turns a `(host, path)` pair into the leaf to
@@ -10,8 +10,8 @@
 //! [`http`] maps a request to a response on top of the lookup, and
 //! [`server`] is the network layer: TLS with one leaf per SNI name
 //! ([`server::CertResolver`]) and HTTP/1.1 ([`server::serve`]). Overlay
-//! trees, the git handlers, HTTP/2 and the wishlist log itself are later
-//! steps of §11.3.
+//! trees, the git handlers, HTTP/2 and the log files behind
+//! [`http::RequestLog`] are later steps of §11.3.
 
 pub mod http;
 pub mod server;

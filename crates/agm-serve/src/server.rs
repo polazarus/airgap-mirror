@@ -49,7 +49,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
-use crate::http::{self, Body, HttpResponse, Method, Request, Wishlist};
+use crate::http::{self, Body, HttpResponse, Method, Request, RequestLog};
 use crate::{Error as ServeError, TreeView};
 
 /// The protocol [`serve`] speaks, and the only one it advertises in ALPN.
@@ -248,14 +248,14 @@ pub async fn serve(
     listener: TcpListener,
     resolver: Arc<CertResolver>,
     view: Arc<TreeView>,
-    wishlist: Arc<dyn Wishlist + Send + Sync>,
+    log: Arc<dyn RequestLog + Send + Sync>,
 ) -> Result<(), Error> {
     let acceptor = TlsAcceptor::from(Arc::new(tls_config(resolver)?));
     loop {
         let (stream, peer) = listener.accept().await.map_err(Error::Accept)?;
         let acceptor = acceptor.clone();
         let view = Arc::clone(&view);
-        let wishlist = Arc::clone(&wishlist);
+        let log = Arc::clone(&log);
         tokio::spawn(async move {
             match acceptor.accept(stream).await {
                 Ok(tls) => {
@@ -263,7 +263,7 @@ pub async fn serve(
                     // carries no `Host` header, and it is only readable while
                     // the connection is open.
                     let sni = tls.get_ref().1.server_name().map(str::to_string);
-                    if let Err(e) = connection(tls, sni, &view, wishlist.as_ref()).await {
+                    if let Err(e) = connection(tls, sni, &view, log.as_ref()).await {
                         eprintln!("agm-serve: the connection with {peer} failed: {e}");
                     }
                 }
@@ -281,13 +281,13 @@ async fn connection(
     stream: TlsStream<TcpStream>,
     sni: Option<String>,
     view: &TreeView,
-    wishlist: &(dyn Wishlist + Send + Sync),
+    log: &(dyn RequestLog + Send + Sync),
 ) -> Result<(), hyper::Error> {
     let service = service_fn(move |request: HyperRequest<Incoming>| {
         let view = view;
-        let wishlist = wishlist;
+        let log = log;
         let sni = sni.clone();
-        async move { Ok::<_, Infallible>(handle(&request, sni.as_deref(), view, wishlist)) }
+        async move { Ok::<_, Infallible>(handle(&request, sni.as_deref(), view, log)) }
     });
     hyper::server::conn::http1::Builder::new()
         .serve_connection(TokioIo::new(stream), service)
@@ -303,13 +303,13 @@ fn handle(
     request: &HyperRequest<Incoming>,
     sni: Option<&str>,
     view: &TreeView,
-    wishlist: &dyn Wishlist,
+    log: &dyn RequestLog,
 ) -> HyperResponse<ServeBody> {
     let request = match http_request(request, sni) {
         Ok(request) => request,
         Err(status) => return status_response(status),
     };
-    let response = match http::respond(view, &request, wishlist) {
+    let response = match http::respond(view, &request, log) {
         Ok(response) => response,
         Err(e) => {
             report_failure(&request, &e);
@@ -760,13 +760,15 @@ mod tests {
     #[derive(Default)]
     struct Wishes(Mutex<Vec<(String, String)>>);
 
-    impl Wishlist for Wishes {
+    impl RequestLog for Wishes {
         fn wish(&self, host: &str, path: &str) {
             self.0
                 .lock()
                 .unwrap()
                 .push((host.to_string(), path.to_string()));
         }
+
+        fn blocked(&self, _host: &str, _path: &str, _hash: &Hash) {}
     }
 
     impl Wishes {
@@ -863,7 +865,7 @@ mod tests {
             listener,
             Arc::new(CertResolver::new(ca, 30)),
             Arc::new(fixture.holed()),
-            Arc::clone(&wishes) as Arc<dyn Wishlist + Send + Sync>,
+            Arc::clone(&wishes) as Arc<dyn RequestLog + Send + Sync>,
         ));
         // The directory URL of the host: its `.` entry.
         let (status, body) = exchange(addr, &config, "GET", HOST_A, "/").await;
