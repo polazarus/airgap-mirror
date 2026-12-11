@@ -94,7 +94,21 @@ impl FetchIndex {
     /// required field, [`Error::DuplicateUrl`] for two entries with one URL
     /// and [`Error::Field`] for a malformed hash or size.
     pub fn from_cjson(text: &str) -> Result<Self, Error> {
-        let value = cjson::from_cjson(text).map_err(Error::Cjson)?;
+        // Entries are converted as they are parsed, not kept as a tree: an
+        // index can hold a million URLs (check C5).
+        let mut sink = EntrySink {
+            index: Self::new(),
+            error: None,
+        };
+        let value = match cjson::from_cjson_with(text, &mut sink) {
+            Ok(value) => value,
+            Err(cjson::Error::Rejected) => {
+                return Err(sink
+                    .error
+                    .unwrap_or_else(|| invalid("entries", "an entry was rejected")));
+            }
+            Err(error) => return Err(Error::Cjson(error)),
+        };
         let root = value
             .as_object()
             .ok_or_else(|| invalid("$", "expected an object"))?;
@@ -113,83 +127,113 @@ impl FetchIndex {
                 what: "expected `fetch-index/1`",
             });
         }
-        let entries = root
-            .get("entries")
+        root.get("entries")
             .and_then(|value| value.as_array())
             .ok_or_else(|| invalid("entries", "expected an array"))?;
-        let mut index = Self::new();
-        for (position, item) in entries.iter().enumerate() {
-            let path = format!("entries[{position}]");
-            let object = item
-                .as_object()
-                .ok_or_else(|| invalid(&path, "expected an object"))?;
-            for key in object.keys() {
-                if !matches!(
-                    key.as_str(),
-                    "url" | "etag" | "last_modified" | "sha256" | "size"
-                ) {
-                    return Err(Error::UnknownField(format!("{path}.{key}")));
-                }
-            }
-            let get = |key: &str| object.get(key);
-            let required_string = |key: &str| -> Result<String, Error> {
-                match get(key) {
-                    None => Err(Error::MissingField(key.to_string())),
-                    Some(value) => {
-                        value
-                            .as_str()
-                            .map(ToString::to_string)
-                            .ok_or_else(|| Error::Field {
-                                path: key.to_string(),
-                                what: "expected a string",
-                            })
-                    }
-                }
-            };
-            let required_u64 = |key: &str| -> Result<u64, Error> {
-                match get(key) {
-                    None => Err(Error::MissingField(key.to_string())),
-                    Some(value) => value.as_u64().ok_or_else(|| Error::Field {
-                        path: key.to_string(),
-                        what: "expected a non-negative integer",
-                    }),
-                }
-            };
-            let optional_string = |key: &str| -> Result<Option<String>, Error> {
-                match get(key) {
-                    None => Ok(None),
-                    Some(value) if value.is_null() => Ok(None),
-                    Some(value) => value
-                        .as_str()
-                        .map(|text| Some(text.to_string()))
-                        .ok_or_else(|| Error::Field {
-                            path: key.to_string(),
-                            what: "expected a string or null",
-                        }),
-                }
-            };
-            let url = required_string("url")?;
-            let sha256_text = required_string("sha256")?;
-            let sha256 = Hash::from_hex(&sha256_text).map_err(|_| Error::Field {
-                path: "sha256".to_string(),
-                what: "expected a lowercase SHA-256 hex string",
-            })?;
-            let size = required_u64("size")?;
-            let etag = optional_string("etag")?;
-            let last_modified = optional_string("last_modified")?;
-            if index.get(url.as_str()).is_some() {
-                return Err(Error::DuplicateUrl(url));
-            }
-            index.insert(IndexEntry {
-                url,
-                etag,
-                last_modified,
-                sha256,
-                size,
-            });
-        }
-        Ok(index)
+        Ok(sink.index)
     }
+}
+
+/// Takes the entries of a fetch index as they are parsed.
+struct EntrySink {
+    /// The index so far.
+    index: FetchIndex,
+    /// Why an entry was refused.
+    error: Option<Error>,
+}
+
+impl cjson::ItemSink for EntrySink {
+    fn takes(&self, path: &[cjson::Step]) -> bool {
+        matches!(path, [cjson::Step::Key(key)] if key == "entries")
+    }
+
+    fn item(&mut self, path: &[cjson::Step], item: cjson::Value) -> bool {
+        let position = match path.last() {
+            Some(cjson::Step::Index(position)) => *position,
+            _ => 0,
+        };
+        let result = entry(&item, position).and_then(|entry| {
+            if self.index.get(entry.url.as_str()).is_some() {
+                return Err(Error::DuplicateUrl(entry.url));
+            }
+            self.index.insert(entry);
+            Ok(())
+        });
+        match result {
+            Ok(()) => true,
+            Err(error) => {
+                self.error = Some(error);
+                false
+            }
+        }
+    }
+}
+
+/// One entry of a fetch index, checked.
+fn entry(item: &cjson::Value, position: usize) -> Result<IndexEntry, Error> {
+    let path = format!("entries[{position}]");
+    let object = item
+        .as_object()
+        .ok_or_else(|| invalid(&path, "expected an object"))?;
+    for key in object.keys() {
+        if !matches!(
+            key.as_str(),
+            "url" | "etag" | "last_modified" | "sha256" | "size"
+        ) {
+            return Err(Error::UnknownField(format!("{path}.{key}")));
+        }
+    }
+    let get = |key: &str| object.get(key);
+    let required_string = |key: &str| -> Result<String, Error> {
+        match get(key) {
+            None => Err(Error::MissingField(key.to_string())),
+            Some(value) => value
+                .as_str()
+                .map(ToString::to_string)
+                .ok_or_else(|| Error::Field {
+                    path: key.to_string(),
+                    what: "expected a string",
+                }),
+        }
+    };
+    let required_u64 = |key: &str| -> Result<u64, Error> {
+        match get(key) {
+            None => Err(Error::MissingField(key.to_string())),
+            Some(value) => value.as_u64().ok_or_else(|| Error::Field {
+                path: key.to_string(),
+                what: "expected a non-negative integer",
+            }),
+        }
+    };
+    let optional_string = |key: &str| -> Result<Option<String>, Error> {
+        match get(key) {
+            None => Ok(None),
+            Some(value) if value.is_null() => Ok(None),
+            Some(value) => value
+                .as_str()
+                .map(|text| Some(text.to_string()))
+                .ok_or_else(|| Error::Field {
+                    path: key.to_string(),
+                    what: "expected a string or null",
+                }),
+        }
+    };
+    let url = required_string("url")?;
+    let sha256_text = required_string("sha256")?;
+    let sha256 = Hash::from_hex(&sha256_text).map_err(|_| Error::Field {
+        path: "sha256".to_string(),
+        what: "expected a lowercase SHA-256 hex string",
+    })?;
+    let size = required_u64("size")?;
+    let etag = optional_string("etag")?;
+    let last_modified = optional_string("last_modified")?;
+    Ok(IndexEntry {
+        url,
+        etag,
+        last_modified,
+        sha256,
+        size,
+    })
 }
 
 /// Write `entry` as one JSON object, with keys in CJSON order.

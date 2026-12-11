@@ -14,8 +14,18 @@
 //! concern here, but floats, negative or too large integers and duplicate
 //! object keys are rejected, as protocol §1 requires of every JSON
 //! document.
+//!
+//! A document with one entry per file, such as `volume.json`, can list a
+//! million entries, and a [`serde_json::Value`] costs about a kilobyte per
+//! entry. [`to_cjson_with`] lets the caller write the value at chosen
+//! paths itself, and [`from_cjson_with`] hands the items of chosen arrays
+//! to an [`ItemSink`] as they are parsed, so such a list never exists as a
+//! tree (check C5).
 
 use std::fmt;
+
+/// The JSON tree this module reads and writes.
+pub use serde_json::Value;
 
 /// The largest integer a CJSON document may contain: `2^53 - 1`.
 pub const MAX_INT: u64 = (1 << 53) - 1;
@@ -40,6 +50,28 @@ pub enum Error {
     },
     /// The document nests deeper than [`MAX_DEPTH`].
     TooDeep,
+    /// An [`ItemSink`] refused an item; the sink holds the reason.
+    Rejected,
+}
+
+/// One step into a document: an object key or an array index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A key of an object.
+    Key(String),
+    /// An index into an array.
+    Index(usize),
+}
+
+/// Takes the items of chosen arrays as [`from_cjson_with`] parses them.
+pub trait ItemSink {
+    /// Whether the items of the array at `path` go to [`ItemSink::item`]
+    /// instead of into the tree, where the array is left empty.
+    fn takes(&self, path: &[Step]) -> bool;
+
+    /// One item of such an array; `path` ends with its index. Returning
+    /// `false` stops the parse with [`Error::Rejected`].
+    fn item(&mut self, path: &[Step], value: serde_json::Value) -> bool;
 }
 
 /// The deepest nesting [`from_cjson`] accepts.
@@ -58,6 +90,7 @@ impl fmt::Display for Error {
             Error::DuplicateKey(key) => write!(f, "duplicate object key {key:?}"),
             Error::Syntax { at, message } => write!(f, "invalid JSON at byte {at}: {message}"),
             Error::TooDeep => write!(f, "JSON nests deeper than {MAX_DEPTH} levels"),
+            Error::Rejected => write!(f, "an item was rejected"),
         }
     }
 }
@@ -97,6 +130,31 @@ pub fn from_cjson(text: &str) -> Result<serde_json::Value, Error> {
         bytes: text.as_bytes(),
         text,
         at: 0,
+        sink: None,
+        path: Vec::new(),
+    };
+    parser.skip_whitespace();
+    let value = parser.value(0)?;
+    parser.skip_whitespace();
+    if parser.at != parser.bytes.len() {
+        return Err(parser.syntax("trailing content"));
+    }
+    Ok(value)
+}
+
+/// [`from_cjson`], handing the items of the arrays `sink` takes to it as
+/// they are parsed instead of keeping them in the tree.
+///
+/// # Errors
+/// As [`from_cjson`], and [`Error::Rejected`] when the sink refuses an
+/// item.
+pub fn from_cjson_with(text: &str, sink: &mut dyn ItemSink) -> Result<serde_json::Value, Error> {
+    let mut parser = Parser {
+        bytes: text.as_bytes(),
+        text,
+        at: 0,
+        sink: Some(sink),
+        path: Vec::new(),
     };
     parser.skip_whitespace();
     let value = parser.value(0)?;
@@ -111,6 +169,10 @@ struct Parser<'a> {
     bytes: &'a [u8],
     text: &'a str,
     at: usize,
+    /// Where taken items go; the path is tracked only when there is one.
+    sink: Option<&'a mut dyn ItemSink>,
+    /// The path to the value being parsed, when there is a sink.
+    path: Vec<Step>,
 }
 
 impl Parser<'_> {
@@ -303,9 +365,30 @@ impl Parser<'_> {
             self.at += 1;
             return Ok(serde_json::Value::Array(items));
         }
+        let takes = self
+            .sink
+            .as_ref()
+            .is_some_and(|sink| sink.takes(&self.path));
+        let mut index = 0;
         loop {
             self.skip_whitespace();
-            items.push(self.value(depth + 1)?);
+            if self.sink.is_some() {
+                self.path.push(Step::Index(index));
+            }
+            index += 1;
+            let value = self.value(depth + 1)?;
+            if takes {
+                if let Some(sink) = self.sink.as_mut()
+                    && !sink.item(&self.path, value)
+                {
+                    return Err(Error::Rejected);
+                }
+            } else {
+                items.push(value);
+            }
+            if self.sink.is_some() {
+                self.path.pop();
+            }
             self.skip_whitespace();
             match self.bump() {
                 Some(b',') => {}
@@ -335,7 +418,13 @@ impl Parser<'_> {
             self.skip_whitespace();
             self.expect(b':')?;
             self.skip_whitespace();
+            if self.sink.is_some() {
+                self.path.push(Step::Key(key.clone()));
+            }
             let value = self.value(depth + 1)?;
+            if self.sink.is_some() {
+                self.path.pop();
+            }
             object.insert(key, value);
             self.skip_whitespace();
             match self.bump() {
@@ -345,6 +434,68 @@ impl Parser<'_> {
             }
         }
     }
+}
+
+/// Writes the value at a path itself ([`to_cjson_with`]).
+pub type Replace<'a> = dyn FnMut(&[Step], &mut String) -> Result<bool, Error> + 'a;
+
+/// [`to_cjson`], letting `replace` write the value at any path itself:
+/// it is called with each value's path and returns `true` when it wrote
+/// that value, in CJSON, in place of the one in the tree.
+///
+/// # Errors
+/// As [`to_cjson`], and any error `replace` returns.
+pub fn to_cjson_with(
+    value: &serde_json::Value,
+    replace: &mut Replace<'_>,
+) -> Result<String, Error> {
+    let mut out = String::new();
+    let mut path = Vec::new();
+    write_value_with(value, &mut out, &mut path, replace)?;
+    Ok(out)
+}
+
+fn write_value_with(
+    value: &serde_json::Value,
+    out: &mut String,
+    path: &mut Vec<Step>,
+    replace: &mut Replace<'_>,
+) -> Result<(), Error> {
+    if replace(path, out)? {
+        return Ok(());
+    }
+    match value {
+        serde_json::Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                path.push(Step::Index(i));
+                write_value_with(item, out, path, replace)?;
+                path.pop();
+            }
+            out.push(']');
+        }
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort_by(|a, b| cmp_utf16(a, b));
+            out.push('{');
+            for (i, key) in keys.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_string(key, out);
+                out.push(':');
+                path.push(Step::Key((*key).clone()));
+                write_value_with(&map[*key], out, path, replace)?;
+                path.pop();
+            }
+            out.push('}');
+        }
+        other => write_value(other, out)?,
+    }
+    Ok(())
 }
 
 fn write_value(value: &serde_json::Value, out: &mut String) -> Result<(), Error> {
@@ -622,5 +773,69 @@ mod tests {
         let first = crate::store::Hash::of(&to_cjson_vec(&first).unwrap());
         let second = crate::store::Hash::of(&to_cjson_vec(&second).unwrap());
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn streamed_items_and_replaced_values_match_the_tree() {
+        use super::{ItemSink, Step, from_cjson_with, to_cjson_with};
+        struct Take(Vec<(Vec<Step>, serde_json::Value)>);
+        impl ItemSink for Take {
+            fn takes(&self, path: &[Step]) -> bool {
+                path == [Step::Key("a".to_string())]
+            }
+            fn item(&mut self, path: &[Step], value: serde_json::Value) -> bool {
+                self.0.push((path.to_vec(), value));
+                true
+            }
+        }
+        struct Refuse;
+        impl ItemSink for Refuse {
+            fn takes(&self, _: &[Step]) -> bool {
+                true
+            }
+            fn item(&mut self, _: &[Step], _: serde_json::Value) -> bool {
+                false
+            }
+        }
+        let text = r#"{"a":[{"x":1},{"x":2}],"b":{"a":[3,4]}}"#;
+        let mut take = Take(Vec::new());
+        let tree = from_cjson_with(text, &mut take).expect("parse");
+        // The taken array is empty in the tree; the other "a" is not taken.
+        assert_eq!(
+            to_cjson(&tree).expect("write"),
+            r#"{"a":[],"b":{"a":[3,4]}}"#
+        );
+        assert_eq!(
+            take.0,
+            vec![
+                (
+                    vec![Step::Key("a".to_string()), Step::Index(0)],
+                    serde_json::json!({"x": 1})
+                ),
+                (
+                    vec![Step::Key("a".to_string()), Step::Index(1)],
+                    serde_json::json!({"x": 2})
+                ),
+            ]
+        );
+        // Writing the items back in place gives the original text.
+        let written = to_cjson_with(&tree, &mut |path, out| {
+            if path != [Step::Key("a".to_string())] {
+                return Ok(false);
+            }
+            out.push('[');
+            for (i, (_, value)) in take.0.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&to_cjson(value)?);
+            }
+            out.push(']');
+            Ok(true)
+        })
+        .expect("write with");
+        assert_eq!(written, text);
+        // A sink that refuses stops the parse.
+        assert_eq!(from_cjson_with("[1]", &mut Refuse), Err(Error::Rejected));
     }
 }

@@ -232,9 +232,16 @@ impl Volume {
         object.insert("volume".to_string(), Value::from(self.volume));
         object.insert("volumes".to_string(), Value::from(self.volumes));
         object.insert("created".to_string(), Value::String(self.created.clone()));
+        // The files are written one at a time below, not as a tree: a
+        // volume can list a million (check C5).
         object.insert(
             "transitions".to_string(),
-            Value::Array(self.transitions.iter().map(Transition::to_value).collect()),
+            Value::Array(
+                self.transitions
+                    .iter()
+                    .map(Transition::to_value_without_files)
+                    .collect(),
+            ),
         );
         object.insert(
             "meta".to_string(),
@@ -266,7 +273,24 @@ impl Volume {
         totals.insert("blobs".to_string(), Value::from(self.totals.blobs));
         totals.insert("bytes".to_string(), Value::from(self.totals.bytes));
         object.insert("totals".to_string(), Value::Object(totals));
-        Ok(cjson::to_cjson(&Value::Object(object))?)
+        Ok(cjson::to_cjson_with(
+            &Value::Object(object),
+            &mut |path, out| {
+                let [
+                    cjson::Step::Key(transitions),
+                    cjson::Step::Index(i),
+                    cjson::Step::Key(files),
+                ] = path
+                else {
+                    return Ok(false);
+                };
+                if transitions != "transitions" || files != "files" {
+                    return Ok(false);
+                }
+                write_files(&self.transitions[*i].files, out)?;
+                Ok(true)
+            },
+        )?)
     }
 
     /// Parse a volume strictly (protocol §1 and §5.3).
@@ -275,7 +299,18 @@ impl Volume {
     /// Returns an error for unknown or missing fields, wrong types and
     /// out-of-range values.
     pub fn from_cjson(text: &str) -> Result<Self, Error> {
-        let value = cjson::from_cjson(text)?;
+        // Each file is converted as it is parsed, not kept as a tree: a
+        // volume can list a million (check C5).
+        let mut sink = FileSink::default();
+        let value = match cjson::from_cjson_with(text, &mut sink) {
+            Ok(value) => value,
+            Err(cjson::Error::Rejected) => {
+                return Err(sink
+                    .error
+                    .unwrap_or_else(|| field("transitions", "a file was rejected")));
+            }
+            Err(error) => return Err(error.into()),
+        };
         let Value::Object(object) = value else {
             return Err(Error::NotAnObject);
         };
@@ -298,11 +333,14 @@ impl Volume {
         if !is_rfc3339_utc(&created) {
             return Err(invalid("created", created));
         }
-        let transitions = array(&object, "transitions", "")?
+        let mut transitions = array(&object, "transitions", "")?
             .iter()
             .enumerate()
             .map(|(i, value)| Transition::from_value(value, &format!("transitions[{i}]")))
             .collect::<Result<Vec<_>, _>>()?;
+        for (i, transition) in transitions.iter_mut().enumerate() {
+            transition.files = sink.files.remove(&i).unwrap_or_default();
+        }
         let meta = array(&object, "meta", "")?
             .iter()
             .enumerate()
@@ -374,8 +412,73 @@ impl Volume {
     }
 }
 
+/// Write `files` as a CJSON array, one file at a time.
+pub(crate) fn write_files(files: &[File], out: &mut String) -> Result<(), cjson::Error> {
+    out.push('[');
+    for (j, file) in files.iter().enumerate() {
+        if j > 0 {
+            out.push(',');
+        }
+        out.push_str(&cjson::to_cjson(&file.to_value())?);
+    }
+    out.push(']');
+    Ok(())
+}
+
+/// Takes the files of `transitions[i].files` as they are parsed, in a
+/// volume or a history.
+#[derive(Default)]
+pub(crate) struct FileSink {
+    /// The files of each transition, by its index.
+    pub(crate) files: std::collections::BTreeMap<usize, Vec<File>>,
+    /// Why a file was refused.
+    pub(crate) error: Option<Error>,
+}
+
+impl cjson::ItemSink for FileSink {
+    fn takes(&self, path: &[cjson::Step]) -> bool {
+        matches!(
+            path,
+            [cjson::Step::Key(transitions), cjson::Step::Index(_), cjson::Step::Key(files)]
+                if transitions == "transitions" && files == "files"
+        )
+    }
+
+    fn item(&mut self, path: &[cjson::Step], value: Value) -> bool {
+        let [_, cjson::Step::Index(i), _, cjson::Step::Index(j)] = path else {
+            return true;
+        };
+        match File::from_value(&value, &format!("transitions[{i}].files[{j}]")) {
+            Ok(file) => {
+                self.files.entry(*i).or_default().push(file);
+                true
+            }
+            Err(error) => {
+                self.error = Some(error);
+                false
+            }
+        }
+    }
+}
+
 impl Transition {
+    /// The transition as one tree, files included: what [`Transition::tid`]
+    /// and `Volume::to_cjson` write piecewise, kept for the tests that
+    /// compare the two.
+    #[cfg(test)]
     pub(crate) fn to_value(&self) -> Value {
+        let mut value = self.to_value_without_files();
+        if let Value::Object(object) = &mut value {
+            object.insert(
+                "files".to_string(),
+                Value::Array(self.files.iter().map(File::to_value).collect()),
+            );
+        }
+        value
+    }
+
+    /// The transition as a tree, with an empty `files` list.
+    pub(crate) fn to_value_without_files(&self) -> Value {
         let mut object = Map::new();
         object.insert(
             "repository".to_string(),
@@ -417,10 +520,7 @@ impl Transition {
                     .collect(),
             ),
         );
-        object.insert(
-            "files".to_string(),
-            Value::Array(self.files.iter().map(File::to_value).collect()),
-        );
+        object.insert("files".to_string(), Value::Array(Vec::new()));
         Value::Object(object)
     }
 
@@ -594,7 +694,13 @@ impl Transition {
     /// Returns an error if the transition is invalid.
     pub fn tid(&self) -> Result<String, Error> {
         self.validate("transition")?;
-        let text = cjson::to_cjson(&self.to_value())?;
+        let text = cjson::to_cjson_with(&self.to_value_without_files(), &mut |path, out| {
+            if !matches!(path, [cjson::Step::Key(key)] if key == "files") {
+                return Ok(false);
+            }
+            write_files(&self.files, out)?;
+            Ok(true)
+        })?;
         Ok(crate::volume::tid_of(text.as_bytes()))
     }
 }

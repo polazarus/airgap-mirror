@@ -245,22 +245,25 @@ pub(crate) fn apply(
     store_dir: &Path,
     manifest: &[u8],
 ) -> Result<(TrustState, bool, Option<String>), String> {
+    /// The two fields of `volume.json` read here; the rest, which can
+    /// list a million files, is skipped without being kept (check C5).
+    #[derive(serde::Deserialize)]
+    struct TrustPart {
+        #[serde(default)]
+        trust: Vec<Value>,
+        #[serde(default)]
+        created: String,
+    }
     let mut state = read_state(store_dir)?;
-    let value: Value = serde_json::from_slice(manifest)
+    let TrustPart {
+        trust: items,
+        created,
+    } = serde_json::from_slice(manifest)
         .map_err(|error| format!("parse-error: volume.json: {error}"))?;
-    let items = match value.get("trust") {
-        Some(Value::Array(items)) => items.as_slice(),
-        _ => &[],
-    };
     if items.is_empty() {
         return Ok((state, false, None));
     }
-    let created = value
-        .get("created")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let list = agm_sign::parse_statements(items)
+    let list = agm_sign::parse_statements(&items)
         .map_err(|error| format!("trust-statement-invalid: {error}"))?;
     let before = state.trust.epoch();
     let chain = agm_sign::apply_chain(&mut state, &list, &created, None)

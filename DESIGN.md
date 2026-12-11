@@ -788,7 +788,7 @@ Tasks R21–R24 (`docs/tasks.md`): the serve node cache and benchmark, a store f
   | export, full release | 6.4 s | 6.5 s | 20.8 s | 18.9 s |
   | peak memory | 736 MiB | 333 MiB | — | 961 MiB |
 
-  Every step now grows about linearly. Memory is still R29 and R30. With registry-like sizes (the default, about 690 MB of index files for 100,000), the 100,000-file run took 44 s to export, 61 s to import and 14 s to verify, and peaked at 478 MiB.
+  Every step now grows about linearly. R29 then capped each database's cache at 64 MiB, and R30 stopped building JSON trees for per-file lists: at 100,000 files, the peak while writing a volume fell from 231 to 173 MiB of heap, while recording the export from 201 to 156, while applying an import from 282 to 213, and during plan from 170 to 130. With registry-like sizes (the default, about 690 MB of index files for 100,000), the 100,000-file run took 44 s to export, 61 s to import and 14 s to verify, and peaked at 478 MiB.
 
 #### Phase 2a: cargo, explicit
 

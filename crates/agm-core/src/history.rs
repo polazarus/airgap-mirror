@@ -203,16 +203,31 @@ impl History {
                             ),
                         );
                         object.insert("tid".to_string(), Value::String(transition.tid.clone()));
-                        object.insert(
-                            "files".to_string(),
-                            Value::Array(transition.files.iter().map(File::to_value).collect()),
-                        );
+                        // Written one at a time below (check C5).
+                        object.insert("files".to_string(), Value::Array(Vec::new()));
                         Value::Object(object)
                     })
                     .collect(),
             ),
         );
-        Ok(cjson::to_cjson(&Value::Object(object))?)
+        Ok(cjson::to_cjson_with(
+            &Value::Object(object),
+            &mut |path, out| {
+                let [
+                    cjson::Step::Key(transitions),
+                    cjson::Step::Index(i),
+                    cjson::Step::Key(files),
+                ] = path
+                else {
+                    return Ok(false);
+                };
+                if transitions != "transitions" || files != "files" {
+                    return Ok(false);
+                }
+                crate::volume::write_files(&self.transitions[*i].files, out)?;
+                Ok(true)
+            },
+        )?)
     }
 
     /// Parse a history strictly.
@@ -221,7 +236,19 @@ impl History {
     /// Returns an error for unknown or missing fields, wrong types and
     /// values the protocol does not allow.
     pub fn from_cjson(text: &str) -> Result<Self, Error> {
-        let value = cjson::from_cjson(text)?;
+        // The files are converted as they are parsed, not kept as a tree
+        // (check C5).
+        let mut sink = crate::volume::FileSink::default();
+        let value = match cjson::from_cjson_with(text, &mut sink) {
+            Ok(value) => value,
+            Err(cjson::Error::Rejected) => {
+                return Err(match sink.error {
+                    Some(error) => error.into(),
+                    None => field("transitions", "a file was rejected"),
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
         let Value::Object(object) = value else {
             return Err(Error::NotAnObject);
         };
@@ -235,11 +262,14 @@ impl History {
             .enumerate()
             .map(|(i, value)| Snapshot::from_value(value, &format!("snapshots[{i}]")))
             .collect::<Result<Vec<_>, _>>()?;
-        let transitions = array(&object, "transitions", "")?
+        let mut transitions = array(&object, "transitions", "")?
             .iter()
             .enumerate()
             .map(|(i, value)| TransitionRecord::from_value(value, &format!("transitions[{i}]")))
             .collect::<Result<Vec<_>, _>>()?;
+        for (i, transition) in transitions.iter_mut().enumerate() {
+            transition.files = sink.files.remove(&i).unwrap_or_default();
+        }
         let history = Self {
             repository,
             snapshots,

@@ -14,7 +14,7 @@
 //! (default 10, i.e. 1%), its import, lookups, site GC and verify, online
 //! GC. Downloads are skipped: blobs go into the online store and the fetch
 //! index directly, as `agm sync` would leave them. Peak memory is the
-//! process's `VmHWM`. A small file has 1 to `AGM_SCALE_VERSIONS` lines of
+//! process's `VmHWM`, reset before each step; "after" is `VmRSS`. A small file has 1 to `AGM_SCALE_VERSIONS` lines of
 //! about 130 bytes (default 300, log-uniform, as in a registry index; 2
 //! gives the tiny files of the first C5 run).
 
@@ -82,16 +82,22 @@ fn large(n: usize, mib: usize) -> Vec<u8> {
         .collect()
 }
 
-fn peak_mib() -> u64 {
+/// A field of `/proc/self/status` in MiB: `VmHWM` (the peak) or `VmRSS`.
+fn status_mib(field: &str) -> u64 {
     fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|status| {
             status
                 .lines()
-                .find(|line| line.starts_with("VmHWM:"))
+                .find(|line| line.starts_with(field))
                 .and_then(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
         })
         .map_or(0, |kib| kib / 1024)
+}
+
+/// Reset `VmHWM` to the current size, so the next step's peak is its own.
+fn reset_peak() {
+    let _ = fs::write("/proc/self/clear_refs", "5");
 }
 
 fn size_mib(path: &Path) -> u64 {
@@ -110,15 +116,18 @@ fn size_mib(path: &Path) -> u64 {
     walk(path) / (1024 * 1024)
 }
 
+/// Times each step, with its own memory peak and what stays after it.
 struct Clock(Instant);
 
 impl Clock {
     fn lap(&mut self, step: &str, detail: &str) {
         println!(
-            "{step:<34} {:>8.1} s   peak {:>6} MiB   {detail}",
+            "{step:<34} {:>8.1} s   peak {:>6} MiB   after {:>6} MiB   {detail}",
             self.0.elapsed().as_secs_f64(),
-            peak_mib()
+            status_mib("VmHWM:"),
+            status_mib("VmRSS:")
         );
+        reset_peak();
         self.0 = Instant::now();
     }
 }
@@ -178,6 +187,7 @@ fn scale_check() {
         "C5: {files} small files, {large_count} x {large_mib} MiB large, {changed}\u{2030} changed"
     );
 
+    reset_peak();
     let mut clock = Clock(Instant::now());
     let urls: Vec<String> = (0..files)
         .map(|n| format!("https://{HOST}/{}", small_path(n)))
