@@ -57,7 +57,7 @@ pub(crate) fn sync(online: &Online, fetcher: &mut impl Fetcher) -> Result<SyncRe
 /// sync continues it with `Range` and `If-Range` (DESIGN §3.5). When the
 /// server will not continue it, because the object changed or the server
 /// ignores ranges, the download starts over at once.
-fn sync_url(
+pub(crate) fn sync_url(
     online: &Online,
     fetcher: &mut impl Fetcher,
     previous: Option<&IndexEntry>,

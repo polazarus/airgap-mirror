@@ -104,7 +104,8 @@ What DESIGN §11.3 lists for phases 1a and 1b and the code does not do yet. One 
   - *Done:* `ImportStore::prune_staging` runs after every import (`--pending-retention`, default 90 days); `--drop-pending` empties staging. Fixed on the way: staging copies of applied files were never removed, so every payload was stored twice; and `agm gc` could delete the structural blobs a waiting volume had brought, which it now keeps.
 - [x] **P2. Online history retention and GC** (DESIGN §3.5). `[history] retention` trims each history to its window (the latest snapshot always stays); `agm gc --online` removes payload blobs no kept root reaches, and structural blobs only after `metadata_retention` (default 3 years).
   - *Done:* `src/online_gc.rs`; retired snapshots go to `retired.json`; the snapshots of the last `overlap` releases stay as bases; `[history]` values are checked when the configuration is read. `agm_export::structure` walks a root without its leaves.
-- [ ] **P3. `agm verify --online`** (DESIGN §3.5, scrub). Re-hash every blob of the online store; re-fetch a corrupted one while its URL still serves the same hash.
+- [x] **P3. `agm verify --online`** (DESIGN §3.5, scrub). Re-hash every blob of the online store; re-fetch a corrupted one while its URL still serves the same hash.
+  - *Done:* `src/online_verify.rs`; it also reports blobs a kept snapshot reaches that are missing, and re-fetches those the same way.
 - [ ] **P4. Serving: HTTP/2, hosts and DNS snippets** (DESIGN §5). HTTP/2 through ALPN beside HTTP/1.1; `agm serve --print hosts|dnsmasq|unbound --address <ip>` prints the names the site serves in each form.
 - [ ] **P5. The phase 1a tests still missing** (DESIGN §11.3):
   - golden files for every JSON format and the tree-node encoding against the spec;

@@ -22,6 +22,7 @@ mod import;
 mod online;
 mod online_cmds;
 mod online_gc;
+mod online_verify;
 mod site;
 #[cfg(test)]
 mod test_signing;
@@ -230,6 +231,16 @@ enum OfflineSubcommands {
         /// Offline store directory.
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
         store: PathBuf,
+        /// Scrub the online directory that holds agm.toml instead: re-hash
+        /// every blob and fetch damaged ones again.
+        #[arg(long, value_name = "DIR", conflicts_with = "store")]
+        online: Option<PathBuf>,
+        /// With --online: extra PEM root certificates to trust.
+        #[arg(long, value_name = "PATH", requires = "online")]
+        ca_file: Option<PathBuf>,
+        /// With --online: connect to this address for every host.
+        #[arg(long, value_name = "ADDR", requires = "online")]
+        connect_to: Option<std::net::SocketAddr>,
     },
     /// Make a consistent copy of the offline store.
     ///
@@ -429,7 +440,13 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
             ..
         } => run_online_gc(online),
         OfflineSubcommands::Gc { store, .. } => run_gc(store),
-        OfflineSubcommands::Verify { store } => run_verify(store),
+        OfflineSubcommands::Verify {
+            online: Some(online),
+            ca_file,
+            connect_to,
+            ..
+        } => run_online_verify(online, ca_file.as_deref(), *connect_to),
+        OfflineSubcommands::Verify { store, .. } => run_verify(store),
         OfflineSubcommands::Backup { store, to } => run_backup(store, to),
         OfflineSubcommands::Serve { store, listen } => match site::serve(store, *listen) {
             Ok(()) => ExitCode::SUCCESS,
@@ -575,6 +592,32 @@ fn run_verify(store_dir: &Path) -> ExitCode {
 
 /// Print what garbage collection kept and removed, and fail when the store
 /// is damaged and the sweep was skipped.
+/// Scrub the online store: print `ok: <n> blobs, <b> bytes`, what was
+/// repaired, and every problem that remains.
+fn run_online_verify(
+    dir: &Path,
+    ca_file: Option<&Path>,
+    connect_to: Option<std::net::SocketAddr>,
+) -> ExitCode {
+    let report = match online::Online::open(dir).and_then(|online| {
+        let mut fetcher = client::HttpFetcher::new(ca_file, connect_to)?;
+        online_verify::verify(&online, &mut fetcher)
+    }) {
+        Ok(report) => report,
+        Err(message) => return fail(&message),
+    };
+    for hash in &report.repaired {
+        write_stderr(&format!("repaired {hash}: fetched again"));
+    }
+    if report.ok() {
+        return finish(write_stdout(&format!(
+            "ok: {} blobs, {} bytes",
+            report.blobs, report.bytes
+        )));
+    }
+    fail_lines(&report.problems)
+}
+
 /// Apply the online history retention and collect the online store.
 fn run_online_gc(dir: &Path) -> ExitCode {
     let report = match online::Online::open(dir)
@@ -1287,7 +1330,7 @@ mod tests {
                 Cli::try_parse_from(["agm", "verify", "--store", "/srv/agm"]),
                 Ok(Cli {
                     offline: OfflineCommands {
-                        command: Some(OfflineSubcommands::Verify { store }),
+                        command: Some(OfflineSubcommands::Verify { store, online: None, .. }),
                     },
                     ..
                 }) if store == std::path::Path::new("/srv/agm")
@@ -1300,7 +1343,7 @@ mod tests {
                 Cli::try_parse_from(["agm", "verify"]),
                 Ok(Cli {
                     offline: OfflineCommands {
-                        command: Some(OfflineSubcommands::Verify { store }),
+                        command: Some(OfflineSubcommands::Verify { store, online: None, .. }),
                     },
                     ..
                 }) if store == std::path::Path::new(DEFAULT_STORE)
