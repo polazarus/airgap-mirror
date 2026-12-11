@@ -94,3 +94,32 @@ Status: **open**: R1–R17, R19 and R20 done, R18 open; R15–R17 found while do
 - [x] **R20. Import finds files as protocol §6.1 says.** The importer read only the archives `volume.json` lists, and matched entries by their exact path. So a `layout = "tree"` volume imported nothing, and neither did an archive a scanner extracted below the volume or repacked under another name, although §6.1 and §5.5 promise all three work.
   - *Done 2026-12-11:* import walks every file under the volume directory. A file whose last three path segments are a listed payload path or a `meta/<hh>/<h12>-…` path is a candidate as it is; any other ZIP or tar, recognised by content (`Source::sniff`), is read entry by entry under the same rule. Each candidate is bounded by its own listed size, or `max_blob`. A tree-layout volume had no `max_blob` to bound structural reads, so it now lists one `meta` entry naming the `meta` directory (protocol §5.3). Logical paths ending in `/` are refused. Tests: a tree-layout volume, and one whose payload archive was extracted and whose meta archive was renamed, both import whole.
 
+# Plan: finish phase 1 (asked 2026-12-11)
+
+What DESIGN §11.3 lists for phases 1a and 1b and the code does not do yet. One commit per item, with its tests and its docs; each is ticked here when done.
+
+## Phase 1a
+
+- [ ] **P1. Staging retention** (protocol §6.4). `agm import --drop-pending` on the CLI, and staged volumes dropped 90 days after they were staged, with the staged blobs no remaining volume lists.
+- [ ] **P2. Online history retention and GC** (DESIGN §3.5). `[history] retention` trims each history to its window (the latest snapshot always stays); `agm gc --online` removes payload blobs no kept root reaches, and structural blobs only after `metadata_retention` (default 3 years).
+- [ ] **P3. `agm verify --online`** (DESIGN §3.5, scrub). Re-hash every blob of the online store; re-fetch a corrupted one while its URL still serves the same hash.
+- [ ] **P4. Serving: HTTP/2, hosts and DNS snippets** (DESIGN §5). HTTP/2 through ALPN beside HTTP/1.1; `agm serve --print hosts|dnsmasq|unbound --address <ip>` prints the names the site serves in each form.
+- [ ] **P5. The phase 1a tests still missing** (DESIGN §11.3):
+  - golden files for every JSON format and the tree-node encoding against the spec;
+  - determinism: same inputs and reference time give byte-identical roots, bundle ids and `volume.json`;
+  - a crash injected mid-import leaves the previous state intact;
+  - signatures cross-checked with `sqv` (skipped when it is not installed);
+  - end to end: a removed payload file is a hole, served `410`, then a late copy fills it; a replayed old volume is ignored; an export into a directory, interrupted and resumed.
+
+## Phase 1b
+
+- [ ] **P6. Check C2:** two v6 keys, concatenated signatures, `sqv --signatures 2`; rPGP parses the file. Result written into DESIGN §4.
+- [ ] **P7. Groups, quorum policies and `agm cosign`** (protocol §9.1, §9.2). `trust/groups.json` and `trust/policy.json`, the `accept`/`all` clauses with distinct signers per clause, and `agm cosign` appending a signature.
+- [ ] **P8. SLH-DSA-SHAKE-128s** (protocol §9.1, algorithm 32): an optional signing subkey, a signature by it beside the primary one, and the hash-only hedge policy `[30, 32]`.
+- [ ] **P9. Trust statements with epochs** (protocol §9.3): statements made and signed online, carried in every volume, applied offline in epoch order under the policy of their epoch; loosening waits for `agm trust accept-policy`.
+- [ ] **P10. Manual digest** (modes.md §3.1): `agm sign` prints a short digest of `volume.json`; `agm import --expect-digest` compares it.
+- [ ] **P11. `agm import --watch`** (protocol §5.7): a landing directory, settling, late arrivals.
+- [ ] **P12. Media profiles** (protocol §5.8, R18): `agm export --media exfat|ntfs|iso:<capacity>`, the §5.8 checks, parts for files of 4 GiB or more on ISO, and `agm iso` through `xorriso` (its test skipped when it is not installed).
+- [ ] **P13. Bootstrap and `agm self-update`** (protocol §9.4).
+- [ ] **P14. The phase 1b tests** (DESIGN §11.3) not covered by P6–P13.
+
