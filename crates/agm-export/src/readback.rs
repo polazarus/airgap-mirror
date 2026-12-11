@@ -87,7 +87,13 @@ pub fn read_back(volume: &BuiltVolume) -> Result<ReadBack, Error> {
 /// The files of the volume to re-read, with the byte limit for each
 /// (protocol §5.2, §5.5).
 fn sources(volume: &BuiltVolume, payload_limit: u64) -> Vec<(PathBuf, u64)> {
-    if volume.manifest.archives.is_empty() && volume.manifest.meta.is_empty() {
+    if volume.manifest.archives.is_empty()
+        && volume
+            .manifest
+            .meta
+            .iter()
+            .all(|meta| meta.file == agm_core::volume::META_DIRECTORY)
+    {
         // `layout = "tree"`: the files are plain files below the volume
         // directory, so the directory itself is read as a tree.
         return vec![(volume.path.clone(), payload_limit)];

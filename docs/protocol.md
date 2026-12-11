@@ -481,7 +481,7 @@ Every path in a volume, including an extraction directory prefix of up to 40 cha
 | `transitions[].keep` | the **complete** kept roots of this repository after the transition, including `result`. Online retention decides it, and roots leaving it are GC'd offline (§7.4). |
 | `transitions[].needs` | carry transitions this one depends on (below) |
 | `transitions[].files` | this transition's payload files and git bundles, each with its logical `path`. **The array position is the file's index**, which repair lines use with the transition's `tid` (§4.2.2). A file shared by several transitions is listed in each, and stored once in the archives. |
-| `meta` | the structural archives, for information and for limits: `bytes` is the total uncompressed size, and `max_blob` the largest structural blob. The importer uses both as read limits (§5.5). |
+| `meta` | the structural archives, for information and for limits: `bytes` is the total uncompressed size, and `max_blob` the largest structural blob. The importer uses both as read limits (§5.5). With `layout = "tree"` there are no archives, and one entry whose `file` is the directory `meta` carries the same figures for the plain structural files. |
 | `archives` | the transport archives as written. For information only: the importer never requires an archive to be present or unchanged (§5.5). |
 | `trust` | key-transition statements (§9.3), usually empty |
 | `totals` | figures for this volume |

@@ -150,7 +150,18 @@ pub fn write_volume(
         volumes: plan.volumes,
         created: plan.created.clone(),
         transitions: sorted_transitions(plan),
-        meta: meta_archives(&meta_batches, &blobs),
+        meta: match options.layout {
+            Layout::Archives => meta_archives(&meta_batches, &blobs),
+            // The plain structural files still need their read limits
+            // (protocol §5.3): one entry for the `meta` directory.
+            Layout::Tree => meta_archives(
+                &[ArchiveBatch {
+                    path: META_DIR.to_string(),
+                    range: 0..blobs.len(),
+                }],
+                &blobs,
+            ),
+        },
         archives: payload_batches
             .iter()
             .map(|batch| batch.path.clone())

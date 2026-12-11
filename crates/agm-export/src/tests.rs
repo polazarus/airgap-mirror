@@ -562,7 +562,10 @@ fn tree_layout_writes_plain_files_at_their_logical_paths() {
         "{:?}",
         built.manifest.archives
     );
-    assert!(built.manifest.meta.is_empty(), "{:?}", built.manifest.meta);
+    // One `meta` entry names the directory, for the read limits.
+    assert_eq!(built.manifest.meta.len(), 1, "{:?}", built.manifest.meta);
+    assert_eq!(built.manifest.meta[0].file, "meta");
+    assert_eq!(built.manifest.meta[0].blobs, 3);
     assert!(!built.path.join("payload").exists());
     assert_eq!(
         std::fs::read(built.path.join(&case.payload[0])).unwrap(),

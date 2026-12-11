@@ -100,20 +100,8 @@ impl Source {
         if path.is_dir() {
             return Source::Directory;
         }
-        if let Ok(mut file) = File::open(path) {
-            let mut head = [0u8; 512];
-            if let Ok(read) = file.read(&mut head) {
-                let head = &head[..read];
-                if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
-                    return Source::Zip;
-                }
-                if head.starts_with(&[0x1f, 0x8b]) {
-                    return Source::Tar;
-                }
-                if head.len() >= 262 && &head[257..262] == b"ustar" {
-                    return Source::Tar;
-                }
-            }
+        if let Some(source) = Source::sniff(path) {
+            return source;
         }
         let name = path
             .file_name()
@@ -123,6 +111,24 @@ impl Source {
         } else {
             Source::Tar
         }
+    }
+
+    /// The archive kind of a file from its content alone, or `None` when it
+    /// does not look like an archive: what a scan of a whole volume
+    /// directory uses to tell archives from plain files (protocol §6.1).
+    #[must_use]
+    pub fn sniff(path: &Path) -> Option<Self> {
+        let mut file = File::open(path).ok()?;
+        let mut head = [0u8; 512];
+        let read = file.read(&mut head).ok()?;
+        let head = &head[..read];
+        if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
+            return Some(Source::Zip);
+        }
+        if head.starts_with(&[0x1f, 0x8b]) || (head.len() >= 262 && &head[257..262] == b"ustar") {
+            return Some(Source::Tar);
+        }
+        None
     }
 }
 

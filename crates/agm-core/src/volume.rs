@@ -816,13 +816,24 @@ impl File {
     }
 }
 
+/// Whether `file` may name structural data: an archive under `meta/`
+/// (protocol §5.2), or with `layout = "tree"` the directory `meta` that
+/// holds the plain structural files (§5.3).
+fn is_meta_file(file: &str) -> bool {
+    file == META_DIRECTORY || (is_logical_path(file) && file.starts_with("meta/"))
+}
+
+/// The directory of the structural data in a volume (protocol §5.2).
+pub const META_DIRECTORY: &str = "meta";
+
 impl MetaArchive {
     /// Validate the archive's path.
     ///
     /// # Errors
-    /// Returns an error if it is not a relative path under `meta/`.
+    /// Returns an error if it is neither a relative path under `meta/` nor
+    /// the directory `meta` itself.
     pub fn validate(&self, path: &str) -> Result<(), Error> {
-        if !is_logical_path(&self.file) || !self.file.starts_with("meta/") {
+        if !is_meta_file(&self.file) {
             return Err(invalid(&format!("{path}.file"), &self.file));
         }
         Ok(())
@@ -834,8 +845,7 @@ impl MetaArchive {
         };
         check_fields(object, &["file", "blobs", "bytes", "max_blob"], path)?;
         let file = string(object, "file", path)?;
-        // Protocol §5.2: structural archives live under `meta/`.
-        if !is_logical_path(&file) || !file.starts_with("meta/") {
+        if !is_meta_file(&file) {
             return Err(invalid(&format!("{path}.file"), file));
         }
         Ok(Self {
@@ -978,6 +988,8 @@ pub fn is_logical_path(text: &str) -> bool {
     !text.is_empty()
         && is_printable(text, 200)
         && !text.starts_with('/')
+        // A logical path names a file, never a directory.
+        && !text.ends_with('/')
         && !text.contains("//")
         && text
             .split('/')
@@ -1180,6 +1192,22 @@ mod tests {
         let mut volume = sample();
         volume.transitions[0].keep = vec![hash(3)];
         assert!(volume.to_cjson().is_err());
+    }
+
+    #[test]
+    fn meta_names_an_archive_under_meta_or_the_directory_itself() {
+        for (file, ok) in [
+            ("meta/0001.zip", true),
+            ("meta", true),
+            ("meta/", false),
+            ("metadata", false),
+            ("payload/0001.zip", false),
+            ("../meta", false),
+        ] {
+            let mut volume = sample();
+            volume.meta[0].file = file.to_string();
+            assert_eq!(volume.to_cjson().is_ok(), ok, "{file}");
+        }
     }
 
     #[test]

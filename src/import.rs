@@ -16,9 +16,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use agm_archive::reader::{self, Entry, Limits};
+use agm_archive::reader::{self, Limits};
 use agm_core::root::Root;
 use agm_core::store::Hash;
 use agm_core::tree::{EntryKind, Node};
@@ -223,8 +223,7 @@ pub(crate) fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<R
 
     let mut collected = Collected::default();
     let expected = payload_files(&volume);
-    scan_payload(volume_dir, &volume, &store, &expected, &mut collected)?;
-    scan_structural(volume_dir, &volume, &store, &mut collected)?;
+    scan_volume(volume_dir, &volume, &store, &expected, &mut collected)?;
 
     // A structural blob is authenticated by being reachable from a root in
     // `keep`, not by being listed, so only the reachable ones are used
@@ -294,101 +293,207 @@ fn payload_files(volume: &Volume) -> BTreeMap<String, (Hash, u64)> {
     files
 }
 
-/// Read the payload archives and stage every entry whose bytes hash to a
-/// listed payload file (protocol §5.5, §6.1), streaming each one.
+/// Collect the payload and structural blobs of the volume from every file
+/// under its directory, streaming each into staging (protocol §6.1).
+///
+/// A file whose path ends with a listed payload path, or has the shape
+/// `meta/<hh>/<h12>-<name>`, is a candidate as it is: payload files may
+/// travel outside the archives, and a scanner may have extracted an
+/// archive anywhere below the volume. Any other file that is a ZIP or tar
+/// archive by its content is read entry by entry under the same rule,
+/// whatever its name, so an archive repacked under another name still
+/// counts. A listed archive that cannot be read fails the import, as
+/// before; any other file that cannot be read is skipped.
+///
+/// Each candidate is read no further than its own limit: its listed size
+/// plus one for a payload file, the largest `max_blob` of the `meta`
+/// archives plus one for a structural blob. A payload file already
+/// collected from another copy is not read again.
 ///
 /// # Errors
-/// Returns the message for stderr when an archive cannot be read.
-fn scan_payload(
+/// Returns the message for stderr when the directory or a listed archive
+/// cannot be read, or staging cannot be written.
+fn scan_volume(
     volume_dir: &Path,
     volume: &Volume,
     store: &ImportStore,
     expected: &BTreeMap<String, (Hash, u64)>,
     collected: &mut Collected,
 ) -> Result<(), String> {
-    // One limit for the whole set, the largest listed size plus one, so an
-    // entry that grew in transit is cut off (protocol §5.5).
-    let limit = expected
+    let meta_limit = volume
+        .meta
+        .iter()
+        .map(|meta| meta.max_blob)
+        .max()
+        .unwrap_or_default()
+        .saturating_add(1);
+    let payload_limit = expected
         .values()
         .map(|&(_, size)| size)
         .max()
         .unwrap_or_default()
         .saturating_add(1);
     let limits = Limits {
-        max_entry_bytes: limit,
+        max_entry_bytes: meta_limit.max(payload_limit),
     };
-    for archive in &volume.archives {
-        let path = volume_dir.join(archive);
-        let Some(summary) = scan_archive(&path, limits, |entry| {
-            let entry_path = entry.path().to_string();
-            let Some(&(hash, size)) = expected.get(&entry_path) else {
-                collected.ignored += 1;
-                return Ok(());
-            };
-            let Some(incoming) = receive_entry(store, entry)? else {
-                collected.ignored += 1;
-                return Ok(());
-            };
-            if entry.oversize() || incoming.size() != size || incoming.hash() != hash {
-                // Altered bytes are never stored: dropping `incoming`
-                // removes them, and the file is a hole (protocol §6.1).
-                collected.ignored += 1;
-                return Ok(());
-            }
-            incoming.keep().map_err(std::io::Error::other)?;
-            collected.payload.insert(hash);
-            Ok(())
-        })?
-        else {
+    let listed: BTreeSet<&str> = volume
+        .archives
+        .iter()
+        .map(String::as_str)
+        .chain(volume.meta.iter().map(|meta| meta.file.as_str()))
+        .collect();
+    let mut candidate = Candidate {
+        store,
+        expected,
+        meta_limit,
+        collected,
+    };
+    for (relative, path) in volume_files(volume_dir)? {
+        if candidate.wanted(&relative) {
+            let mut file = fs::File::open(&path)
+                .map_err(|error| format!("reading {}: {error}", path.display()))?;
+            candidate
+                .offer(&relative, &mut file)
+                .map_err(|error| format!("reading {}: {error}", path.display()))?;
             continue;
-        };
-        collected.ignored += count(summary.skipped.len());
+        }
+        if reader::Source::sniff(&path).is_none() {
+            candidate.collected.ignored += 1;
+            continue;
+        }
+        match reader::scan(&path, limits, |entry| {
+            let entry_path = entry.path().to_string();
+            candidate.offer(&entry_path, entry)
+        }) {
+            Ok(summary) => candidate.collected.ignored += count(summary.skipped.len()),
+            Err(error) if listed.contains(relative.as_str()) => {
+                return Err(format!("reading {}: {error}", path.display()));
+            }
+            Err(_) => candidate.collected.ignored += 1,
+        }
     }
     Ok(())
 }
 
-/// Read the structural archives and stage every entry whose bytes hash to
-/// the `<hh><h12>` prefix of its own path (protocol §6.1).
+/// Every regular file below the volume directory, with its path relative
+/// to it, sorted, leaving out the manifest, its signature, the README and
+/// the temporary files of an unfinished write. Links are not followed.
 ///
 /// # Errors
-/// Returns the message for stderr when an archive cannot be read.
-fn scan_structural(
-    volume_dir: &Path,
-    volume: &Volume,
-    store: &ImportStore,
-    collected: &mut Collected,
-) -> Result<(), String> {
-    for meta in &volume.meta {
-        let path = volume_dir.join(&meta.file);
-        let limits = Limits {
-            max_entry_bytes: meta.max_blob.saturating_add(1),
-        };
-        let Some(summary) = scan_archive(&path, limits, |entry| {
-            let Some(prefix) = structural_prefix(entry.path()) else {
-                collected.ignored += 1;
-                return Ok(());
+/// Returns the message for stderr when a directory cannot be read.
+fn volume_files(volume_dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut files = Vec::new();
+    let mut stack = vec![(volume_dir.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
+        let entries =
+            fs::read_dir(&dir).map_err(|error| format!("reading {}: {error}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("reading {}: {error}", dir.display()))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let relative = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
             };
-            let Some(incoming) = receive_entry(store, entry)? else {
-                collected.ignored += 1;
-                return Ok(());
-            };
-            let hash = incoming.hash();
-            if entry.oversize() || !hash.to_hex().starts_with(&prefix) {
-                collected.ignored += 1;
-                return Ok(());
+            let kind = entry
+                .file_type()
+                .map_err(|error| format!("reading {}: {error}", entry.path().display()))?;
+            if kind.is_dir() {
+                stack.push((entry.path(), relative));
+            } else if kind.is_file() && !skipped(&prefix, &name) {
+                files.push((relative, entry.path()));
             }
-            if incoming.keep().map_err(std::io::Error::other)? {
-                collected.placed.insert(hash);
-            }
-            collected.structural.insert(hash);
-            Ok(())
-        })?
-        else {
-            continue;
-        };
-        collected.ignored += count(summary.skipped.len());
+        }
     }
-    Ok(())
+    files.sort();
+    Ok(files)
+}
+
+/// Whether a file named `name` in the directory `prefix` of the volume is
+/// not a candidate: the manifest, its signature and the README at the top,
+/// and anywhere the temporary files an unfinished write leaves (protocol
+/// §5.5), `.tmp-*` and `*.tmp` whatever their case.
+fn skipped(prefix: &str, name: &str) -> bool {
+    let top = prefix.is_empty() && [VOLUME_FILE, SIGNATURE_FILE, "README.txt"].contains(&name);
+    let temporary = name.starts_with(".tmp")
+        || Path::new(name)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("tmp"));
+    top || temporary
+}
+
+/// The logical path a candidate stands for: its last three segments,
+/// `files/<hh>/<h12>-<name>` or `meta/<hh>/<h12>-<name>`, wherever it was
+/// extracted (protocol §6.1).
+fn logical_suffix(path: &str) -> &str {
+    let mut cut = path.len();
+    for _ in 0..3 {
+        match path[..cut].rfind('/') {
+            Some(slash) => cut = slash,
+            None => return path,
+        }
+    }
+    &path[cut + 1..]
+}
+
+/// What a candidate file or archive entry is checked against.
+struct Candidate<'a> {
+    store: &'a ImportStore,
+    expected: &'a BTreeMap<String, (Hash, u64)>,
+    meta_limit: u64,
+    collected: &'a mut Collected,
+}
+
+impl Candidate<'_> {
+    /// Whether a plain file at `path` is a candidate as it is.
+    fn wanted(&self, path: &str) -> bool {
+        let logical = logical_suffix(path);
+        self.expected.contains_key(logical) || structural_prefix(logical).is_some()
+    }
+
+    /// Offer one candidate: stage it when its bytes are what its path
+    /// says, and count it as ignored otherwise. Altered bytes are never
+    /// stored: dropping the incoming copy removes them, and the file stays
+    /// a hole (protocol §6.1).
+    fn offer(&mut self, path: &str, reader: &mut dyn Read) -> std::io::Result<()> {
+        let logical = logical_suffix(path);
+        if let Some(&(hash, size)) = self.expected.get(logical) {
+            if self.collected.payload.contains(&hash) {
+                return Ok(());
+            }
+            let Some(incoming) =
+                receive_entry(self.store, &mut reader.take(size.saturating_add(1)))?
+            else {
+                self.collected.ignored += 1;
+                return Ok(());
+            };
+            if incoming.size() != size || incoming.hash() != hash {
+                self.collected.ignored += 1;
+                return Ok(());
+            }
+            incoming.keep().map_err(std::io::Error::other)?;
+            self.collected.payload.insert(hash);
+            return Ok(());
+        }
+        let Some(prefix) = structural_prefix(logical) else {
+            self.collected.ignored += 1;
+            return Ok(());
+        };
+        let Some(incoming) = receive_entry(self.store, &mut reader.take(self.meta_limit))? else {
+            self.collected.ignored += 1;
+            return Ok(());
+        };
+        let hash = incoming.hash();
+        if incoming.size() >= self.meta_limit || !hash.to_hex().starts_with(&prefix) {
+            self.collected.ignored += 1;
+            return Ok(());
+        }
+        if incoming.keep().map_err(std::io::Error::other)? {
+            self.collected.placed.insert(hash);
+        }
+        self.collected.structural.insert(hash);
+        Ok(())
+    }
 }
 
 /// Stream one archive entry into staging.
@@ -402,7 +507,7 @@ fn scan_structural(
 /// Returns an error if staging cannot be written.
 fn receive_entry(
     store: &ImportStore,
-    entry: &mut Entry<'_>,
+    entry: &mut dyn Read,
 ) -> std::io::Result<Option<agm_import::Incoming>> {
     let mut watched = Watched {
         inner: entry,
@@ -417,34 +522,16 @@ fn receive_entry(
 
 /// A reader that remembers whether its source failed, to tell a damaged
 /// entry from a staging write error.
-struct Watched<'a, 'b> {
+struct Watched<'a> {
     /// The entry being read.
-    inner: &'a mut Entry<'b>,
+    inner: &'a mut dyn Read,
     /// Whether a read from it failed.
     failed: bool,
 }
 
-impl Read for Watched<'_, '_> {
+impl Read for Watched<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.inner.read(buf).inspect_err(|_| self.failed = true)
-    }
-}
-
-/// Scan one archive; a file that is not there is an archive that was lost
-/// or quarantined in transit, whose entries all become holes
-/// (protocol §5.5 case 4).
-///
-/// # Errors
-/// Returns the message for stderr when the archive cannot be read.
-fn scan_archive(
-    path: &Path,
-    limits: Limits,
-    sink: impl FnMut(&mut Entry<'_>) -> std::io::Result<()>,
-) -> Result<Option<reader::Summary>, String> {
-    match reader::scan(path, limits, sink) {
-        Ok(summary) => Ok(Some(summary)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("reading {}: {error}", path.display())),
     }
 }
 
@@ -829,6 +916,11 @@ mod tests {
 
     /// As [`exported`], with `bytes` as the crate file.
     fn exported_with(dir: &Path, bytes: &[u8]) -> (BuiltVolume, Hash, Hash) {
+        exported_as(dir, bytes, &WriteOptions::default())
+    }
+
+    /// As [`exported_with`], written with `options`.
+    fn exported_as(dir: &Path, bytes: &[u8], options: &WriteOptions) -> (BuiltVolume, Hash, Hash) {
         let store = Store::open(&dir.join("online")).expect("open the online store");
         let payload = Hash::of(bytes);
         store.insert(&payload, bytes).expect("insert the payload");
@@ -919,8 +1011,8 @@ mod tests {
             }],
             structural: BTreeSet::from([root, tree_hash, index]),
         };
-        let built = write_volume(&plan, &store, &dir.join("media"), &WriteOptions::default())
-            .expect("write the volume");
+        let built =
+            write_volume(&plan, &store, &dir.join("media"), options).expect("write the volume");
         crate::test_signing::sign(&built.path);
         (built, root, payload)
     }
@@ -980,6 +1072,62 @@ mod tests {
         assert!(report.ignored > 0, "the altered entry is ignored");
         let incoming = staging.join("incoming");
         assert_eq!(fs::read_dir(&incoming).map_or(0, Iterator::count), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Import `volume` into a fresh site and check that its one transition
+    /// applied with nothing missing.
+    fn imports_whole(volume: &Path, site: &Path, payload: Hash) {
+        crate::test_signing::trust(site);
+        let report = run(volume, site, true).expect("import the volume");
+        assert!(report.ok(), "{:?}", report.notes);
+        assert_eq!(report.summary(), "applied 1, waiting 0, staged 5 blobs");
+        let imported = ImportStore::open(site).expect("open the site");
+        let state = imported.state(REPOSITORY).unwrap().unwrap();
+        assert_eq!(state.missing, Vec::new());
+        assert!(imported.store().contains(&payload).unwrap());
+    }
+
+    #[test]
+    fn a_tree_layout_volume_imports() {
+        let dir = temp_dir("tree-layout");
+        let options = WriteOptions {
+            layout: agm_archive::options::Layout::Tree,
+            ..WriteOptions::default()
+        };
+        let (built, _root, payload) = exported_as(&dir, PAYLOAD, &options);
+        assert_eq!(built.manifest.archives, Vec::<String>::new());
+        assert_eq!(built.manifest.meta[0].file, "meta");
+        imports_whole(&built.path, &dir.join("site"), payload);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_extracted_or_renamed_archive_still_imports() {
+        let dir = temp_dir("extracted");
+        let (built, _root, payload) = exported(&dir);
+        // A scanner extracts the payload archive somewhere below the
+        // volume and removes it, and the structural archive is renamed.
+        let archive = built.path.join(&built.manifest.archives[0]);
+        let out = built.path.join("scanned").join("payload-0001");
+        agm_archive::reader::scan(
+            &archive,
+            agm_archive::reader::Limits {
+                max_entry_bytes: 1 << 20,
+            },
+            |entry| {
+                let target = out.join(entry.path());
+                fs::create_dir_all(target.parent().unwrap())?;
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes)?;
+                fs::write(target, bytes)
+            },
+        )
+        .unwrap();
+        fs::remove_file(&archive).unwrap();
+        let meta = built.path.join(&built.manifest.meta[0].file);
+        fs::rename(&meta, built.path.join("meta").join("renamed.bin")).unwrap();
+        imports_whole(&built.path, &dir.join("site"), payload);
         let _ = fs::remove_dir_all(&dir);
     }
 

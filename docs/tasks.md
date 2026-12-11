@@ -1,6 +1,6 @@
 # Tasks: review of 2026-12-11
 
-Status: **open**: R1–R17 and R19 done, R18 open; R15–R17 found while doing R5. This review covers `e65f02b..6c6bad0`. The build, clippy pedantic, fmt, 508 tests and `cargo deny` all pass; the issues below are what the tests don't cover. Tick a task in the change that does it.
+Status: **open**: R1–R17, R19 and R20 done, R18 open; R15–R17 found while doing R5. This review covers `e65f02b..6c6bad0`. The build, clippy pedantic, fmt, 508 tests and `cargo deny` all pass; the issues below are what the tests don't cover. Tick a task in the change that does it.
 
 - [x] **R1. Import verifies signatures** (protocol §6.1 check 2, §9.2).
   - *Problem:* `agm import` never reads `volume.json.sig` or the trust store. `src/import.rs`'s roundtrip test imports an unsigned volume into a store with no trust store, and it goes live.
@@ -87,3 +87,9 @@ Status: **open**: R1–R17 and R19 done, R18 open; R15–R17 found while doing R
 
 - [x] **R19. `agm serve` honours `If-Range`** (protocol §7.1.1). The site server answers `Range` but sends no `ETag` and ignores `If-Range`. A path's leaf changes when a new snapshot goes live, so a client that resumes a download across the change gets a file spliced from two versions. Send the leaf's hash as a strong `ETag` (it already identifies the bytes), and answer a `Range` whose `If-Range` matches neither that `ETag` nor `Last-Modified` with the whole leaf (`200`), as RFC 9110 §13.1.5 says.
   - *Done 2026-12-11:* leaves carry their quoted hash as `ETag` (protocol §12 already said so); a non-matching `If-Range` drops the range and sends the whole leaf; `If-None-Match` answers `304`. Fixed on the way: `Last-Modified` went out as RFC 3339, which is not an HTTP date; it is now formatted by `jiff` (RFC 9110 §5.6.7). Protocol §12 spells out all three.
+
+## Found while doing R18
+
+- [x] **R20. Import finds files as protocol §6.1 says.** The importer read only the archives `volume.json` lists, and matched entries by their exact path. So a `layout = "tree"` volume imported nothing, and neither did an archive a scanner extracted below the volume or repacked under another name, although §6.1 and §5.5 promise all three work.
+  - *Done 2026-12-11:* import walks every file under the volume directory. A file whose last three path segments are a listed payload path or a `meta/<hh>/<h12>-…` path is a candidate as it is; any other ZIP or tar, recognised by content (`Source::sniff`), is read entry by entry under the same rule. Each candidate is bounded by its own listed size, or `max_blob`. A tree-layout volume had no `max_blob` to bound structural reads, so it now lists one `meta` entry naming the `meta` directory (protocol §5.3). Logical paths ending in `/` are refused. Tests: a tree-layout volume, and one whose payload archive was extracted and whose meta archive was renamed, both import whole.
+
