@@ -381,12 +381,9 @@ mod tests {
     use agm_core::root::Kind;
     use agm_core::tree::{self, Entry};
     use agm_core::volume::{Base, File, FileKind, Transition};
-    use std::path::PathBuf;
 
-    fn temp_root(tag: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("agm-gc-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        root
+    fn temp_root(tag: &str) -> agm_testutil::TestDir {
+        agm_testutil::TestDir::new(&format!("gc-{tag}"))
     }
 
     fn hash(byte: u8) -> Hash {
@@ -460,7 +457,7 @@ mod tests {
         transition
     }
 
-    fn fixture(tag: &str) -> (PathBuf, ImportStore) {
+    fn fixture(tag: &str) -> (agm_testutil::TestDir, ImportStore) {
         let root = temp_root(tag);
         let site = ImportStore::open(&root).expect("open");
         (root, site)

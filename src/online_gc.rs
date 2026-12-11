@@ -233,10 +233,9 @@ mod tests {
 
     const URL: &str = "https://example.org/tool.tar.gz";
 
-    fn online(tag: &str) -> Online {
-        let dir = std::env::temp_dir().join(format!("agm-online-gc-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+    /// An online directory, and the guard that removes it.
+    fn online(tag: &str) -> (agm_testutil::TestDir, Online) {
+        let dir = agm_testutil::TestDir::new(&format!("online-gc-{tag}"));
         fs::write(
             dir.join(crate::online::CONFIG_FILE),
             format!(
@@ -246,7 +245,8 @@ mod tests {
             ),
         )
         .unwrap();
-        Online::open(&dir).unwrap()
+        let online = Online::open(&dir).unwrap();
+        (dir, online)
     }
 
     /// Fetch `body` as the URL's new content, as `agm sync` would.
@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn retention_trims_histories_and_gc_keeps_structure_longer() {
-        let online = online("retention");
+        let (_dir, online) = online("retention");
         let a = fetched(&online, b"first release of the tool");
         plan(&online, &at(0)).unwrap();
         let b = fetched(&online, b"second release of the tool");
@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn a_missing_node_stops_gc_before_it_removes_anything() {
-        let online = online("damaged");
+        let (_dir, online) = online("damaged");
         fetched(&online, b"a body");
         plan(&online, &at(0)).unwrap();
         let stray = online.store.insert(&Hash::of(b"stray"), b"stray").unwrap();

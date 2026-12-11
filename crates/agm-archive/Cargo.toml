@@ -14,3 +14,6 @@ infer = { version = "0.22", default-features = false }
 sha2 = "0.10"
 tar = { version = "0.4", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+agm-testutil = { path = "../agm-testutil" }

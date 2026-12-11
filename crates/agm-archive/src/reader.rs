@@ -489,11 +489,8 @@ mod tests {
     use crate::writer::ArchiveWriter;
     use std::io::Write;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("agm-read-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> agm_testutil::TestDir {
+        agm_testutil::TestDir::new(&format!("read-{tag}"))
     }
 
     fn limits() -> Limits {

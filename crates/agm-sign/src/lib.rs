@@ -1824,11 +1824,11 @@ mod tests {
     fn sqv_verifies_a_hedged_signature() {
         let hedged = SigningKey::generate_hedged("hedged <sqv@example.org>").unwrap();
         let Some(output) = sqv_check(&[&hedged], 1, "hedged") else {
-            eprintln!("sqv is not installed; skipped");
+            interop_skipped("sqv is not installed; skipped");
             return;
         };
         if lacks_ml_dsa(&output) {
-            eprintln!("this sqv has no ML-DSA-65+Ed25519; skipped");
+            interop_skipped("this sqv has no ML-DSA-65+Ed25519; skipped");
             return;
         }
         assert!(
@@ -1868,6 +1868,16 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    /// Report an interop check skipped for a missing or too old tool, or
+    /// fail when `$AGM_REQUIRE_INTEROP` is set, as in CI.
+    fn interop_skipped(reason: &str) {
+        assert!(
+            std::env::var_os("AGM_REQUIRE_INTEROP").is_none(),
+            "AGM_REQUIRE_INTEROP is set: {reason}"
+        );
+        eprintln!("{reason}");
     }
 
     /// The `sqv` binary: `$AGM_SQV`, or `sqv` on the path; `None` when it
@@ -1961,7 +1971,7 @@ mod tests {
     fn sqv_verifies_what_this_crate_signs() {
         let key = ed25519("ed25519 <sqv@example.org>");
         let Some(output) = sqv_check(&[&key], 1, "one") else {
-            eprintln!("sqv is not installed; skipped");
+            interop_skipped("sqv is not installed; skipped");
             return;
         };
         assert!(
@@ -1973,7 +1983,7 @@ mod tests {
         let hybrid = generate("hybrid <sqv@example.org>");
         let output = sqv_check(&[&hybrid], 1, "hybrid").unwrap();
         if lacks_ml_dsa(&output) {
-            eprintln!("this sqv has no ML-DSA-65+Ed25519; algorithm 30 skipped");
+            interop_skipped("this sqv has no ML-DSA-65+Ed25519; algorithm 30 skipped");
             return;
         }
         assert!(
@@ -2015,11 +2025,11 @@ mod tests {
             // sqv: two distinct signers satisfy 2, not 3; the same signer
             // twice is one.
             let Some(output) = sqv_check(&[&first, &second], 2, "c2") else {
-                eprintln!("sqv is not installed; its half of C2 skipped");
+                interop_skipped("sqv is not installed; its half of C2 skipped");
                 continue;
             };
             if lacks_ml_dsa(&output) {
-                eprintln!("this sqv has no ML-DSA-65+Ed25519; skipped for algorithm 30");
+                interop_skipped("this sqv has no ML-DSA-65+Ed25519; skipped for algorithm 30");
                 continue;
             }
             assert!(

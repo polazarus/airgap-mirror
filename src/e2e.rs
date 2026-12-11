@@ -974,9 +974,19 @@ fn an_export_for_a_medium_is_sized_and_checked_for_it() {
         import(&volume, &from_iso);
         assert_eq!((seq(&from_iso), missing(&from_iso)), (1, 0));
     } else {
-        eprintln!("xorriso is not installed: the ISO image is not made");
+        interop_skipped("xorriso is not installed: the ISO image is not made");
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Report an interop check skipped for a missing or too old tool, or fail
+/// when `$AGM_REQUIRE_INTEROP` is set, as in CI.
+fn interop_skipped(reason: &str) {
+    assert!(
+        std::env::var_os("AGM_REQUIRE_INTEROP").is_none(),
+        "AGM_REQUIRE_INTEROP is set: {reason}"
+    );
+    eprintln!("{reason}");
 }
 
 /// Check a bootstrap directory: its sums, modes, README and signature,
@@ -1012,10 +1022,16 @@ fn check_bootstrap_dir(boot: &Path, written: &crate::bootstrap::Written, binary:
     {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if stderr.contains("No binding signature") {
-            eprintln!("{sqv} cannot check ML-DSA: the sqv cross-check is skipped");
+            interop_skipped(&format!(
+                "{sqv} cannot check ML-DSA: the sqv cross-check is skipped"
+            ));
         } else {
             assert!(output.status.success(), "{stderr}");
         }
+    } else {
+        interop_skipped(&format!(
+            "{sqv} is not installed: the sqv cross-check is skipped"
+        ));
     }
 }
 

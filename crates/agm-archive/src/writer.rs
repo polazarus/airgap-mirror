@@ -333,8 +333,7 @@ mod tests {
 
     #[test]
     fn text_entries_are_deflated() {
-        let dir = std::env::temp_dir().join(format!("agm-archive-w-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = agm_testutil::TestDir::new("archive-w");
         let path = dir.join("archive.zip");
         let mut writer = ArchiveWriter::create(&path, ArchiveFormat::Zip).unwrap();
         let text = "the quick brown fox jumps over the lazy dog. ".repeat(400);
@@ -351,8 +350,7 @@ mod tests {
 
     #[test]
     fn small_entries_are_stored() {
-        let dir = std::env::temp_dir().join(format!("agm-archive-small-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = agm_testutil::TestDir::new("archive-small");
         let path = dir.join("archive.zip");
         let mut writer = ArchiveWriter::create(&path, ArchiveFormat::Zip).unwrap();
         writer.add("tiny", b"hello").unwrap();
@@ -364,8 +362,7 @@ mod tests {
 
     #[test]
     fn compressed_entries_are_stored() {
-        let dir = std::env::temp_dir().join(format!("agm-archive-png-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = agm_testutil::TestDir::new("archive-png");
         let path = dir.join("archive.zip");
         let mut writer = ArchiveWriter::create(&path, ArchiveFormat::Zip).unwrap();
         // A real PNG header, padded with incompressible bytes.
@@ -380,8 +377,7 @@ mod tests {
 
     #[test]
     fn tar_entries_are_stored() {
-        let dir = std::env::temp_dir().join(format!("agm-archive-tar-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = agm_testutil::TestDir::new("archive-tar");
         let path = dir.join("archive.tar");
         let text = "compressible text ".repeat(400);
         let mut writer = ArchiveWriter::create(&path, ArchiveFormat::Tar).unwrap();
@@ -402,8 +398,7 @@ mod tests {
 
     #[test]
     fn a_streamed_entry_matches_the_in_memory_choice_and_hash() {
-        let dir = std::env::temp_dir().join(format!("agm-archive-stream-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = agm_testutil::TestDir::new("archive-stream");
         let path = dir.join("archive.zip");
         // Larger than the sample, so rule 3 deflates the rest as it streams.
         let text = "line of a large index file\n".repeat(20_000);
@@ -428,8 +423,7 @@ mod tests {
 
     #[test]
     fn a_reader_shorter_than_its_size_fails() {
-        let dir = std::env::temp_dir().join(format!("agm-archive-short-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = agm_testutil::TestDir::new("archive-short");
         for format in [ArchiveFormat::Zip, ArchiveFormat::Tar] {
             let mut writer = ArchiveWriter::create(dir.join("archive"), format).unwrap();
             let error = writer

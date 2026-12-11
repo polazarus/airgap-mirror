@@ -190,17 +190,16 @@ mod tests {
         }
     }
 
-    fn online(tag: &str) -> Online {
-        let dir =
-            std::env::temp_dir().join(format!("agm-online-verify-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+    /// An online directory, and the guard that removes it.
+    fn online(tag: &str) -> (agm_testutil::TestDir, Online) {
+        let dir = agm_testutil::TestDir::new(&format!("online-verify-{tag}"));
         fs::write(
             dir.join(crate::online::CONFIG_FILE),
             format!("[repository.tools]\nkind = \"http\"\nurls = [\"{URL}\"]\n"),
         )
         .unwrap();
-        Online::open(&dir).unwrap()
+        let online = Online::open(&dir).unwrap();
+        (dir, online)
     }
 
     /// A body big enough to be stored as a file.
@@ -237,7 +236,7 @@ mod tests {
 
     #[test]
     fn a_sound_store_verifies_without_fetching() {
-        let online = online("sound");
+        let (_dir, online) = online("sound");
         fetched(&online, &body(0));
         let mut server = Serves(Vec::new(), 0);
         let report = verify(&online, &mut server).unwrap();
@@ -248,7 +247,7 @@ mod tests {
 
     #[test]
     fn a_rotten_blob_is_fetched_again() {
-        let online = online("rotten");
+        let (_dir, online) = online("rotten");
         let good = body(0);
         let hash = fetched(&online, &good);
         corrupt(&online, &hash);
@@ -263,7 +262,7 @@ mod tests {
 
     #[test]
     fn a_blob_upstream_no_longer_serves_is_reported() {
-        let online = online("moved-on");
+        let (_dir, online) = online("moved-on");
         let hash = fetched(&online, &body(0));
         corrupt(&online, &hash);
         let newer = body(7);

@@ -14,7 +14,18 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace
+      # The interop tools: `sqv` with ML-DSA (Debian's 1.3 lacks it) for the
+      # signature cross-checks, and `xorriso` for the ISO round trip. With
+      # AGM_REQUIRE_INTEROP set, a test fails instead of skipping without them.
+      - name: Install xorriso
+        run: sudo apt-get update && sudo apt-get install -y xorriso
+      - name: Install sqv 1.6
+        run: >-
+          cargo install sequoia-sqv@1.6.0 --no-default-features
+          --features crypto-rust,sequoia-openpgp/allow-experimental-crypto,sequoia-openpgp/allow-variable-time-crypto
       - run: cargo test --workspace
+        env:
+          AGM_REQUIRE_INTEROP: "1"
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo fmt --all --check
       - uses: EmbarkStudios/cargo-deny-action@v2

@@ -481,7 +481,6 @@ fn invalid(expected: Option<&str>, message: impl std::fmt::Display) -> Error {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
 
     use agm_core::store::Hash;
 
@@ -491,12 +490,8 @@ mod tests {
         Hash::from_bytes([byte; 32])
     }
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("agm-import-state-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create the state directory");
-        dir
+    fn temp_dir(name: &str) -> agm_testutil::TestDir {
+        agm_testutil::TestDir::new(&format!("import-state-{name}"))
     }
 
     fn document(repository: &str, seq: u64, root: Option<Hash>) -> String {

@@ -688,8 +688,9 @@ mod tests {
     }
 
     struct Fixture {
-        root: PathBuf,
+        // The store closes before its directory is removed.
         store: ImportStore,
+        root: agm_testutil::TestDir,
     }
 
     impl Fixture {
@@ -697,11 +698,9 @@ mod tests {
             // A prefix of its own: `state::tests::temp_dir` uses
             // `agm-import-state-<name>-<pid>`, which would otherwise
             // collide with the tag `state-<name>` here.
-            let root = std::env::temp_dir()
-                .join(format!("agm-import-fixture-{test}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&root);
+            let root = agm_testutil::TestDir::new(&format!("import-fixture-{test}"));
             let store = ImportStore::open(&root).expect("open the import store");
-            Self { root, store }
+            Self { store, root }
         }
     }
 
@@ -836,8 +835,7 @@ mod tests {
 
     #[test]
     fn open_creates_the_layout() {
-        let root = std::env::temp_dir().join(format!("agm-import-layout-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = agm_testutil::TestDir::new("import-layout");
         {
             let store = ImportStore::open(&root).expect("open");
             assert!(root.join("store").is_dir());
@@ -852,7 +850,6 @@ mod tests {
         // Reopening an existing root keeps it and its contents.
         let reopened = ImportStore::open(&root).expect("reopen");
         assert_eq!(reopened.store().list().expect("list"), Vec::new());
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -144,16 +144,12 @@ mod tests {
     use super::*;
     use crate::options::ArchiveFormat;
     use crate::writer::ArchiveWriter;
-    use std::path::PathBuf;
 
     /// A limit comfortably above every entry these tests write.
     const LIMIT: u64 = 1024 * 1024;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("agm-resume-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> agm_testutil::TestDir {
+        agm_testutil::TestDir::new(&format!("resume-{tag}"))
     }
 
     fn digest(data: &[u8]) -> [u8; 32] {

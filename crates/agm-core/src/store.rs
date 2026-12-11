@@ -976,10 +976,8 @@ mod tests {
         store.contains_inline(hash)
     }
 
-    fn temp_root(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("agm-core-{}-{}", tag, std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+    fn temp_root(tag: &str) -> agm_testutil::TestDir {
+        agm_testutil::TestDir::new(&format!("core-{tag}"))
     }
 
     fn format_of(root: &Path) -> Option<u64> {
@@ -1011,7 +1009,6 @@ mod tests {
         let root = temp_root("format-new");
         drop(Store::open(&root).unwrap());
         assert_eq!(format_of(&root), Some(FORMAT_VERSION));
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1029,7 +1026,6 @@ mod tests {
         assert_eq!(store.get(&hash).unwrap(), Some(bytes.to_vec()));
         drop(store);
         assert_eq!(format_of(&root), Some(1));
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -1047,7 +1043,6 @@ mod tests {
         );
         assert!(error.to_string().contains("update agm"), "{error}");
         assert_eq!(format_of(&root), Some(FORMAT_VERSION + 1));
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

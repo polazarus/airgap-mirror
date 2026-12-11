@@ -17,6 +17,7 @@ members = [
     "crates/agm-src-uv",
     "crates/agm-src-ghrel",
     "crates/agm-serve",
+    "crates/agm-testutil",
 ]
 resolver = "3"
 
@@ -68,6 +69,7 @@ nix = { version = "0.32", default-features = false, features = ["fs"] }
 
 [dev-dependencies]
 agm-plan = { path = "crates/agm-plan" }
+agm-testutil = { path = "crates/agm-testutil" }
 
 [[bin]]
 name = "agm"

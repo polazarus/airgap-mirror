@@ -57,6 +57,7 @@ dependencies = [
 name = "agm-archive"
 version = "0.1.0"
 dependencies = [
+ "agm-testutil",
  "flate2",
  "infer",
  "sha2",
@@ -68,6 +69,7 @@ dependencies = [
 name = "agm-core"
 version = "0.1.0"
 dependencies = [
+ "agm-testutil",
  "jiff",
  "redb",
  "serde_json",
@@ -88,6 +90,7 @@ name = "agm-import"
 version = "0.1.0"
 dependencies = [
  "agm-core",
+ "agm-testutil",
  "jiff",
  "serde_json",
 ]
@@ -196,6 +199,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "agm-testutil"
+version = "0.1.0"
+
+[[package]]
 name = "airgap-mirror"
 version = "0.1.0"
 dependencies = [
@@ -208,6 +215,7 @@ dependencies = [
  "agm-serve",
  "agm-sign",
  "agm-src-http",
+ "agm-testutil",
  "bytes",
  "clap",
  "clap_complete",
