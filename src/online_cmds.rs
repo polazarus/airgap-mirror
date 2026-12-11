@@ -443,7 +443,7 @@ pub(crate) fn export(
         });
     }
     let bundle = bundle_id(reference_time, &transitions).map_err(|error| error.to_string())?;
-    let plans = plan_volumes(
+    let mut plans = plan_volumes(
         &online.store,
         &bundle,
         reference_time,
@@ -452,6 +452,11 @@ pub(crate) fn export(
         volume_size,
     )
     .map_err(|error| format!("planning the volumes: {error}"))?;
+    // Every volume carries every signed trust statement (protocol §9.3).
+    let trust = crate::trust_chain::carried(&online.dir)?;
+    for plan in &mut plans {
+        plan.trust.clone_from(&trust);
+    }
     let built = write_volumes(online, &plans, to, volume_size)?;
     // The history records each transition whole: carries are only how it
     // travels (protocol §5.3).

@@ -624,3 +624,143 @@ fn holes_late_copies_replays_and_a_resumed_export() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Export the next weekly release and return the volume, unsigned.
+fn release_unsigned(online: &Online, dir: &Path, n: u32, time: &str) -> PathBuf {
+    let built = export(
+        online,
+        &ExportKind::Channel("weekly".to_string()),
+        &dir.join(format!("media-{n}")),
+        time,
+        0,
+    )
+    .unwrap();
+    built[0].path.clone()
+}
+
+/// A new release of `a.txt` with `body`, planned at `time`.
+fn new_upstream(online: &Online, dir: &Path, generation: u64, body: &[u8], time: &str) {
+    let upstream = Upstream::start(dir, generation, &[("a.txt", body.to_vec())]);
+    sync(online, &mut upstream.fetcher()).unwrap();
+    drop(upstream);
+    plan(online, time).unwrap();
+}
+
+#[test]
+fn a_key_rotation_travels_in_volumes() {
+    use agm_sign::{Action, Policy, Statement};
+
+    let dir = std::env::temp_dir().join(format!("agm-e2e-rotation-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        format!(
+            "[repository.misc]\nkind = \"http\"\nurls = [\"https://{HOST}/a.txt\"]\n\n\
+             [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n"
+        ),
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let old = crate::test_signing::key();
+    let new = agm_sign::SigningKey::generate("New <new@example.org>").unwrap();
+    let site_a = site(&dir, "a");
+    let site_b = site(&dir, "b");
+    let epoch = |site: &Path| crate::read_trust(site).unwrap().epoch();
+
+    // Epoch 1, signed by the old key: trust the new one. Release 1 carries
+    // it, and is still signed by the old key.
+    let mut add = Statement::new(0, Action::Add);
+    add.cert = Some(new.certificate_armored().unwrap());
+    crate::trust_chain::add(&online_dir, add).unwrap();
+    crate::trust_chain::sign(&online_dir, 1, old).unwrap();
+    new_upstream(&online, &dir, 1, b"one", "2026-12-07T00:00:00Z");
+    let week1 = release_unsigned(&online, &dir, 1, "2026-12-07T00:00:00Z");
+    crate::test_signing::sign_with(&week1, old);
+    import(&week1, &site_a);
+    assert_eq!(epoch(&site_a), 1);
+
+    // Epoch 2, signed by the new key: revoke the old one. Release 2 is
+    // signed by the new key only.
+    let mut revoke = Statement::new(0, Action::Revoke);
+    revoke.cert = Some(old.certificate_armored().unwrap());
+    crate::trust_chain::add(&online_dir, revoke).unwrap();
+    crate::trust_chain::sign(&online_dir, 2, &new).unwrap();
+    new_upstream(&online, &dir, 2, b"two", "2026-12-14T00:00:00Z");
+    let week2 = release_unsigned(&online, &dir, 2, "2026-12-14T00:00:00Z");
+    crate::test_signing::sign_with(&week2, &new);
+    import(&week2, &site_a);
+    assert_eq!((epoch(&site_a), seq(&site_a)), (2, 2));
+    let trust = crate::read_trust(&site_a).unwrap();
+    assert!(trust.get(&old.fingerprint()).unwrap().revoked_at.is_some());
+
+    // Site B missed release 1: release 2 brings it through both epochs.
+    import(&week2, &site_b);
+    assert_eq!(epoch(&site_b), 2);
+
+    // Release 1 replayed at A: its statement is skipped, and its signer
+    // is revoked now.
+    let error = crate::import::run(&week1, &site_a, true).unwrap_err();
+    assert!(error.starts_with("untrusted-signer: "), "{error}");
+    assert_eq!(epoch(&site_a), 2);
+
+    // Epoch 3 tightens the policy to two signers: immediate. Epoch 4
+    // loosens it back, which waits for the operator at the site.
+    let third = agm_sign::SigningKey::generate("Third <third@example.org>").unwrap();
+    let policy = |signers: u32| {
+        Policy::from_json(&format!(
+            r#"{{"agm":"trust-policy/1","accept":[{{"all":[{{"signers":{signers},"algorithms":[30]}}]}}]}}"#
+        ))
+        .unwrap()
+    };
+    let mut add = Statement::new(0, Action::Add);
+    add.cert = Some(third.certificate_armored().unwrap());
+    crate::trust_chain::add(&online_dir, add).unwrap();
+    crate::trust_chain::sign(&online_dir, 3, &new).unwrap();
+    let mut tighten = Statement::new(0, Action::SetPolicy);
+    tighten.policy = Some(policy(2));
+    crate::trust_chain::add(&online_dir, tighten).unwrap();
+    crate::trust_chain::sign(&online_dir, 4, &new).unwrap();
+    let mut loosen = Statement::new(0, Action::SetPolicy);
+    loosen.policy = Some(policy(1));
+    crate::trust_chain::add(&online_dir, loosen).unwrap();
+    // Epoch 5 is under the two-signer policy of epoch 4.
+    crate::trust_chain::sign(&online_dir, 5, &new).unwrap();
+    crate::trust_chain::sign(&online_dir, 5, &third).unwrap();
+    assert!(
+        crate::trust_chain::sign(&online_dir, 5, &third).is_err(),
+        "signed twice"
+    );
+    new_upstream(&online, &dir, 3, b"three", "2026-12-21T00:00:00Z");
+    let week3 = release_unsigned(&online, &dir, 3, "2026-12-21T00:00:00Z");
+    crate::test_signing::sign_with(&week3, &new);
+    // One signer is not enough under the policy of epoch 4.
+    let error = crate::import::run(&week3, &site_a, true).unwrap_err();
+    assert!(error.starts_with("policy-not-met: "), "{error}");
+    assert_eq!(epoch(&site_a), 2, "nothing is kept from a refused volume");
+    let path = week3.join(crate::SIGNATURE_FILE);
+    let mut file = fs::read(&path).unwrap();
+    file.extend(
+        third
+            .sign_detached(&fs::read(week3.join(crate::VOLUME_FILE)).unwrap())
+            .unwrap(),
+    );
+    fs::write(&path, file).unwrap();
+    let report = crate::import::run(&week3, &site_a, true).unwrap();
+    assert!(report.ok(), "{:?}", report.notes);
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("accept-policy")),
+        "{:?}",
+        report.notes
+    );
+    assert_eq!(epoch(&site_a), 4, "the loosening waits");
+    let (epoch_now, _) = crate::trust_chain::accept_policy(&site_a).unwrap();
+    assert_eq!(epoch_now, 5);
+    assert_eq!(crate::read_policy(&site_a).unwrap().1, policy(1));
+
+    let _ = fs::remove_dir_all(&dir);
+}

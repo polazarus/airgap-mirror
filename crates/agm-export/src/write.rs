@@ -173,7 +173,7 @@ pub fn write_volume(
             .iter()
             .map(|batch| batch.path.clone())
             .collect(),
-        trust: Vec::new(),
+        trust: plan.trust.clone(),
         totals: Totals {
             blobs: count(payload.len()),
             bytes: total(payload.values().map(|file| file.size)),

@@ -11,3 +11,5 @@ workspace = true
 [dependencies]
 agm-archive = { path = "../agm-archive" }
 agm-core = { path = "../agm-core" }
+# The trust statements a volume carries, as raw values (protocol §9.3).
+serde_json = "1"

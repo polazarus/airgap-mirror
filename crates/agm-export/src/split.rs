@@ -69,6 +69,7 @@ pub fn plan_volumes(
             created: created.to_string(),
             transitions,
             structural: declared,
+            trust: Vec::new(),
         });
     }
     Ok(plans)

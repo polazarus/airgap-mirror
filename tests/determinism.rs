@@ -178,6 +178,7 @@ fn volume_plan(bundle: String, transitions: Vec<Transition>) -> VolumePlan {
         created: REFERENCE_TIME.to_string(),
         transitions,
         structural: BTreeSet::new(),
+        trust: Vec::new(),
     }
 }
 

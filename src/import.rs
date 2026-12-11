@@ -82,7 +82,7 @@ fn check_signature(
     volume_dir: &Path,
     manifest: &[u8],
     store_dir: &Path,
-) -> Result<agm_sign::Accepted, String> {
+) -> Result<(agm_sign::Accepted, Option<String>), String> {
     let path = volume_dir.join(SIGNATURE_FILE);
     let signature = read_bounded(&path, agm_sign::MAX_SIGNATURE).map_err(|error| match error {
         Bounded::Missing => format!("bad-signature: {} is missing", path.display()),
@@ -93,16 +93,29 @@ fn check_signature(
         ),
         Bounded::Io(error) => format!("reading {}: {error}", path.display()),
     })?;
-    let trust = crate::read_trust(store_dir)?;
-    if trust.fingerprints().is_empty() {
+    // The volume's trust statements first, each under the policy of its
+    // epoch; then the volume's own signatures under the result (protocol
+    // §9.3).
+    let (state, changed, note) = crate::trust_chain::apply(store_dir, manifest)?;
+    if state.trust.fingerprints().is_empty() {
         return Err("untrusted-signer: the trust store is empty; run `agm trust add` first".into());
     }
-    let (groups, policy) = crate::read_policy(store_dir)?;
-    newest_signature(store_dir)
+    let accepted = newest_signature(store_dir)
         .and_then(|newest| {
-            agm_sign::verify_volume(&signature, manifest, &trust, &groups, &policy, newest)
+            agm_sign::verify_volume(
+                &signature,
+                manifest,
+                &state.trust,
+                &state.groups,
+                &state.policy,
+                newest,
+            )
         })
-        .map_err(|error| format!("{}: {error}", signature_code(&error)))
+        .map_err(|error| format!("{}: {error}", signature_code(&error)))?;
+    if changed {
+        crate::trust_chain::save_state(store_dir, &state)?;
+    }
+    Ok((accepted, note))
 }
 
 /// The creation time of the newest signature the store accepted, if any.
@@ -216,7 +229,7 @@ pub(crate) fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<R
     let manifest = volume_dir.join(VOLUME_FILE);
     let bytes =
         fs::read(&manifest).map_err(|error| format!("reading {}: {error}", manifest.display()))?;
-    let verification = check_signature(volume_dir, &bytes, store_dir)?;
+    let (verification, trust_note) = check_signature(volume_dir, &bytes, store_dir)?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| format!("parse-error: {} is not UTF-8", manifest.display()))?;
     let volume =
@@ -263,6 +276,7 @@ pub(crate) fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<R
                 .collect::<Vec<_>>()
                 .join(", "),
         ),
+        notes: trust_note.into_iter().collect(),
         ..Report::default()
     };
     if verify {
@@ -1019,6 +1033,7 @@ mod tests {
                 }],
             }],
             structural: BTreeSet::from([root, tree_hash, index]),
+            trust: Vec::new(),
         };
         let built =
             write_volume(&plan, &store, &dir.join("media"), options).expect("write the volume");

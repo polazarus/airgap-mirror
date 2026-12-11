@@ -837,6 +837,13 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
 - **Tightening is immediate; loosening is deliberate:** `set-policy` may make the policy stricter in one step. Making it looser also requires an operator to confirm offline (`agm trust accept-policy`), since a looser policy is what an attacker would want. The chain waits at that statement until then.
 - Rotation takes two epochs: add the new key while the old one is trusted, then revoke the old one.
 - Revocation can also be done by hand: `agm trust revoke`. It doesn't change the epoch.
+- **Encoding details:**
+  - `cert` is the base64 of the binary certificate, for `add` and for `revoke` (the certificate of the signer revoked); the signed `fingerprint` is the certificate's.
+  - `groups` is the map of `trust/groups.json` and `policy` the object of `trust/policy.json`, both without their `agm` tag.
+  - A statement holds exactly the field its action uses, and a volume holds at most one statement per epoch.
+- **Failure:** a statement that cannot apply (a gap in the epochs, signatures that do not satisfy the policy in force, adding a signer already trusted) refuses the volume with `trust-statement-invalid`. Nothing of the chain is kept unless the volume's own signatures are accepted.
+- **Online:** `agm statement add (--add|--revoke <cert> | --set-groups|--set-policy <file>)` appends an unsigned statement at the next epoch to `trust-statements.json` in the online directory; `agm statement sign --epoch <n> --key <key>` adds a signature, once per key. `agm export` carries the statements up to the first unsigned one.
+- **Offline:** a waiting loosening is kept in `trust/pending.json`; `agm trust list` shows it and `agm trust accept-policy` applies it. The trust index, groups and policy are written through a journal (`trust/applying.json`), so a crash never leaves the epoch and the policy out of step.
 
 ### 9.4 Bootstrap
 

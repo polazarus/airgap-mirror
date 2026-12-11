@@ -55,14 +55,17 @@
 //! [`SigningKey::generate_hedged`] adds an `SLH-DSA-SHAKE-128s` signing
 //! subkey (algorithm 32), [`SigningKey::sign_detached`] then signs with
 //! both keys into one file, and a subkey's signature counts for its primary
-//! signer. Still open: trust statements with epochs (protocol §9.3).
+//! signer. [`statement`] holds the trust statements of protocol §9.3 and
+//! the chain that applies them.
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
 pub mod policy;
+pub mod statement;
 
 pub use policy::{Accept, Clause, Groups, Policy};
+pub use statement::{Action, Chain, Statement, TrustState, apply_chain, parse_statements};
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -164,6 +167,14 @@ pub enum Error {
         /// algorithm ids its signatures reported, by fingerprint.
         signed: Vec<(String, Vec<String>)>,
     },
+    /// A trust statement cannot apply (protocol §9.3,
+    /// `trust-statement-invalid`).
+    StatementInvalid {
+        /// The statement's epoch.
+        epoch: u64,
+        /// Why.
+        reason: String,
+    },
     /// The signature was made by a signer the trust store marks as revoked.
     Revoked {
         /// The revoked signer's fingerprint.
@@ -228,6 +239,9 @@ impl fmt::Display for Error {
                     signers.join("; ")
                 )
             }
+            Error::StatementInvalid { epoch, reason } => {
+                write!(f, "the trust statement at epoch {epoch}: {reason}")
+            }
             Error::Revoked { fingerprint } => {
                 write!(f, "the signer {fingerprint} is revoked")
             }
@@ -264,6 +278,7 @@ impl std::error::Error for Error {
             | Error::Untrusted
             | Error::PolicyNotMet { .. }
             | Error::NotAccepted { .. }
+            | Error::StatementInvalid { .. }
             | Error::Revoked { .. }
             | Error::AlreadyTrusted { .. }
             | Error::UnknownKey { .. }
@@ -1046,6 +1061,12 @@ impl TrustStore {
     #[must_use]
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// Move the store to `epoch`, as a trust statement applies (protocol
+    /// §9.3).
+    pub fn set_epoch(&mut self, epoch: u64) {
+        self.epoch = epoch;
     }
 
     /// Add a signer.

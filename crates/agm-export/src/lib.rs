@@ -57,6 +57,9 @@ pub struct VolumePlan {
     /// may already supply (protocol §5.3). A listed blob that no kept root
     /// reaches is refused, since nothing would authenticate it.
     pub structural: BTreeSet<agm_core::store::Hash>,
+    /// The trust statements every volume carries, as `volume.json`'s
+    /// `trust` array (protocol §9.3).
+    pub trust: Vec<serde_json::Value>,
 }
 
 /// A volume that was written.

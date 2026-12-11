@@ -128,6 +128,7 @@ fn fixture(files: &[(&str, &[u8])]) -> Fixture {
             created: CREATED.to_string(),
             transitions: vec![transition],
             structural,
+            trust: Vec::new(),
         },
         payload: payload_paths,
     }
@@ -442,6 +443,7 @@ fn a_payload_blob_a_base_supplies_is_not_structural() {
         created: CREATED.to_string(),
         transitions: vec![a],
         structural: BTreeSet::from([root_a, tree_a]),
+        trust: Vec::new(),
     };
     let a_dir = temp_dir("shared-base-a");
     write_volume(&a_plan, &source, &a_dir, &WriteOptions::default()).unwrap();
@@ -482,6 +484,7 @@ fn a_payload_blob_a_base_supplies_is_not_structural() {
         created: CREATED.to_string(),
         transitions: vec![b],
         structural: BTreeSet::from([root_b, tree_b]),
+        trust: Vec::new(),
     };
     let b_dir = temp_dir("shared-base-b");
     let built = write_volume(&b_plan, &source, &b_dir, &WriteOptions::default()).unwrap();
@@ -790,6 +793,7 @@ fn an_unchanged_subtree_is_not_carried() {
             files,
         }],
         structural: BTreeSet::new(),
+        trust: Vec::new(),
     };
     let out = temp_dir("unchanged-subtree");
     let built = write_volume(&plan, &source, &out, &WriteOptions::default()).unwrap();

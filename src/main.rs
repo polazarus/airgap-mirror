@@ -26,6 +26,7 @@ mod online_verify;
 mod site;
 #[cfg(test)]
 mod test_signing;
+mod trust_chain;
 
 /// The offline store directory when `--store` is not given.
 const DEFAULT_STORE: &str = "./agm-store";
@@ -112,6 +113,9 @@ enum OnlineSubcommands {
         #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
         online: PathBuf,
     },
+    /// Make and sign trust statements, which every later volume carries.
+    #[command(subcommand)]
+    Statement(StatementCommands),
     /// Generate a v6 signing key, ML-DSA-65+Ed25519 (algorithm 30).
     Keygen {
         /// The key's user id, such as "Mirror signing <ops@example.org>".
@@ -150,6 +154,41 @@ enum OnlineSubcommands {
         /// Signing time, RFC 3339 UTC.
         #[arg(long, value_name = "TIME")]
         at: String,
+    },
+}
+
+/// Trust statement subcommands (protocol §9.3).
+#[derive(Subcommand)]
+enum StatementCommands {
+    /// Append an unsigned statement at the next epoch.
+    Add {
+        /// Trust the signer in this certificate file.
+        #[arg(long, value_name = "PATH", group = "change")]
+        add: Option<PathBuf>,
+        /// Revoke the signer in this certificate file.
+        #[arg(long, value_name = "PATH", group = "change")]
+        revoke: Option<PathBuf>,
+        /// Replace the groups with this trust-groups/1 file.
+        #[arg(long, value_name = "PATH", group = "change")]
+        set_groups: Option<PathBuf>,
+        /// Replace the policy with this trust-policy/1 file.
+        #[arg(long, value_name = "PATH", group = "change")]
+        set_policy: Option<PathBuf>,
+        /// Online directory that holds agm.toml.
+        #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
+        online: PathBuf,
+    },
+    /// Sign the statement at an epoch; each signer signs once.
+    Sign {
+        /// The statement's epoch.
+        #[arg(long)]
+        epoch: u64,
+        /// Armored secret key file.
+        #[arg(long, value_name = "PATH")]
+        key: PathBuf,
+        /// Online directory that holds agm.toml.
+        #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
+        online: PathBuf,
     },
 }
 
@@ -321,6 +360,13 @@ enum TrustCommands {
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
         store: PathBuf,
     },
+    /// Apply the policy change that waits for confirmation, loosening the
+    /// policy (protocol §9.3).
+    AcceptPolicy {
+        /// Offline store directory.
+        #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
+        store: PathBuf,
+    },
     /// Install a verification policy (trust-policy/1 JSON).
     SetPolicy {
         /// The policy file.
@@ -442,6 +488,7 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
         }
         OnlineSubcommands::Sign { volume, key, at } => run_sign(volume, key, at, false),
         OnlineSubcommands::Cosign { volume, key, at } => run_sign(volume, key, at, true),
+        OnlineSubcommands::Statement(command) => run_statement(command),
         OnlineSubcommands::Keygen {
             user_id,
             secret,
@@ -535,6 +582,10 @@ fn run_trust(commands: &TrustCommands) -> ExitCode {
             store,
         } => run_trust_add(path, label, at, groups, store),
         TrustCommands::SetPolicy { path, store } => run_trust_set_policy(path, store),
+        TrustCommands::AcceptPolicy { store } => match trust_chain::accept_policy(store) {
+            Ok((epoch, policy)) => finish(write_stdout(&format!("epoch {epoch}: policy {policy}"))),
+            Err(message) => fail(&message),
+        },
         TrustCommands::List { store } => run_trust_list(store),
         TrustCommands::Revoke {
             fingerprint,
@@ -925,6 +976,16 @@ fn run_trust_list(store_dir: &Path) -> ExitCode {
         Ok(text) => lines.push(format!("policy {text}")),
         Err(error) => return fail(&error),
     }
+    lines.push(format!("epoch {}", trust.epoch()));
+    match trust_chain::pending(store_dir) {
+        Ok(Some((statement, _))) => lines.push(format!(
+            "waiting: the {} at epoch {}; `agm trust accept-policy` to apply it",
+            statement.action.name(),
+            statement.epoch
+        )),
+        Ok(None) => {}
+        Err(message) => return fail(&message),
+    }
     print_lines(&lines)
 }
 
@@ -1088,6 +1149,74 @@ fn run_unsubscribe(repository: &str, store_dir: &Path) -> ExitCode {
 
 /// Sign the `volume.json` of `volume_dir` with `key` and write
 /// `volume.json.sig` beside it (protocol §9.1).
+/// Add or sign a trust statement in the online directory.
+fn run_statement(command: &StatementCommands) -> ExitCode {
+    match command {
+        StatementCommands::Add {
+            add,
+            revoke,
+            set_groups,
+            set_policy,
+            online,
+        } => {
+            let read = |path: &Path| {
+                fs::read_to_string(path)
+                    .map_err(|error| format!("reading {}: {error}", path.display()))
+            };
+            let statement = (|| {
+                use agm_sign::{Action, Statement};
+                let mut statement = Statement::new(0, Action::Add);
+                if let Some(path) = add {
+                    statement.cert = Some(read(path)?);
+                } else if let Some(path) = revoke {
+                    statement.action = Action::Revoke;
+                    statement.cert = Some(read(path)?);
+                } else if let Some(path) = set_groups {
+                    statement.action = Action::SetGroups;
+                    statement.groups = Some(
+                        agm_sign::Groups::from_json(&read(path)?)
+                            .map_err(|error| error.to_string())?,
+                    );
+                } else if let Some(path) = set_policy {
+                    statement.action = Action::SetPolicy;
+                    statement.policy = Some(
+                        agm_sign::Policy::from_json(&read(path)?)
+                            .map_err(|error| error.to_string())?,
+                    );
+                } else {
+                    return Err(
+                        "give one of --add, --revoke, --set-groups, --set-policy".to_string()
+                    );
+                }
+                trust_chain::add(online, statement)
+            })();
+            match statement {
+                Ok(statement) => finish(write_stdout(&format!(
+                    "epoch {}: {}, unsigned; `agm statement sign --epoch {}`",
+                    statement.epoch,
+                    statement.action.name(),
+                    statement.epoch
+                ))),
+                Err(message) => fail(&message),
+            }
+        }
+        StatementCommands::Sign { epoch, key, online } => {
+            let result = fs::read_to_string(key)
+                .map_err(|error| format!("reading {}: {error}", key.display()))
+                .and_then(|text| SigningKey::from_armored(&text).map_err(|error| error.to_string()))
+                .and_then(|key| {
+                    trust_chain::sign(online, *epoch, &key).map(|()| key.fingerprint())
+                });
+            match result {
+                Ok(fingerprint) => finish(write_stdout(&format!(
+                    "epoch {epoch}: signed by {fingerprint}"
+                ))),
+                Err(message) => fail(&message),
+            }
+        }
+    }
+}
+
 /// Generate a signing key, write its secret key and certificate, and
 /// print its fingerprint. Neither file may exist already.
 fn run_keygen(user_id: &str, secret: &Path, certificate: &Path, hedge: bool) -> ExitCode {
@@ -2402,6 +2531,7 @@ mod tests {
             created: FIXTURE_CREATED.to_string(),
             transitions: vec![transition],
             structural: BTreeSet::from([root_hash, tree, index]),
+            trust: Vec::new(),
         };
         let built =
             write_volume(&plan, &source, dir, &WriteOptions::default()).expect("write the volume");
