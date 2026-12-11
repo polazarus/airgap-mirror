@@ -40,13 +40,14 @@
 
 use std::fmt;
 
+use jiff::{SignedDuration, Timestamp};
 use pem::PemError;
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, GeneralSubtree, IsCa,
     Issuer, KeyPair, KeyUsagePurpose, NameConstraints, SanType,
 };
 use sha2::{Digest, Sha256};
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 
 /// The error type of this crate.
 #[derive(Debug)]
@@ -245,7 +246,7 @@ impl Ca {
         let key = KeyPair::generate()?;
         let issuer = Issuer::from_ca_cert_pem(&self.cert_pem, KeyPair::from_pem(&self.key_pem)?)?;
         let cert = params.signed_by(&key, &issuer)?;
-        let not_after = format_rfc3339_utc(certificate_not_after_unix(cert.der())?);
+        let not_after = format_rfc3339_utc(certificate_not_after_unix(cert.der())?)?;
 
         Ok(Leaf {
             host: host.to_string(),
@@ -357,13 +358,18 @@ pub fn verify_leaf(leaf_pem: &str, ca_pem: &str) -> Result<(), Error> {
 }
 
 /// The `[not_before, not_after]` pair for a validity length in days.
+///
+/// Times are computed with `jiff`; `rcgen` takes `time` values, so they are
+/// converted here, at whole seconds.
 fn validity_window(validity_days: u32) -> Result<(OffsetDateTime, OffsetDateTime), Error> {
-    let now = OffsetDateTime::now_utc();
-    let days = i64::from(validity_days);
+    let now = Timestamp::from_second(Timestamp::now().as_second()).map_err(|_| Error::Validity)?;
     let not_after = now
-        .checked_add(Duration::days(days))
-        .ok_or(Error::Validity)?;
-    Ok((now, not_after))
+        .checked_add(SignedDuration::from_hours(i64::from(validity_days) * 24))
+        .map_err(|_| Error::Validity)?;
+    let convert = |at: Timestamp| {
+        OffsetDateTime::from_unix_timestamp(at.as_second()).map_err(|_| Error::Validity)
+    };
+    Ok((convert(now)?, convert(not_after)?))
 }
 
 /// The `notAfter` of a certificate, as Unix seconds.
@@ -406,43 +412,18 @@ fn single_private_key(pem_str: &str) -> Result<Vec<u8>, Error> {
     Ok(document.contents().to_vec())
 }
 
-/// The civil date (year, month, day) for days since `1970-01-01`.
-const fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let day_of_era = z - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = if month_prime < 10 {
-        month_prime + 3
-    } else {
-        month_prime - 9
-    };
-    // Hinnant's algorithm: the year rolls over only for January and
-    // February, which belong to the previous civil year.
-    let year = if month <= 2 { year + 1 } else { year };
-    (year, month, day)
-}
-
 /// Formats Unix seconds as an RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
-fn format_rfc3339_utc(unix_seconds: i64) -> String {
-    let days = unix_seconds.div_euclid(86_400);
-    let seconds_of_day = unix_seconds.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    let hour = seconds_of_day / 3_600;
-    let minute = (seconds_of_day % 3_600) / 60;
-    let second = seconds_of_day % 60;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+fn format_rfc3339_utc(unix_seconds: i64) -> Result<String, Error> {
+    Timestamp::from_second(unix_seconds)
+        .map(|at| at.to_string())
+        .map_err(|_| Error::Validity)
 }
 
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
-    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use jiff::Timestamp;
 
     use x509_parser::extensions::GeneralName;
 
@@ -457,70 +438,14 @@ mod tests {
         cert.validity().not_after.timestamp()
     }
 
-    const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-        let year = if month <= 2 { year - 1 } else { year };
-        let era = if year >= 0 { year } else { year - 399 } / 400;
-        let year_of_era = year - era * 400;
-        let day_of_year = (153 * if month > 2 { month - 3 } else { month + 9 } + 2) / 5 + day - 1;
-        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-        era * 146_097 + day_of_era - 719_468
-    }
-
-    fn parse_rfc3339(value: &str) -> Result<i64, ()> {
-        let bytes = value.as_bytes();
-        let shape_ok = bytes.len() == 20
-            && bytes[4] == b'-'
-            && bytes[7] == b'-'
-            && bytes[10] == b'T'
-            && bytes[13] == b':'
-            && bytes[16] == b':'
-            && bytes[19] == b'Z';
-        if !shape_ok {
-            return Err(());
-        }
-        let number = |range: std::ops::Range<usize>| value[range].parse::<i64>().map_err(|_| ());
-        let year = number(0..4)?;
-        let month = number(5..7)?;
-        let day = number(8..10)?;
-        let hour = number(11..13)?;
-        let minute = number(14..16)?;
-        let second = number(17..19)?;
-        if !(1..=12).contains(&month)
-            || !(1..=31).contains(&day)
-            || hour > 23
-            || minute > 59
-            || second > 59
-        {
-            return Err(());
-        }
-        Ok(days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
-    }
-
-    fn assert_rfc3339_shape(value: &str) {
-        let bytes = value.as_bytes();
-        assert_eq!(bytes.len(), 20, "expected 20 characters in {value}");
-        assert_eq!(bytes[4], b'-');
-        assert_eq!(bytes[7], b'-');
-        assert_eq!(bytes[10], b'T');
-        assert_eq!(bytes[13], b':');
-        assert_eq!(bytes[16], b':');
-        assert_eq!(bytes[19], b'Z');
-        for (index, byte) in bytes.iter().enumerate() {
-            if matches!(index, 4 | 7 | 10 | 13 | 16 | 19) {
-                continue;
-            }
-            assert!(
-                byte.is_ascii_digit(),
-                "expected a digit at byte {index} in {value}"
-            );
-        }
-    }
-
     #[test]
     fn rfc3339_formatter_matches_known_epochs() {
-        assert_eq!(format_rfc3339_utc(0), "1970-01-01T00:00:00Z");
-        assert_eq!(format_rfc3339_utc(1_704_067_200), "2024-01-01T00:00:00Z");
-        assert_eq!(format_rfc3339_utc(-1), "1969-12-31T23:59:59Z");
+        assert_eq!(format_rfc3339_utc(0).unwrap(), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            format_rfc3339_utc(1_704_067_200).unwrap(),
+            "2024-01-01T00:00:00Z"
+        );
+        assert_eq!(format_rfc3339_utc(-1).unwrap(), "1969-12-31T23:59:59Z");
     }
 
     #[test]
@@ -598,20 +523,17 @@ mod tests {
     #[test]
     fn not_after_is_rfc3339_and_in_the_future() {
         let ca = Ca::generate("test CA", 30, None).expect("generate a CA");
-        let now = i64::try_from(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("the system clock is after the epoch")
-                .as_secs(),
-        )
-        .expect("seconds fit in an i64");
+        let now = Timestamp::now().as_second();
 
         for days in [1_u32, 90] {
             let leaf = ca.issue(HOST, days).expect("issue a leaf");
-            assert_rfc3339_shape(&leaf.not_after);
             let cert_not_after = certificate_not_after(&leaf.certificate_pem);
-            assert_eq!(leaf.not_after, format_rfc3339_utc(cert_not_after));
-            let not_after = parse_rfc3339(&leaf.not_after).expect("an RFC 3339 timestamp");
+            assert_eq!(leaf.not_after, format_rfc3339_utc(cert_not_after).unwrap());
+            let not_after = leaf
+                .not_after
+                .parse::<Timestamp>()
+                .expect("an RFC 3339 timestamp")
+                .as_second();
             assert_eq!(
                 not_after, cert_not_after,
                 "notAfter must be the certificate's notAfter"

@@ -51,7 +51,9 @@ Status: **open** (R1, R2, R6, R7, R8 done). This review covers `e65f02b..6c6bad0
 ## Found while doing R1–R8
 
 - [ ] **R9. Serving streams blobs.** `agm-serve` reads a whole blob slice into memory per request (`body_bytes` → `blob_slice`); a multi-GB toolchain or LFS object costs that much RAM per client. Stream file-backed blobs from `objects/` in chunks; inline blobs are small.
-- [ ] **R10. CI runs `cargo deny`.** `.github/workflows/ci.yml` runs build, test, clippy and fmt, but not `cargo deny check`, which `AGENT.md` lists.
-- [ ] **R11. Signature age bound** (protocol §9.2). `verify_volume_signature` has a TODO: reject a signature created more than `max_age` (90 days) before the newest accepted volume. Record the newest accepted signature time in the store, and add `signature-too-old`.
+- [x] **R10. CI runs `cargo deny`.** Already done: `.github/workflows/ci.yml` runs it through `EmbarkStudios/cargo-deny-action@v2`. The review missed it by looking only for `run:` lines.
+- [x] **R11. Signature age bound** (protocol §9.2). `verify_volume_signature` has a TODO: reject a signature created more than `max_age` (90 days) before the newest accepted volume. Record the newest accepted signature time in the store, and add `signature-too-old`.
+  - *Done 2026-12-11:* `Verification::created` and `agm_sign::check_age` (`MAX_AGE`); import refuses with `signature-too-old` and advances `<store>/newest-signature` (RFC 3339) after a successful import.
+- [x] **R14. Times use `jiff`** (asked 2026-12-11). `agm-core`'s RFC 3339 check, `agm-pki`'s validity window and formatter, and the age bound use `jiff`; two hand-rolled civil-date algorithms are gone. `time` stays only for `rcgen`.
 - [ ] **R12. The blocked log** (protocol §7.1.1). Requests answered `410` should go to a separate blocked log, as `404`s go to the wishlist. Nothing records them yet.
 - [ ] **R13. Base reachability at scale.** `present_in_bases` walks each base root in full. For crates.io-sized trees, cache the reachable set per root (it never changes: roots are immutable), or walk result and bases together by path and compare node hashes, falling back to the full set only where paths differ.

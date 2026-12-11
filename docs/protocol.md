@@ -809,7 +809,7 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
   - At that time, the key must be valid (created before it, not expired) and not revoked in the trust store.
   - If the offline clock is earlier than `volume.json.created`, `agm import` warns, because TLS leaf certificates issued offline depend on that clock.
   - **Expiry is not a security boundary.** The signer chooses the creation time, so whoever steals a key, even an expired one, can backdate signatures. Only revocation stops a stolen key.
-  - **Age bound:** as a partial guard, a signature created more than `max_age` (default 90 days, like staging retention) before the newest volume already accepted is rejected: `signature-too-old`.
+  - **Age bound:** as a partial guard, a signature created more than `max_age` (default 90 days, like staging retention) before the newest volume already accepted is rejected: `signature-too-old`. "Newest" is the latest signature creation time among accepted volumes; the site keeps it in `<store>/newest-signature` (one RFC 3339 UTC line) and only ever moves it forward.
 
 ### 9.3 Key transition
 

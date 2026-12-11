@@ -339,50 +339,21 @@ pub fn is_repository_id(text: &str) -> bool {
 
 /// Whether `text` is `YYYY-MM-DDTHH:MM:SSZ` with a valid calendar date
 /// (protocol §1: RFC 3339 UTC, second precision).
+///
+/// `jiff` parses it; the text must also be exactly what `jiff` prints for
+/// that instant, which refuses fractions, offsets, lowercase `t` or `z`, and
+/// leap seconds.
 #[must_use]
 pub fn is_rfc3339_utc(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    if bytes.len() != 20
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || bytes[10] != b'T'
-        || bytes[13] != b':'
-        || bytes[16] != b':'
-        || bytes[19] != b'Z'
-    {
-        return false;
-    }
-    let digits = |range: std::ops::Range<usize>| -> Option<u32> {
-        let slice = &text[range];
-        if !slice.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        slice.parse().ok()
-    };
-    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
-        digits(0..4),
-        digits(5..7),
-        digits(8..10),
-        digits(11..13),
-        digits(14..16),
-        digits(17..19),
-    ) else {
-        return false;
-    };
-    let date_ok = (1..=12).contains(&month) && (1..=days_in_month(year, month)).contains(&day);
-    date_ok && hour <= 23 && minute <= 59 && second <= 59
+    parse_rfc3339_utc(text).is_some()
 }
 
-fn days_in_month(year: u32, month: u32) -> u32 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
-            29
-        }
-        2 => 28,
-        _ => 0,
-    }
+/// The instant `text` names, if it is `YYYY-MM-DDTHH:MM:SSZ` (see
+/// [`is_rfc3339_utc`]).
+#[must_use]
+pub fn parse_rfc3339_utc(text: &str) -> Option<jiff::Timestamp> {
+    let at = text.parse::<jiff::Timestamp>().ok()?;
+    (text.len() == 20 && at.subsec_nanosecond() == 0 && at.to_string() == text).then_some(at)
 }
 
 /// Whether `text` is at most [`MAX_UPSTREAM_POINT`] printable ASCII
@@ -541,6 +512,9 @@ mod tests {
             "2026-12-08T19:47:60Z",
             "2026-12-08T19:47:50",
             "2026-1-08T19:47:50Z",
+            "2026-12-08T19:47:50.5Z",
+            "2026-12-08t19:47:50z",
+            "+2026-12-08T19:47:50Z",
         ] {
             assert!(!is_rfc3339_utc(bad), "{bad} accepted");
         }

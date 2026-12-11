@@ -9,8 +9,10 @@ publish = false
 workspace = true
 
 [dependencies]
+jiff = { version = "1", default-features = false, features = ["std"] }
 pem = "4"
 rcgen = { version = "0.14", features = ["x509-parser"] }
 sha2 = "0.10"
+# Only because rcgen takes `time` values; agm computes times with jiff.
 time = "0.3"
 x509-parser = "0.18"

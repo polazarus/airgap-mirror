@@ -26,7 +26,9 @@ use agm_core::volume::{FileKind, Transition, Volume};
 use agm_import::import::STAGING_DIR;
 use agm_import::{Error as ImportError, ImportStore, staging};
 
-use crate::{SIGNATURE_FILE, VOLUME_FILE};
+use jiff::Timestamp;
+
+use crate::{NEWEST_SIGNATURE_FILE, SIGNATURE_FILE, VOLUME_FILE};
 
 /// What one import run did.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -70,12 +72,17 @@ impl Report {
 }
 
 /// Check `volume.json.sig` beside the manifest against the trust store of
-/// the site, and return the accepted signer's fingerprint.
+/// the site and the age bound (protocol §9.2), and return what was
+/// accepted.
 ///
 /// The signature file is read no further than [`agm_sign::MAX_SIGNATURE`]
 /// bytes, since it comes from the same media as the payload. An empty trust
 /// store accepts nothing: a site trusts no volume before `agm trust add`.
-fn check_signature(volume_dir: &Path, manifest: &[u8], store_dir: &Path) -> Result<String, String> {
+fn check_signature(
+    volume_dir: &Path,
+    manifest: &[u8],
+    store_dir: &Path,
+) -> Result<agm_sign::Verification, String> {
     let path = volume_dir.join(SIGNATURE_FILE);
     let signature = read_bounded(&path, agm_sign::MAX_SIGNATURE).map_err(|error| match error {
         Bounded::Missing => format!("bad-signature: {} is missing", path.display()),
@@ -91,8 +98,40 @@ fn check_signature(volume_dir: &Path, manifest: &[u8], store_dir: &Path) -> Resu
         return Err("untrusted-signer: the trust store is empty; run `agm trust add` first".into());
     }
     agm_sign::verify_volume_signature(&signature, manifest, &trust, &agm_sign::REQUIRED_ALGORITHMS)
-        .map(|verification| verification.fingerprint)
+        .and_then(|verification| {
+            agm_sign::check_age(verification.created, newest_signature(store_dir)?)?;
+            Ok(verification)
+        })
         .map_err(|error| format!("{}: {error}", signature_code(&error)))
+}
+
+/// The creation time of the newest signature the store accepted, if any.
+fn newest_signature(store_dir: &Path) -> Result<Option<Timestamp>, agm_sign::Error> {
+    let path = store_dir.join(NEWEST_SIGNATURE_FILE);
+    match fs::read_to_string(&path) {
+        Ok(text) => text
+            .trim()
+            .parse::<Timestamp>()
+            .map(Some)
+            .map_err(|error| agm_sign::Error::Trust(format!("{}: {error}", path.display()))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(agm_sign::Error::Trust(format!(
+            "{}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+/// Advance the store's newest accepted signature time to `created`, if it
+/// is newer.
+fn record_newest_signature(store_dir: &Path, created: Timestamp) -> Result<(), String> {
+    let newest = newest_signature(store_dir).map_err(|error| error.to_string())?;
+    if newest.is_some_and(|newest| newest >= created) {
+        return Ok(());
+    }
+    let path = store_dir.join(NEWEST_SIGNATURE_FILE);
+    crate::write_atomic(&path, format!("{created}\n").as_bytes())
+        .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
 /// The protocol §6.5 code of a rejected signature.
@@ -102,6 +141,7 @@ fn signature_code(error: &agm_sign::Error) -> &'static str {
         | agm_sign::Error::NotSignedByCertificate
         | agm_sign::Error::Revoked { .. } => "untrusted-signer",
         agm_sign::Error::PolicyNotMet { .. } => "policy-not-met",
+        agm_sign::Error::TooOld { .. } => "signature-too-old",
         _ => "bad-signature",
     }
 }
@@ -169,7 +209,7 @@ pub(crate) fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<R
     let manifest = volume_dir.join(VOLUME_FILE);
     let bytes =
         fs::read(&manifest).map_err(|error| format!("reading {}: {error}", manifest.display()))?;
-    let signer = check_signature(volume_dir, &bytes, store_dir)?;
+    let verification = check_signature(volume_dir, &bytes, store_dir)?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| format!("parse-error: {} is not UTF-8", manifest.display()))?;
     let volume =
@@ -206,7 +246,7 @@ pub(crate) fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<R
     let mut report = Report {
         staged: count(hashes.len()),
         ignored,
-        signer: Some(signer),
+        signer: Some(verification.fingerprint.clone()),
         ..Report::default()
     };
     if verify {
@@ -223,6 +263,7 @@ pub(crate) fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<R
     for transition in &volume.transitions {
         apply_transition(&store, &volume, transition, &mut report);
     }
+    record_newest_signature(store_dir, verification.created)?;
     Ok(report)
 }
 
@@ -543,6 +584,10 @@ fn count(value: usize) -> u64 {
 mod tests {
     use std::collections::BTreeSet;
     use std::fs;
+
+    use jiff::Timestamp;
+
+    use crate::NEWEST_SIGNATURE_FILE;
     use std::path::Path;
 
     use agm_core::build::{SnapshotFile, SnapshotSpec, build_snapshot};
@@ -859,6 +904,44 @@ mod tests {
             error.starts_with("bad-signature: ") || error.starts_with("untrusted-signer: "),
             "{error}"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_signature_older_than_the_age_bound_is_refused() {
+        let dir = temp_dir("too-old");
+        let (built, _root, _payload) = exported(&dir);
+        let site = dir.join("site");
+        crate::test_signing::trust(&site);
+        // The site already accepted a volume signed 91 days from now, so a
+        // signature made today is beyond the bound (protocol §9.2).
+        let newest = Timestamp::now() + jiff::SignedDuration::from_hours(91 * 24);
+        fs::write(site.join(NEWEST_SIGNATURE_FILE), format!("{newest}\n"))
+            .expect("record a newer signature");
+        assert_refused(&built.path, &site, "signature-too-old");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_import_advances_the_newest_signature_time() {
+        let dir = temp_dir("newest");
+        let (built, _root, _payload) = exported(&dir);
+        let site = dir.join("site");
+        crate::test_signing::trust(&site);
+        run(&built.path, &site, true).expect("import the volume");
+        let read = |site: &Path| -> Timestamp {
+            fs::read_to_string(site.join(NEWEST_SIGNATURE_FILE))
+                .expect("the time is recorded")
+                .trim()
+                .parse()
+                .expect("RFC 3339")
+        };
+        let first = read(&site);
+        // An older time never replaces a newer one.
+        let later = first + jiff::SignedDuration::from_hours(1);
+        fs::write(site.join(NEWEST_SIGNATURE_FILE), format!("{later}\n")).expect("write");
+        run(&built.path, &site, true).expect("import again");
+        assert_eq!(read(&site), later);
         let _ = fs::remove_dir_all(&dir);
     }
 

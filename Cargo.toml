@@ -41,6 +41,7 @@ agm-core = { path = "crates/agm-core" }
 agm-import = { path = "crates/agm-import" }
 agm-sign = { path = "crates/agm-sign" }
 clap = { version = "4", features = ["derive"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
 clap_complete = "4"
 
 [dev-dependencies]

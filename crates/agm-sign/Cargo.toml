@@ -9,6 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
+jiff = { version = "1", default-features = false, features = ["std"] }
 agm-core = { path = "../agm-core" }
 pgp = { version = "0.22", default-features = false, features = ["pqc"] }
 rand = "0.8"

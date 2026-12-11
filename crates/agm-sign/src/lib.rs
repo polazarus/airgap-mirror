@@ -66,6 +66,7 @@ use std::io::BufReader;
 
 use agm_core::cjson;
 use agm_core::root::is_rfc3339_utc;
+use jiff::{SignedDuration, Timestamp};
 use pgp::composed::{
     ArmorOptions, Deserializable, DetachedSignature, KeyType, SecretKeyParamsBuilder,
     SignedPublicKey, SignedSecretKey,
@@ -98,6 +99,10 @@ pub const REQUIRED_ALGORITHMS: [u8; 1] = [30];
 
 /// The length of a v6 fingerprint in lowercase hexadecimal: a SHA-256.
 pub const FINGERPRINT_LEN: usize = 64;
+
+/// How much older than the newest accepted volume a signature may be: 90
+/// days, like staging retention (protocol §9.2).
+pub const MAX_AGE: SignedDuration = SignedDuration::from_hours(90 * 24);
 
 /// An error from signing, verification or the trust store.
 #[derive(Debug, PartialEq, Eq)]
@@ -138,6 +143,14 @@ pub enum Error {
         /// reported, sorted and without duplicates. At least one required
         /// algorithm is missing from this list.
         algorithms: Vec<String>,
+    },
+    /// The signature was created more than [`MAX_AGE`] before the newest
+    /// accepted volume (protocol §9.2).
+    TooOld {
+        /// The signature's creation time.
+        created: Timestamp,
+        /// The newest accepted signature's creation time.
+        newest: Timestamp,
     },
     /// The signature was made by a signer the trust store marks as revoked.
     Revoked {
@@ -193,6 +206,11 @@ impl fmt::Display for Error {
             Error::Revoked { fingerprint } => {
                 write!(f, "the signer {fingerprint} is revoked")
             }
+            Error::TooOld { created, newest } => write!(
+                f,
+                "the signature was made at {created}, more than {} days before the newest accepted volume ({newest})",
+                MAX_AGE.as_hours() / 24
+            ),
             Error::AlreadyTrusted { fingerprint } => {
                 write!(f, "the signer {fingerprint} is already trusted")
             }
@@ -217,6 +235,7 @@ impl std::error::Error for Error {
             | Error::Signature(_)
             | Error::Trust(_)
             | Error::NotSignedByCertificate
+            | Error::TooOld { .. }
             | Error::Untrusted
             | Error::PolicyNotMet { .. }
             | Error::Revoked { .. }
@@ -242,6 +261,28 @@ pub struct Verification {
     /// verified, sorted and without duplicates. Algorithm 30 is
     /// `ML-DSA-65+Ed25519`.
     pub algorithms: Vec<String>,
+    /// The creation time of the newest signature that verified. The signer
+    /// chooses it (protocol §9.2), so it bounds replay through
+    /// [`check_age`], nothing more.
+    pub created: Timestamp,
+}
+
+/// Refuse a signature created more than [`MAX_AGE`] before
+/// `newest_accepted`, the creation time of the newest volume the site has
+/// accepted (protocol §9.2).
+///
+/// Expiry is not a security boundary, since a stolen key can backdate its
+/// signatures; this only bounds how far back a replay can reach.
+///
+/// # Errors
+/// Returns [`Error::TooOld`] for a signature beyond the bound.
+pub fn check_age(created: Timestamp, newest_accepted: Option<Timestamp>) -> Result<(), Error> {
+    match newest_accepted {
+        Some(newest) if newest.duration_since(created) > MAX_AGE => {
+            Err(Error::TooOld { created, newest })
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The secret half of an `OpenPGP` v6 certificate: an `ML-DSA-65+Ed25519`
@@ -393,9 +434,11 @@ pub fn verify_detached(
     let packets = parse_signatures(signature)?;
     let certificate = parse_certificate(certificate_armored)?;
     let mut seen = BTreeSet::new();
+    let mut created = Timestamp::UNIX_EPOCH;
     for packet in &packets {
-        if let Some(algorithm) = verify_signature(packet, &certificate, bytes)? {
+        if let Some((algorithm, at)) = verify_signature(packet, &certificate, bytes)? {
             seen.insert(algorithm);
+            created = created.max(at);
         }
     }
     if seen.is_empty() {
@@ -406,6 +449,7 @@ pub fn verify_detached(
     Ok(Verification {
         fingerprint,
         algorithms: seen.iter().map(ToString::to_string).collect(),
+        created,
     })
 }
 
@@ -437,9 +481,8 @@ pub fn verify_volume_signature(
     trust: &TrustStore,
     required: &[u8],
 ) -> Result<Verification, Error> {
-    // TODO(protocol 9.2): check every signature at its own creation time and
-    // reject one created more than `max_age` (90 days) before the newest
-    // accepted volume; the trust store carries no creation times yet.
+    // The age bound needs the site's newest accepted time, which the trust
+    // store does not hold: callers apply [`check_age`] to `created`.
     let packets = parse_signatures(signature)?;
     let mut known = Vec::with_capacity(trust.entries.len());
     for entry in trust.entries.values() {
@@ -448,17 +491,19 @@ pub fn verify_volume_signature(
     let mut hits: BTreeMap<String, SignerHit> = BTreeMap::new();
     for packet in &packets {
         for (entry, certificate) in &known {
-            let Some(algorithm) = verify_signature(packet, certificate, volume_json)? else {
+            let Some((algorithm, at)) = verify_signature(packet, certificate, volume_json)? else {
                 continue;
             };
-            hits.entry(entry.fingerprint.clone())
+            let hit = hits
+                .entry(entry.fingerprint.clone())
                 .or_insert_with(|| SignerHit {
                     fingerprint: entry.fingerprint.clone(),
                     revoked: entry.revoked_at.is_some(),
                     algorithms: BTreeSet::new(),
-                })
-                .algorithms
-                .insert(algorithm);
+                    created: Timestamp::UNIX_EPOCH,
+                });
+            hit.algorithms.insert(algorithm);
+            hit.created = hit.created.max(at);
         }
     }
     if let Some(hit) = hits.values().find(|hit| !hit.revoked) {
@@ -466,6 +511,7 @@ pub fn verify_volume_signature(
         return Ok(Verification {
             fingerprint: hit.fingerprint.clone(),
             algorithms: hit.algorithms.iter().map(ToString::to_string).collect(),
+            created: hit.created,
         });
     }
     if let Some(hit) = hits.values().next() {
@@ -484,6 +530,8 @@ struct SignerHit {
     revoked: bool,
     /// The algorithms of the signatures that verified.
     algorithms: BTreeSet<u8>,
+    /// The newest creation time among them.
+    created: Timestamp,
 }
 
 /// Reject an accepted signature that does not report every required algorithm.
@@ -555,7 +603,7 @@ fn verify_signature(
     signature: &DetachedSignature,
     certificate: &SignedPublicKey,
     bytes: &[u8],
-) -> Result<Option<u8>, Error> {
+) -> Result<Option<(u8, Timestamp)>, Error> {
     let packet = &signature.signature;
     let issuer_fingerprints = packet.issuer_fingerprint();
     let issuer_key_ids = packet.issuer_key_id();
@@ -575,7 +623,12 @@ fn verify_signature(
                 .config()
                 .map(|config| u8::from(config.pub_alg))
                 .ok_or_else(|| Error::Signature("the signature version is unknown".to_string()))?;
-            Ok(Some(algorithm))
+            let created = packet.created().ok_or_else(|| {
+                Error::Signature("the signature has no creation time".to_string())
+            })?;
+            let created = Timestamp::try_from(std::time::SystemTime::from(created))
+                .map_err(|error| Error::Signature(format!("creation time: {error}")))?;
+            Ok(Some((algorithm, created)))
         }
         Err(error) if named => Err(Error::Signature(format!("does not verify: {error}"))),
         Err(_) => Ok(None),
@@ -1312,5 +1365,46 @@ mod tests {
         let error =
             verify_volume_signature(&signature, VOLUME, &store, &REQUIRED_ALGORITHMS).unwrap_err();
         assert_eq!(error, Error::Untrusted);
+    }
+
+    #[test]
+    fn signatures_within_the_age_bound_are_accepted() {
+        let newest: Timestamp = "2026-12-10T00:00:00Z".parse().unwrap();
+        // No volume accepted yet: anything goes.
+        assert_eq!(check_age(Timestamp::UNIX_EPOCH, None), Ok(()));
+        // Newer, equal, and exactly 90 days older are all accepted.
+        assert_eq!(
+            check_age(newest + SignedDuration::from_hours(1), Some(newest)),
+            Ok(())
+        );
+        assert_eq!(check_age(newest, Some(newest)), Ok(()));
+        assert_eq!(check_age(newest - MAX_AGE, Some(newest)), Ok(()));
+    }
+
+    #[test]
+    fn signatures_older_than_the_age_bound_are_refused() {
+        let newest: Timestamp = "2026-12-10T00:00:00Z".parse().unwrap();
+        let created = newest - MAX_AGE - SignedDuration::from_secs(1);
+        assert_eq!(
+            check_age(created, Some(newest)),
+            Err(Error::TooOld { created, newest })
+        );
+    }
+
+    #[test]
+    fn verification_reports_the_creation_time() {
+        let key = SigningKey::generate("Age <age@example.com>").unwrap();
+        let before = Timestamp::now() - SignedDuration::from_secs(5);
+        let signature = key.sign_detached(VOLUME).unwrap();
+        let mut store = TrustStore::new();
+        store
+            .add(
+                TrustedKey::from_certificate(&key.certificate_armored().unwrap(), "age", ADDED_AT)
+                    .unwrap(),
+            )
+            .unwrap();
+        let verification =
+            verify_volume_signature(&signature, VOLUME, &store, &REQUIRED_ALGORITHMS).unwrap();
+        assert!(verification.created >= before, "{}", verification.created);
     }
 }

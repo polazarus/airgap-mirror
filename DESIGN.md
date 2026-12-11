@@ -579,6 +579,7 @@ keep_catchups      = false    # protocol §4.0
 | TLS and certificates | `rustls` with the `ring` provider; `ring` also backs `rcgen` and `x509-parser` | **the one C exception:** `ring` compiles vendored C and assembly (BoringSSL-derived) with `cc`. It needs a C compiler at build time, but no system library and no cmake (unlike `aws-lc-rs`). Kept for maturity over the pure-Rust providers (`rustls-graviola`, `rustls-rustcrypto`), checked 2026-12-11. |
 | certificates | `rcgen` | |
 | hashing | `sha2` | |
+| dates and times | `jiff` with `default-features = false, features = ["std"]` (2 crates) | every timestamp and duration: RFC 3339 parsing and printing, signature age, certificate validity. `time` stays only because `rcgen` takes `time` values; `agm-pki` converts at that call. No hand-rolled calendar code. |
 | bundle signatures | `pgp` (rPGP) with `default-features = false, features = ["pqc"]` | OpenPGP v6, ML-DSA-65+Ed25519 (§4). About 157 crates in total, no C. Chosen over `sequoia-openpgp` (about 172 crates), whose pure-Rust backend Sequoia itself still calls "not production ready" |
 | formats | `serde_json` for CJSON (§1 of the protocol); `serde`, `toml` when the first document types land | CJSON is written and parsed by `agm-core` itself, so no document is ever hashed in a non-canonical form |
 | version requirements | `semver` (no dependencies) | the Cargo rules of §6; other ecosystems plug in through the planner's `Ecosystem` trait |
@@ -632,7 +633,7 @@ Goal: one machine with an online store and two offline stores, exchanging channe
 
 | Item | Status |
 |---|---|
-| workspace, clippy `pedantic`, `deny.toml`, CI | done; CI does not run `cargo deny` yet |
+| workspace, clippy `pedantic`, `deny.toml`, CI (build, test, clippy, fmt, `cargo deny`) | done |
 | `agm-core`: store, CJSON, roots, trees, histories, bundle ids, `volume.json`, `tid`, carry transitions, names, state and repair lines | done |
 | `agm-archive`: writer with per-entry compression, bounded reader, resume | done |
 | export: volume writer, carried set (protocol §5.1), read-back, `agm copy` | done |

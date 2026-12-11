@@ -31,6 +31,10 @@ const VOLUME_FILE: &str = "volume.json";
 /// The detached signature of [`VOLUME_FILE`], beside it on the medium.
 const SIGNATURE_FILE: &str = "volume.json.sig";
 
+/// The creation time of the newest volume signature the store accepted,
+/// as RFC 3339 UTC, for the age bound (protocol §9.2).
+const NEWEST_SIGNATURE_FILE: &str = "newest-signature";
+
 // Each group is an `Args` wrapper; flattening it into `Cli` merges its
 // subcommands into the top-level command tree.
 /// Mirror repositories, toolchains and git for air-gapped networks.
