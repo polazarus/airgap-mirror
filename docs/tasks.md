@@ -1,6 +1,6 @@
 # Tasks: review of 2026-12-11
 
-Status: **open**: R1–R16 done; R15–R17 found while doing R5. This review covers `e65f02b..6c6bad0`. The build, clippy pedantic, fmt, 508 tests and `cargo deny` all pass; the issues below are what the tests don't cover. Tick a task in the change that does it.
+Status: **open**: R1–R16 and R19 done; R15–R17 found while doing R5. This review covers `e65f02b..6c6bad0`. The build, clippy pedantic, fmt, 508 tests and `cargo deny` all pass; the issues below are what the tests don't cover. Tick a task in the change that does it.
 
 - [x] **R1. Import verifies signatures** (protocol §6.1 check 2, §9.2).
   - *Problem:* `agm import` never reads `volume.json.sig` or the trust store. `src/import.rs`'s roundtrip test imports an unsigned volume into a store with no trust store, and it goes live.
@@ -84,5 +84,5 @@ Status: **open**: R1–R16 done; R15–R17 found while doing R5. This review cov
 
 ## Found while doing R16
 
-- [ ] **R19. `agm serve` honours `If-Range`** (protocol §7.1.1). The site server answers `Range` but sends no `ETag` and ignores `If-Range`. A path's leaf changes when a new snapshot goes live, so a client that resumes a download across the change gets a file spliced from two versions. Send the leaf's hash as a strong `ETag` (it already identifies the bytes), and answer a `Range` whose `If-Range` matches neither that `ETag` nor `Last-Modified` with the whole leaf (`200`), as RFC 9110 §13.1.5 says.
-
+- [x] **R19. `agm serve` honours `If-Range`** (protocol §7.1.1). The site server answers `Range` but sends no `ETag` and ignores `If-Range`. A path's leaf changes when a new snapshot goes live, so a client that resumes a download across the change gets a file spliced from two versions. Send the leaf's hash as a strong `ETag` (it already identifies the bytes), and answer a `Range` whose `If-Range` matches neither that `ETag` nor `Last-Modified` with the whole leaf (`200`), as RFC 9110 §13.1.5 says.
+  - *Done 2026-12-11:* leaves carry their quoted hash as `ETag` (protocol §12 already said so); a non-matching `If-Range` drops the range and sends the whole leaf; `If-None-Match` answers `304`. Fixed on the way: `Last-Modified` went out as RFC 3339, which is not an HTTP date; it is now formatted by `jiff` (RFC 9110 §5.6.7). Protocol §12 spells out all three.

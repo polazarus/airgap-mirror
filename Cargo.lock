@@ -118,6 +118,7 @@ dependencies = [
  "bytes",
  "hyper",
  "hyper-util",
+ "jiff",
  "rustls",
  "tokio",
  "tokio-rustls",

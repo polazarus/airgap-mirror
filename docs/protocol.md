@@ -941,8 +941,9 @@ candidate-<id>/
   - `.crate` → `application/x-tar`
   - PyPI `.`-entries → `text/html`
   - anything else → `application/octet-stream`
-- **`ETag`** is the quoted leaf hash.
-- **Conditional requests** use the ETag and `last-modified`.
+- **`ETag`** is the quoted leaf hash, a strong validator: it names the bytes.
+- **`Last-Modified`** is the node's `last-modified` (§3.2), sent in the HTTP date form (`Tue, 08 Dec 2026 19:47:50 GMT`), never as RFC 3339.
+- **Conditional requests:** an `If-None-Match` that names the `ETag` (or `*`) answers `304`. A `Range` with an `If-Range` that is neither the `ETag` nor the `Last-Modified` of the leaf now served is ignored, and the whole leaf is sent with `200`: a path's leaf changes when a snapshot goes live, and a client resuming across the change must not splice two versions.
 - **Paths:** a URL path is percent-decoded and split on `/`. A trailing `/` selects the `.` entry. A path with a segment starting with `.agm-` is a `404`.
 - **Lookup:** the server keeps, for each host, the subscribed repositories whose live snapshot tree has that host at its top level. Several can share one: `github.com` is used by `git`, `uv` and `github-release`. For a request it tries, in this order:
   1. each repository's overlay tree, then its live snapshot tree, in a priority order configured offline. Under a **filtered path** (§3.3), only the overlay is consulted: a path missing there is a `404`, never the raw upstream file;

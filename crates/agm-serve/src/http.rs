@@ -24,6 +24,9 @@ const ALLOW: &str = "GET, HEAD";
 const OK: u16 = 200;
 /// The status of a byte range of a leaf.
 const PARTIAL_CONTENT: u16 = 206;
+
+/// The status of a conditional request whose `If-None-Match` matched.
+const NOT_MODIFIED: u16 = 304;
 /// The status of a directory requested without its trailing slash.
 const MOVED_PERMANENTLY: u16 = 301;
 /// The status of a path that cannot name anything in a tree.
@@ -52,6 +55,11 @@ pub struct Request {
     pub path: String,
     /// The first byte range of the `Range` header, if there was one.
     pub range: Option<Range>,
+    /// The `If-Range` header: the range applies only while the leaf's
+    /// `ETag` or `Last-Modified` is still this (RFC 9110 §13.1.5).
+    pub if_range: Option<String>,
+    /// The `If-None-Match` header (RFC 9110 §13.1.2).
+    pub if_none_match: Option<String>,
 }
 
 /// The request methods the server tells apart.
@@ -238,8 +246,10 @@ pub trait RequestLog {
 /// Answer `request` from the snapshot behind `view`.
 ///
 /// The mapping is the one of protocol §12:
-/// - a file leaf is `200` with its content type, its length, and its
-///   `Last-Modified` when the node has one; a `Range` makes it `206` with
+/// - a file leaf is `200` with its content type, its length, its quoted
+///   hash as `ETag`, and its `Last-Modified` when the node has one; an
+///   `If-None-Match` that names the `ETag` makes it `304`; a `Range`, unless
+///   an `If-Range` names another version of the leaf, makes it `206` with
 ///   its length and its `Content-Range`, and a range the leaf cannot
 ///   satisfy is `416` with `Content-Range: bytes */<size>`; a `GET` streams
 ///   the blob, a `HEAD` sends the headers alone;
@@ -309,8 +319,7 @@ pub fn respond(
     })
 }
 
-/// The response for the file leaf `hash`, of `size` bytes, for a request
-/// whose range applies to it.
+/// The response for the file leaf `hash`, of `size` bytes.
 fn file(
     request: &Request,
     hash: Hash,
@@ -318,14 +327,36 @@ fn file(
     content_type: Option<&str>,
     last_modified: Option<&str>,
 ) -> HttpResponse {
-    let Some(selection) = select(request.range, size) else {
+    let etag = format!("\"{hash}\"");
+    let http_date = last_modified.and_then(http_date);
+    let mut pairs = vec![("etag", etag.clone())];
+    if let Some(value) = &http_date {
+        pairs.push(("last-modified", value.clone()));
+    }
+    if request
+        .if_none_match
+        .as_deref()
+        .is_some_and(|value| none_match_names(value, &etag))
+    {
+        return HttpResponse {
+            status: NOT_MODIFIED,
+            headers: headers(pairs),
+            body: Body::Empty,
+        };
+    }
+    // A range for another version of the leaf would splice two files: the
+    // whole leaf is sent instead.
+    let range = match request.if_range.as_deref() {
+        Some(validator) if validator != etag && Some(validator) != http_date.as_deref() => None,
+        _ => request.range,
+    };
+    let Some(selection) = select(range, size) else {
         return HttpResponse {
             status: RANGE_NOT_SATISFIABLE,
             headers: headers(vec![("content-range", format!("bytes */{size}"))]),
             body: Body::Empty,
         };
     };
-    let mut pairs = Vec::new();
     let (status, offset, len) = match selection {
         Selection::Whole { len } => (OK, 0, len),
         Selection::Part {
@@ -343,9 +374,6 @@ fn file(
         "content-type",
         content_type.unwrap_or(DEFAULT_CONTENT_TYPE).to_string(),
     ));
-    if let Some(value) = last_modified {
-        pairs.push(("last-modified", value.to_string()));
-    }
     HttpResponse {
         status,
         headers: headers(pairs),
@@ -355,6 +383,25 @@ fn file(
             Body::Blob { hash, offset, len }
         },
     }
+}
+
+/// The node's RFC 3339 `last-modified` (protocol §3.2) in the HTTP date
+/// form, such as `Tue, 08 Dec 2026 19:47:50 GMT` (RFC 9110 §5.6.7).
+fn http_date(rfc3339: &str) -> Option<String> {
+    let timestamp = agm_core::root::parse_rfc3339_utc(rfc3339)?;
+    jiff::fmt::rfc2822::DateTimePrinter::new()
+        .timestamp_to_rfc9110_string(&timestamp)
+        .ok()
+}
+
+/// Whether an `If-None-Match` value names `etag`: `*`, or a list of tags
+/// compared weakly (RFC 9110 §13.1.2).
+fn none_match_names(value: &str, etag: &str) -> bool {
+    value.trim() == "*"
+        || value
+            .split(',')
+            .map(|tag| tag.trim().trim_start_matches("W/"))
+            .any(|tag| tag == etag)
 }
 
 /// The part of a leaf one response covers.
@@ -610,6 +657,8 @@ mod tests {
             host: HOST.to_string(),
             path: path.to_string(),
             range: None,
+            if_range: None,
+            if_none_match: None,
         }
     }
 
@@ -648,7 +697,13 @@ mod tests {
         let response = answer(&view, &request(Method::Get, DATA));
         assert_eq!(response.status, OK);
         assert_eq!(header(&response, "content-type"), Some("application/json"));
-        assert_eq!(header(&response, "last-modified"), Some(LAST_MODIFIED));
+        // In the HTTP date form, not the node's RFC 3339 (RFC 9110 §5.6.7).
+        assert_eq!(
+            header(&response, "last-modified"),
+            Some("Tue, 08 Dec 2026 19:47:50 GMT")
+        );
+        let etag = format!("\"{}\"", fixture.data);
+        assert_eq!(header(&response, "etag"), Some(etag.as_str()));
         assert_eq!(
             response.body,
             Body::Blob {
@@ -724,6 +779,57 @@ mod tests {
         let head = answer(&view, &request);
         assert_eq!(head.headers, response.headers);
         assert_eq!(head.body, Body::Empty);
+    }
+
+    #[test]
+    fn if_range_keeps_a_range_only_for_the_same_leaf() {
+        let fixture = Fixture::new("if-range");
+        let view = fixture.view();
+        let mut request = request(Method::Get, DATA);
+        request.range = parse_range("bytes=2-").unwrap();
+        for (validator, status) in [
+            (format!("\"{}\"", fixture.data), PARTIAL_CONTENT),
+            ("Tue, 08 Dec 2026 19:47:50 GMT".to_string(), PARTIAL_CONTENT),
+            // Another version of the leaf: the whole of this one.
+            (format!("\"{}\"", fixture.page), OK),
+            ("Wed, 09 Dec 2026 00:00:00 GMT".to_string(), OK),
+        ] {
+            request.if_range = Some(validator.clone());
+            let response = answer(&view, &request);
+            assert_eq!(response.status, status, "{validator}");
+            if status == OK {
+                assert_eq!(header(&response, "content-range"), None);
+                assert_eq!(
+                    response.body,
+                    Body::Blob {
+                        hash: fixture.data,
+                        offset: 0,
+                        len: fixture.data_len
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn if_none_match_naming_the_leaf_is_304() {
+        let fixture = Fixture::new("if-none-match");
+        let view = fixture.view();
+        let etag = format!("\"{}\"", fixture.data);
+        let mut request = request(Method::Get, DATA);
+        for value in [
+            etag.clone(),
+            format!("\"other\", W/{etag}"),
+            "*".to_string(),
+        ] {
+            request.if_none_match = Some(value.clone());
+            let response = answer(&view, &request);
+            assert_eq!(response.status, NOT_MODIFIED, "{value}");
+            assert_eq!(header(&response, "etag"), Some(etag.as_str()));
+            assert_eq!(response.body, Body::Empty);
+        }
+        request.if_none_match = Some("\"other\"".to_string());
+        assert_eq!(answer(&view, &request).status, OK);
     }
 
     #[test]

@@ -14,6 +14,8 @@ agm-core = { path = "../agm-core" }
 agm-pki = { path = "../agm-pki" }
 # The chunks of a body.
 bytes = "1"
+# `Last-Modified` in the HTTP date form (RFC 9110 §5.6.7).
+jiff = { version = "1", default-features = false, features = ["std"] }
 # HTTP/1.1 over any IO stream: the server, its service and its request type.
 hyper = { version = "1", features = ["server", "http1"] }
 # Adapts tokio streams to hyper's IO traits (`TokioIo`).
