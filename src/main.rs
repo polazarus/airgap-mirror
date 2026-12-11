@@ -112,6 +112,21 @@ enum OnlineSubcommands {
         #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
         online: PathBuf,
     },
+    /// Generate a v6 signing key, ML-DSA-65+Ed25519 (algorithm 30).
+    Keygen {
+        /// The key's user id, such as "Mirror signing <ops@example.org>".
+        #[arg(long, value_name = "UID")]
+        user_id: String,
+        /// Where to write the armored secret key (mode 0600, never replaced).
+        #[arg(long, value_name = "PATH")]
+        secret: PathBuf,
+        /// Where to write the armored certificate, for `agm trust add`.
+        #[arg(long, value_name = "PATH")]
+        certificate: PathBuf,
+        /// Add an SLH-DSA-SHAKE-128s signing subkey for the hash-only hedge.
+        #[arg(long)]
+        hedge: bool,
+    },
     /// Add a signature to a signed volume (protocol §9.1).
     Cosign {
         /// Volume directory that holds volume.json and volume.json.sig.
@@ -427,6 +442,12 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
         }
         OnlineSubcommands::Sign { volume, key, at } => run_sign(volume, key, at, false),
         OnlineSubcommands::Cosign { volume, key, at } => run_sign(volume, key, at, true),
+        OnlineSubcommands::Keygen {
+            user_id,
+            secret,
+            certificate,
+            hedge,
+        } => run_keygen(user_id, secret, certificate, *hedge),
     }
 }
 
@@ -1067,6 +1088,53 @@ fn run_unsubscribe(repository: &str, store_dir: &Path) -> ExitCode {
 
 /// Sign the `volume.json` of `volume_dir` with `key` and write
 /// `volume.json.sig` beside it (protocol §9.1).
+/// Generate a signing key, write its secret key and certificate, and
+/// print its fingerprint. Neither file may exist already.
+fn run_keygen(user_id: &str, secret: &Path, certificate: &Path, hedge: bool) -> ExitCode {
+    for path in [secret, certificate] {
+        if path.exists() {
+            return fail(&format!("{} exists; not replacing it", path.display()));
+        }
+    }
+    let generated = if hedge {
+        SigningKey::generate_hedged(user_id)
+    } else {
+        SigningKey::generate(user_id)
+    };
+    let key = match generated {
+        Ok(key) => key,
+        Err(error) => return fail(&error),
+    };
+    let (armored_secret, armored_certificate) = match key
+        .to_armored()
+        .and_then(|secret| Ok((secret, key.certificate_armored()?)))
+    {
+        Ok(both) => both,
+        Err(error) => return fail(&error),
+    };
+    if let Err(error) = write_new(secret, armored_secret.as_bytes(), 0o600) {
+        return fail(&format!("writing {}: {error}", secret.display()));
+    }
+    if let Err(error) = write_new(certificate, armored_certificate.as_bytes(), 0o644) {
+        return fail(&format!("writing {}: {error}", certificate.display()));
+    }
+    finish(write_stdout(&key.fingerprint()))
+}
+
+/// Write `bytes` to a new file at `path` with Unix permissions `mode`,
+/// failing if the file exists.
+fn write_new(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
 /// Sign `volume.json`, replacing `volume.json.sig`, or with `cosign`
 /// append to it: the existing file must hold a signature, and none by
 /// this key.
@@ -2113,6 +2181,58 @@ mod tests {
         fs::write(root.join(TRUST_FILE), r#"{"agm":"trust/1"}"#).expect("write the document");
         assert!(read_trust(&root).is_err());
         assert_eq!(run_trust_list(&root), ExitCode::FAILURE);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn keygen_writes_a_key_that_signs_and_never_replaces_a_file() {
+        let root = temp_dir("keygen");
+        fs::create_dir_all(&root).expect("create");
+        let (secret, certificate) = (root.join("k.pgp"), root.join("k.cert"));
+        assert_eq!(
+            run_keygen("Hedged <keygen@example.com>", &secret, &certificate, true),
+            ExitCode::SUCCESS
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&secret).expect("stat").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let key = SigningKey::from_armored(&fs::read_to_string(&secret).expect("read"))
+            .expect("parse the secret key");
+        assert!(key.is_hedged());
+        let trusted = TrustedKey::from_certificate(
+            &fs::read_to_string(&certificate).expect("read"),
+            "k",
+            ADDED_AT,
+        )
+        .expect("the certificate verifies");
+        assert_eq!(trusted.fingerprint, key.fingerprint());
+        // `agm sign` with it satisfies the hash-only hedge.
+        let volume = root.join("volume");
+        fs::create_dir_all(&volume).expect("create");
+        fs::write(volume.join(VOLUME_FILE), b"{}").expect("write");
+        assert_eq!(
+            run_sign(&volume, &secret, ADDED_AT, false),
+            ExitCode::SUCCESS
+        );
+        let file = fs::read(volume.join(SIGNATURE_FILE)).expect("read");
+        let certificate_text = fs::read_to_string(&certificate).expect("read");
+        agm_sign::verify_detached(&file, b"{}", &certificate_text, &[30, 32]).expect("verify");
+        // Neither file is ever replaced.
+        let before = fs::read(&secret).expect("read");
+        assert_eq!(
+            run_keygen(
+                "Other <o@example.com>",
+                &secret,
+                &root.join("new.cert"),
+                false
+            ),
+            ExitCode::FAILURE
+        );
+        assert_eq!(fs::read(&secret).expect("read"), before);
+        assert!(!root.join("new.cert").exists());
         let _ = fs::remove_dir_all(&root);
     }
 

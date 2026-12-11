@@ -51,9 +51,11 @@
 //!
 //! Signing, co-signing (a concatenated signature file), the trust store, and
 //! [`verify_volume`] under the groups and quorum clauses of [`Policy`] with
-//! the age bound (protocol §9.1, §9.2) are here. Still open: trust
-//! statements with epochs (protocol §9.3) and the optional
-//! `SLH-DSA-SHAKE-128s` signature (algorithm 32).
+//! the age bound (protocol §9.1, §9.2) are here, as is the hash-only hedge:
+//! [`SigningKey::generate_hedged`] adds an `SLH-DSA-SHAKE-128s` signing
+//! subkey (algorithm 32), [`SigningKey::sign_detached`] then signs with
+//! both keys into one file, and a subkey's signature counts for its primary
+//! signer. Still open: trust statements with epochs (protocol §9.3).
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
@@ -72,7 +74,7 @@ use agm_core::root::is_rfc3339_utc;
 use jiff::{SignedDuration, Timestamp};
 use pgp::composed::{
     ArmorOptions, Deserializable, DetachedSignature, KeyType, SecretKeyParamsBuilder,
-    SignedPublicKey, SignedSecretKey,
+    SignedPublicKey, SignedSecretKey, SubkeyParamsBuilder,
 };
 use pgp::ser::Serialize;
 use pgp::types::{KeyDetails, KeyVersion, Password};
@@ -335,12 +337,39 @@ impl SigningKey {
     /// # Errors
     /// Returns an error if `rPGP` cannot build, generate or self-sign the key.
     pub fn generate(user_id: &str) -> Result<Self, Error> {
-        let params = SecretKeyParamsBuilder::default()
+        Self::generate_with(user_id, false)
+    }
+
+    /// Generate a v6 signing key as [`SigningKey::generate`] does, with an
+    /// `SLH-DSA-SHAKE-128s` signing subkey (algorithm 32) for the hash-only
+    /// hedge (protocol §9.1): [`SigningKey::sign_detached`] then signs with
+    /// both keys.
+    ///
+    /// # Errors
+    /// As [`SigningKey::generate`].
+    pub fn generate_hedged(user_id: &str) -> Result<Self, Error> {
+        Self::generate_with(user_id, true)
+    }
+
+    fn generate_with(user_id: &str, hedge: bool) -> Result<Self, Error> {
+        let mut builder = SecretKeyParamsBuilder::default();
+        builder
             .version(KeyVersion::V6)
             .key_type(KeyType::MlDsa65Ed25519)
             .can_sign(true)
             .can_certify(true)
-            .primary_user_id(user_id.to_string())
+            .primary_user_id(user_id.to_string());
+        if hedge {
+            builder.subkey(
+                SubkeyParamsBuilder::default()
+                    .version(KeyVersion::V6)
+                    .key_type(KeyType::SlhDsaShake128s)
+                    .can_sign(true)
+                    .build()
+                    .map_err(|error| Error::Key(format!("subkey parameters: {error}")))?,
+            );
+        }
+        let params = builder
             .build()
             .map_err(|error| Error::Key(format!("key parameters: {error}")))?;
         let key = params
@@ -419,9 +448,49 @@ impl SigningKey {
             bytes,
         )
         .map_err(|error| Error::Signing(format!("signing the bytes: {error}")))?;
-        signature
+        let mut file = signature
             .to_bytes()
-            .map_err(|error| Error::Signing(format!("writing the signature: {error}")))
+            .map_err(|error| Error::Signing(format!("writing the signature: {error}")))?;
+        // The hedge: an SLH-DSA signing subkey signs too, into the same
+        // file (protocol §9.1).
+        for subkey in self.hedge_subkeys() {
+            let hash = subkey.public_params().hash_alg();
+            let signature = DetachedSignature::sign_binary_data(
+                rand::thread_rng(),
+                subkey,
+                &Password::empty(),
+                hash,
+                bytes,
+            )
+            .map_err(|error| Error::Signing(format!("signing with the subkey: {error}")))?;
+            file.extend(
+                signature
+                    .to_bytes()
+                    .map_err(|error| Error::Signing(format!("writing the signature: {error}")))?,
+            );
+        }
+        Ok(file)
+    }
+
+    /// Whether the key holds an `SLH-DSA-SHAKE-128s` signing subkey.
+    #[must_use]
+    pub fn is_hedged(&self) -> bool {
+        self.hedge_subkeys().next().is_some()
+    }
+
+    fn hedge_subkeys(&self) -> impl Iterator<Item = &pgp::packet::SecretSubkey> {
+        self.key
+            .secret_subkeys
+            .iter()
+            .filter(|subkey| {
+                subkey.key.algorithm()
+                    == pgp::crypto::public_key::PublicKeyAlgorithm::SlhDsaShake128s
+                    && subkey
+                        .signatures
+                        .iter()
+                        .any(|binding| binding.key_flags().sign())
+            })
+            .map(|subkey| &subkey.key)
     }
 }
 
@@ -744,25 +813,63 @@ fn verify_signature(
             .iter()
             .any(|key_id| **key_id == certificate.legacy_key_id());
     let unattributed = issuer_fingerprints.is_empty() && issuer_key_ids.is_empty();
+    if !named {
+        // A signing subkey of the certificate, such as the hedge's
+        // SLH-DSA key, signs for its primary signer (protocol §9.1). Its
+        // binding was verified with the certificate.
+        for subkey in &certificate.public_subkeys {
+            let by_subkey = issuer_fingerprints
+                .iter()
+                .any(|fingerprint| **fingerprint == subkey.key.fingerprint())
+                || issuer_key_ids
+                    .iter()
+                    .any(|key_id| **key_id == subkey.key.legacy_key_id());
+            if !by_subkey && !unattributed {
+                continue;
+            }
+            if !subkey
+                .signatures
+                .iter()
+                .any(|binding| binding.key_flags().sign())
+            {
+                if by_subkey {
+                    return Err(Error::Signature(
+                        "made by a subkey that may not sign".to_string(),
+                    ));
+                }
+                continue;
+            }
+            match signature.verify(&subkey.key, bytes) {
+                Ok(()) => return signed_by(packet).map(Some),
+                Err(error) if by_subkey => {
+                    return Err(Error::Signature(format!("does not verify: {error}")));
+                }
+                Err(_) => {}
+            }
+        }
+    }
     if !named && !unattributed {
         return Ok(None);
     }
     match signature.verify(certificate, bytes) {
-        Ok(()) => {
-            let algorithm = packet
-                .config()
-                .map(|config| u8::from(config.pub_alg))
-                .ok_or_else(|| Error::Signature("the signature version is unknown".to_string()))?;
-            let created = packet.created().ok_or_else(|| {
-                Error::Signature("the signature has no creation time".to_string())
-            })?;
-            let created = Timestamp::try_from(std::time::SystemTime::from(created))
-                .map_err(|error| Error::Signature(format!("creation time: {error}")))?;
-            Ok(Some((algorithm, created)))
-        }
+        Ok(()) => signed_by(packet).map(Some),
         Err(error) if named => Err(Error::Signature(format!("does not verify: {error}"))),
         Err(_) => Ok(None),
     }
+}
+
+/// The algorithm and creation time of a signature packet that verified.
+fn signed_by(packet: &pgp::packet::Signature) -> Result<(u8, Timestamp), Error> {
+    let algorithm = packet
+        .config()
+        .map(|config| u8::from(config.pub_alg))
+        .ok_or_else(|| Error::Signature("the signature version is unknown".to_string()))?;
+    let created = packet
+        .created()
+        .ok_or_else(|| Error::Signature("the signature has no creation time".to_string()))?;
+    let created = Timestamp::try_from(std::time::SystemTime::from(created))
+        .map_err(|error| Error::Signature(format!("creation time: {error}")))?;
+    Ok((algorithm, created))
 }
 
 /// One trusted signer of the trust store (protocol §9.2).
@@ -1647,6 +1754,99 @@ mod tests {
         .unwrap();
         // Both are eligible, and the clause reports every eligible signer.
         assert_eq!(accepted.signers.len(), 2, "{accepted:?}");
+    }
+
+    #[test]
+    fn a_hedged_key_signs_with_both_algorithms() {
+        let hedged = SigningKey::generate_hedged("hedged <hedge@example.org>").unwrap();
+        assert!(hedged.is_hedged());
+        assert!(!generate("plain <plain@example.org>").is_hedged());
+        let file = hedged.sign_detached(VOLUME).unwrap();
+        assert_eq!(parse_signatures(&file).unwrap().len(), 2);
+        assert!(file.len() < MAX_SIGNATURE / 4, "{} bytes", file.len());
+        let certificate = certificate(&hedged);
+        let verified = verify_detached(&file, VOLUME, &certificate, &[30, 32]).unwrap();
+        assert_eq!(verified.fingerprint, hedged.fingerprint());
+        assert_eq!(
+            verified.algorithms,
+            vec!["30".to_string(), "32".to_string()]
+        );
+
+        // Under the hedge policy, a plain signer is not enough.
+        let hedge = policy(r#"[{"all":[{"signers":1,"algorithms":[30,32]}]}]"#);
+        let store = store_with(&hedged);
+        let groups = Groups::default();
+        assert!(verify_volume(&file, VOLUME, &store, &groups, &hedge, None).is_ok());
+        let plain = generate("plain <plain@example.org>");
+        let plain_file = plain.sign_detached(VOLUME).unwrap();
+        let plain_store = store_with(&plain);
+        let error =
+            verify_volume(&plain_file, VOLUME, &plain_store, &groups, &hedge, None).unwrap_err();
+        assert!(matches!(error, Error::NotAccepted { .. }), "{error}");
+
+        // The subkey's signature alone is the signer's, with algorithm 32.
+        let packets = parse_signatures(&file).unwrap();
+        let subkey_only = packets[1].to_bytes().unwrap();
+        let verified = verify_detached(&subkey_only, VOLUME, &certificate, &[32]).unwrap();
+        assert_eq!(verified.algorithms, vec!["32".to_string()]);
+        // A subkey signature over other bytes is refused, not skipped.
+        assert!(verify_detached(&subkey_only, b"other", &certificate, &[]).is_err());
+
+        // The secret key keeps its subkey through armor.
+        let again = SigningKey::from_armored(&hedged.to_armored().unwrap()).unwrap();
+        assert!(again.is_hedged());
+    }
+
+    /// `sqv` verifies the hedge's SLH-DSA signature for the signer too,
+    /// where it supports the algorithms.
+    #[test]
+    fn sqv_verifies_a_hedged_signature() {
+        let hedged = SigningKey::generate_hedged("hedged <sqv@example.org>").unwrap();
+        let Some(output) = sqv_check(&[&hedged], 1, "hedged") else {
+            eprintln!("sqv is not installed; skipped");
+            return;
+        };
+        if lacks_ml_dsa(&output) {
+            eprintln!("this sqv has no ML-DSA-65+Ed25519; skipped");
+            return;
+        }
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // The SLH-DSA signature alone is enough for sqv: it checks the
+        // subkey's signature itself.
+        let binary = sqv_binary().unwrap();
+        let dir = std::env::temp_dir().join(format!("agm-sign-sqv-slh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = hedged.sign_detached(VOLUME).unwrap();
+        let subkey_only = parse_signatures(&file).unwrap()[1].to_bytes().unwrap();
+        std::fs::write(
+            dir.join("signer.pgp"),
+            hedged.certificate_armored().unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("volume.json"), VOLUME).unwrap();
+        std::fs::write(dir.join("volume.json.sig"), subkey_only).unwrap();
+        let output = std::process::Command::new(binary)
+            .current_dir(&dir)
+            .args([
+                "--keyring",
+                "signer.pgp",
+                "--signature-file",
+                "volume.json.sig",
+            ])
+            .arg("volume.json")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     /// The `sqv` binary: `$AGM_SQV`, or `sqv` on the path; `None` when it

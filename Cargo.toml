@@ -67,3 +67,24 @@ agm-plan = { path = "crates/agm-plan" }
 [[bin]]
 name = "agm"
 path = "src/main.rs"
+
+# The hedge's SLH-DSA-SHAKE-128s (protocol §9.1) signs by hashing hundreds of
+# thousands of times: unoptimised, one test signature takes minutes. These
+# crates are optimised in test builds too; nothing else changes.
+[profile.dev.package.slh-dsa]
+opt-level = 3
+
+[profile.dev.package.sha3]
+opt-level = 3
+
+[profile.dev.package.keccak]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.pgp]
+opt-level = 3
+
+[profile.dev.package.ml-dsa]
+opt-level = 3
