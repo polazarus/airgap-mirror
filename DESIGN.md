@@ -642,7 +642,7 @@ Goal: one machine with an online store and two offline stores, exchanging channe
 | `agm-sign`: single signer, trust store, policy | done; the age bound (`max_age`) is a TODO |
 | online side: `agm-src-http` fetch index and download logic, snapshot building | partial: no HTTP client (streaming `Fetcher` API ready); online GC, `metadata_retention` and `verify --online` not started |
 | `agm-pki`: CA, leaves, client trust setup | done |
-| `agm-serve`: lookups, overlays, filtered paths, `410`, TLS server | done as a library; serves blobs from memory; `agm serve`, the blocked log and DNS snippets not started |
+| `agm-serve`: lookups, overlays, filtered paths, `410`, TLS server | done as a library, bodies streamed; `agm serve`, the blocked log and DNS snippets not started |
 | CLI | `sync`, `plan`, `export`, `init`, `serve` are stubs (R5) |
 
 Written ahead of their phases: the parsers of `agm-src-cargo`, `-pypi`, `-apt`, `-git`, `-rustup`, `-uv` and `-ghrel`. They fetch nothing yet.

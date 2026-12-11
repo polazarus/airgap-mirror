@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use agm_core::root::{Kind, Root};
-use agm_core::store::{Hash, Store};
+use agm_core::store::{BlobReader, Hash, Store};
 use agm_core::tree::{Attr, Entry, EntryKind, Node, is_valid_name, name_prefix};
 
 /// The name prefix of `agm`'s own tree entries, which are never served
@@ -288,23 +288,36 @@ impl TreeView {
         }
     }
 
-    /// The bytes `offset..offset + len` of the blob `hash`, for the body of a
-    /// response (DESIGN §5.3).
+    /// The bytes `offset..offset + len` of the blob `hash`, as a reader, for
+    /// the body of a response (DESIGN §5.3).
     ///
     /// The network layer reads a [`http::Body::Blob`] through the view, so
-    /// that it needs no store of its own and opens no file itself.
+    /// that it needs no store of its own. The reader is owned and yields
+    /// exactly `len` bytes when the blob is intact; a large blob is read
+    /// from its file as the body is sent, never whole.
     ///
     /// # Errors
     /// Returns [`Error::MissingBlob`] when the store has no such blob, or
     /// holds fewer than `offset + len` bytes of it, and [`Error::Store`] when
     /// the store cannot be read.
-    pub fn blob_slice(&self, hash: Hash, offset: u64, len: u64) -> Result<Vec<u8>, Error> {
-        let blob = self.store.get(&hash)?.ok_or(Error::MissingBlob(hash))?;
-        let range = byte_range(offset, len, blob.len()).ok_or(Error::MissingBlob(hash))?;
-        match blob.get(range) {
-            Some(bytes) => Ok(bytes.to_vec()),
-            None => Err(Error::MissingBlob(hash)),
+    pub fn open_range(
+        &self,
+        hash: Hash,
+        offset: u64,
+        len: u64,
+    ) -> Result<std::io::Take<BlobReader>, Error> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut blob = self
+            .store
+            .open_blob(&hash)?
+            .ok_or(Error::MissingBlob(hash))?;
+        let end = offset.checked_add(len).ok_or(Error::MissingBlob(hash))?;
+        if end > blob.len() {
+            return Err(Error::MissingBlob(hash));
         }
+        blob.seek(SeekFrom::Start(offset))
+            .map_err(|error| Error::Store(error.into()))?;
+        Ok(blob.take(len))
     }
 
     /// The entry `name` of the tree node `node`, if it has one.
@@ -328,14 +341,6 @@ impl TreeView {
             }
         }
     }
-}
-
-/// The range `offset..offset + len` of a blob whose length is `blob_len`,
-/// when the blob has those bytes.
-fn byte_range(offset: u64, len: u64, blob_len: usize) -> Option<std::ops::Range<usize>> {
-    let start = usize::try_from(offset).ok()?;
-    let end = usize::try_from(offset.checked_add(len)?).ok()?;
-    (end <= blob_len).then_some(start..end)
 }
 
 /// The default content type of a path, from its extension (protocol §12).

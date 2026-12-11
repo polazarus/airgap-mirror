@@ -52,7 +52,8 @@ Status: **open** (R1, R2, R6, R7, R8 done). This review covers `e65f02b..6c6bad0
 
 ## Found while doing R1–R8
 
-- [ ] **R9. Serving streams blobs.** `agm-serve` reads a whole blob slice into memory per request (`body_bytes` → `blob_slice`); a multi-GB toolchain or LFS object costs that much RAM per client. Stream file-backed blobs from `objects/` in chunks; inline blobs are small.
+- [x] **R9. Serving streams blobs.** `agm-serve` reads a whole blob slice into memory per request (`body_bytes` → `blob_slice`); a multi-GB toolchain or LFS object costs that much RAM per client. Stream file-backed blobs from `objects/` in chunks; inline blobs are small.
+  - *Done 2026-12-11:* `Store::open_blob` returns an owned, seekable `BlobReader`; `TreeView::open_range` replaces `blob_slice`; the server reads 64 KiB chunks on a blocking thread into a 4-chunk channel, with an exact `Content-Length`, and a short read cuts the connection. `http-body-util` is no longer a direct dependency.
 - [x] **R10. CI runs `cargo deny`.** Already done: `.github/workflows/ci.yml` runs it through `EmbarkStudios/cargo-deny-action@v2`. The review missed it by looking only for `run:` lines.
 - [x] **R11. Signature age bound** (protocol §9.2). `verify_volume_signature` has a TODO: reject a signature created more than `max_age` (90 days) before the newest accepted volume. Record the newest accepted signature time in the store, and add `signature-too-old`.
   - *Done 2026-12-11:* `Verification::created` and `agm_sign::check_age` (`MAX_AGE`); import refuses with `signature-too-old` and advances `<store>/newest-signature` (RFC 3339) after a successful import.

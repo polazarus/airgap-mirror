@@ -466,6 +466,37 @@ impl Store {
         Ok(actual)
     }
 
+    /// Open the blob `hash` for reading, without loading a large one.
+    ///
+    /// An inline blob comes back as an in-memory cursor (it is below
+    /// `inline_max`); a large one as its open file. Either way the reader
+    /// is owned, so it can move to another thread.
+    ///
+    /// Returns `Ok(None)` if the store does not contain the blob.
+    ///
+    /// # Errors
+    /// Returns an error if the blob cannot be read or opened.
+    pub fn open_blob(&self, hash: &Hash) -> Result<Option<BlobReader>, Error> {
+        if let Some(bytes) = self.get_inline(hash)? {
+            let len = bytes.len() as u64;
+            return Ok(Some(BlobReader {
+                inner: BlobInner::Inline(std::io::Cursor::new(bytes)),
+                len,
+            }));
+        }
+        match fs::File::open(self.object_path(hash)) {
+            Ok(file) => {
+                let len = file.metadata()?.len();
+                Ok(Some(BlobReader {
+                    inner: BlobInner::File(file),
+                    len,
+                }))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::Io(e)),
+        }
+    }
+
     /// Get the bytes of the blob `hash`.
     ///
     /// Returns `Ok(None)` if the store does not contain the blob.
@@ -645,6 +676,56 @@ impl Store {
             }
         }
         Ok(hashes)
+    }
+}
+
+/// A blob opened by [`Store::open_blob`]: readable and seekable, and owned.
+#[derive(Debug)]
+pub struct BlobReader {
+    /// Where the bytes are.
+    inner: BlobInner,
+    /// The blob's size in bytes.
+    len: u64,
+}
+
+/// The two places a blob lives.
+#[derive(Debug)]
+enum BlobInner {
+    /// A blob from the database, already in memory.
+    Inline(std::io::Cursor<Vec<u8>>),
+    /// A blob file under `objects/`.
+    File(fs::File),
+}
+
+impl BlobReader {
+    /// The blob's size in bytes.
+    #[must_use]
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Whether the blob is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl Read for BlobReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match &mut self.inner {
+            BlobInner::Inline(cursor) => cursor.read(buf),
+            BlobInner::File(file) => file.read(buf),
+        }
+    }
+}
+
+impl std::io::Seek for BlobReader {
+    fn seek(&mut self, position: std::io::SeekFrom) -> std::io::Result<u64> {
+        match &mut self.inner {
+            BlobInner::Inline(cursor) => cursor.seek(position),
+            BlobInner::File(file) => file.seek(position),
+        }
     }
 }
 

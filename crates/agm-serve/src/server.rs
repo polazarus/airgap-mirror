@@ -15,23 +15,27 @@
 //! with the `ring` provider runs the handshake and asks [`CertResolver`] for
 //! the leaf, `rustls-pemfile` reads the PEM `agm-pki` returns, `hyper` speaks
 //! HTTP/1.1, `hyper-util` adapts a tokio stream to hyper, and
-//! `http-body-util` with `bytes` builds a body from the bytes of a leaf.
+//! `http-body` with `bytes` streams the body of a leaf in chunks.
 //! Only HTTP/1.1 is offered in ALPN, since HTTP/2 is a later step of §11.3.
 //!
 //! The server owns no runtime and reads no clock: the caller owns the runtime
 //! that polls [`serve`], so one binary can serve from the same runtime as the
 //! rest of its work, and every time in a response comes from the snapshot
-//! (protocol §1). Requests are answered from the store alone, so the request
-//! path never opens a file.
+//! (protocol §1). Requests are answered from the store alone. A leaf body is
+//! read on a blocking thread, 64 KiB at a time, and handed to the
+//! connection through a small channel, so a large leaf costs a few chunks
+//! of memory and a slow client slows only its own reader.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
+use std::io::{self, Read};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 
 use bytes::Bytes;
-use http_body_util::Full;
-use hyper::body::Incoming;
+use hyper::body::{Frame, Incoming, SizeHint};
 use hyper::header::{HeaderName, HeaderValue};
 use hyper::service::service_fn;
 use hyper::{
@@ -223,7 +227,7 @@ fn tls_config(resolver: Arc<CertResolver>) -> Result<rustls::ServerConfig, Error
 /// `resolver` for the leaf of the client's SNI name (DESIGN §5.1), and then
 /// speaks HTTP/1.1 through `hyper`. Every request goes to
 /// [`crate::http::respond`] and is answered from the store: the body of a
-/// leaf is read through [`TreeView::blob_slice`], so no file is opened here.
+/// leaf is read through [`TreeView::open_range`] and streamed.
 /// A request the view cannot answer at all is reported on stderr and answered
 /// `500`.
 ///
@@ -293,16 +297,14 @@ async fn connection(
 /// Answer one HTTP request with the response of [`crate::http::respond`], or
 /// with a `500` when the view or the store cannot answer it.
 ///
-/// Everything here is a store read and a mapping, so the call is synchronous.
-/// The body is one blob read of the whole leaf: DESIGN §5.3 streams large
-/// leaves, which is the step that keeps a leaf of hundreds of megabytes from
-/// costing that much memory.
+/// The lookup is a store read and a mapping, so the call is synchronous; a
+/// leaf body is only opened here and streams later (DESIGN §5.3).
 fn handle(
     request: &HyperRequest<Incoming>,
     sni: Option<&str>,
     view: &TreeView,
     wishlist: &dyn Wishlist,
-) -> HyperResponse<Full<Bytes>> {
+) -> HyperResponse<ServeBody> {
     let request = match http_request(request, sni) {
         Ok(request) => request,
         Err(status) => return status_response(status),
@@ -314,7 +316,7 @@ fn handle(
             return status_response(StatusCode::INTERNAL_SERVER_ERROR);
         }
     };
-    match body_bytes(view, &response.body) {
+    match body(view, &response.body) {
         Ok(body) => hyper_response(&response, body),
         Err(e) => {
             report_failure(&request, &e);
@@ -378,24 +380,135 @@ fn strip_port(host: &str) -> &str {
     }
 }
 
-/// The bytes of a response body: the blob range of a leaf, and nothing for an
-/// empty or a redirect body.
+/// The body of a response: the blob range of a leaf, streamed, a fixed
+/// text, or nothing for an empty or a redirect body.
 ///
 /// # Errors
-/// Returns [`ServeError`] when the store cannot deliver the range: every blob
+/// Returns [`ServeError`] when the store cannot open the range: every blob
 /// a lookup names must be present, so the caller answers `500`.
-fn body_bytes(view: &TreeView, body: &Body) -> Result<Bytes, ServeError> {
+fn body(view: &TreeView, body: &Body) -> Result<ServeBody, ServeError> {
     match body {
-        Body::Empty | Body::Redirect(_) => Ok(Bytes::new()),
-        Body::Text(text) => Ok(Bytes::from_static(text.as_bytes())),
-        Body::Blob { hash, offset, len } => Ok(Bytes::from(view.blob_slice(*hash, *offset, *len)?)),
+        Body::Empty | Body::Redirect(_) => Ok(ServeBody::empty()),
+        Body::Text(text) => Ok(ServeBody::full(Bytes::from_static(text.as_bytes()))),
+        Body::Blob { hash, offset, len } => {
+            let reader = view.open_range(*hash, *offset, *len)?;
+            Ok(ServeBody::stream(reader, *len))
+        }
     }
 }
 
-/// The response `hyper` sends for `response`, with `body` as its bytes.
-fn hyper_response(response: &HttpResponse, body: Bytes) -> HyperResponse<Full<Bytes>> {
+/// The size of one body chunk.
+const CHUNK: usize = 64 * 1024;
+
+/// How many chunks may wait between the reader thread and the connection.
+const CHUNKS_IN_FLIGHT: usize = 4;
+
+/// A response body: one buffer, or a stream of chunks read on a blocking
+/// thread. Its exact size is known up front, so `hyper` sends a
+/// `Content-Length` and a reader that comes up short fails the connection
+/// rather than truncating silently.
+pub(crate) struct ServeBody {
+    /// Where the data comes from.
+    source: Source,
+    /// How many bytes are still to come.
+    remaining: u64,
+}
+
+/// The two kinds of [`ServeBody`].
+enum Source {
+    /// One buffer, taken on the first poll.
+    Full(Option<Bytes>),
+    /// Chunks from the reader thread.
+    Stream(tokio::sync::mpsc::Receiver<io::Result<Bytes>>),
+}
+
+impl ServeBody {
+    /// No body.
+    fn empty() -> Self {
+        Self::full(Bytes::new())
+    }
+
+    /// A body of `bytes`.
+    fn full(bytes: Bytes) -> Self {
+        Self {
+            remaining: bytes.len() as u64,
+            source: Source::Full(Some(bytes)),
+        }
+    }
+
+    /// A body of the `len` bytes `reader` yields, read on a blocking thread.
+    fn stream(mut reader: impl Read + Send + 'static, len: u64) -> Self {
+        let (sender, receiver) = tokio::sync::mpsc::channel(CHUNKS_IN_FLIGHT);
+        tokio::task::spawn_blocking(move || {
+            let mut left = len;
+            while left > 0 {
+                let want = usize::try_from(left).map_or(CHUNK, |left| left.min(CHUNK));
+                let mut chunk = vec![0u8; want];
+                let sent = match reader.read(&mut chunk) {
+                    Ok(0) => sender.blocking_send(Err(io::ErrorKind::UnexpectedEof.into())),
+                    Ok(n) => {
+                        chunk.truncate(n);
+                        left -= n as u64;
+                        sender.blocking_send(Ok(Bytes::from(chunk)))
+                    }
+                    Err(error) => sender.blocking_send(Err(error)),
+                };
+                // The connection is gone, or the reader failed: stop.
+                if sent.is_err() || sender.is_closed() {
+                    return;
+                }
+            }
+        });
+        Self {
+            source: Source::Stream(receiver),
+            remaining: len,
+        }
+    }
+}
+
+impl hyper::body::Body for ServeBody {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        let this = &mut *self;
+        let next = match &mut this.source {
+            Source::Full(bytes) => bytes.take().filter(|bytes| !bytes.is_empty()).map(Ok),
+            Source::Stream(receiver) => {
+                if this.remaining == 0 {
+                    None
+                } else {
+                    match receiver.poll_recv(cx) {
+                        Poll::Pending => return Poll::Pending,
+                        Poll::Ready(chunk) => {
+                            Some(chunk.unwrap_or_else(|| Err(io::ErrorKind::UnexpectedEof.into())))
+                        }
+                    }
+                }
+            }
+        };
+        if let Some(Ok(bytes)) = &next {
+            this.remaining = this.remaining.saturating_sub(bytes.len() as u64);
+        }
+        Poll::Ready(next.map(|chunk| chunk.map(Frame::data)))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.remaining == 0
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.remaining)
+    }
+}
+
+/// The response `hyper` sends for `response`, with `body`.
+fn hyper_response(response: &HttpResponse, body: ServeBody) -> HyperResponse<ServeBody> {
     let status = StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let mut hyper_response = HyperResponse::new(Full::new(body));
+    let mut hyper_response = HyperResponse::new(body);
     *hyper_response.status_mut() = status;
     let headers = hyper_response.headers_mut();
     for (name, value) in &response.headers {
@@ -414,8 +527,8 @@ fn hyper_response(response: &HttpResponse, body: Bytes) -> HyperResponse<Full<By
 }
 
 /// A response with a status and no body.
-fn status_response(status: StatusCode) -> HyperResponse<Full<Bytes>> {
-    let mut response = HyperResponse::new(Full::new(Bytes::new()));
+fn status_response(status: StatusCode) -> HyperResponse<ServeBody> {
+    let mut response = HyperResponse::new(ServeBody::empty());
     *response.status_mut() = status;
     response
 }
@@ -444,6 +557,62 @@ mod tests {
     use rustls::pki_types::ServerName;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_rustls::TlsConnector;
+
+    /// Collect every frame of `body`, or the first error.
+    async fn collect(mut body: ServeBody) -> io::Result<Vec<u8>> {
+        use hyper::body::Body as _;
+        let mut out = Vec::new();
+        while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await
+        {
+            if let Ok(data) = frame?.into_data() {
+                out.extend_from_slice(&data);
+            }
+        }
+        Ok(out)
+    }
+
+    #[tokio::test]
+    async fn a_streamed_body_yields_every_byte_in_chunks() {
+        use hyper::body::Body as _;
+        let bytes: Vec<u8> = (0..300_000_u32).map(|index| (index % 251) as u8).collect();
+        let len = bytes.len() as u64;
+        let body = ServeBody::stream(io::Cursor::new(bytes.clone()), len);
+        assert_eq!(body.size_hint().exact(), Some(len));
+        assert!(!body.is_end_stream());
+        assert_eq!(collect(body).await.expect("the body streams"), bytes);
+    }
+
+    #[tokio::test]
+    async fn a_short_reader_fails_the_body() {
+        // The store promised 10 bytes and holds 4: the body errors, so the
+        // connection is cut instead of a truncated `200`.
+        let body = ServeBody::stream(io::Cursor::new(b"four".to_vec()), 10);
+        let error = collect(body).await.expect_err("the body is short");
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[tokio::test]
+    async fn a_large_leaf_range_streams_from_its_file() {
+        let dir = std::env::temp_dir().join(format!("agm-serve-large-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(Store::open(&dir).unwrap());
+        let bytes: Vec<u8> = (0..1_000_000_u32)
+            .map(|index| (index % 253) as u8)
+            .collect();
+        let (hash, size) = blob(&store, &bytes);
+        let host = node(&store, vec![Entry::file("big.bin", hash, size)]);
+        let tree = node(&store, vec![Entry::tree(HOST_A, host, size)]);
+        let root_hash = root(&store, Kind::Http, "files", tree);
+        let view = TreeView::open(Arc::clone(&store), root_hash).unwrap();
+        let reader = view
+            .open_range(hash, 123_456, 500_000)
+            .expect("the range opens");
+        let streamed = collect(ServeBody::stream(reader, 500_000)).await.unwrap();
+        assert_eq!(streamed, bytes[123_456..623_456]);
+        // A range past the end is a missing blob, answered `500`.
+        assert!(view.open_range(hash, 900_000, 200_000).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The first served host: its root page, a page under `docs/`, and a leaf
     /// that is a hole.
