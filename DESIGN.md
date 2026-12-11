@@ -627,6 +627,8 @@ The crates are not published (`publish = false`), and no license has been chosen
 
 ### 11.3 Phases
 
+[`docs/review-plan.md`](docs/review-plan.md) reviews the phases below after phase 1 and proposes a new order (not decided).
+
 Each phase ends with its tests passing and the docs matching the code. Checks are investigations whose result may change the plan. They run at the start of the phase that needs them, and their outcome is written into this document.
 
 #### Phase 1a: the core loop, feedback-free, with the generic URL source
