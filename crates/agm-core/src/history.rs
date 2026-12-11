@@ -259,6 +259,11 @@ impl History {
         if !crate::root::is_repository_id(&self.repository) {
             return Err(invalid("repository", &self.repository));
         }
+        // Sequence numbers rise, from 1. The online history has every
+        // number; a site's has only those it applied, since a site that
+        // skips a release or joins by a seed never sees the others
+        // (protocol §5.6).
+        let mut previous = 0;
         for (i, snapshot) in self.snapshots.iter().enumerate() {
             if !crate::root::is_rfc3339_utc(&snapshot.created) {
                 return Err(invalid(
@@ -266,13 +271,13 @@ impl History {
                     &snapshot.created,
                 ));
             }
-            let expected = u64::try_from(i).unwrap_or(u64::MAX) + 1;
-            if snapshot.seq != expected {
+            if snapshot.seq <= previous {
                 return Err(invalid(
                     &format!("snapshots[{i}].seq"),
-                    format!("{} where {} was expected", snapshot.seq, expected),
+                    format!("{} after {}", snapshot.seq, previous),
                 ));
             }
+            previous = snapshot.seq;
         }
         for (i, record) in self.transitions.iter().enumerate() {
             let path = format!("transitions[{i}]");
@@ -326,11 +331,11 @@ impl History {
     /// Returns an error if `seq` is not `latest.seq + 1`, or if a
     /// transition with that result still names a different root.
     pub fn push_snapshot(&mut self, snapshot: Snapshot) -> Result<(), Error> {
-        let expected = self.latest().map_or(1, |last| last.seq + 1);
-        if snapshot.seq != expected {
+        let latest = self.latest().map_or(0, |last| last.seq);
+        if snapshot.seq <= latest {
             return Err(invalid(
                 "snapshot.seq",
-                format!("{} where {} was expected", snapshot.seq, expected),
+                format!("{} is not after {latest}", snapshot.seq),
             ));
         }
         self.snapshots.push(snapshot);
@@ -523,41 +528,29 @@ mod tests {
     }
 
     #[test]
-    fn snapshots_must_be_numbered_from_one() {
+    fn snapshot_numbers_rise_and_may_skip() {
+        let snapshot = |seq: u64| Snapshot {
+            seq,
+            root: hash(u8::try_from(seq).unwrap()),
+            created: "2026-12-08T19:47:50Z".to_string(),
+        };
         let mut history = History::new("r1");
         assert!(
-            history
-                .push_snapshot(Snapshot {
-                    seq: 2,
-                    root: hash(1),
-                    created: "2026-12-08T19:47:50Z".to_string()
-                })
-                .is_err()
+            history.push_snapshot(snapshot(0)).is_err(),
+            "numbers start at 1"
         );
-        history
-            .push_snapshot(Snapshot {
-                seq: 1,
-                root: hash(1),
-                created: "2026-12-08T19:47:50Z".to_string(),
-            })
-            .unwrap();
-        assert!(
-            history
-                .push_snapshot(Snapshot {
-                    seq: 3,
-                    root: hash(3),
-                    created: "2026-12-08T19:47:50Z".to_string()
-                })
-                .is_err()
-        );
-        history
-            .push_snapshot(Snapshot {
-                seq: 2,
-                root: hash(2),
-                created: "2026-12-08T19:47:50Z".to_string(),
-            })
-            .unwrap();
-        assert_eq!(history.latest().unwrap().seq, 2);
+        history.push_snapshot(snapshot(1)).unwrap();
+        assert!(history.push_snapshot(snapshot(1)).is_err(), "no repeat");
+        // A site that skipped a release, or joined by a seed, never sees
+        // some numbers (protocol §5.6).
+        history.push_snapshot(snapshot(3)).unwrap();
+        assert!(history.push_snapshot(snapshot(2)).is_err(), "no going back");
+        assert_eq!(history.latest().unwrap().seq, 3);
+        assert!(history.validate().is_ok());
+        let text = history.to_cjson().unwrap();
+        assert_eq!(History::from_cjson(&text).unwrap(), history);
+        let backwards = text.replace("\"seq\":3", "\"seq\":1");
+        assert!(History::from_cjson(&backwards).is_err());
     }
 
     #[test]

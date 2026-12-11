@@ -451,8 +451,10 @@ fn base_roots(bases: &[Option<Base>]) -> Vec<Hash> {
     roots
 }
 
-/// Record `snapshot` in the history, which must be the next sequence number
-/// or a snapshot that is already there with the same root.
+/// Record `snapshot` in the history: a snapshot after the latest one, or
+/// one that is already there with the same root. A site's history may
+/// skip numbers, since a skipped release or a seed never brings them
+/// (protocol §5.6).
 fn record(history: &mut History, snapshot: Snapshot) -> Result<(), Error> {
     match history.snapshot_of(snapshot.seq) {
         Some(existing) if existing.root == snapshot.root => Ok(()),
@@ -461,8 +463,8 @@ fn record(history: &mut History, snapshot: Snapshot) -> Result<(), Error> {
             root: snapshot.root,
         }),
         None => {
-            let expected = history.latest().map_or(1, |latest| latest.seq + 1);
-            if snapshot.seq != expected {
+            let latest = history.latest().map_or(0, |latest| latest.seq);
+            if snapshot.seq <= latest {
                 return Err(Error::SeqMismatch {
                     seq: snapshot.seq,
                     root: snapshot.root,
