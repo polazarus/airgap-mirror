@@ -22,10 +22,11 @@ Status: **open** (R1, R2, R6, R7, R8 done). This review covers `e65f02b..6c6bad0
     - the seed-joined-site case (DESIGN §11.3 phase 1a) passes: a blob in `#40`, dropped in `#41`, back in `#43`, reaches a site that joined at `#41`.
   - *Done 2026-12-11:* `agm_export::{reachable, present_in_bases, carried_files}`; the structural walk skips what every base reaches and doesn't descend into shared subtrees. Exact, but each base is walked in full (R13).
 
-- [ ] **R3. Import streams** (DESIGN §3.1, protocol §5.5).
+- [x] **R3. Import streams** (DESIGN §3.1, protocol §5.5).
   - *Problem:* import holds every blob of the volume in memory (`Collected`: `BTreeMap<Hash, Vec<u8>>`).
   - *Fix:* stream each matching entry into staging with `Store::insert_reader`, bounded by the listed size (payload) or `max_blob` (structural). Keep only hashes in memory.
   - *Done when:* a test imports a payload larger than `inline_max` with memory bounded by one entry at a time.
+  - *Done 2026-12-11:* `ImportStore::receive` streams an entry to `staging/incoming/` while hashing it, and the caller keeps or drops it; commits and transitions stream staged files through `WriteTxn::insert_reader`; reachability reads one node at a time from staging. Tests: a 3 MiB payload lands in `objects/`; an altered entry leaves nothing staged. Fixed on the way: an entry with a bad ZIP checksum aborted the whole import; it is now a hole, as §5.5 says.
 
 - [ ] **R4. Downloads stream** (`agm-src-http`).
   - *Problem:* `Fetcher::get` returns the whole body as `Vec<u8>`.

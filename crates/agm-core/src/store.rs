@@ -42,6 +42,28 @@ impl Hash {
         Self(out)
     }
 
+    /// The SHA-256 of everything `reader` yields, and how many bytes that
+    /// was, read in 64 KiB chunks so a large blob is never held whole.
+    ///
+    /// # Errors
+    /// Returns an error if the reader fails.
+    pub fn of_reader(mut reader: impl Read) -> std::io::Result<(Self, u64)> {
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut size = 0u64;
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            size += n as u64;
+            hasher.update(&buf[..n]);
+        }
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&hasher.finalize());
+        Ok((Self(out), size))
+    }
+
     /// A hash from its 32 raw bytes.
     #[must_use]
     pub const fn from_bytes(bytes: [u8; 32]) -> Self {
@@ -664,6 +686,39 @@ impl WriteTxn<'_> {
         } else {
             self.store.write_file_bytes(&actual, bytes)?;
         }
+        Ok(())
+    }
+
+    /// Insert a blob of `size` bytes read from `reader` into this
+    /// transaction, without buffering a large one.
+    ///
+    /// A blob below the store's `inline_max` is read (bounded by `size`)
+    /// and staged in the database; a larger one is streamed to its file
+    /// under `objects/` immediately, as [`WriteTxn::insert`] writes it.
+    ///
+    /// # Errors
+    /// Returns an error if the reader fails, if the size or hash does not
+    /// match, or if the blob cannot be staged.
+    pub fn insert_reader(
+        &mut self,
+        hash: &Hash,
+        size: u64,
+        reader: impl Read,
+    ) -> Result<(), Error> {
+        if size < self.store.inline_max as u64 {
+            let mut bytes = Vec::new();
+            reader
+                .take(size.saturating_add(1))
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 != size {
+                return Err(Error::SizeMismatch {
+                    expected: size,
+                    actual: bytes.len() as u64,
+                });
+            }
+            return self.insert(hash, &bytes);
+        }
+        self.store.insert_reader(hash, Some(size), reader)?;
         Ok(())
     }
 

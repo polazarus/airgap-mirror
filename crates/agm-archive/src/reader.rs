@@ -178,6 +178,14 @@ impl Entry<'_> {
     }
 }
 
+/// An entry reads like any stream, up to the limit; check
+/// [`Entry::oversize`] once it is exhausted.
+impl Read for Entry<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reader.read(buf)
+    }
+}
+
 /// Scan one source, offering every plain file to `sink`.
 ///
 /// # Errors

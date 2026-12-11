@@ -12,7 +12,9 @@
 //! partial blob.
 
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use agm_core::store::Hash;
 
@@ -55,6 +57,128 @@ pub(crate) fn write(staging: &Path, hash: &Hash, bytes: &[u8]) -> Result<(), Err
         }));
     }
     fsutil::write_atomic(&blob_path(staging, hash), bytes)
+}
+
+/// The directory for blobs being streamed in, below the staging area.
+const INCOMING_DIR: &str = "incoming";
+
+/// A blob streamed into staging whose hash is known but which is not
+/// placed yet: [`Incoming::keep`] renames it to its staged path, and
+/// dropping it removes the temporary file.
+#[derive(Debug)]
+pub struct Incoming {
+    /// The temporary file.
+    path: PathBuf,
+    /// The staging area it belongs to.
+    staging: PathBuf,
+    /// The SHA-256 of the streamed bytes.
+    hash: Hash,
+    /// How many bytes were streamed.
+    size: u64,
+}
+
+impl Incoming {
+    /// The SHA-256 of the streamed bytes.
+    #[must_use]
+    pub fn hash(&self) -> Hash {
+        self.hash
+    }
+
+    /// How many bytes were streamed.
+    #[must_use]
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Place the blob at its staged path and return whether it is new; a
+    /// blob that was already staged is left as it was.
+    ///
+    /// # Errors
+    /// Returns an error if the file cannot be renamed into place.
+    pub fn keep(self) -> Result<bool, Error> {
+        let hex = self.hash.to_hex();
+        let directory = self.staging.join(BLOBS_DIR).join(&hex[..2]);
+        let target = directory.join(&hex[2..]);
+        if target.is_file() {
+            return Ok(false);
+        }
+        fs::create_dir_all(&directory)?;
+        fs::rename(&self.path, &target)?;
+        fsutil::sync_dir(&directory)?;
+        Ok(true)
+    }
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        // After `keep` the file is gone, and this does nothing.
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Stream `reader` to a temporary file in staging while hashing it.
+///
+/// Nothing is placed until the caller, who now knows the hash, calls
+/// [`Incoming::keep`].
+///
+/// # Errors
+/// Returns an error if the reader fails or the file cannot be written.
+pub(crate) fn receive(staging: &Path, mut reader: impl Read) -> Result<Incoming, Error> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let directory = staging.join(INCOMING_DIR);
+    fs::create_dir_all(&directory)?;
+    let path = directory.join(format!(
+        "{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut incoming = Incoming {
+        path,
+        staging: staging.to_path_buf(),
+        hash: Hash::from_bytes([0; 32]),
+        size: 0,
+    };
+    let mut file = fs::File::create(&incoming.path)?;
+    let (hash, size) = Hash::of_reader(Tee {
+        reader: &mut reader,
+        file: &mut file,
+    })?;
+    file.sync_all()?;
+    incoming.hash = hash;
+    incoming.size = size;
+    Ok(incoming)
+}
+
+/// A reader that writes everything it reads to `file`.
+struct Tee<'a, R: Read> {
+    /// Where the bytes come from.
+    reader: &'a mut R,
+    /// Where they are copied.
+    file: &'a mut fs::File,
+}
+
+impl<R: Read> Read for Tee<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.reader.read(buf)?;
+        self.file.write_all(&buf[..n])?;
+        Ok(n)
+    }
+}
+
+/// The staged copy of `hash`, opened for reading, and its size; `None`
+/// when the hash is not staged.
+///
+/// # Errors
+/// Returns an error if the file exists but cannot be opened.
+pub(crate) fn open(staging: &Path, hash: &Hash) -> Result<Option<(fs::File, u64)>, Error> {
+    match fs::File::open(blob_path(staging, hash)) {
+        Ok(file) => {
+            let size = file.metadata()?.len();
+            Ok(Some((file, size)))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The staged bytes of `hash`, or `None` when the hash is not staged.

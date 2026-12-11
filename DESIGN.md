@@ -638,7 +638,7 @@ Goal: one machine with an online store and two offline stores, exchanging channe
 | `agm-archive`: writer with per-entry compression, bounded reader, resume | done |
 | export: volume writer, carried set (protocol §5.1), read-back, `agm copy` | done |
 | export: channel releases and seeds (cadence, overlap), `agm export` | **not started**; the command is a stub |
-| `agm-import`: staging, holes, transitions, activation, GC, `verify`, `backup`, signature check | done; import holds the volume in memory (task R3); `--drop-pending` not on the CLI |
+| `agm-import`: staging, holes, transitions, activation, GC, `verify`, `backup`, signature check | done, streaming; `--drop-pending` not on the CLI |
 | `agm-sign`: single signer, trust store, policy | done; the age bound (`max_age`) is a TODO |
 | online side: `agm-src-http` fetch index and download logic, snapshot building | partial: no HTTP client, bodies in memory (R4); online GC, `metadata_retention` and `verify --online` not started |
 | `agm-pki`: CA, leaves, client trust setup | done |

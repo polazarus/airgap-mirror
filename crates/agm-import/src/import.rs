@@ -19,7 +19,7 @@ use agm_core::store::{Hash, Store, WriteTxn};
 use agm_core::volume::{Base, Transition, Volume};
 
 use crate::error::Error;
-use crate::staging;
+use crate::staging::{self, Incoming};
 use crate::state::{self, Document, RepoState};
 
 /// The directory below the site root that holds the main store.
@@ -108,6 +108,37 @@ impl ImportStore {
         staging::write(&self.root.join(STAGING_DIR), hash, bytes)
     }
 
+    /// Stream `reader` into staging while hashing it (protocol §6.2).
+    ///
+    /// Nothing is placed until the caller, who can now compare the hash
+    /// with what it expected, calls [`Incoming::keep`]; dropping the
+    /// [`Incoming`] discards the bytes. Only a 64 KiB buffer is held, so a
+    /// blob of any size costs the same memory.
+    ///
+    /// # Errors
+    /// Returns an error if the reader fails or the file cannot be written.
+    pub fn receive(&self, reader: impl std::io::Read) -> Result<Incoming, Error> {
+        staging::receive(&self.root.join(STAGING_DIR), reader)
+    }
+
+    /// The staged bytes of `hash`, or `None` when it is not staged. For
+    /// small blobs, such as tree nodes; [`ImportStore::receive`] and the
+    /// commits stream the large ones.
+    ///
+    /// # Errors
+    /// Returns an error if the staged copy cannot be read.
+    pub fn read_staged(&self, hash: &Hash) -> Result<Option<Vec<u8>>, Error> {
+        staging::read(&self.root.join(STAGING_DIR), hash)
+    }
+
+    /// Remove the staged copy of `hash`, if there is one.
+    ///
+    /// # Errors
+    /// Returns an error if the file cannot be removed.
+    pub fn unstage(&self, hash: &Hash) -> Result<(), Error> {
+        staging::remove(&self.root.join(STAGING_DIR), hash)
+    }
+
     /// Move the staged blob `hash` into the main store, in one write
     /// transaction, and remove its staging copy.
     ///
@@ -115,11 +146,11 @@ impl ImportStore {
     /// Returns an error if the blob is not staged, or if it cannot be read
     /// or committed.
     pub fn commit_staged(&self, hash: &Hash) -> Result<(), Error> {
-        let Some(bytes) = staging::read(&self.root.join(STAGING_DIR), hash)? else {
+        let Some((file, size)) = staging::open(&self.root.join(STAGING_DIR), hash)? else {
             return Err(Error::NotStaged(*hash));
         };
         let mut txn = self.store.begin_write()?;
-        txn.insert(hash, &bytes)?;
+        txn.insert_reader(hash, size, file)?;
         txn.commit()?;
         staging::remove(&self.root.join(STAGING_DIR), hash)?;
         Ok(())
@@ -206,7 +237,7 @@ impl ImportStore {
         for hole in &holes {
             missing.insert(*hole);
         }
-        for (hash, _) in &blobs {
+        for hash in &blobs {
             missing.remove(hash);
         }
 
@@ -355,48 +386,47 @@ impl ImportStore {
     ///
     /// The caller commits the transaction; dropping it without committing
     /// leaves neither the blobs nor the history visible.
-    fn stage_transition(
-        &self,
-        blobs: &[(Hash, Vec<u8>)],
-        history: &History,
-    ) -> Result<WriteTxn<'_>, Error> {
+    ///
+    /// Each blob is streamed from its staged copy: a small one is staged
+    /// in the transaction, a large one is written to `objects/` before the
+    /// commit (as `WriteTxn::insert_reader` does), where it stays
+    /// unreferenced until the history lands.
+    fn stage_transition(&self, blobs: &[Hash], history: &History) -> Result<WriteTxn<'_>, Error> {
+        let staging = self.root.join(STAGING_DIR);
         let mut txn = self.store.begin_write()?;
-        for (hash, bytes) in blobs {
-            txn.insert(hash, bytes)?;
+        for hash in blobs {
+            let Some((file, size)) = staging::open(&staging, hash)? else {
+                return Err(Error::NotStaged(*hash));
+            };
+            txn.insert_reader(hash, size, file)?;
         }
         txn.put_history(history)?;
         Ok(txn)
     }
 }
 
-/// The staged bytes of the transition's files and the hashes that are in
-/// neither staging nor the main store (the holes).
+/// The staged files of the transition and the hashes that are in neither
+/// staging nor the main store (the holes).
 ///
 /// A file that is already in the main store is present: committing it
 /// again would be a no-op and calling it a hole would put a blob the
 /// site holds into the missing set.
-/// The staged blobs of a transition: their hashes and their bytes.
-type StagedBlob = (Hash, Vec<u8>);
-
 fn staged_files(
     store: &Store,
     staging_root: &Path,
     transition: &Transition,
-) -> Result<(Vec<StagedBlob>, Vec<Hash>), Error> {
-    let mut blobs: Vec<StagedBlob> = Vec::new();
+) -> Result<(Vec<Hash>, Vec<Hash>), Error> {
+    let mut blobs: Vec<Hash> = Vec::new();
     let mut holes: Vec<Hash> = Vec::new();
     for file in &transition.files {
-        match staging::read(staging_root, &file.sha256)? {
-            Some(bytes) => blobs.push((file.sha256, bytes)),
-            None => {
-                if !store.contains(&file.sha256)? {
-                    holes.push(file.sha256);
-                }
-            }
+        if staging::contains(staging_root, &file.sha256) {
+            blobs.push(file.sha256);
+        } else if !store.contains(&file.sha256)? {
+            holes.push(file.sha256);
         }
     }
-    blobs.sort_by_key(|(hash, _)| *hash);
-    blobs.dedup_by(|left, right| left.0 == right.0);
+    blobs.sort_unstable();
+    blobs.dedup();
     holes.sort_unstable();
     holes.dedup();
     Ok((blobs, holes))
@@ -1225,7 +1255,11 @@ mod tests {
                 created: CREATED.to_string(),
             })
             .expect("push snapshot");
-        let blobs = vec![(payload_hash, payload.to_vec())];
+        fixture
+            .store
+            .stage_blob(&payload_hash, payload)
+            .expect("stage the blob");
+        let blobs = vec![payload_hash];
 
         // Dropping the transaction without committing leaves neither the
         // blob nor the history visible.
