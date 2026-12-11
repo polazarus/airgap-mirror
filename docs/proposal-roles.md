@@ -42,7 +42,7 @@ Full static serving is the main application: the served content can be written a
    - `serve` keeps the store open and reads the live roots once, at start.
    - A new import is not served until a restart, and on two machines the store cannot be shared safely.
 4. **Serving is not reproducible outside `agm`.**
-   - There is no file tree: blobs under 64 KiB, including most index files, are inside the database.
+   - There is no file tree: blobs under 3 KiB, including many index files, are inside the database.
    - There are no cache headers, health endpoint, metrics or plain-HTTP backend for a proxy in front.
 5. **DESIGN §5.3 promises cached tree nodes and binary searches.** `agm-serve` reads and decodes every node from redb per request and scans it linearly (task R21).
 
@@ -209,7 +209,7 @@ objects/<hh>/<hex>  the blobs the server lacks
   - Nothing in `agm` is needed, and this comes first.
 - **The store's large blobs in a bucket:** later, only if the store itself must live there.
   - **Fit:** the store is content-addressed, so a blob never changes, which is object storage's model.
-  - **What moves:** only `objects/` (blobs of 64 KiB and more: the packages, toolchains and bundles). The redb database and the small blobs stay local.
+  - **What moves:** only `objects/` (blobs of 3 KiB and more: the packages, toolchains, bundles, tree nodes and the larger index files). The redb database and the small blobs stay local.
   - **Containment:** only `store.rs` and `backup.rs` touch `objects/`, so a `BlobBackend` trait with a local and an S3 implementation covers it.
   - **Access:** the site writes and the server only reads, through bucket policies; object lock is free, since keys never need overwriting.
   - **Replica size:** a bucket shared by site and servers shrinks the replica to the small part.

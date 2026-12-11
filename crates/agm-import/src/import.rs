@@ -159,13 +159,32 @@ impl ImportStore {
     /// Returns an error if the blob is not staged, or if it cannot be read
     /// or committed.
     pub fn commit_staged(&self, hash: &Hash) -> Result<(), Error> {
-        let Some((file, size)) = staging::open(&self.root.join(STAGING_DIR), hash)? else {
-            return Err(Error::NotStaged(*hash));
-        };
+        self.commit_staged_all(std::slice::from_ref(hash))
+    }
+
+    /// Move the staged blobs `hashes` into the main store in one write
+    /// transaction, then remove their staging copies.
+    ///
+    /// One transaction for all of them: a commit each costs an fsync and,
+    /// over thousands of tree nodes, fragments the database (check C5).
+    /// Nothing is committed if one of them is not staged.
+    ///
+    /// # Errors
+    /// Returns an error if a blob is not staged, or if one cannot be read
+    /// or committed.
+    pub fn commit_staged_all(&self, hashes: &[Hash]) -> Result<(), Error> {
+        let staging = self.root.join(STAGING_DIR);
         let mut txn = self.store.begin_write()?;
-        txn.insert_reader(hash, size, file)?;
+        for hash in hashes {
+            let Some((file, size)) = staging::open(&staging, hash)? else {
+                return Err(Error::NotStaged(*hash));
+            };
+            txn.insert_reader(hash, size, file)?;
+        }
         txn.commit()?;
-        staging::remove(&self.root.join(STAGING_DIR), hash)?;
+        for hash in hashes {
+            staging::remove(&staging, hash)?;
+        }
         Ok(())
     }
 
@@ -850,6 +869,32 @@ mod tests {
         // Reopening an existing root keeps it and its contents.
         let reopened = ImportStore::open(&root).expect("reopen");
         assert_eq!(reopened.store().list().expect("list"), Vec::new());
+    }
+
+    #[test]
+    fn staged_blobs_commit_together_or_not_at_all() {
+        let fixture = Fixture::open("stage-commit-all");
+        let blobs: Vec<Vec<u8>> = (0..3u8).map(|i| vec![i; 10 + usize::from(i)]).collect();
+        let hashes: Vec<Hash> = blobs.iter().map(|bytes| Hash::of(bytes)).collect();
+        for (hash, bytes) in hashes.iter().zip(&blobs) {
+            fixture.store.stage_blob(hash, bytes).expect("stage");
+        }
+        // One of them not staged: nothing is committed, all stay staged.
+        let mut with_missing = hashes.clone();
+        with_missing.push(Hash::of(b"never staged"));
+        assert!(matches!(
+            fixture.store.commit_staged_all(&with_missing),
+            Err(Error::NotStaged(_))
+        ));
+        for hash in &hashes {
+            assert!(fixture.store.staged(hash));
+            assert!(!fixture.store.store().contains(hash).expect("contains"));
+        }
+        fixture.store.commit_staged_all(&hashes).expect("commit");
+        for hash in &hashes {
+            assert!(!fixture.store.staged(hash));
+            assert!(fixture.store.store().contains(hash).expect("contains"));
+        }
     }
 
     #[test]

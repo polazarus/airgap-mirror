@@ -17,7 +17,14 @@ use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, Tab
 use sha2::{Digest, Sha256};
 
 /// Blobs with fewer than this many bytes are stored in the database.
-pub const DEFAULT_INLINE_MAX: usize = 64 * 1024;
+///
+/// Below one 4 KiB `redb` page, with room for the key and the page
+/// header. Check C5 measured the cliff: values of 3.5 KB cost no more
+/// pages than 250-byte ones, values of 3.9 KB double the file, and a few
+/// values of 4 KB or more among many small ones made the file 10 to 17
+/// times the data (they then cost 2.5 times their own size), so a blob
+/// that does not fit in a page is a file.
+pub const DEFAULT_INLINE_MAX: usize = 3 * 1024;
 
 /// The database file, in the store root.
 pub const DB_FILE: &str = "store.redb";

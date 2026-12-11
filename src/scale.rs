@@ -41,13 +41,23 @@ fn setting(name: &str, default: usize) -> usize {
 }
 
 /// The small file `n` at generation `generation`, about 300 bytes.
+/// An index file of one line per version: 1 to about 300 lines of 130
+/// bytes, log-uniform, so sizes run from 130 bytes to 40 KB and about half
+/// are above the store's inline limit, as in a registry index.
 fn small(n: usize, generation: u32) -> Vec<u8> {
-    format!(
-        "{{\"name\":\"crate{n:07}\",\"vers\":\"1.{generation}.0\",\"deps\":[],\"cksum\":\"{}\"}}\n",
-        Hash::of(&n.to_le_bytes())
-    )
-    .repeat(2)
-    .into_bytes()
+    let seed = Hash::of(&n.to_le_bytes());
+    let fraction = f64::from(u16::from_le_bytes([seed.as_bytes()[0], seed.as_bytes()[1]]))
+        / f64::from(u16::MAX);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let versions = 300f64.powf(fraction) as usize;
+    let mut text = String::new();
+    for version in 0..versions.max(1) {
+        let _ = writeln!(
+            text,
+            "{{\"name\":\"crate{n:07}\",\"vers\":\"1.{generation}.{version}\",\"deps\":[],\"cksum\":\"{seed}\"}}"
+        );
+    }
+    text.into_bytes()
 }
 
 fn small_path(n: usize) -> String {

@@ -285,11 +285,9 @@ pub(crate) fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<R
     // `apply` commits the transition's listed files; a structural blob is
     // not one of them, so moving the reachable ones into the main store is
     // this command's step (protocol §6.3 step 2).
-    for hash in &structural_hashes {
-        store
-            .commit_staged(hash)
-            .map_err(|error| format!("committing {hash}: {error}"))?;
-    }
+    store
+        .commit_staged_all(&structural_hashes)
+        .map_err(|error| format!("committing the structural blobs: {error}"))?;
     store
         .stage_volume(&volume, &bytes)
         .map_err(|error| format!("staging the manifest: {error}"))?;
@@ -1070,7 +1068,7 @@ mod tests {
 
     #[test]
     fn a_large_payload_streams_into_a_file() {
-        // Larger than `inline_max` (64 KiB), so the store keeps it under
+        // Larger than `inline_max` (3 KiB), so the store keeps it under
         // `objects/`; it travels archive → staging → store in chunks.
         let bytes: Vec<u8> = (0..3 * 1024 * 1024 + 7)
             .map(|index: u32| (index.wrapping_mul(2_654_435_761) >> 24) as u8)

@@ -45,7 +45,8 @@ How to run it for a given security level (one-way, paper feedback, reviewed repo
 
 - Every file is stored by its content address, keyed by **SHA-256**.
 - **Hybrid storage** (the same on both sides):
-  - **small blobs** (under `inline_max`, default 64 KiB) live in a **`redb` database**, `store.redb`. They are mostly tree nodes, roots, index files and ref lists: millions of tiny files that would each cost an inode, a 4 KiB block, and an `fsync` and rename on write;
+  - **small blobs** (under `inline_max`, default 3 KiB) live in a **`redb` database**, `store.redb`. They are mostly roots, small index files and ref lists: millions of tiny files that would each cost an inode, a 4 KiB block, and an `fsync` and rename on write;
+  - the limit is below one redb page: a value that does not fit in a 4 KiB page costs about 2.5 times its size in the file, and makes the small values inserted beside it cost 10 times theirs (measured for R25);
   - **large blobs** stay plain files, `objects/<hh>/<hex>`, streamed to clients and written by temp file, hash check and rename.
 - **Metadata** is in the same database: repository state, kept roots, the missing set `M`, live pointers, staging state, histories and the fetch index online.
   - Applying a transition (protocol §6.3) commits blobs, `M`, kept roots, state and the live pointer **in one transaction**, so a crash can't leave them inconsistent.
@@ -772,6 +773,8 @@ Tasks R21–R24 (`docs/tasks.md`): the serve node cache and benchmark, a store f
 
   Causes found: the import commits each structural blob in its own write transaction, which fragments the copy-on-write B-tree (20,000 files: 6.7 MB of data in 62 MB of pages, against 9.8 MB in 14 MB online) and costs an fsync each (R25); every payload blob, however small, passes through its own staging file with two fsyncs, the per-file cost §3.1 chose redb to avoid (R26); GC checks presence with `Store::get`, which reads every blob whole, large ones included (R27); GC and verify open a read transaction per blob over a fragmented store larger than the cache (R28); redb's cache defaults to 1 GiB per open store (R29); export and import hold about 2–3 KB per blob in memory (R30). The full-size run is R31.
 
+  *R25 (2026-12-11) corrected the first cause.* One transaction for the structural blobs saved fsyncs but not space: a full import has few structural blobs (25 at 20,000 files), and the bloat came from `apply`'s one transaction. In redb, a value that does not fit in a 4 KiB page costs about 2.5 times its size in the file, and small values inserted next to such values cost 10 to 17 times theirs. The inline limit went from 64 KiB to 3 KiB. With index files sized like a registry's (130 B to 40 KB, about half above 3 KiB), 20,000 files: site pages 218 MB → 15 MB, online store on disk 280 → 139 MiB, peak memory 469 → 95 MiB.
+
 #### Phase 2a: cargo, explicit
 
 - the cargo source from explicit lists, pins and lockfiles (no popularity yet); closure (§7.3); `drop`;
@@ -855,7 +858,7 @@ Decided 2026-12-08:
 17. **Export destination:** `agm export` writes either straight to a mounted transfer medium or to a local directory; both are supported (protocol §5.8).
 18. **Tier-1 report:** leaves only on outbound media, write-once preferably. There is no paper encoding; paper is for state and repair lines.
 19. **CLI:** `clap` with `clap_complete`, for help on every command and shell completions.
-20. **Store:** hybrid. Small blobs (under 64 KiB) and all metadata live in a `redb` database; large blobs stay plain files. Local only: the protocol is unchanged (§3.1).
+20. **Store:** hybrid. Small blobs (under 3 KiB, one redb page; 64 KiB until R25 measured the page cliff) and all metadata live in a `redb` database; large blobs stay plain files. Local only: the protocol is unchanged (§3.1).
 21. **`ring` stays:** it is the one dependency that compiles C (vendored, through `cc`, no system library). The pure-Rust rustls providers were evaluated on 2026-12-11 and judged less mature (§11.1).
 
 Decided 2026-12-11:
