@@ -29,6 +29,20 @@ use crate::source::BlobSource;
 /// Returns an error for a blob the source does not hold, or a root or tree
 /// node that does not parse.
 pub fn reachable(source: &dyn BlobSource, root: Hash) -> Result<BTreeSet<Hash>, Error> {
+    walk(source, root, true)
+}
+
+/// The structural blobs `root` reaches: the root and its tree nodes,
+/// without the leaves (DESIGN §3.5, `metadata_retention`).
+///
+/// # Errors
+/// Returns an error for a root or tree node the source does not hold or
+/// that does not parse.
+pub fn structure(source: &dyn BlobSource, root: Hash) -> Result<BTreeSet<Hash>, Error> {
+    walk(source, root, false)
+}
+
+fn walk(source: &dyn BlobSource, root: Hash, leaves: bool) -> Result<BTreeSet<Hash>, Error> {
     let mut seen = BTreeSet::from([root]);
     let tree = read_root(source, root)?.tree;
     let mut stack = vec![tree];
@@ -40,7 +54,9 @@ pub fn reachable(source: &dyn BlobSource, root: Hash) -> Result<BTreeSet<Hash>, 
             match child {
                 Child::Dir { hash, .. } | Child::Bucket(hash) => stack.push(hash),
                 Child::Leaf { hash, .. } => {
-                    seen.insert(hash);
+                    if leaves {
+                        seen.insert(hash);
+                    }
                 }
             }
         }

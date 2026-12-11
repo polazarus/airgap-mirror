@@ -190,7 +190,8 @@ The online side uses the same sha256-named blob store as the offline side.
   - **Sizing:** the online disk holds every configured repository, plus its history window.
   - **Pass-through (opt-in, per item):** one-off huge items, such as a large LFS dataset for one site, can stream from upstream straight to the transfer disk without being stored. Resending them then means re-fetching.
   - **Scrub:** blobs kept for years can rot. `agm verify --online` re-hashes the store periodically and re-fetches corrupted blobs while upstream still has them.
-  - **Structural blobs are kept longer:** roots, tree nodes, raw indexes and the fetch index are small and global, not site state. They stay for `metadata_retention` (default 3 years), past the history window, because recovery (protocol §4.5) validates hashes against them.
+  - **Structural blobs are kept longer:** roots, tree nodes, raw indexes and the fetch index are small and global, not site state. They stay for `metadata_retention` (default 3 years), past the history window, because recovery (protocol §4.5) validates hashes against them. A snapshot leaving its history is listed in `retired.json` in the online directory until then.
+  - **GC:** `agm gc --online <dir>` applies the retention, then removes every blob outside the set above. The latest snapshot of a repository, the snapshots the last `overlap` releases of a channel name (the next release's bases), and the bodies the fetch indexes name always stay. A root or node that cannot be read stops it before anything is removed.
 - **Chains of states, not of sites:** a volume applies to any site in its base state. Sites kept in step can be given copies of the same disks; sites in different states get separate exports from the shared store.
 - **Exception:** git mirrors are bare repos (`git clone --mirror`). LFS objects are ordinary blobs.
 
@@ -642,7 +643,7 @@ Goal: one machine with an online store and two offline stores, exchanging channe
 | export: channel releases and seeds (overlap), `agm export` | done, streaming, split across volumes by `--volume-size` with carry transitions; `--media` is phase 1b |
 | `agm-import`: staging, holes, transitions, activation, GC, `verify`, `backup`, signature check | done, streaming; site histories may skip numbers (protocol §5.6); staged volumes are kept, so a transition waiting for its base or its carries applies in the run that brings them; every import prunes staging (applied copies, volumes past `--pending-retention`), `--drop-pending` empties it, and GC keeps what waiting volumes reach |
 | `agm-sign`: single signer, trust store, policy, age bound | done |
-| online side: `agm-src-http` fetch index and download logic, snapshot building | done for `http`: HTTPS client, `sync` with resumed downloads, `plan`; online GC, `metadata_retention` and `verify --online` not started |
+| online side: `agm-src-http` fetch index and download logic, snapshot building | done for `http`: HTTPS client, `sync` with resumed downloads, `plan`; `agm gc --online` applies `[history]` retention (release bases pinned) and keeps retired snapshots' structure for `metadata_retention`; `verify --online` not started |
 | `agm-pki`: CA, leaves, client trust setup | done |
 | `agm-serve`: lookups, overlays, filtered paths, `410`, TLS server | done, `agm serve` with the wishlist and blocked logs, bodies streamed; HTTP/2, hosts and DNS snippets not started |
 | CLI | every phase 1a command is wired |

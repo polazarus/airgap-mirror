@@ -36,7 +36,7 @@ pub(crate) struct Channel {
     pub seed: String,
 }
 
-/// `[history]` (DESIGN §10): parsed now, enforced with online GC.
+/// `[history]` (DESIGN §10), enforced by `agm gc --online`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HistoryConfig {
@@ -144,12 +144,72 @@ impl Config {
                 return Err(format!("channel {name}: `overlap` must be at least 1"));
             }
         }
+        if let Some(history) = &file.history {
+            for (name, value) in [
+                ("retention", &history.retention),
+                ("metadata_retention", &history.metadata_retention),
+            ] {
+                if let Some(text) = value {
+                    parse_span(text).map_err(|error| format!("history.{name}: {error}"))?;
+                }
+            }
+        }
         Ok(Self {
             repositories,
             channels: file.channel,
             history: file.history,
         })
     }
+
+    /// `[history] retention`: how long snapshots stay in a history
+    /// (default 180 days).
+    pub(crate) fn retention(&self) -> jiff::Span {
+        self.history_span(|history| history.retention.as_deref(), "180d")
+    }
+
+    /// `[history] metadata_retention`: how long the structural blobs of
+    /// a snapshot that left its history stay (default 3 years).
+    pub(crate) fn metadata_retention(&self) -> jiff::Span {
+        self.history_span(|history| history.metadata_retention.as_deref(), "3y")
+    }
+
+    fn history_span(
+        &self,
+        field: impl Fn(&HistoryConfig) -> Option<&str>,
+        default: &str,
+    ) -> jiff::Span {
+        // `parse` checked the value already.
+        let text = self.history.as_ref().and_then(field).unwrap_or(default);
+        parse_span(text).unwrap_or_default()
+    }
+}
+
+/// A retention period such as `180d`, `26 weeks` or `3y`: a positive span
+/// in jiff's friendly or ISO 8601 form.
+///
+/// # Errors
+/// Returns a message when `text` is not a positive span.
+pub(crate) fn parse_span(text: &str) -> Result<jiff::Span, String> {
+    let span: jiff::Span = text
+        .parse()
+        .map_err(|error| format!("{text:?} is not a duration: {error}"))?;
+    if span.is_positive() {
+        Ok(span)
+    } else {
+        Err(format!("{text:?} is not a positive duration"))
+    }
+}
+
+/// The instant `span` before `now`, counted in UTC calendar units.
+///
+/// # Errors
+/// Returns a message when the result is out of range.
+pub(crate) fn before(now: jiff::Timestamp, span: jiff::Span) -> Result<jiff::Timestamp, String> {
+    let utc = jiff::tz::TimeZone::UTC;
+    utc.to_datetime(now)
+        .checked_sub(span)
+        .and_then(|civil| utc.to_timestamp(civil))
+        .map_err(|error| format!("{span} before {now}: {error}"))
 }
 
 /// Check that `url` can be mirrored and served: `https://`, a host, a
@@ -291,9 +351,79 @@ impl Online {
             .map_err(|error| format!("writing {}: {error}", path.display()))
     }
 
+    /// The snapshots that left their history, whose structural blobs stay
+    /// for `metadata_retention` (DESIGN §3.5).
+    ///
+    /// # Errors
+    /// Returns the message for stderr when the file cannot be read or parsed.
+    pub(crate) fn retired(&self) -> Result<Retired, String> {
+        let path = self.dir.join(RETIRED_FILE);
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                let retired: Retired = serde_json::from_str(&text)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                if retired.agm != RETIRED_FORMAT {
+                    return Err(format!(
+                        "{}: not a list of retired snapshots",
+                        path.display()
+                    ));
+                }
+                Ok(retired)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Retired {
+                agm: RETIRED_FORMAT.to_string(),
+                snapshots: Vec::new(),
+            }),
+            Err(error) => Err(format!("reading {}: {error}", path.display())),
+        }
+    }
+
+    /// Replace the list of retired snapshots.
+    ///
+    /// # Errors
+    /// Returns the message for stderr when the file cannot be written.
+    pub(crate) fn save_retired(&self, retired: &Retired) -> Result<(), String> {
+        let path = self.dir.join(RETIRED_FILE);
+        let mut text = serde_json::to_string_pretty(retired).map_err(|error| error.to_string())?;
+        text.push('\n');
+        crate::write_atomic(&path, text.as_bytes())
+            .map_err(|error| format!("writing {}: {error}", path.display()))
+    }
+
     fn releases_path(&self, channel: &str) -> PathBuf {
         self.dir.join("releases").join(format!("{channel}.json"))
     }
+}
+
+/// The file of retired snapshots in the online directory.
+const RETIRED_FILE: &str = "retired.json";
+
+/// The format tag of [`Retired`].
+pub(crate) const RETIRED_FORMAT: &str = "retired/1";
+
+/// The snapshots that left their history (DESIGN §3.5), oldest first.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Retired {
+    /// Always [`RETIRED_FORMAT`].
+    pub agm: String,
+    /// The retired snapshots.
+    pub snapshots: Vec<RetiredSnapshot>,
+}
+
+/// One snapshot that left its history.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RetiredSnapshot {
+    /// Its repository.
+    pub repository: String,
+    /// Its sequence number.
+    pub seq: u64,
+    /// Its root id, as hex.
+    #[serde(with = "hash_hex")]
+    pub root: Hash,
+    /// Its creation time, RFC 3339 UTC.
+    pub created: String,
 }
 
 /// The format tag of a release list.
@@ -444,6 +574,18 @@ retention = "180d"
             ]
         );
         assert_eq!(config.channels["weekly"].overlap, 2);
+        assert_eq!(config.retention().get_days(), 180);
+        assert_eq!(config.metadata_retention().get_years(), 3);
+        let now: jiff::Timestamp = "2026-03-01T00:00:00Z".parse().unwrap();
+        assert_eq!(
+            before(now, config.metadata_retention()).unwrap(),
+            "2023-03-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap()
+        );
+        for bad in ["0d", "-3d", "soon"] {
+            let text = format!("[history]\nretention = \"{bad}\"\n");
+            let error = Config::parse(&text).expect_err(bad);
+            assert!(error.contains("history.retention"), "{error}");
+        }
         assert_eq!(
             served_path("https://example.org/docs/"),
             "example.org/docs/"

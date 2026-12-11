@@ -28,7 +28,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
-pub use carried::{carried_files, present_in_bases, reachable};
+pub use carried::{carried_files, present_in_bases, reachable, structure};
 pub use error::Error;
 pub use readback::{ReadBack, read_back};
 pub use source::{BlobRead, BlobSource, Opened};

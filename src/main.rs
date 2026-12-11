@@ -21,6 +21,7 @@ mod e2e;
 mod import;
 mod online;
 mod online_cmds;
+mod online_gc;
 mod site;
 #[cfg(test)]
 mod test_signing;
@@ -219,6 +220,10 @@ enum OfflineSubcommands {
         /// Offline store directory.
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
         store: PathBuf,
+        /// Collect the online directory that holds agm.toml instead: apply
+        /// the [history] retention, then remove unneeded blobs.
+        #[arg(long, value_name = "DIR", conflicts_with = "store")]
+        online: Option<PathBuf>,
     },
     /// Check the offline store invariant.
     Verify {
@@ -419,7 +424,11 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
             root,
             store,
         } => run_activate(repository, root, store),
-        OfflineSubcommands::Gc { store } => run_gc(store),
+        OfflineSubcommands::Gc {
+            online: Some(online),
+            ..
+        } => run_online_gc(online),
+        OfflineSubcommands::Gc { store, .. } => run_gc(store),
         OfflineSubcommands::Verify { store } => run_verify(store),
         OfflineSubcommands::Backup { store, to } => run_backup(store, to),
         OfflineSubcommands::Serve { store, listen } => match site::serve(store, *listen) {
@@ -566,6 +575,20 @@ fn run_verify(store_dir: &Path) -> ExitCode {
 
 /// Print what garbage collection kept and removed, and fail when the store
 /// is damaged and the sweep was skipped.
+/// Apply the online history retention and collect the online store.
+fn run_online_gc(dir: &Path) -> ExitCode {
+    let report = match online::Online::open(dir)
+        .and_then(|online| online_gc::gc(&online, jiff::Timestamp::now()))
+    {
+        Ok(report) => report,
+        Err(message) => return fail(&message),
+    };
+    finish(write_stdout(&format!(
+        "retired {} snapshots, forgot {}; kept {}, removed {} blobs ({} bytes)",
+        report.retired, report.forgotten, report.kept, report.removed, report.bytes_freed
+    )))
+}
+
 fn run_gc(store_dir: &Path) -> ExitCode {
     let store = match ImportStore::open(store_dir) {
         Ok(store) => store,
@@ -1293,13 +1316,23 @@ mod tests {
                 Cli::try_parse_from(["agm", "gc", "--store", "/srv/agm"]),
                 Ok(Cli {
                     offline: OfflineCommands {
-                        command: Some(OfflineSubcommands::Gc { store }),
+                        command: Some(OfflineSubcommands::Gc { store, online: None }),
                     },
                     ..
                 }) if store == std::path::Path::new("/srv/agm")
             ),
             "`agm gc --store /srv/agm` should parse"
         );
+        assert!(matches!(
+            Cli::try_parse_from(["agm", "gc", "--online", "/srv/online"]),
+            Ok(Cli {
+                offline: OfflineCommands {
+                    command: Some(OfflineSubcommands::Gc { online: Some(online), .. }),
+                },
+                ..
+            }) if online == std::path::Path::new("/srv/online")
+        ));
+        assert!(Cli::try_parse_from(["agm", "gc", "--online", "a", "--store", "b"]).is_err());
     }
 
     #[test]
