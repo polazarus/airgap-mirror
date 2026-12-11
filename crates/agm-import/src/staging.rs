@@ -215,6 +215,35 @@ pub(crate) fn remove(staging: &Path, hash: &Hash) -> Result<(), Error> {
     }
 }
 
+/// Every staged blob, by the hash its path names, sorted. A file whose
+/// path is not a hash is not a staged blob and is left out.
+///
+/// # Errors
+/// Returns an error if the blob directory cannot be read.
+pub(crate) fn list(staging: &Path) -> Result<Vec<Hash>, Error> {
+    let mut hashes = Vec::new();
+    let shards = match fs::read_dir(staging.join(BLOBS_DIR)) {
+        Ok(shards) => shards,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(hashes),
+        Err(error) => return Err(error.into()),
+    };
+    for shard in shards {
+        let shard = shard?;
+        if !shard.file_type()?.is_dir() {
+            continue;
+        }
+        let prefix = shard.file_name().to_string_lossy().into_owned();
+        for file in fs::read_dir(shard.path())? {
+            let rest = file?.file_name().to_string_lossy().into_owned();
+            if let Ok(hash) = Hash::from_hex(&format!("{prefix}{rest}")) {
+                hashes.push(hash);
+            }
+        }
+    }
+    hashes.sort_unstable();
+    Ok(hashes)
+}
+
 /// Remove the whole staging area and return how many blobs were dropped.
 ///
 /// The staging directory is recreated empty, so the store stays usable.

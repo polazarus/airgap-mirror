@@ -168,14 +168,21 @@ enum OfflineSubcommands {
     /// Verify and import a volume from a transfer medium.
     Import {
         /// Volume directory that holds volume.json.
-        #[arg(value_name = "VOLUME-DIR")]
-        volume: PathBuf,
+        #[arg(value_name = "VOLUME-DIR", required_unless_present = "drop_pending")]
+        volume: Option<PathBuf>,
         /// Offline store directory.
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
         store: PathBuf,
         /// Do not re-read what was staged.
         #[arg(long)]
         no_verify: bool,
+        /// Drop every staged volume that is still waiting, and its files.
+        #[arg(long, conflicts_with = "volume")]
+        drop_pending: bool,
+        /// How long a staged volume may wait for its base, such as
+        /// "90 days" or "2 weeks".
+        #[arg(long, value_name = "DURATION", default_value = "90 days", value_parser = parse_duration)]
+        pending_retention: jiff::SignedDuration,
     },
     /// Show the offline store state.
     Status {
@@ -395,7 +402,14 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
             volume,
             store,
             no_verify,
-        } => run_import(volume, store, !no_verify),
+            drop_pending,
+            pending_retention,
+        } => match volume {
+            Some(volume) if !drop_pending => {
+                run_import(volume, store, !no_verify, *pending_retention)
+            }
+            _ => run_drop_pending(store),
+        },
         OfflineSubcommands::Status { repository, store } => {
             run_status(repository.as_deref(), store)
         }
@@ -460,11 +474,52 @@ fn run_copy(volume_dir: &Path, medium_dir: &Path) -> ExitCode {
 
 /// Import the volume in `volume_dir` and print one line per transition,
 /// then the summary line (protocol §6).
-fn run_import(volume_dir: &Path, store_dir: &Path, verify: bool) -> ExitCode {
+/// A duration such as `90 days` or `P90D` (jiff's friendly or ISO 8601
+/// form), positive.
+fn parse_duration(text: &str) -> Result<jiff::SignedDuration, String> {
+    let span: jiff::Span = text
+        .parse()
+        .map_err(|error| format!("{text:?} is not a duration: {error}"))?;
+    let duration = span
+        .to_duration(jiff::SpanRelativeTo::days_are_24_hours())
+        .map_err(|error| format!("{text:?}: {error}"))?;
+    if duration.is_positive() {
+        Ok(duration)
+    } else {
+        Err(format!("{text:?} is not a positive duration"))
+    }
+}
+
+/// Drop the whole staging area (protocol §6.4).
+fn run_drop_pending(store_dir: &Path) -> ExitCode {
+    match ImportStore::open(store_dir).and_then(|store| store.drop_pending()) {
+        Ok(count) => finish(write_stdout(&format!("dropped {count} staged blobs"))),
+        Err(error) => fail(&error),
+    }
+}
+
+fn run_import(
+    volume_dir: &Path,
+    store_dir: &Path,
+    verify: bool,
+    pending_retention: jiff::SignedDuration,
+) -> ExitCode {
     let report = match import::run(volume_dir, store_dir, verify) {
         Ok(report) => report,
         Err(message) => return fail(&message),
     };
+    // Staged copies of what applied, and volumes that waited too long, go
+    // (protocol §6.3 step 8, §6.4).
+    match ImportStore::open(store_dir)
+        .and_then(|store| store.prune_staging(jiff::Timestamp::now(), pending_retention))
+    {
+        Ok(pruned) if pruned.volumes > 0 => write_stderr(&format!(
+            "dropped {} staged volumes older than the pending retention",
+            pruned.volumes
+        )),
+        Ok(_) => {}
+        Err(error) => return fail(&error),
+    }
     for line in &report.lines {
         if !write_stdout(line) {
             return ExitCode::FAILURE;
@@ -1141,13 +1196,16 @@ mod tests {
                 Ok(Cli {
                     offline: OfflineCommands {
                         command: Some(OfflineSubcommands::Import {
-                            volume,
+                            volume: Some(volume),
                             store,
                             no_verify: false,
+                            drop_pending: false,
+                            pending_retention,
                         }),
                     },
                     ..
                 }) if volume == std::path::Path::new("/media/x")
+                    && pending_retention == jiff::SignedDuration::from_hours(90 * 24)
                     && store == std::path::Path::new(DEFAULT_STORE)
             ),
             "`agm import /media/x` should parse and default --store"
@@ -1165,9 +1223,10 @@ mod tests {
                 Ok(Cli {
                     offline: OfflineCommands {
                         command: Some(OfflineSubcommands::Import {
-                            volume,
+                            volume: Some(volume),
                             store,
                             no_verify: true,
+                            ..
                         }),
                     },
                     ..
@@ -1176,8 +1235,26 @@ mod tests {
             ),
             "`agm import <volume-dir> --store <dir> --no-verify` should parse"
         );
-        // The volume directory is required.
+        // The volume directory is required, unless dropping what waits.
         assert!(Cli::try_parse_from(["agm", "import"]).is_err());
+        assert!(matches!(
+            Cli::try_parse_from(["agm", "import", "--drop-pending"]),
+            Ok(Cli {
+                offline: OfflineCommands {
+                    command: Some(OfflineSubcommands::Import {
+                        volume: None,
+                        drop_pending: true,
+                        ..
+                    }),
+                },
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from(["agm", "import", "x", "--drop-pending"]).is_err());
+        assert!(
+            Cli::try_parse_from(["agm", "import", "x", "--pending-retention", "2 weeks"]).is_ok()
+        );
+        assert!(Cli::try_parse_from(["agm", "import", "x", "--pending-retention", "0s"]).is_err());
     }
 
     #[test]

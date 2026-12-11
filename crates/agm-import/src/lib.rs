@@ -40,6 +40,6 @@ pub mod gc;
 pub mod import;
 
 pub use error::Error;
-pub use import::{Applied, ImportStore};
+pub use import::{Applied, ImportStore, Pruned};
 pub use staging::Incoming;
 pub use state::RepoState;

@@ -640,7 +640,7 @@ Goal: one machine with an online store and two offline stores, exchanging channe
 | `agm-archive`: writer with per-entry compression, bounded reader, resume | done |
 | export: volume writer, carried set (protocol §5.1), read-back, `agm copy` | done |
 | export: channel releases and seeds (overlap), `agm export` | done, streaming, split across volumes by `--volume-size` with carry transitions; `--media` is phase 1b |
-| `agm-import`: staging, holes, transitions, activation, GC, `verify`, `backup`, signature check | done, streaming; site histories may skip numbers (protocol §5.6); staged volumes are kept, so a transition waiting for its base or its carries applies in the run that brings them; `--drop-pending` and the 90-day retention not on the CLI |
+| `agm-import`: staging, holes, transitions, activation, GC, `verify`, `backup`, signature check | done, streaming; site histories may skip numbers (protocol §5.6); staged volumes are kept, so a transition waiting for its base or its carries applies in the run that brings them; every import prunes staging (applied copies, volumes past `--pending-retention`), `--drop-pending` empties it, and GC keeps what waiting volumes reach |
 | `agm-sign`: single signer, trust store, policy, age bound | done |
 | online side: `agm-src-http` fetch index and download logic, snapshot building | done for `http`: HTTPS client, `sync` with resumed downloads, `plan`; online GC, `metadata_retention` and `verify --online` not started |
 | `agm-pki`: CA, leaves, client trust setup | done |

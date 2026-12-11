@@ -60,7 +60,9 @@ impl ImportStore {
     ///
     /// The marking phase never deletes: a blob a kept root reaches is kept
     /// even when a node cannot be read, so a damaged store is not made
-    /// worse. Staging is a separate area and is untouched.
+    /// worse. Staging is a separate area and is untouched, and what the
+    /// kept roots of staged transitions reach is kept too, so a volume
+    /// waiting for its base keeps its structural blobs.
     ///
     /// # Errors
     /// Returns an error if the state or the store cannot be read, or a
@@ -164,6 +166,25 @@ impl ImportStore {
                     &mut absent,
                     &mut report.damaged,
                 )?;
+            }
+        }
+        // A staged transition that waits for its base or its carries
+        // needs the structural blobs its import already committed: what its
+        // kept roots reach stays, and what they lack is not damage, since
+        // the volume that brings it may still come.
+        let mut pending_absent = Vec::new();
+        let mut pending_damaged = false;
+        for volume in self.staged_volumes()? {
+            for transition in &volume.transitions {
+                for root in &transition.keep {
+                    self.mark_root(
+                        root,
+                        &BTreeSet::new(),
+                        &mut marked,
+                        &mut pending_absent,
+                        &mut pending_damaged,
+                    )?;
+                }
             }
         }
         absent.sort();

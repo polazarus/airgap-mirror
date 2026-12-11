@@ -45,6 +45,15 @@ pub struct Applied {
     pub missing: Vec<Hash>,
 }
 
+/// What [`ImportStore::prune_staging`] dropped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pruned {
+    /// Staged volumes past the retention.
+    pub volumes: u64,
+    /// Staged blobs no remaining staged volume lists.
+    pub blobs: u64,
+}
+
 /// The import store of one offline site.
 ///
 /// Create it with [`ImportStore::open`], which creates the layout below
@@ -236,6 +245,48 @@ impl ImportStore {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),
         }
+    }
+
+    /// Drop the staged volumes staged more than `max_age` before `now`,
+    /// then every staged blob that no remaining staged volume lists
+    /// (protocol §6.3 step 8, §6.4).
+    ///
+    /// A volume whose transitions have all applied is already forgotten by
+    /// the import that applied them, so this also drops the staging copies
+    /// of what was applied. A staged volume's age is the time its manifest
+    /// was last staged.
+    ///
+    /// # Errors
+    /// Returns an error if staging cannot be read or a file cannot be
+    /// removed.
+    pub fn prune_staging(
+        &self,
+        now: jiff::Timestamp,
+        max_age: jiff::SignedDuration,
+    ) -> Result<Pruned, Error> {
+        let mut pruned = Pruned::default();
+        let mut listed: BTreeSet<Hash> = BTreeSet::new();
+        for volume in self.staged_volumes()? {
+            let path = self.volume_path(&volume.bundle, volume.volume);
+            let staged = fs::metadata(&path)?.modified()?;
+            let staged = jiff::Timestamp::try_from(staged).unwrap_or(now);
+            if now.duration_since(staged) > max_age {
+                self.unstage_volume(&volume.bundle, volume.volume)?;
+                pruned.volumes += 1;
+                continue;
+            }
+            for transition in &volume.transitions {
+                listed.extend(transition.files.iter().map(|file| file.sha256));
+            }
+        }
+        let staging = self.root.join(STAGING_DIR);
+        for hash in staging::list(&staging)? {
+            if !listed.contains(&hash) {
+                staging::remove(&staging, &hash)?;
+                pruned.blobs += 1;
+            }
+        }
+        Ok(pruned)
     }
 
     /// The path of a staged volume's manifest.
@@ -663,6 +714,122 @@ mod tests {
 
     fn size_of(bytes: &[u8]) -> u64 {
         u64::try_from(bytes.len()).expect("fits in a u64")
+    }
+
+    #[test]
+    fn pruning_drops_old_volumes_and_unlisted_blobs() {
+        let fixture = Fixture::open("prune");
+        let store = &fixture.store;
+        let (listed, applied) = (b"listed".as_slice(), b"applied".as_slice());
+        for bytes in [listed, applied] {
+            store.stage_blob(&Hash::of(bytes), bytes).unwrap();
+        }
+        let waiting = transition_with(
+            "waiting",
+            vec![Some(Base {
+                seq: 4,
+                root: hash(4),
+            })],
+            Base {
+                seq: 5,
+                root: hash(5),
+            },
+            vec![hash(5), hash(4)],
+            vec![file("files/aa/listed", Hash::of(listed), size_of(listed))],
+        );
+        let staged = volume(&[waiting]);
+        store
+            .stage_volume(&staged, staged.to_cjson().unwrap().as_bytes())
+            .unwrap();
+        let now = jiff::Timestamp::now();
+        let retention = jiff::SignedDuration::from_hours(90 * 24);
+
+        // The waiting volume stays with its file; the copy no staged
+        // volume lists goes.
+        let pruned = store.prune_staging(now, retention).unwrap();
+        assert_eq!((pruned.volumes, pruned.blobs), (0, 1));
+        assert!(store.staged(&Hash::of(listed)));
+        assert!(!store.staged(&Hash::of(applied)));
+        assert_eq!(store.staged_volumes().unwrap().len(), 1);
+
+        // Past the retention, the volume and its file go too.
+        let later = now + jiff::SignedDuration::from_hours(91 * 24);
+        let pruned = store.prune_staging(later, retention).unwrap();
+        assert_eq!((pruned.volumes, pruned.blobs), (1, 1));
+        assert!(!store.staged(&Hash::of(listed)));
+        assert_eq!(store.staged_volumes().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn gc_keeps_what_a_staged_transition_reaches() {
+        use agm_core::root::{Kind, Root};
+        use agm_core::tree::{self, Entry};
+
+        let fixture = Fixture::open("gc-pending");
+        let store = &fixture.store;
+        let leaf = b"a file of a waiting volume";
+        let leaf_hash = Hash::of(leaf);
+        store.store().insert(&leaf_hash, leaf).unwrap();
+        let tree = tree::write_node(
+            store.store(),
+            vec![Entry::file("file", leaf_hash, size_of(leaf))],
+        )
+        .unwrap();
+        let root = Root {
+            repository: "waiting".to_string(),
+            kind: Kind::Http,
+            seq: 1,
+            created: CREATED.to_string(),
+            upstream_point: "index".to_string(),
+            parent: None,
+            tree,
+            files: 1,
+            bytes: size_of(leaf),
+        };
+        let text = root.to_cjson().unwrap();
+        let root_hash = Hash::of(text.as_bytes());
+        store.store().insert(&root_hash, text.as_bytes()).unwrap();
+        let stray = Hash::of(b"stray");
+        store.store().insert(&stray, b"stray").unwrap();
+        // A seed for a repository the site is not subscribed to yet, and
+        // a transition from a base the site does not have: both wait. The
+        // second keeps roots that are absent here.
+        let seed = transition_with(
+            "waiting",
+            vec![None],
+            Base {
+                seq: 1,
+                root: root_hash,
+            },
+            vec![root_hash],
+            Vec::new(),
+        );
+        let other = transition_with(
+            "other",
+            vec![Some(Base {
+                seq: 4,
+                root: hash(4),
+            })],
+            Base {
+                seq: 5,
+                root: hash(5),
+            },
+            vec![hash(5), hash(4)],
+            Vec::new(),
+        );
+        let staged = volume(&[seed, other]);
+        store
+            .stage_volume(&staged, staged.to_cjson().unwrap().as_bytes())
+            .unwrap();
+
+        // The roots `hash(4)` and `hash(5)` are absent, which is not
+        // damage: the volume that brings them may still come.
+        let report = store.gc().unwrap();
+        assert!(!report.damaged, "{report:?}");
+        for kept in [root_hash, tree, leaf_hash] {
+            assert!(store.store().contains(&kept).unwrap());
+        }
+        assert!(!store.store().contains(&stray).unwrap());
     }
 
     #[test]

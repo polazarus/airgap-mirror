@@ -688,7 +688,8 @@ If several match (from different channels, a seed, or a catch-up), it takes the 
 ### 6.4 Staging retention
 
 - Staged transitions that cannot apply yet (`waiting-for-base`) are kept and listed in `report.json` `pending`.
-- They are dropped after a configurable time (default 90 days), or when `agm import --drop-pending` is run.
+- They are dropped after a configurable time (default 90 days, `agm import --pending-retention`), or when `agm import --drop-pending` is run.
+- Staged copies of applied transitions are dropped at the end of each import run (§6.3 step 8). Offline GC keeps the blobs that the kept roots of waiting transitions reach, so the structural blobs an early volume brought survive until its base arrives.
 
 ### 6.5 Error codes
 

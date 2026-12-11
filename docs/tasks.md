@@ -100,7 +100,8 @@ What DESIGN §11.3 lists for phases 1a and 1b and the code does not do yet. One 
 
 ## Phase 1a
 
-- [ ] **P1. Staging retention** (protocol §6.4). `agm import --drop-pending` on the CLI, and staged volumes dropped 90 days after they were staged, with the staged blobs no remaining volume lists.
+- [x] **P1. Staging retention** (protocol §6.4). `agm import --drop-pending` on the CLI, and staged volumes dropped 90 days after they were staged, with the staged blobs no remaining volume lists.
+  - *Done:* `ImportStore::prune_staging` runs after every import (`--pending-retention`, default 90 days); `--drop-pending` empties staging. Fixed on the way: staging copies of applied files were never removed, so every payload was stored twice; and `agm gc` could delete the structural blobs a waiting volume had brought, which it now keeps.
 - [ ] **P2. Online history retention and GC** (DESIGN §3.5). `[history] retention` trims each history to its window (the latest snapshot always stays); `agm gc --online` removes payload blobs no kept root reaches, and structural blobs only after `metadata_retention` (default 3 years).
 - [ ] **P3. `agm verify --online`** (DESIGN §3.5, scrub). Re-hash every blob of the online store; re-fetch a corrupted one while its URL still serves the same hash.
 - [ ] **P4. Serving: HTTP/2, hosts and DNS snippets** (DESIGN §5). HTTP/2 through ALPN beside HTTP/1.1; `agm serve --print hosts|dnsmasq|unbound --address <ip>` prints the names the site serves in each form.
