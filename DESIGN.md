@@ -11,7 +11,8 @@ Status: **draft**. Decisions are listed in [§12](#12-decisions), open questions
 - Cross the gap **incrementally**, usually with nothing going back: sites subscribe to weekly or monthly releases of every repository. When a site needs something, a few lines on paper (or a reviewed report) go back, and the next disk carries **only what is missing**.
 - On the air-gapped side, serve everything **under the original domain names over HTTPS**. Clients use their default configuration: `cargo`, `pip`, `apt` and `git clone https://github.com/...` work unchanged.
 - With a limited budget, get the best coverage: choose by popularity, follow dependencies conservatively, and support pins.
-- Keep dependencies to a minimum: one Rust core does almost everything.
+- Keep dependencies to a minimum: one Rust core does what only it can do (deciding what crosses the gap, crossing it verifiably, applying it), and does it well.
+- **Lean, with open seams:** every other job (transport, scanning, signing tools, TLS termination, load balancing, serving, storage, monitoring, git browsing) sits behind a documented format or interface, so a tool that does it better, in general or in one organisation, can take it over. Deployment parameters that are unknown in advance are options with simple defaults, never requirements. Full static serving is one such seam ([`docs/proposal-roles.md`](docs/proposal-roles.md)).
 
 ### Non-goals
 
@@ -32,7 +33,7 @@ Status: **draft**. Decisions are listed in [§12](#12-decisions), open questions
  └─────────────────────────────────┘             └──────────────────────────────────┘
 ```
 
-One binary, `agm`, is used on both sides. [`docs/proposal-roles.md`](docs/proposal-roles.md) proposes one binary per role, an issuing CA with two modes (`agm`'s own CA for small one-machine sites, an intermediate from the organisation's PKI for larger ones), and one process that imports and serves (not decided).
+One binary, `agm`, is used on both sides. [`docs/proposal-roles.md`](docs/proposal-roles.md) proposes, after the principle of decision 22: full static serving, an issuing CA with two modes (`agm`'s own CA for small one-machine sites, an intermediate from the organisation's PKI for larger ones), one process that imports and serves, a signed replica for a server on its own machine, and one binary per role (not decided).
 
 The exact formats and rules for everything that crosses the gap are specified in [`docs/protocol.md`](docs/protocol.md). This document explains the model; the protocol spec takes precedence on details.
 
@@ -801,6 +802,10 @@ Decided 2026-12-08:
 19. **CLI:** `clap` with `clap_complete`, for help on every command and shell completions.
 20. **Store:** hybrid. Small blobs (under 64 KiB) and all metadata live in a `redb` database; large blobs stay plain files. Local only: the protocol is unchanged (§3.1).
 21. **`ring` stays:** it is the one dependency that compiles C (vendored, through `cc`, no system library). The pure-Rust rustls providers were evaluated on 2026-12-11 and judged less mature (§11.1).
+
+Decided 2026-12-11:
+
+22. **Lean core, open seams** (§1): `agm` does what only it can do, and leaves every other job open to a tool that does it better, through documented formats and interfaces. Unknown deployment parameters become options with simple defaults. Full static serving is supported, so any web server, object store or CDN can serve the mirror ([`docs/proposal-roles.md`](docs/proposal-roles.md)).
 
 ## 13. Open questions
 
