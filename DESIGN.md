@@ -32,7 +32,7 @@ Status: **draft**. Decisions are listed in [§12](#12-decisions), open questions
  └─────────────────────────────────┘             └──────────────────────────────────┘
 ```
 
-One binary, `agm`, is used on both sides. [`docs/proposal-roles.md`](docs/proposal-roles.md) proposes one binary per role for deployments whose hosts are far apart, and replicas for serving hosts (not decided).
+One binary, `agm`, is used on both sides. [`docs/proposal-roles.md`](docs/proposal-roles.md) proposes one binary per role, an issuing CA with two modes (`agm`'s own CA for small one-machine sites, an intermediate from the organisation's PKI for larger ones), and one process that imports and serves (not decided).
 
 The exact formats and rules for everything that crosses the gap are specified in [`docs/protocol.md`](docs/protocol.md). This document explains the model; the protocol spec takes precedence on details.
 
