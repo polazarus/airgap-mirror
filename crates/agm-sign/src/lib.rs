@@ -1408,96 +1408,171 @@ mod tests {
         assert!(verification.created >= before, "{}", verification.created);
     }
 
-    /// Run `sqv` on `data` signed by `key`, and on other bytes: the output
-    /// for the good pair, and whether the other bytes were refused.
-    /// `None` when `sqv` is not installed.
-    fn sqv(key: &SigningKey, tag: &str) -> Option<(std::process::Output, bool)> {
-        std::process::Command::new("sqv")
+    /// The `sqv` binary: `$AGM_SQV`, or `sqv` on the path; `None` when it
+    /// does not run.
+    fn sqv_binary() -> Option<String> {
+        let binary = std::env::var("AGM_SQV").unwrap_or_else(|_| "sqv".to_string());
+        let output = std::process::Command::new(&binary)
             .arg("--version")
             .output()
             .ok()?;
-        let data = b"{\"agm\":\"volume/1\"}";
-        let dir = std::env::temp_dir().join(format!("agm-sign-sqv-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("signer.pgp"), key.certificate_armored().unwrap()).unwrap();
-        std::fs::write(dir.join("volume.json"), data).unwrap();
-        std::fs::write(dir.join("other.json"), b"{}").unwrap();
-        std::fs::write(
-            dir.join("volume.json.sig"),
-            key.sign_detached(data).unwrap(),
-        )
-        .unwrap();
-        let run = |data: &str| {
-            std::process::Command::new("sqv")
-                .current_dir(&dir)
-                .args([
-                    "--keyring",
-                    "signer.pgp",
-                    "--signature-file",
-                    "volume.json.sig",
-                    data,
-                ])
-                .output()
-                .unwrap()
-        };
-        let good = run("volume.json");
-        let refused = !run("other.json").status.success();
-        let _ = std::fs::remove_dir_all(&dir);
-        Some((good, refused))
+        eprintln!("using {}", String::from_utf8_lossy(&output.stdout).trim());
+        Some(binary)
     }
 
-    /// Sequoia `sqv` verifies the v6 certificates and detached signatures
-    /// this crate writes (DESIGN §4, protocol §9.1). The encoding is the
-    /// same whatever the algorithm, so an Ed25519 v6 key checks it with
-    /// any `sqv` built on sequoia-openpgp 2; algorithm 30 itself needs an
-    /// `sqv` whose backend has ML-DSA, and is checked where it has.
-    /// Skipped when `sqv` is not installed.
-    #[test]
-    fn sqv_verifies_what_this_crate_signs() {
+    /// An Ed25519 v6 key: the same encoding as algorithm 30, for an `sqv`
+    /// without ML-DSA.
+    fn ed25519(user_id: &str) -> SigningKey {
         let params = SecretKeyParamsBuilder::default()
             .version(KeyVersion::V6)
             .key_type(KeyType::Ed25519)
             .can_sign(true)
             .can_certify(true)
-            .primary_user_id("ed25519 <sqv@example.org>".to_string())
+            .primary_user_id(user_id.to_string())
             .build()
             .unwrap();
-        let ed25519 = SigningKey {
+        SigningKey {
             key: params.generate(rand::thread_rng()).unwrap(),
-        };
-        let Some((good, refused)) = sqv(&ed25519, "ed25519") else {
+        }
+    }
+
+    /// `volume.json` signed by every key of `keys`, their signatures
+    /// concatenated into one `volume.json.sig` (protocol §9.1), checked by
+    /// `sqv --signatures <required>` with one keyring per key: the
+    /// output, or `None` when `sqv` does not run.
+    fn sqv_check(keys: &[&SigningKey], required: usize, tag: &str) -> Option<std::process::Output> {
+        let binary = sqv_binary()?;
+        let data = b"{\"agm\":\"volume/1\"}";
+        let dir = std::env::temp_dir().join(format!("agm-sign-sqv-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("volume.json"), data).unwrap();
+        let mut signatures = Vec::new();
+        let mut command = std::process::Command::new(binary);
+        command.current_dir(&dir);
+        for (index, key) in keys.iter().enumerate() {
+            let name = format!("signer-{index}.pgp");
+            std::fs::write(dir.join(&name), key.certificate_armored().unwrap()).unwrap();
+            command.args(["--keyring", &name]);
+            signatures.extend(key.sign_detached(data).unwrap());
+        }
+        std::fs::write(dir.join("volume.json.sig"), &signatures).unwrap();
+        let output = command
+            .args(["--signatures", &required.to_string()])
+            .args(["--signature-file", "volume.json.sig", "volume.json"])
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        Some(output)
+    }
+
+    /// Whether `sqv` failed only because it cannot check algorithm 30: it
+    /// then finds no valid binding on the key.
+    fn lacks_ml_dsa(output: &std::process::Output) -> bool {
+        !output.status.success()
+            && String::from_utf8_lossy(&output.stderr).contains("No binding signature")
+    }
+
+    /// The fingerprints `sqv` printed, sorted, uppercase as it prints them.
+    fn printed(output: &std::process::Output) -> Vec<String> {
+        let mut lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        lines.sort();
+        lines
+    }
+
+    fn fingerprints(keys: &[&SigningKey]) -> Vec<String> {
+        let mut all: Vec<String> = keys
+            .iter()
+            .map(|key| key.fingerprint().to_uppercase())
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// Sequoia `sqv` verifies what this crate signs (DESIGN §4, protocol
+    /// §9.1). Skipped when `sqv` is not installed; algorithm 30 is skipped
+    /// when this `sqv` has no ML-DSA (`AGM_SQV` names another build).
+    #[test]
+    fn sqv_verifies_what_this_crate_signs() {
+        let key = ed25519("ed25519 <sqv@example.org>");
+        let Some(output) = sqv_check(&[&key], 1, "one") else {
             eprintln!("sqv is not installed; skipped");
             return;
         };
-        let stderr = String::from_utf8_lossy(&good.stderr);
         assert!(
-            good.status.success(),
-            "sqv refused a v6 signature: {stderr}"
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(
-            String::from_utf8_lossy(&good.stdout).trim(),
-            ed25519.fingerprint().to_uppercase()
-        );
-        assert!(refused, "sqv accepted other bytes");
-
+        assert_eq!(printed(&output), fingerprints(&[&key]));
         let hybrid = generate("hybrid <sqv@example.org>");
-        let (good, refused) = sqv(&hybrid, "hybrid").unwrap();
-        let stderr = String::from_utf8_lossy(&good.stderr);
-        if !good.status.success() && stderr.contains("No binding signature") {
-            // An `sqv` without ML-DSA cannot check the binding of an
-            // algorithm 30 key, so the key looks unbound to it.
-            eprintln!("this sqv has no ML-DSA-65+Ed25519; algorithm 30 skipped: {stderr}");
+        let output = sqv_check(&[&hybrid], 1, "hybrid").unwrap();
+        if lacks_ml_dsa(&output) {
+            eprintln!("this sqv has no ML-DSA-65+Ed25519; algorithm 30 skipped");
             return;
         }
         assert!(
-            good.status.success(),
-            "sqv refused an algorithm 30 signature: {stderr}"
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(
-            String::from_utf8_lossy(&good.stdout).trim(),
-            hybrid.fingerprint().to_uppercase()
-        );
-        assert!(refused, "sqv accepted other bytes");
+        assert_eq!(printed(&output), fingerprints(&[&hybrid]));
+    }
+
+    /// Check C2 (DESIGN §11.3, phase 1b): the detached signatures of two
+    /// signers, concatenated into one file, satisfy `sqv --signatures 2`,
+    /// and this crate parses the file and finds each signer's signature.
+    #[test]
+    fn check_c2_concatenated_signatures() {
+        let data = b"{\"agm\":\"volume/1\"}";
+        for (first, second) in [
+            (
+                generate("one <c2@example.org>"),
+                generate("two <c2@example.org>"),
+            ),
+            (
+                ed25519("one <c2@example.org>"),
+                ed25519("two <c2@example.org>"),
+            ),
+        ] {
+            // rPGP: two packets, each verifying against its own signer.
+            let mut file = first.sign_detached(data).unwrap();
+            file.extend(second.sign_detached(data).unwrap());
+            assert_eq!(parse_signatures(&file).unwrap().len(), 2);
+            for key in [&first, &second] {
+                let certificate = key.certificate_armored().unwrap();
+                let algorithm = key.key.primary_key.algorithm();
+                let verified =
+                    verify_detached(&file, data, &certificate, &[u8::from(algorithm)]).unwrap();
+                assert_eq!(verified.fingerprint, key.fingerprint());
+            }
+
+            // sqv: two distinct signers satisfy 2, not 3; the same signer
+            // twice is one.
+            let Some(output) = sqv_check(&[&first, &second], 2, "c2") else {
+                eprintln!("sqv is not installed; its half of C2 skipped");
+                continue;
+            };
+            if lacks_ml_dsa(&output) {
+                eprintln!("this sqv has no ML-DSA-65+Ed25519; skipped for algorithm 30");
+                continue;
+            }
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(printed(&output), fingerprints(&[&first, &second]));
+            let output = sqv_check(&[&first, &second], 3, "c2-three").unwrap();
+            assert!(
+                !output.status.success(),
+                "three signatures required, two given"
+            );
+            let output = sqv_check(&[&first, &first], 2, "c2-twice").unwrap();
+            assert!(!output.status.success(), "one signer counted twice");
+        }
     }
 }

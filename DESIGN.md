@@ -729,6 +729,8 @@ Written ahead of their phases: the parsers of `agm-src-cargo`, `-pypi`, `-apt`, 
 
 **Check C2, first:** concatenated signatures from several signers. Make two v6 ML-DSA-65+Ed25519 keys with rPGP, concatenate their detached signatures over one file, and verify with Sequoia `sqv --signatures 2`. Also check that rPGP parses the concatenated file. If either fails, store one signature file per signer (`volume.json.<n>.sig`) and update protocol §9.1.
 
+  *Outcome (2026-12-11): passed, concatenation stays.* `agm_sign::tests::check_c2_concatenated_signatures` signs one file with two rPGP v6 keys and concatenates the signatures. rPGP parses two packets and verifies each against its own signer. `sqv --signatures 2` with one `--keyring` per signer accepts the file, `--signatures 3` refuses it, and the same signer twice counts once. Tested with algorithm 30 on `sqv` 1.6.0 (sequoia-openpgp 2.6.0, RustCrypto backend), and with v6 Ed25519 keys on Debian's `sqv` 1.3.0 (sequoia-openpgp 2.0.0, Nettle), which has no ML-DSA: an algorithm 30 key looks unbound to it. The tests use `$AGM_SQV`, else `sqv` on the path, and skip algorithm 30 when that `sqv` lacks it. A capable `sqv` for testing: `cargo install sequoia-sqv --no-default-features --features crypto-rust,sequoia-openpgp/allow-experimental-crypto,sequoia-openpgp/allow-variable-time-crypto`. The last feature is acceptable for a verifier on test data, not for signing.
+
 - signer groups and quorum policies, `agm cosign`, trust statements with epochs, `agm trust accept-policy`;
 - optional SLH-DSA-SHAKE-128s signatures (algorithm 32);
 - manual digest check (modes.md §3.1): `agm sign` prints a short digest of `volume.json`, and `agm import --expect-digest` compares it;

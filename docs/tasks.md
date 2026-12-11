@@ -118,7 +118,8 @@ What DESIGN §11.3 lists for phases 1a and 1b and the code does not do yet. One 
 
 ## Phase 1b
 
-- [ ] **P6. Check C2:** two v6 keys, concatenated signatures, `sqv --signatures 2`; rPGP parses the file. Result written into DESIGN §4.
+- [x] **P6. Check C2:** two v6 keys, concatenated signatures, `sqv --signatures 2`; rPGP parses the file. Result written into DESIGN §4.
+  - *Done:* passed; the outcome is in DESIGN §11.3 under the check itself. Algorithm 30 needs a recent `sqv` (1.6 with RustCrypto passes); Debian's 1.3 checks the v6 encoding with Ed25519 keys only.
 - [ ] **P7. Groups, quorum policies and `agm cosign`** (protocol §9.1, §9.2). `trust/groups.json` and `trust/policy.json`, the `accept`/`all` clauses with distinct signers per clause, and `agm cosign` appending a signature.
 - [ ] **P8. SLH-DSA-SHAKE-128s** (protocol §9.1, algorithm 32): an optional signing subkey, a signature by it beside the primary one, and the hash-only hedge policy `[30, 32]`.
 - [ ] **P9. Trust statements with epochs** (protocol §9.3): statements made and signed online, carried in every volume, applied offline in epoch order under the policy of their epoch; loosening waits for `agm trust accept-policy`.
