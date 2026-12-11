@@ -112,6 +112,18 @@ enum OnlineSubcommands {
         #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
         online: PathBuf,
     },
+    /// Add a signature to a signed volume (protocol §9.1).
+    Cosign {
+        /// Volume directory that holds volume.json and volume.json.sig.
+        #[arg(value_name = "VOLUME-DIR")]
+        volume: PathBuf,
+        /// Armored secret key file.
+        #[arg(long, value_name = "PATH")]
+        key: PathBuf,
+        /// Signing time, RFC 3339 UTC.
+        #[arg(long, value_name = "TIME")]
+        at: String,
+    },
     /// Sign an exported volume.
     Sign {
         /// Volume directory that holds volume.json.
@@ -287,6 +299,18 @@ enum TrustCommands {
         /// Time of the addition, RFC 3339 UTC.
         #[arg(long, value_name = "TIME")]
         at: String,
+        /// A signer group to put the signer in, for the policy; repeatable.
+        #[arg(long = "group", value_name = "GROUP")]
+        groups: Vec<String>,
+        /// Offline store directory.
+        #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
+        store: PathBuf,
+    },
+    /// Install a verification policy (trust-policy/1 JSON).
+    SetPolicy {
+        /// The policy file.
+        #[arg(value_name = "PATH")]
+        path: PathBuf,
         /// Offline store directory.
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
         store: PathBuf,
@@ -401,7 +425,8 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
                 reference_time.as_deref(),
             )
         }
-        OnlineSubcommands::Sign { volume, key, at } => run_sign(volume, key, at),
+        OnlineSubcommands::Sign { volume, key, at } => run_sign(volume, key, at, false),
+        OnlineSubcommands::Cosign { volume, key, at } => run_sign(volume, key, at, true),
     }
 }
 
@@ -485,8 +510,10 @@ fn run_trust(commands: &TrustCommands) -> ExitCode {
             path,
             label,
             at,
+            groups,
             store,
-        } => run_trust_add(path, label, at, store),
+        } => run_trust_add(path, label, at, groups, store),
+        TrustCommands::SetPolicy { path, store } => run_trust_set_policy(path, store),
         TrustCommands::List { store } => run_trust_list(store),
         TrustCommands::Revoke {
             fingerprint,
@@ -775,7 +802,13 @@ fn hole_lines(store: &ImportStore, repository: Option<&str>) -> Result<Vec<Strin
 
 /// Add the certificate at `path` to the trust store and print its
 /// fingerprint, for the operator to confirm out of band (protocol §9.4).
-fn run_trust_add(path: &Path, label: &str, at: &str, store_dir: &Path) -> ExitCode {
+fn run_trust_add(
+    path: &Path,
+    label: &str,
+    at: &str,
+    groups: &[String],
+    store_dir: &Path,
+) -> ExitCode {
     let certificate = match fs::read_to_string(path) {
         Ok(certificate) => certificate,
         Err(error) => return fail(&format!("reading {}: {error}", path.display())),
@@ -794,10 +827,62 @@ fn run_trust_add(path: &Path, label: &str, at: &str, store_dir: &Path) -> ExitCo
     if let Err(error) = trust.add(key) {
         return fail(&error);
     }
+    // The groups first: a group name is checked before the signer counts.
+    if !groups.is_empty() {
+        let (mut current, policy) = match read_policy(store_dir) {
+            Ok(both) => both,
+            Err(message) => return fail(&message),
+        };
+        for group in groups {
+            current
+                .groups
+                .entry(group.clone())
+                .or_default()
+                .insert(fingerprint.clone());
+        }
+        // A round trip through the document checks the names.
+        let checked = current
+            .to_cjson()
+            .and_then(|text| agm_sign::Groups::from_json(&text));
+        if let Err(error) = checked.and_then(|groups| {
+            save_policy(store_dir, &groups, &policy).map_err(agm_sign::Error::Trust)
+        }) {
+            return fail(&error);
+        }
+    }
     if let Err(message) = save_trust(store_dir, &trust) {
         return fail(&message);
     }
     finish(write_stdout(&fingerprint))
+}
+
+/// Install the verification policy in `path`, after checking it.
+fn run_trust_set_policy(path: &Path, store_dir: &Path) -> ExitCode {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => return fail(&format!("reading {}: {error}", path.display())),
+    };
+    let policy = match agm_sign::Policy::from_json(&text) {
+        Ok(policy) => policy,
+        Err(error) => return fail(&format!("{}: {error}", path.display())),
+    };
+    let result = read_policy(store_dir).and_then(|(groups, _)| {
+        for group in policy
+            .accept
+            .iter()
+            .flat_map(|entry| &entry.all)
+            .filter_map(|clause| clause.group.as_ref())
+        {
+            if !groups.groups.contains_key(group) {
+                write_stderr(&format!("warning: no signer is in the group {group:?} yet"));
+            }
+        }
+        save_policy(store_dir, &groups, &policy)
+    });
+    match result.and_then(|()| policy.to_cjson().map_err(|error| error.to_string())) {
+        Ok(text) => finish(write_stdout(&text)),
+        Err(message) => fail(&message),
+    }
 }
 
 /// Print every signer of the trust store.
@@ -806,7 +891,20 @@ fn run_trust_list(store_dir: &Path) -> ExitCode {
         Ok(trust) => trust,
         Err(message) => return fail(&message),
     };
-    print_lines(&trust_lines(&trust))
+    let (groups, policy) = match read_policy(store_dir) {
+        Ok(both) => both,
+        Err(message) => return fail(&message),
+    };
+    let mut lines = trust_lines(&trust);
+    for (name, members) in &groups.groups {
+        let members: Vec<&str> = members.iter().map(String::as_str).collect();
+        lines.push(format!("group {name}: {}", members.join(" ")));
+    }
+    match policy.to_cjson() {
+        Ok(text) => lines.push(format!("policy {text}")),
+        Err(error) => return fail(&error),
+    }
+    print_lines(&lines)
 }
 
 /// Revoke a signer of the trust store and print its fingerprint.
@@ -855,6 +953,61 @@ fn read_trust(store_dir: &Path) -> Result<TrustStore, String> {
         Err(error) => return Err(format!("reading {}: {error}", path.display())),
     };
     TrustStore::from_cjson(&text).map_err(|error| error.to_string())
+}
+
+/// The directory of the site's groups and policy (protocol §9.2).
+const TRUST_DIR: &str = "trust";
+
+/// The groups file below [`TRUST_DIR`].
+const GROUPS_FILE: &str = "groups.json";
+
+/// The policy file below [`TRUST_DIR`].
+const POLICY_FILE: &str = "policy.json";
+
+/// Read the site's signer groups and verification policy: no groups, and
+/// one signer with algorithm 30, when the files are absent.
+///
+/// Returns the message for stderr when a file cannot be read or parsed.
+fn read_policy(store_dir: &Path) -> Result<(agm_sign::Groups, agm_sign::Policy), String> {
+    let read = |name: &str| {
+        let path = store_dir.join(TRUST_DIR).join(name);
+        match fs::read_to_string(&path) {
+            Ok(text) => Ok(Some((path, text))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("reading {}: {error}", path.display())),
+        }
+    };
+    let groups = match read(GROUPS_FILE)? {
+        Some((path, text)) => agm_sign::Groups::from_json(&text)
+            .map_err(|error| format!("{}: {error}", path.display()))?,
+        None => agm_sign::Groups::default(),
+    };
+    let policy = match read(POLICY_FILE)? {
+        Some((path, text)) => agm_sign::Policy::from_json(&text)
+            .map_err(|error| format!("{}: {error}", path.display()))?,
+        None => agm_sign::Policy::default(),
+    };
+    Ok((groups, policy))
+}
+
+/// Write the site's groups and policy below `store_dir`.
+fn save_policy(
+    store_dir: &Path,
+    groups: &agm_sign::Groups,
+    policy: &agm_sign::Policy,
+) -> Result<(), String> {
+    let dir = store_dir.join(TRUST_DIR);
+    fs::create_dir_all(&dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
+    for (name, text) in [
+        (GROUPS_FILE, groups.to_cjson()),
+        (POLICY_FILE, policy.to_cjson()),
+    ] {
+        let text = text.map_err(|error| error.to_string())?;
+        let path = dir.join(name);
+        write_atomic(&path, text.as_bytes())
+            .map_err(|error| format!("writing {}: {error}", path.display()))?;
+    }
+    Ok(())
 }
 
 /// Write the trust store document below `store_dir`, creating the store
@@ -914,7 +1067,10 @@ fn run_unsubscribe(repository: &str, store_dir: &Path) -> ExitCode {
 
 /// Sign the `volume.json` of `volume_dir` with `key` and write
 /// `volume.json.sig` beside it (protocol §9.1).
-fn run_sign(volume_dir: &Path, key: &Path, at: &str) -> ExitCode {
+/// Sign `volume.json`, replacing `volume.json.sig`, or with `cosign`
+/// append to it: the existing file must hold a signature, and none by
+/// this key.
+fn run_sign(volume_dir: &Path, key: &Path, at: &str, cosign: bool) -> ExitCode {
     // The signature is over the exact bytes of `volume.json`, and `rPGP`
     // stamps it with its own clock; the CLI reads none. `--at` is checked
     // here so a mistyped time fails before a signature exists.
@@ -934,11 +1090,47 @@ fn run_sign(volume_dir: &Path, key: &Path, at: &str) -> ExitCode {
         Ok(bytes) => bytes,
         Err(error) => return fail(&format!("reading {}: {error}", manifest.display())),
     };
+    let path = volume_dir.join(SIGNATURE_FILE);
+    let mut file = Vec::new();
+    if cosign {
+        file = match fs::read(&path) {
+            Ok(existing) => existing,
+            Err(error) => {
+                return fail(&format!(
+                    "reading {}: {error}; `agm sign` the volume first",
+                    path.display()
+                ));
+            }
+        };
+        let certificate = match key.certificate_armored() {
+            Ok(certificate) => certificate,
+            Err(error) => return fail(&error),
+        };
+        match agm_sign::verify_detached(&file, &bytes, &certificate, &[]) {
+            Ok(_) => {
+                return fail(&format!(
+                    "{} already holds a signature by {}",
+                    path.display(),
+                    key.fingerprint()
+                ));
+            }
+            Err(agm_sign::Error::NotSignedByCertificate) => {}
+            Err(error) => return fail(&format!("{}: {error}", path.display())),
+        }
+    }
     let signature = match key.sign_detached(&bytes) {
         Ok(signature) => signature,
         Err(error) => return fail(&error),
     };
-    let path = volume_dir.join(SIGNATURE_FILE);
+    file.extend(signature);
+    if file.len() > agm_sign::MAX_SIGNATURE {
+        return fail(&format!(
+            "{} would exceed {} bytes",
+            path.display(),
+            agm_sign::MAX_SIGNATURE
+        ));
+    }
+    let signature = file;
     if let Err(error) = write_atomic(&path, &signature) {
         return fail(&format!("writing {}: {error}", path.display()));
     }
@@ -1540,6 +1732,7 @@ mod tests {
                             label,
                             at,
                             store,
+                            ..
                         })),
                     },
                     ..
@@ -1785,6 +1978,56 @@ mod tests {
     }
 
     #[test]
+    fn trust_groups_and_policy_are_set_offline() {
+        let root = temp_dir("trust-policy");
+        let key = SigningKey::generate("AGM Test <group@example.com>").expect("generate");
+        let certificate_path = root.join("signer.pgp");
+        fs::create_dir_all(&root).expect("create");
+        fs::write(&certificate_path, key.certificate_armored().expect("armor")).expect("write");
+        let groups = ["build".to_string(), "security".to_string()];
+        assert_eq!(
+            run_trust_add(&certificate_path, "a", ADDED_AT, &groups, &root),
+            ExitCode::SUCCESS
+        );
+        let (read, policy) = read_policy(&root).expect("read");
+        assert!(read.contains("build", &key.fingerprint()));
+        assert!(read.contains("security", &key.fingerprint()));
+        assert_eq!(policy, agm_sign::Policy::default());
+        let file = root.join("policy.json");
+        fs::write(
+            &file,
+            r#"{"agm":"trust-policy/1","accept":[{"all":[
+               {"group":"build","signers":1,"algorithms":[30]},
+               {"group":"security","signers":1,"algorithms":[30]}]}]}"#,
+        )
+        .expect("write");
+        assert_eq!(run_trust_set_policy(&file, &root), ExitCode::SUCCESS);
+        assert_eq!(read_policy(&root).expect("read").1.accept[0].all.len(), 2);
+        // An invalid policy and an invalid group name change nothing.
+        fs::write(&file, r#"{"agm":"trust-policy/1","accept":[]}"#).expect("write");
+        assert_eq!(run_trust_set_policy(&file, &root), ExitCode::FAILURE);
+        assert_eq!(read_policy(&root).expect("read").1.accept[0].all.len(), 2);
+        let other = SigningKey::generate("Other <group2@example.com>").expect("generate");
+        fs::write(
+            &certificate_path,
+            other.certificate_armored().expect("armor"),
+        )
+        .expect("write");
+        assert_eq!(
+            run_trust_add(
+                &certificate_path,
+                "b",
+                ADDED_AT,
+                &["Bad Name".to_string()],
+                &root
+            ),
+            ExitCode::FAILURE
+        );
+        assert_eq!(read_trust(&root).expect("read").fingerprints().len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn trust_add_list_and_revoke_roundtrip() {
         let root = temp_dir("trust");
         fs::create_dir_all(&root).expect("create the store directory");
@@ -1804,7 +2047,7 @@ mod tests {
         );
 
         assert_eq!(
-            run_trust_add(&certificate_path, "bootstrap", ADDED_AT, &root),
+            run_trust_add(&certificate_path, "bootstrap", ADDED_AT, &[], &root),
             ExitCode::SUCCESS
         );
         let trust = read_trust(&root).expect("read the trust store");
@@ -1822,13 +2065,13 @@ mod tests {
         // The same key again and a file that is not a certificate are
         // refused, and both leave the document alone.
         assert_eq!(
-            run_trust_add(&certificate_path, "again", ADDED_AT, &root),
+            run_trust_add(&certificate_path, "again", ADDED_AT, &[], &root),
             ExitCode::FAILURE
         );
         let broken = root.join("broken.pgp");
         fs::write(&broken, "not an armored certificate").expect("write the file");
         assert_eq!(
-            run_trust_add(&broken, "bootstrap", ADDED_AT, &root),
+            run_trust_add(&broken, "bootstrap", ADDED_AT, &[], &root),
             ExitCode::FAILURE
         );
         assert_eq!(read_trust(&root).expect("reread"), trust);
@@ -1885,7 +2128,10 @@ mod tests {
         fs::write(&key_path, key.to_armored().expect("armor the secret key"))
             .expect("write the key");
 
-        assert_eq!(run_sign(&volume, &key_path, ADDED_AT), ExitCode::SUCCESS);
+        assert_eq!(
+            run_sign(&volume, &key_path, ADDED_AT, false),
+            ExitCode::SUCCESS
+        );
         let signature = fs::read(volume.join(SIGNATURE_FILE)).expect("read the signature");
         let verification = agm_sign::verify_detached(
             &signature,
@@ -1906,10 +2152,41 @@ mod tests {
         // A volume that is not there and a time that is not RFC 3339 UTC are
         // refused.
         assert_eq!(
-            run_sign(&root.join("absent"), &key_path, ADDED_AT),
+            run_sign(&root.join("absent"), &key_path, ADDED_AT, false),
             ExitCode::FAILURE
         );
-        assert_eq!(run_sign(&volume, &key_path, "tomorrow"), ExitCode::FAILURE);
+        assert_eq!(
+            run_sign(&volume, &key_path, "tomorrow", false),
+            ExitCode::FAILURE
+        );
+
+        // A cosignature is appended, once per key.
+        let other = SigningKey::generate("Other <cosign@example.com>").expect("generate");
+        let other_path = root.join("cosigner.pgp");
+        fs::write(&other_path, other.to_armored().expect("armor")).expect("write the key");
+        assert_eq!(
+            run_sign(&volume, &key_path, ADDED_AT, true),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            run_sign(&volume, &other_path, ADDED_AT, true),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run_sign(&volume, &other_path, ADDED_AT, true),
+            ExitCode::FAILURE
+        );
+        let file = fs::read(volume.join(SIGNATURE_FILE)).expect("read the signatures");
+        for signer in [&key, &other] {
+            let certificate = signer.certificate_armored().expect("armor");
+            agm_sign::verify_detached(&file, manifest, &certificate, &[30]).expect("verify");
+        }
+        // `agm cosign` needs a signature to add to.
+        fs::remove_file(volume.join(SIGNATURE_FILE)).expect("remove");
+        assert_eq!(
+            run_sign(&volume, &other_path, ADDED_AT, true),
+            ExitCode::FAILURE
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

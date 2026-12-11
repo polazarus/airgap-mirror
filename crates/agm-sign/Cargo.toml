@@ -13,4 +13,6 @@ jiff = { version = "1", default-features = false, features = ["std"] }
 agm-core = { path = "../agm-core" }
 pgp = { version = "0.22", default-features = false, features = ["pqc"] }
 rand = "0.8"
+# The policy and groups documents an operator writes (protocol §9.2).
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"

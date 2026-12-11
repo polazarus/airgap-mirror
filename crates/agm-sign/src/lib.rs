@@ -49,15 +49,18 @@
 //!
 //! # Not implemented yet
 //!
-//! This is the first step of `agm-sign` in DESIGN §11.3: single-signer signing
-//! and verification, the trust store, and the signing algorithms the policy
-//! requires. Still open: the `trust/policy.json` clauses with groups and
-//! quorums and the age bound on signatures (protocol §9.2), trust statements
-//! with epochs (protocol §9.3), co-signing, and the optional
+//! Signing, co-signing (a concatenated signature file), the trust store, and
+//! [`verify_volume`] under the groups and quorum clauses of [`Policy`] with
+//! the age bound (protocol §9.1, §9.2) are here. Still open: trust
+//! statements with epochs (protocol §9.3) and the optional
 //! `SLH-DSA-SHAKE-128s` signature (algorithm 32).
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
+
+pub mod policy;
+
+pub use policy::{Accept, Clause, Groups, Policy};
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -152,6 +155,13 @@ pub enum Error {
         /// The newest accepted signature's creation time.
         newest: Timestamp,
     },
+    /// The valid signatures by trusted signers do not satisfy the
+    /// verification policy (protocol §9.2).
+    NotAccepted {
+        /// Each trusted, non-revoked signer that signed, with the decimal
+        /// algorithm ids its signatures reported, by fingerprint.
+        signed: Vec<(String, Vec<String>)>,
+    },
     /// The signature was made by a signer the trust store marks as revoked.
     Revoked {
         /// The revoked signer's fingerprint.
@@ -203,6 +213,19 @@ impl fmt::Display for Error {
                  not every algorithm the policy requires",
                 algorithms.join(", ")
             ),
+            Error::NotAccepted { signed } => {
+                let signers: Vec<String> = signed
+                    .iter()
+                    .map(|(fingerprint, algorithms)| {
+                        format!("{fingerprint} ({})", algorithms.join(", "))
+                    })
+                    .collect();
+                write!(
+                    f,
+                    "the signatures of [{}] do not satisfy the verification policy",
+                    signers.join("; ")
+                )
+            }
             Error::Revoked { fingerprint } => {
                 write!(f, "the signer {fingerprint} is revoked")
             }
@@ -238,6 +261,7 @@ impl std::error::Error for Error {
             | Error::TooOld { .. }
             | Error::Untrusted
             | Error::PolicyNotMet { .. }
+            | Error::NotAccepted { .. }
             | Error::Revoked { .. }
             | Error::AlreadyTrusted { .. }
             | Error::UnknownKey { .. }
@@ -453,36 +477,145 @@ pub fn verify_detached(
     })
 }
 
-/// Verify that a trusted, non-revoked signer signed the volume.
+/// What a volume's signatures proved under the verification policy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Accepted {
+    /// The signers the satisfied `accept` entry counted, by fingerprint.
+    pub signers: Vec<Verification>,
+    /// The newest creation time among their signatures, for the site's
+    /// `newest-signature` (protocol §9.2).
+    pub created: Timestamp,
+}
+
+/// Verify a volume's signature file against the trust store, the groups
+/// and the policy (protocol §9.1, §9.2).
 ///
-/// The trust store decides which signers count (protocol §9.2): a signature by
-/// a key that is not in the store is ignored, and a signature by a revoked key
-/// does not authorise anything. Any packet that names a trusted key must verify
-/// over `volume_json`; a forged or stale packet therefore fails the whole check
-/// instead of being skipped. With several valid trusted signers the report is
-/// for the first in fingerprint order (a store with one signer, as bootstrap
-/// leaves it, cannot tell them apart); the quorum clauses of `trust/policy.json`
-/// come later.
-///
-/// `required` lists the algorithm ids the verification policy requires, which
-/// callers take from [`REQUIRED_ALGORITHMS`]; the accepted signer must report
-/// all of them (protocol §9.2).
+/// Every packet that names a trusted key must verify over `volume_json`,
+/// so a forged packet fails the whole check instead of being skipped; a
+/// packet by an unknown key is ignored. Then the signers that count are
+/// those not revoked whose signatures are within [`MAX_AGE`] of
+/// `newest_accepted` (each signature is checked at its own creation time),
+/// and the policy must hold over them.
 ///
 /// # Errors
 /// Returns [`Error::TooLarge`] or [`Error::Signature`] as [`verify_detached`]
 /// does, [`Error::Trust`] or [`Error::Certificate`] when a stored certificate
-/// is unusable, [`Error::Untrusted`] when no trusted signer signed the volume,
-/// [`Error::PolicyNotMet`] when the accepted signature does not report every
-/// algorithm in `required`, and [`Error::Revoked`] when the only valid
-/// signatures are by revoked signers.
+/// is unusable, [`Error::Untrusted`] when no trusted signer signed,
+/// [`Error::Revoked`] when only revoked signers did, [`Error::TooOld`] when
+/// the policy would hold but for signatures beyond the age bound, and
+/// [`Error::NotAccepted`] when it does not hold.
+pub fn verify_volume(
+    signature: &[u8],
+    volume_json: &[u8],
+    trust: &TrustStore,
+    groups: &Groups,
+    policy: &Policy,
+    newest_accepted: Option<Timestamp>,
+) -> Result<Accepted, Error> {
+    let hits = signer_hits(signature, volume_json, trust)?;
+    if hits.is_empty() {
+        return Err(Error::Untrusted);
+    }
+    let current: Vec<&SignerHit> = hits.values().filter(|hit| !hit.revoked).collect();
+    let Some(first) = current.first() else {
+        let revoked = hits.values().next().map(|hit| hit.fingerprint.clone());
+        return Err(Error::Revoked {
+            fingerprint: revoked.unwrap_or_default(),
+        });
+    };
+    let mut fresh = BTreeMap::new();
+    let mut all = BTreeMap::new();
+    let mut too_old = None;
+    for hit in &current {
+        all.insert(hit.fingerprint.clone(), hit.algorithms.clone());
+        match check_age(hit.created, newest_accepted) {
+            Ok(()) => {
+                fresh.insert(hit.fingerprint.clone(), hit.algorithms.clone());
+            }
+            Err(error) => too_old = Some(error),
+        }
+    }
+    if let Some(counted) = policy.satisfied_by(groups, &fresh) {
+        let signers: Vec<Verification> = counted
+            .iter()
+            .filter_map(|fingerprint| hits.get(fingerprint))
+            .map(SignerHit::verification)
+            .collect();
+        let created = signers
+            .iter()
+            .map(|signer| signer.created)
+            .max()
+            .unwrap_or(first.created);
+        return Ok(Accepted { signers, created });
+    }
+    if let Some(error) = too_old
+        && policy.satisfied_by(groups, &all).is_some()
+    {
+        return Err(error);
+    }
+    Err(Error::NotAccepted {
+        signed: current
+            .iter()
+            .map(|hit| {
+                (
+                    hit.fingerprint.clone(),
+                    hit.algorithms.iter().map(ToString::to_string).collect(),
+                )
+            })
+            .collect(),
+    })
+}
+
+/// Verify that one trusted, non-revoked signer signed the volume with every
+/// algorithm in `required`: [`verify_volume`] under the policy
+/// `{ signers: 1, algorithms: required }`, without the age bound, which
+/// callers apply with [`check_age`].
+///
+/// # Errors
+/// As [`verify_volume`], except that a single signer whose signatures lack
+/// an algorithm in `required` is [`Error::PolicyNotMet`].
 pub fn verify_volume_signature(
     signature: &[u8],
     volume_json: &[u8],
     trust: &TrustStore,
     required: &[u8],
 ) -> Result<Verification, Error> {
-    // The age bound needs the site's newest accepted time, which the trust
-    // store does not hold: callers apply [`check_age`] to `created`.
+    let policy = Policy {
+        accept: vec![Accept {
+            all: vec![Clause {
+                group: None,
+                signers: 1,
+                algorithms: required.iter().copied().collect(),
+            }],
+        }],
+    };
+    match verify_volume(
+        signature,
+        volume_json,
+        trust,
+        &Groups::default(),
+        &policy,
+        None,
+    ) {
+        Ok(accepted) => accepted.signers.into_iter().next().ok_or(Error::Untrusted),
+        Err(Error::NotAccepted { mut signed }) if !signed.is_empty() => {
+            let (fingerprint, algorithms) = signed.remove(0);
+            Err(Error::PolicyNotMet {
+                fingerprint,
+                algorithms,
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Every trusted signer with a valid signature in `signature` over
+/// `volume_json`, by fingerprint.
+fn signer_hits(
+    signature: &[u8],
+    volume_json: &[u8],
+    trust: &TrustStore,
+) -> Result<BTreeMap<String, SignerHit>, Error> {
     let packets = parse_signatures(signature)?;
     let mut known = Vec::with_capacity(trust.entries.len());
     for entry in trust.entries.values() {
@@ -506,20 +639,7 @@ pub fn verify_volume_signature(
             hit.created = hit.created.max(at);
         }
     }
-    if let Some(hit) = hits.values().find(|hit| !hit.revoked) {
-        check_required(&hit.fingerprint, &hit.algorithms, required)?;
-        return Ok(Verification {
-            fingerprint: hit.fingerprint.clone(),
-            algorithms: hit.algorithms.iter().map(ToString::to_string).collect(),
-            created: hit.created,
-        });
-    }
-    if let Some(hit) = hits.values().next() {
-        return Err(Error::Revoked {
-            fingerprint: hit.fingerprint.clone(),
-        });
-    }
-    Err(Error::Untrusted)
+    Ok(hits)
 }
 
 /// What the signatures by one trusted signer proved.
@@ -532,6 +652,16 @@ struct SignerHit {
     algorithms: BTreeSet<u8>,
     /// The newest creation time among them.
     created: Timestamp,
+}
+
+impl SignerHit {
+    fn verification(&self) -> Verification {
+        Verification {
+            fingerprint: self.fingerprint.clone(),
+            algorithms: self.algorithms.iter().map(ToString::to_string).collect(),
+            created: self.created,
+        }
+    }
 }
 
 /// Reject an accepted signature that does not report every required algorithm.
@@ -1406,6 +1536,117 @@ mod tests {
         let verification =
             verify_volume_signature(&signature, VOLUME, &store, &REQUIRED_ALGORITHMS).unwrap();
         assert!(verification.created >= before, "{}", verification.created);
+    }
+
+    /// Two trusted signers, `a` and `b`, in groups `build` and `security`.
+    fn two_signers() -> (SigningKey, SigningKey, TrustStore, Groups) {
+        let a = generate("a <a@example.org>");
+        let b = generate("b <b@example.org>");
+        let mut store = TrustStore::new();
+        store.add(trusted(&a, "a")).unwrap();
+        store.add(trusted(&b, "b")).unwrap();
+        let groups = Groups::from_json(&format!(
+            r#"{{"agm":"trust-groups/1","groups":{{"build":["{}"],"security":["{}"]}}}}"#,
+            a.fingerprint(),
+            b.fingerprint()
+        ))
+        .unwrap();
+        (a, b, store, groups)
+    }
+
+    fn policy(text: &str) -> Policy {
+        Policy::from_json(&format!(r#"{{"agm":"trust-policy/1","accept":{text}}}"#)).unwrap()
+    }
+
+    #[test]
+    fn a_two_person_rule_needs_both_signatures() {
+        let (a, b, store, groups) = two_signers();
+        let rule = policy(r#"[{"all":[{"signers":2,"algorithms":[30]}]}]"#);
+        let one = signature(&a, VOLUME);
+        let error = verify_volume(&one, VOLUME, &store, &groups, &rule, None).unwrap_err();
+        assert!(
+            matches!(&error, Error::NotAccepted { signed } if signed.len() == 1),
+            "{error}"
+        );
+        // The same signer twice is still one signer.
+        let mut twice = one.clone();
+        twice.extend(signature(&a, VOLUME));
+        assert!(verify_volume(&twice, VOLUME, &store, &groups, &rule, None).is_err());
+        let mut both = one;
+        both.extend(signature(&b, VOLUME));
+        let accepted = verify_volume(&both, VOLUME, &store, &groups, &rule, None).unwrap();
+        let mut expected = vec![a.fingerprint(), b.fingerprint()];
+        expected.sort();
+        let counted: Vec<String> = accepted
+            .signers
+            .iter()
+            .map(|signer| signer.fingerprint.clone())
+            .collect();
+        assert_eq!(counted, expected);
+    }
+
+    #[test]
+    fn group_clauses_take_their_own_members() {
+        let (a, b, store, groups) = two_signers();
+        let rule = policy(
+            r#"[{"all":[{"group":"build","signers":1,"algorithms":[30]},
+                        {"group":"security","signers":1,"algorithms":[30]}]}]"#,
+        );
+        let mut both = signature(&a, VOLUME);
+        both.extend(signature(&b, VOLUME));
+        assert!(verify_volume(&both, VOLUME, &store, &groups, &rule, None).is_ok());
+        let only_build = signature(&a, VOLUME);
+        assert!(verify_volume(&only_build, VOLUME, &store, &groups, &rule, None).is_err());
+    }
+
+    #[test]
+    fn a_revoked_or_unknown_cosigner_does_not_count() {
+        let (a, b, mut store, groups) = two_signers();
+        let rule = policy(r#"[{"all":[{"signers":2,"algorithms":[30]}]}]"#);
+        let stranger = generate("c <c@example.org>");
+        let mut file = signature(&a, VOLUME);
+        file.extend(signature(&stranger, VOLUME));
+        assert!(verify_volume(&file, VOLUME, &store, &groups, &rule, None).is_err());
+        store.revoke(&b.fingerprint(), REVOKED_AT).unwrap();
+        let mut file = signature(&a, VOLUME);
+        file.extend(signature(&b, VOLUME));
+        let error = verify_volume(&file, VOLUME, &store, &groups, &rule, None).unwrap_err();
+        assert!(
+            matches!(&error, Error::NotAccepted { signed } if signed.len() == 1),
+            "{error}"
+        );
+        // Under the default policy, the one current signer is enough.
+        assert!(verify_volume(&file, VOLUME, &store, &groups, &Policy::default(), None).is_ok());
+    }
+
+    #[test]
+    fn a_signature_beyond_the_age_bound_does_not_count() {
+        let (a, b, store, groups) = two_signers();
+        let mut both = signature(&a, VOLUME);
+        both.extend(signature(&b, VOLUME));
+        let later = Timestamp::now() + SignedDuration::from_hours(91 * 24);
+        let error = verify_volume(
+            &both,
+            VOLUME,
+            &store,
+            &groups,
+            &Policy::default(),
+            Some(later),
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::TooOld { .. }), "{error}");
+        let soon = Timestamp::now() + SignedDuration::from_hours(24);
+        let accepted = verify_volume(
+            &both,
+            VOLUME,
+            &store,
+            &groups,
+            &Policy::default(),
+            Some(soon),
+        )
+        .unwrap();
+        // Both are eligible, and the clause reports every eligible signer.
+        assert_eq!(accepted.signers.len(), 2, "{accepted:?}");
     }
 
     /// The `sqv` binary: `$AGM_SQV`, or `sqv` on the path; `None` when it

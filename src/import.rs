@@ -72,8 +72,8 @@ impl Report {
 }
 
 /// Check `volume.json.sig` beside the manifest against the trust store of
-/// the site and the age bound (protocol §9.2), and return what was
-/// accepted.
+/// the site's groups and policy, and the age bound (protocol §9.2), and
+/// return what was accepted.
 ///
 /// The signature file is read no further than [`agm_sign::MAX_SIGNATURE`]
 /// bytes, since it comes from the same media as the payload. An empty trust
@@ -82,7 +82,7 @@ fn check_signature(
     volume_dir: &Path,
     manifest: &[u8],
     store_dir: &Path,
-) -> Result<agm_sign::Verification, String> {
+) -> Result<agm_sign::Accepted, String> {
     let path = volume_dir.join(SIGNATURE_FILE);
     let signature = read_bounded(&path, agm_sign::MAX_SIGNATURE).map_err(|error| match error {
         Bounded::Missing => format!("bad-signature: {} is missing", path.display()),
@@ -97,10 +97,10 @@ fn check_signature(
     if trust.fingerprints().is_empty() {
         return Err("untrusted-signer: the trust store is empty; run `agm trust add` first".into());
     }
-    agm_sign::verify_volume_signature(&signature, manifest, &trust, &agm_sign::REQUIRED_ALGORITHMS)
-        .and_then(|verification| {
-            agm_sign::check_age(verification.created, newest_signature(store_dir)?)?;
-            Ok(verification)
+    let (groups, policy) = crate::read_policy(store_dir)?;
+    newest_signature(store_dir)
+        .and_then(|newest| {
+            agm_sign::verify_volume(&signature, manifest, &trust, &groups, &policy, newest)
         })
         .map_err(|error| format!("{}: {error}", signature_code(&error)))
 }
@@ -140,7 +140,9 @@ fn signature_code(error: &agm_sign::Error) -> &'static str {
         agm_sign::Error::Untrusted
         | agm_sign::Error::NotSignedByCertificate
         | agm_sign::Error::Revoked { .. } => "untrusted-signer",
-        agm_sign::Error::PolicyNotMet { .. } => "policy-not-met",
+        agm_sign::Error::PolicyNotMet { .. } | agm_sign::Error::NotAccepted { .. } => {
+            "policy-not-met"
+        }
         agm_sign::Error::TooOld { .. } => "signature-too-old",
         _ => "bad-signature",
     }
@@ -253,7 +255,14 @@ pub(crate) fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<R
     let mut report = Report {
         staged: count(hashes.len()),
         ignored,
-        signer: Some(verification.fingerprint.clone()),
+        signer: Some(
+            verification
+                .signers
+                .iter()
+                .map(|signer| signer.fingerprint.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
         ..Report::default()
     };
     if verify {
@@ -1313,6 +1322,48 @@ mod tests {
         let site = dir.join("site");
         crate::test_signing::trust(&site);
         assert_refused(&built.path, &site, "bad-signature");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_two_person_policy_needs_a_cosignature() {
+        let dir = temp_dir("two-person");
+        let (built, _root, _payload) = exported(&dir);
+        let other = agm_sign::SigningKey::generate("Other <other@example.com>")
+            .expect("generate another key");
+        let site = dir.join("site");
+        let mut trust = agm_sign::TrustStore::new();
+        for (key, label) in [(crate::test_signing::key(), "first"), (&other, "second")] {
+            let certificate = key.certificate_armored().expect("armor");
+            trust
+                .add(
+                    agm_sign::TrustedKey::from_certificate(&certificate, label, CREATED)
+                        .expect("entry"),
+                )
+                .expect("add");
+        }
+        crate::save_trust(&site, &trust).expect("save the trust store");
+        let policy = agm_sign::Policy::from_json(
+            r#"{"agm":"trust-policy/1","accept":[{"all":[{"signers":2,"algorithms":[30]}]}]}"#,
+        )
+        .expect("policy");
+        crate::save_policy(&site, &agm_sign::Groups::default(), &policy).expect("save");
+        assert_refused(&built.path, &site, "policy-not-met");
+
+        // `agm cosign` appends the second signature.
+        let manifest = fs::read(built.path.join(crate::VOLUME_FILE)).expect("read");
+        let path = built.path.join(crate::SIGNATURE_FILE);
+        let mut file = fs::read(&path).expect("read the signature");
+        file.extend(other.sign_detached(&manifest).expect("sign"));
+        fs::write(&path, file).expect("write");
+        let report = run(&built.path, &site, true).expect("import");
+        assert!(report.ok(), "{:?}", report.notes);
+        let signers = report.signer.expect("the signers");
+        assert!(signers.contains(&other.fingerprint()), "{signers}");
+        assert!(
+            signers.contains(&crate::test_signing::key().fingerprint()),
+            "{signers}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

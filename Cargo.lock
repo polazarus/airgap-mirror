@@ -133,6 +133,7 @@ dependencies = [
  "jiff",
  "pgp",
  "rand",
+ "serde",
  "serde_json",
 ]
 
