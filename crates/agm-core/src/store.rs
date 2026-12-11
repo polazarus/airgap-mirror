@@ -539,6 +539,27 @@ impl Store {
         Ok(actual)
     }
 
+    /// Place the file at `path`, which holds the blob `hash`, under
+    /// `objects/` by renaming it, and return whether the blob is new.
+    ///
+    /// The caller vouches for the file: its bytes were hashed to `hash` as
+    /// they were written, and it was synced. It must be on the store's
+    /// filesystem. A blob the store already holds keeps its copy, and the
+    /// file at `path` is removed.
+    ///
+    /// # Errors
+    /// Returns an error if the file cannot be renamed or removed.
+    pub fn adopt_file(&self, hash: &Hash, path: &Path) -> Result<bool, Error> {
+        if self.contains(hash)? {
+            fs::remove_file(path)?;
+            return Ok(false);
+        }
+        let (_tmp, dir, final_path) = self.prepare_file(hash)?;
+        fs::rename(path, &final_path)?;
+        sync_dir(&dir)?;
+        Ok(true)
+    }
+
     /// Open the blob `hash` for reading, without loading a large one.
     ///
     /// An inline blob comes back as an in-memory cursor (it is below

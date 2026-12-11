@@ -7,7 +7,10 @@
 //! <root>/
 //!   store/store.redb              blobs and repository histories (agm-core)
 //!   store/objects/<hh>/<hex>      the large blobs
-//!   staging/blobs/<hh>/<hex>      blobs that are verified but not applied yet
+//!   staging/blobs/                blobs that are verified but not applied yet:
+//!                                 a store of their own, small blobs written in batches
+//!   staging/incoming/             large blobs being received
+//!   staging/volumes/              the manifests of staged volumes
 //!   state/<repository>.json       one repository state document each
 //! ```
 //!

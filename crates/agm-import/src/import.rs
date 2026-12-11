@@ -19,7 +19,7 @@ use agm_core::store::{Hash, Store, WriteTxn};
 use agm_core::volume::{Base, Transition, Volume};
 
 use crate::error::Error;
-use crate::staging::{self, Incoming};
+use crate::staging::{Incoming, Staging};
 use crate::state::{self, Document, RepoState};
 
 /// The directory below the site root that holds the main store.
@@ -63,6 +63,7 @@ pub struct ImportStore {
     /// The site root: `store/`, `staging/` and `state/` live under it.
     pub root: PathBuf,
     store: Store,
+    staging: Staging,
 }
 
 impl ImportStore {
@@ -80,9 +81,13 @@ impl ImportStore {
         let state_root = root.join(STATE_DIR);
         fs::create_dir_all(&staging_root)?;
         fs::create_dir_all(&state_root)?;
-        staging::prepare(&staging_root)?;
+        let staging = Staging::open(&staging_root)?;
         let store = Store::open(&root.join(STORE_DIR))?;
-        Ok(Self { root, store })
+        Ok(Self {
+            root,
+            store,
+            staging,
+        })
     }
 
     /// The main store (`store/` below the site root).
@@ -97,41 +102,52 @@ impl ImportStore {
     /// staged or cannot be inspected.
     #[must_use]
     pub fn staged(&self, hash: &Hash) -> bool {
-        staging::contains(&self.root.join(STAGING_DIR), hash)
+        self.staging.contains(hash).unwrap_or(false)
     }
 
     /// Copy `bytes` into staging under `hash`, leaving the main store
     /// untouched.
     ///
-    /// The blob is written to a temporary file and renamed into place at
-    /// `staging/blobs/<hh>/<hex>` only after its hash checks out, so a
-    /// partial blob is never visible.
+    /// The blob is staged only after its hash checks out. A small one
+    /// waits in memory for the next batch (see [`crate::staging`]).
     ///
     /// # Errors
     /// Returns an error if `bytes` is not the SHA-256 of `hash`, or if the
-    /// file cannot be written.
+    /// blob cannot be written.
     pub fn stage_blob(&self, hash: &Hash, bytes: &[u8]) -> Result<(), Error> {
-        let actual = Hash::of(bytes);
-        if actual != *hash {
-            return Err(Error::Store(agm_core::store::Error::HashMismatch {
-                expected: *hash,
-                actual,
-            }));
-        }
-        staging::write(&self.root.join(STAGING_DIR), hash, bytes)
+        self.staging.write(hash, bytes)
     }
 
     /// Stream `reader` into staging while hashing it (protocol §6.2).
     ///
-    /// Nothing is placed until the caller, who can now compare the hash
-    /// with what it expected, calls [`Incoming::keep`]; dropping the
-    /// [`Incoming`] discards the bytes. Only a 64 KiB buffer is held, so a
-    /// blob of any size costs the same memory.
+    /// Nothing is staged until the caller, who can now compare the hash
+    /// with what it expected, calls [`ImportStore::keep`]; dropping the
+    /// [`Incoming`] discards the bytes. A blob under the inline limit is
+    /// held in memory, a larger one streamed to a file, so a blob of any
+    /// size costs at most that limit and a 64 KiB buffer.
     ///
     /// # Errors
     /// Returns an error if the reader fails or the file cannot be written.
     pub fn receive(&self, reader: impl std::io::Read) -> Result<Incoming, Error> {
-        staging::receive(&self.root.join(STAGING_DIR), reader)
+        self.staging.receive(reader)
+    }
+
+    /// Stage a blob [`ImportStore::receive`] took in, and return whether it
+    /// is new; one already staged is left as it was.
+    ///
+    /// # Errors
+    /// Returns an error if the blob cannot be staged.
+    pub fn keep(&self, incoming: Incoming) -> Result<bool, Error> {
+        self.staging.keep(incoming)
+    }
+
+    /// The staged blob `hash`, opened for reading, or `None` when it is
+    /// not staged.
+    ///
+    /// # Errors
+    /// Returns an error if the staged copy cannot be opened.
+    pub fn open_staged(&self, hash: &Hash) -> Result<Option<agm_core::store::BlobReader>, Error> {
+        self.staging.open_blob(hash)
     }
 
     /// The staged bytes of `hash`, or `None` when it is not staged. For
@@ -141,15 +157,23 @@ impl ImportStore {
     /// # Errors
     /// Returns an error if the staged copy cannot be read.
     pub fn read_staged(&self, hash: &Hash) -> Result<Option<Vec<u8>>, Error> {
-        staging::read(&self.root.join(STAGING_DIR), hash)
+        self.staging.read(hash)
     }
 
     /// Remove the staged copy of `hash`, if there is one.
     ///
     /// # Errors
-    /// Returns an error if the file cannot be removed.
+    /// Returns an error if the copy cannot be removed.
     pub fn unstage(&self, hash: &Hash) -> Result<(), Error> {
-        staging::remove(&self.root.join(STAGING_DIR), hash)
+        self.unstage_all(std::slice::from_ref(hash))
+    }
+
+    /// Remove the staged copies of `hashes`, in one transaction.
+    ///
+    /// # Errors
+    /// Returns an error if a copy cannot be removed.
+    pub fn unstage_all(&self, hashes: &[Hash]) -> Result<(), Error> {
+        self.staging.remove_all(hashes)
     }
 
     /// Move the staged blob `hash` into the main store, in one write
@@ -173,19 +197,15 @@ impl ImportStore {
     /// Returns an error if a blob is not staged, or if one cannot be read
     /// or committed.
     pub fn commit_staged_all(&self, hashes: &[Hash]) -> Result<(), Error> {
-        let staging = self.root.join(STAGING_DIR);
         let mut txn = self.store.begin_write()?;
         for hash in hashes {
-            let Some((file, size)) = staging::open(&staging, hash)? else {
+            let Some(blob) = self.staging.open_blob(hash)? else {
                 return Err(Error::NotStaged(*hash));
             };
-            txn.insert_reader(hash, size, file)?;
+            txn.insert_reader(hash, blob.len(), blob)?;
         }
         txn.commit()?;
-        for hash in hashes {
-            staging::remove(&staging, hash)?;
-        }
-        Ok(())
+        self.staging.remove_all(hashes)
     }
 
     /// Remove the staging area and return how many blobs were dropped.
@@ -196,7 +216,12 @@ impl ImportStore {
     /// # Errors
     /// Returns an error if the staging area cannot be read or removed.
     pub fn drop_pending(&self) -> Result<u64, Error> {
-        staging::drop(&self.root.join(STAGING_DIR))
+        let dropped = self.staging.clear()?;
+        let volumes = self.root.join(STAGING_DIR).join(VOLUMES_DIR);
+        match fs::remove_dir_all(&volumes) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(dropped),
+        }
     }
 
     /// Keep the manifest of a verified volume in staging, so its
@@ -204,11 +229,13 @@ impl ImportStore {
     /// volumes that `need` it know it arrived (protocol §6.2, §6.3).
     ///
     /// `bytes` are the exact bytes of `volume.json` the signature was
-    /// checked over. Staging a volume twice is a no-op.
+    /// checked over. Staging a volume twice is a no-op. The blobs staged
+    /// so far are written first, so a staged volume's blobs are durable.
     ///
     /// # Errors
-    /// Returns an error if the file cannot be written.
+    /// Returns an error if the blobs or the file cannot be written.
     pub fn stage_volume(&self, volume: &Volume, bytes: &[u8]) -> Result<(), Error> {
+        self.staging.flush()?;
         crate::fsutil::write_atomic(&self.volume_path(&volume.bundle, volume.volume), bytes)
     }
 
@@ -298,13 +325,14 @@ impl ImportStore {
                 listed.extend(transition.files.iter().map(|file| file.sha256));
             }
         }
-        let staging = self.root.join(STAGING_DIR);
-        for hash in staging::list(&staging)? {
-            if !listed.contains(&hash) {
-                staging::remove(&staging, &hash)?;
-                pruned.blobs += 1;
-            }
-        }
+        let unlisted: Vec<Hash> = self
+            .staging
+            .list()?
+            .into_iter()
+            .filter(|hash| !listed.contains(hash))
+            .collect();
+        self.staging.remove_all(&unlisted)?;
+        pruned.blobs = unlisted.len() as u64;
         Ok(pruned)
     }
 
@@ -383,7 +411,7 @@ impl ImportStore {
             return Err(Error::WaitingForBase(base_roots(&transition.bases)));
         }
 
-        let (blobs, holes) = staged_files(&self.store, &self.root.join(STAGING_DIR), transition)?;
+        let (blobs, holes) = staged_files(&self.store, &self.staging, transition)?;
         let mut missing: BTreeSet<Hash> = document.missing.iter().copied().collect();
         for hole in &holes {
             missing.insert(*hole);
@@ -543,13 +571,12 @@ impl ImportStore {
     /// commit (as `WriteTxn::insert_reader` does), where it stays
     /// unreferenced until the history lands.
     fn stage_transition(&self, blobs: &[Hash], history: &History) -> Result<WriteTxn<'_>, Error> {
-        let staging = self.root.join(STAGING_DIR);
         let mut txn = self.store.begin_write()?;
         for hash in blobs {
-            let Some((file, size)) = staging::open(&staging, hash)? else {
+            let Some(blob) = self.staging.open_blob(hash)? else {
                 return Err(Error::NotStaged(*hash));
             };
-            txn.insert_reader(hash, size, file)?;
+            txn.insert_reader(hash, blob.len(), blob)?;
         }
         txn.put_history(history)?;
         Ok(txn)
@@ -564,13 +591,13 @@ impl ImportStore {
 /// site holds into the missing set.
 fn staged_files(
     store: &Store,
-    staging_root: &Path,
+    staging: &Staging,
     transition: &Transition,
 ) -> Result<(Vec<Hash>, Vec<Hash>), Error> {
     let mut blobs: Vec<Hash> = Vec::new();
     let mut holes: Vec<Hash> = Vec::new();
     for file in &transition.files {
-        if staging::contains(staging_root, &file.sha256) {
+        if staging.contains(&file.sha256)? {
             blobs.push(file.sha256);
         } else if !store.contains(&file.sha256)? {
             holes.push(file.sha256);
@@ -646,7 +673,6 @@ fn sorted_unique(hashes: impl IntoIterator<Item = Hash>) -> Vec<Hash> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
 
     use agm_core::history::{History, Snapshot};
     use agm_core::store::Hash;
@@ -721,15 +747,6 @@ mod tests {
             let store = ImportStore::open(&root).expect("open the import store");
             Self { store, root }
         }
-    }
-
-    fn staged_path(fixture: &Fixture, hash: &Hash) -> PathBuf {
-        let hex = hash.to_hex();
-        fixture
-            .root
-            .join("staging/blobs")
-            .join(&hex[..2])
-            .join(&hex[2..])
     }
 
     fn size_of(bytes: &[u8]) -> u64 {
@@ -906,7 +923,11 @@ mod tests {
         fixture.store.stage_blob(&hash, bytes).expect("stage");
         assert!(fixture.store.staged(&hash));
         assert_eq!(
-            fs::read(staged_path(&fixture, &hash)).expect("read staged"),
+            fixture
+                .store
+                .read_staged(&hash)
+                .expect("read staged")
+                .expect("staged"),
             bytes
         );
         assert!(!fixture.store.store().contains(&hash).expect("contains"));

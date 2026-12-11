@@ -49,6 +49,7 @@ How to run it for a given security level (one-way, paper feedback, reviewed repo
   - the limit is below one redb page: a value that does not fit in a 4 KiB page costs about 2.5 times its size in the file, and makes the small values inserted beside it cost 10 times theirs (measured for R25);
   - **large blobs** stay plain files, `objects/<hh>/<hex>`, streamed to clients and written by temp file, hash check and rename.
 - **Metadata** is in the same database: repository state, kept roots, the missing set `M`, live pointers, staging state, histories and the fetch index online.
+- **Staging** on the offline side is a second store of the same kind, `staging/blobs/`: small blobs wait in memory and are written in batches of up to 8 MiB, one transaction each, and a volume counts as staged only after its blobs are written.
   - Applying a transition (protocol §6.3) commits blobs, `M`, kept roots, state and the live pointer **in one transaction**, so a crash can't leave them inconsistent.
   - Thousands of small blobs share one commit and one `fsync`.
   - GC marks reachable hashes in a table and deletes the rest, rather than walking millions of directory entries.

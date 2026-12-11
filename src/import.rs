@@ -23,8 +23,9 @@ use agm_core::root::Root;
 use agm_core::store::Hash;
 use agm_core::tree::{EntryKind, Node};
 use agm_core::volume::{FileKind, Transition, Volume};
+#[cfg(test)]
 use agm_import::import::STAGING_DIR;
-use agm_import::{Error as ImportError, ImportStore, staging};
+use agm_import::{Error as ImportError, ImportStore};
 
 use jiff::Timestamp;
 
@@ -519,7 +520,7 @@ impl Candidate<'_> {
                 self.collected.ignored += 1;
                 return Ok(());
             }
-            incoming.keep().map_err(std::io::Error::other)?;
+            self.store.keep(incoming).map_err(std::io::Error::other)?;
             self.collected.payload.insert(hash);
             return Ok(());
         }
@@ -536,7 +537,7 @@ impl Candidate<'_> {
             self.collected.ignored += 1;
             return Ok(());
         }
-        if incoming.keep().map_err(std::io::Error::other)? {
+        if self.store.keep(incoming).map_err(std::io::Error::other)? {
             self.collected.placed.insert(hash);
         }
         self.collected.structural.insert(hash);
@@ -691,12 +692,13 @@ const fn is_lower_hex(byte: u8) -> bool {
 /// Returns the message for stderr when a staged blob cannot be read or
 /// does not hash to its name.
 fn verify_staged(store: &ImportStore, hashes: &[Hash]) -> Result<(), String> {
-    let staging = store.root.join(STAGING_DIR);
     for hash in hashes {
-        let path = staging::blob_path(&staging, hash);
-        let (actual, _size) = fs::File::open(&path)
-            .and_then(Hash::of_reader)
-            .map_err(|error| format!("reading {}: {error}", path.display()))?;
+        let blob = store
+            .open_staged(hash)
+            .map_err(|error| format!("reading the staged copy of {hash}: {error}"))?
+            .ok_or_else(|| format!("the staged copy of {hash} is gone"))?;
+        let (actual, _size) = Hash::of_reader(blob)
+            .map_err(|error| format!("reading the staged copy of {hash}: {error}"))?;
         if actual != *hash {
             return Err(format!("the staged copy of {hash} hashes to {actual}"));
         }
@@ -1115,7 +1117,9 @@ mod tests {
         let report = run(&built.path, &site, true).expect("the import runs");
         let staging = site.join(super::STAGING_DIR);
         assert!(
-            !agm_import::staging::blob_path(&staging, &payload).exists(),
+            !ImportStore::open(&site)
+                .expect("open the site")
+                .staged(&payload),
             "altered bytes were staged"
         );
         assert!(report.ignored > 0, "the altered entry is ignored");
