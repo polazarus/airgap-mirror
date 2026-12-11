@@ -533,7 +533,7 @@ Archives are **only a transport layer**. The signed `files` list (with logical p
 - ZIP64 is used when needed: more than 65,535 entries, or entries or archives over 4 GiB.
 - Each entry's name is its logical path.
 - About 1 GiB per archive. Files of one source are kept together where possible.
-- A payload file of `loose_above` bytes or more is not archived: it is a plain file at its logical path beside the archives (§5.2), written to `*.tmp` and renamed like an archive. `archives` does not list it; `files` does, as always. A file of 4 GiB or more cannot go on ISO 9660 media (§5.8); cutting it into parts is not specified yet.
+- A payload file of `loose_above` bytes or more is not archived: it is a plain file at its logical path beside the archives (§5.2), written to `*.tmp` and renamed like an archive. `archives` does not list it; `files` does, as always. A file of 4 GiB or more cannot go on ISO 9660 media: there it is cut into parts (§5.8).
 - Archives are written to `*.tmp` and renamed when complete. A re-run of `agm export` skips archives that already exist and pass a check against the entries they should hold, so exports can resume.
 
 **What may legitimately happen in transit**, all of which the importer accepts:
@@ -620,12 +620,17 @@ Volumes are written for **exFAT**, **NTFS** and **ISO 9660 images** (optical med
 - **to a directory:** for several copies of the same volume, for ISO images, or for a diode. `agm copy <volume dir> <medium>` copies a volume and checks it.
 
 **Media profiles:** `agm export --media <profile>` sets the volume size:
-- `exfat` and `ntfs`: up to the free space, minus a margin;
-- `iso` with a capacity: `cd` (700 MB), `dvd` (4.7 GB), `dvd-dl` (8.5 GB), `bd25`, `bd50`, `bd100`, or an explicit size.
+- `exfat` and `ntfs`: up to the free space at `--to`, minus 1% and at least 64 MiB. The export must then fit in one volume; for more, export to a directory with `--volume-size` and copy each volume to its own medium;
+- `iso:<capacity>`: `cd` (737,280,000 bytes), `dvd` (4,700,372,992), `dvd-dl` (8,543,666,176), `bd25`, `bd50`, `bd100`, or an explicit size such as `iso:650MB`, minus 2% for the image's directories.
+- `--volume-size` still applies when smaller.
+
+**Checks before writing:** with `--media`, a volume is refused, before anything is written, when two of its paths differ only in case, when a part name would break the path rules, or on ISO when an archive could reach 4 GiB (`archive_size` plus `loose_above` must stay under 4 GiB less 64 MiB). On ISO every written file is also checked to be under 4 GiB before `volume.json` is written. The path rules themselves (length, depth, characters, reserved names) hold for every volume, with or without `--media`.
+
+**Parts (ISO only):** a payload file of 4 GiB or more is a plain file beside the archives (§5.5) cut into parts of 2 GiB: `<logical path>.part001`, `.part002`, … (at least three digits, from 1), each 2 GiB but the last. Nothing about parts is signed: the importer joins parts 1, 2, … that it finds anywhere below the volume, matched by logical path like any file (§6.1), and checks the joined bytes against the listed `size` and `sha256`. A missing or damaged part makes the file a hole. Parts are opaque to a scanner, so the receiving side can join them first: `agm join <volume dir>` writes each file whole at its logical path, after checking it, and removes its parts. exFAT and NTFS hold files of any size, so nothing is cut there. A file bigger than a whole volume is still refused (§5.3).
 
 **ISO images:**
 - `agm export --media iso` writes one directory per volume, laid out to fit the image.
-- `agm iso <volume dir>` produces the image (ISO 9660 level 3 + Joliet + Rock Ridge) through `xorriso` when it is installed. `agm` itself does not write ISO images in v1, to keep dependencies down.
+- `agm iso <volume dir> [-o <image>]` produces the image (ISO 9660 level 3 + Joliet + Rock Ridge, volume label `AGM_<bundle>_V<k>`, the volume directory at the image's root) through `xorriso` when it is installed; the image goes beside the volume directory as `<volume dir>.iso` by default. It refuses a volume with a file of 4 GiB or more. `agm` itself does not write ISO images in v1, to keep dependencies down.
 - Any other ISO tool works too, because the content already satisfies the constraints above.
 
 ## 6. Import

@@ -61,6 +61,11 @@ tokio = { version = "1", features = ["net", "rt-multi-thread", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 toml = "0.9"
 
+# Free space of a transfer medium (`agm export --media exfat|ntfs`);
+# already in the tree through zip.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["fs"] }
+
 [dev-dependencies]
 agm-plan = { path = "crates/agm-plan" }
 

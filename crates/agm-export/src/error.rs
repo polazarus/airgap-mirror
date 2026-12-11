@@ -15,6 +15,13 @@ use agm_core::{root, store, tree, volume};
 pub enum Error {
     /// The blob source does not hold a blob the volume needs.
     MissingBlob(Hash),
+    /// The volume would break a rule of its medium (protocol §5.8).
+    Media {
+        /// The medium.
+        media: crate::media::Media,
+        /// The rule and what breaks it.
+        reason: String,
+    },
     /// A payload file of the plan has no logical path (protocol §5.2).
     ///
     /// The name of a payload file comes from its served path, which only
@@ -112,6 +119,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::MissingBlob(hash) => write!(f, "the source does not hold blob {hash}"),
+            Error::Media { media, reason } => write!(f, "not fit for {media}: {reason}"),
             Error::UnnamedFile(hash) => write!(f, "file {hash} has no logical path"),
             Error::DuplicatePath(path) => {
                 write!(f, "two files want the logical path {path}")

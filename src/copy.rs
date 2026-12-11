@@ -13,13 +13,11 @@
 //! Copying never follows a symlink: a volume uses none (protocol §5.8), and
 //! a link could point outside the destination.
 
-use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 use agm_archive::reader::{self, Limits};
-use agm_core::store::Hash;
 use agm_core::volume::{MetaArchive, Volume};
 
 use crate::VOLUME_FILE;
@@ -170,75 +168,31 @@ struct Checked {
     problems: Vec<String>,
 }
 
-/// Check every listed payload file against its `sha256` and `size`, reading
-/// the payload archives or, for `layout = "tree"`, the volume directory
-/// itself (protocol §5.8).
+/// Check every listed payload file against its `sha256` and `size`,
+/// wherever the volume holds it: in the payload archives, beside them as a
+/// plain file or in parts, or as the tree of `layout = "tree"` (protocol
+/// §5.5, §5.8). Files are streamed, never held whole.
 fn verify_payload(directory: &Path, volume: &Volume) -> Result<Checked, Vec<String>> {
-    let mut pending: BTreeMap<String, (Hash, u64)> = BTreeMap::new();
-    for transition in &volume.transitions {
-        for file in &transition.files {
-            pending
-                .entry(file.path.clone())
-                .or_insert((file.sha256, file.size));
-        }
-    }
-    let limit = pending
-        .values()
-        .map(|&(_, size)| size)
-        .max()
-        .unwrap_or_default()
-        .saturating_add(1);
-    // With neither payload nor structural archives the files are plain files
-    // at their logical paths (protocol §5.2), so the directory is the source.
-    let sources: Vec<PathBuf> = if volume.archives.is_empty() && volume.meta.is_empty() {
-        vec![directory.to_path_buf()]
-    } else {
-        volume
-            .archives
-            .iter()
-            .map(|archive| directory.join(archive))
-            .collect()
+    let built = agm_export::BuiltVolume {
+        path: directory.to_path_buf(),
+        manifest: volume.clone(),
     };
-    let mut checked = Checked::default();
-    for source in sources {
-        reader::scan(
-            &source,
-            Limits {
-                max_entry_bytes: limit,
-            },
-            |entry| {
-                let entry_path = entry.path().to_string();
-                let Some(&(expected, size)) = pending.get(&entry_path) else {
-                    return Ok(());
-                };
-                let mut bytes = Vec::new();
-                entry.read_to_end(&mut bytes)?;
-                pending.remove(&entry_path);
-                if entry_matches(entry.oversize(), &bytes, expected, size) {
-                    checked.entries += 1;
-                } else {
-                    checked.problems.push(format!(
-                        "payload file {entry_path} does not match its sha256 and size"
-                    ));
-                }
-                Ok(())
-            },
-        )
-        .map_err(|error| vec![format!("reading {}: {error}", source.display())])?;
-    }
-    for path in pending.into_keys() {
-        checked
-            .problems
-            .push(format!("missing payload file {path}"));
-    }
-    Ok(checked)
-}
-
-/// Whether the bytes read are the ones the manifest lists (protocol §5.8).
-fn entry_matches(oversize: bool, bytes: &[u8], expected: Hash, size: u64) -> bool {
-    !oversize
-        && u64::try_from(bytes.len()).is_ok_and(|length| length == size)
-        && Hash::of(bytes) == expected
+    let read = agm_export::read_back(&built)
+        .map_err(|error| vec![format!("reading {}: {error}", directory.display())])?;
+    let mut problems: Vec<String> = read
+        .bad
+        .iter()
+        .map(|path| format!("payload file {path} does not match its sha256 and size"))
+        .collect();
+    problems.extend(
+        read.missing
+            .iter()
+            .map(|path| format!("missing payload file {path}")),
+    );
+    Ok(Checked {
+        entries: read.checked as u64,
+        problems,
+    })
 }
 
 /// Check one `meta` archive: how many entries it holds and how many bytes,

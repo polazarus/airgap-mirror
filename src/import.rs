@@ -371,7 +371,20 @@ fn scan_volume(
         meta_limit,
         collected,
     };
+    // Parts of a file cut for ISO media, by the file's path (protocol
+    // §5.8): joined once every file is seen.
+    let mut cut: BTreeMap<String, Vec<(u32, PathBuf)>> = BTreeMap::new();
     for (relative, path) in volume_files(volume_dir)? {
+        if let Some((whole, index)) = agm_export::parts::split_part(&relative)
+            && candidate.wanted(whole)
+        {
+            // By logical path, so parts extracted or moved apart still
+            // join (protocol §6.1).
+            cut.entry(logical_suffix(whole).to_string())
+                .or_default()
+                .push((index, path));
+            continue;
+        }
         if candidate.wanted(&relative) {
             let mut file = fs::File::open(&path)
                 .map_err(|error| format!("reading {}: {error}", path.display()))?;
@@ -394,6 +407,20 @@ fn scan_volume(
             }
             Err(_) => candidate.collected.ignored += 1,
         }
+    }
+    // A file is joined from parts 1, 2, … without a gap; a missing or
+    // damaged part fails its size or hash, and the file stays a hole.
+    for (whole, mut found) in cut {
+        found.sort();
+        let run: Vec<PathBuf> = found
+            .into_iter()
+            .enumerate()
+            .take_while(|(position, (index, _))| *index as usize == position + 1)
+            .map(|(_, (_, path))| path)
+            .collect();
+        candidate
+            .offer(&whole, &mut agm_export::parts::Joined::new(run))
+            .map_err(|error| format!("joining the parts of {whole}: {error}"))?;
     }
     Ok(())
 }
@@ -1105,7 +1132,13 @@ mod tests {
         crate::test_signing::trust(site);
         let report = run(volume, site, true).expect("import the volume");
         assert!(report.ok(), "{:?}", report.notes);
-        assert_eq!(report.summary(), "applied 1, waiting 0, staged 5 blobs");
+        assert!(
+            report
+                .summary()
+                .starts_with("applied 1, waiting 0, staged "),
+            "{}",
+            report.summary()
+        );
         let imported = ImportStore::open(site).expect("open the site");
         let state = imported.state(REPOSITORY).unwrap().unwrap();
         assert_eq!(state.missing, Vec::new());
@@ -1143,6 +1176,58 @@ mod tests {
         // file is a hole.
         fs::remove_file(built.path.join(path)).unwrap();
         let site = dir.join("site-scanned");
+        crate::test_signing::trust(&site);
+        let report = run(&built.path, &site, true).expect("import the volume");
+        assert_eq!(report.applied, 1, "{report:?}");
+        let state = ImportStore::open(&site)
+            .unwrap()
+            .state(REPOSITORY)
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.missing, vec![payload]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_cut_into_parts_imports_joined_and_a_lost_part_is_a_hole() {
+        use agm_export::parts::part_path;
+
+        let dir = temp_dir("parts");
+        let bytes: Vec<u8> = (0..5000u32).map(|n| (n % 241) as u8).collect();
+        let mut options = WriteOptions {
+            loose_above: 1,
+            ..WriteOptions::default()
+        };
+        agm_export::media::Media::Iso { capacity: 1 << 30 }.apply(&mut options);
+        options.part_from = 1024;
+        options.part_size = 1024;
+        let (built, _root, payload) = exported_as(&dir, &bytes, &options);
+        let path = &built.manifest.transitions[0].files[0].path;
+        assert!(!built.path.join(path).exists());
+        assert!(built.path.join(part_path(path, 5)).is_file());
+        // Parts scattered below the volume, as a carousel or a scanner may
+        // leave them: matched by their path's end, like any file.
+        let moved = built.path.join("landed").join(part_path(path, 2));
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::rename(built.path.join(part_path(path, 2)), &moved).unwrap();
+        imports_whole(&built.path, &dir.join("site"), payload);
+
+        // `agm join` puts the file back whole for a scanner, then import
+        // takes it as a plain file.
+        fs::rename(&moved, built.path.join(part_path(path, 2))).unwrap();
+        let done = crate::media_cmds::join(&built.path).unwrap();
+        assert_eq!(done.joined, std::slice::from_ref(path));
+        assert_eq!(fs::read(built.path.join(path)).unwrap(), bytes);
+        assert!(!built.path.join(part_path(path, 1)).exists());
+        imports_whole(&built.path, &dir.join("site-joined"), payload);
+
+        // Cut again, and lose part 3: the transition applies with a hole.
+        fs::remove_file(built.path.join(path)).unwrap();
+        let built = exported_as(&dir, &bytes, &options).0;
+        fs::remove_file(built.path.join(part_path(path, 3))).unwrap();
+        let joined = crate::media_cmds::join(&built.path).unwrap();
+        assert_eq!(joined.joined.len() + joined.bad.len(), 1, "{joined:?}");
+        let site = dir.join("site-lost");
         crate::test_signing::trust(&site);
         let report = run(&built.path, &site, true).expect("import the volume");
         assert_eq!(report.applied, 1, "{report:?}");

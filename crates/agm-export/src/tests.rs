@@ -1181,3 +1181,70 @@ fn large_payload_files_travel_beside_the_archives() {
     assert_eq!(read_back(&built).unwrap().checked, 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn on_iso_a_large_file_is_cut_into_parts_and_read_back_whole() {
+    use crate::media::Media;
+    use crate::parts::part_path;
+
+    let big_bytes: Vec<u8> = (0..5000u32).map(|n| (n % 253) as u8).collect();
+    let case = fixture(&[("small.crate", &[1u8; 100]), ("big.iso", &big_bytes)]);
+    let big = &case.payload[1];
+    let dir = temp_dir("parts");
+    let mut options = WriteOptions {
+        loose_above: 1000,
+        max_archive_bytes: 1000,
+        ..WriteOptions::default()
+    };
+    Media::Iso { capacity: 1 << 30 }.apply(&mut options);
+    // Small, so the test cuts: parts of 2048 bytes from 4096 bytes on.
+    options.part_from = 4096;
+    options.part_size = 2048;
+    let built = write_volume(&case.plan, &case.source, &dir, &options).unwrap();
+    assert!(!built.path.join(big).exists(), "no whole copy on ISO");
+    let part = |index| built.path.join(part_path(big, index));
+    let sizes: Vec<u64> = (1..=3)
+        .map(|index| std::fs::metadata(part(index)).unwrap().len())
+        .collect();
+    assert_eq!(sizes, [2048, 2048, 904]);
+    assert!(!part(4).exists());
+    assert_eq!(read_back(&built).unwrap().checked, 2);
+
+    // A damaged part is found; a second run rewrites the parts.
+    std::fs::write(part(2), [0u8; 2048]).unwrap();
+    assert_eq!(read_back(&built).unwrap().bad, std::slice::from_ref(big));
+    write_volume(&case.plan, &case.source, &dir, &options).unwrap();
+    assert_eq!(read_back(&built).unwrap().checked, 2);
+    // A missing last part makes it bad too: the joined file is short.
+    std::fs::remove_file(part(3)).unwrap();
+    assert_eq!(read_back(&built).unwrap().bad, std::slice::from_ref(big));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_iso_volume_whose_archives_could_reach_4_gib_is_refused() {
+    use crate::media::Media;
+
+    let case = fixture(&[("small.crate", &[1u8; 100])]);
+    let dir = temp_dir("iso-refused");
+    let mut options = WriteOptions {
+        loose_above: 0,
+        ..WriteOptions::default()
+    };
+    Media::Iso { capacity: 1 << 30 }.apply(&mut options);
+    let error = write_volume(&case.plan, &case.source, &dir, &options).unwrap_err();
+    assert!(matches!(error, Error::Media { .. }), "{error}");
+    assert!(error.to_string().contains("4 GiB"), "{error}");
+    assert!(
+        !dir.exists() || std::fs::read_dir(&dir).unwrap().next().is_none(),
+        "nothing written"
+    );
+    // exFAT has no such limit.
+    let mut options = WriteOptions {
+        loose_above: 0,
+        ..WriteOptions::default()
+    };
+    Media::Exfat.apply(&mut options);
+    write_volume(&case.plan, &case.source, &dir, &options).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

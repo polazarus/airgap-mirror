@@ -76,7 +76,7 @@ Status: **open**: R1–R17, R19 and R20 done, R18 open; R15–R17 found while do
 
 ## Asked while doing R15
 
-- [ ] **R18. Large payload files travel outside the archives** (protocol §5.2, §5.5, §5.8; asked 2026-12-11).
+- [x] **R18. Large payload files travel outside the archives** (protocol §5.2, §5.5, §5.8; asked 2026-12-11).
   - *Problem:* archives are split only between entries, so one payload file over 4 GiB (a toolchain, an LFS object) makes an archive over 4 GiB, against the §5.8 rule that every file stays under 4 GiB for ISO 9660, and nothing checks the rule. A scanner also sees large files only inside an archive.
   - *Design:* a payload file of `loose_above` bytes or more (default: `max_archive_bytes`, 1 GiB) is written as a plain file at its logical path `files/<hh>/<h12>-<name>`, beside the archives, so a scanner sees it whole under its readable name. Little else changes: the importer already matches plain files by logical-path suffix (§6), `read_back` already reads plain files, and `volume.json` already lists the file in `files`; `archives` lists only the archives.
   - *Only for ISO:* a file of 4 GiB or more is cut into parts of fixed size, `…-<name>.part001`, `.part002`, …, beside each other; the part size and count follow from the listed size, so nothing new is signed, and the joined file is checked against the listed `sha256`. A part is opaque to a scanner, so the receiving side joins parts before scanning (an `agm join <volume dir>` step, or the importer joins in staging); a missing part makes the file a hole. exFAT and NTFS have no 4 GiB limit, so files are never cut there.
@@ -130,7 +130,10 @@ What DESIGN §11.3 lists for phases 1a and 1b and the code does not do yet. One 
   - *Done:* 100 bits of SHA-256 as `XXXXX-XXXXX-XXXXX-XXXXX` in Crockford base32, enough against a second-preimage search by whoever holds a signing key; the comparison ignores case, hyphens, spaces and look-alikes.
 - [x] **P11. `agm import --watch`** (protocol §5.7): a landing directory, settling, late arrivals.
   - *Done:* `src/watch.rs`, one pass per `--interval` or `--once`. `e2e::a_watched_landing_directory_settles_and_takes_late_files` covers files arriving in stages, a duplicate carousel pass, a volume settled by timeout with a hole, and the late copy that fills it. The protocol's default settle of "one cadence period" became one day, since the offline side does not know the cadence.
-- [ ] **P12. Media profiles** (protocol §5.8, R18): `agm export --media exfat|ntfs|iso:<capacity>`, the §5.8 checks, parts for files of 4 GiB or more on ISO, and `agm iso` through `xorriso` (its test skipped when it is not installed).
+- [x] **P12. Media profiles** (protocol §5.8, R18): `agm export --media exfat|ntfs|iso:<capacity>`, the §5.8 checks, parts for files of 4 GiB or more on ISO, and `agm iso` through `xorriso` (its test skipped when it is not installed).
+  - *Done:* `agm_export::media` (profiles, sizes, the checks before and after writing) and `agm_export::parts` (names, the cutter, the joined reader); export, read-back, `agm copy` and import all read parts. `agm join` and `agm iso` in `src/media_cmds.rs`. Free space comes from `statvfs` through `nix`, already in the tree via `zip`. Tests: profiles and sizes; a cut file read back, damaged, rewritten; an ISO volume whose archives could reach 4 GiB refused; parts scattered below a volume imported, joined by `agm join`, and a lost part a hole; an export for a too-small ISO refused, for a CD and exFAT written and imported. `xorriso` is not installed here, so only the image step's not-installed error is tested.
+  - *Fixed on the way:* `agm copy` checked payload files only inside archives, so a loose file beside them (R18) was reported missing, and read every entry whole into memory; it now uses `read_back`, which streams.
+  - *Still open:* a single file bigger than a whole volume is refused; letting it travel in parts across volumes would need the parts listed in `volume.json`.
 - [ ] **P13. Bootstrap and `agm self-update`** (protocol §9.4).
 - [ ] **P14. The phase 1b tests** (DESIGN §11.3) not covered by P6–P13.
 

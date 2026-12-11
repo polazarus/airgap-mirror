@@ -81,14 +81,17 @@ pub fn read_back(volume: &BuiltVolume) -> Result<ReadBack, Error> {
     // (protocol §5.5); with `layout = "tree"` the scan above found them.
     for (path, (expected, size)) in std::mem::take(&mut pending) {
         let file = volume.path.join(&path);
-        if !file.is_file() {
+        // Or in parts, on ISO media (protocol §5.8).
+        let reader: Box<dyn std::io::Read> = if file.is_file() {
+            Box::new(std::fs::File::open(&file)?)
+        } else if let Some(found) = crate::parts::find(&file) {
+            Box::new(crate::parts::Joined::new(found))
+        } else {
             pending.insert(path, (expected, size));
             continue;
-        }
-        let (actual, length) = Hash::of_reader(std::io::Read::take(
-            std::fs::File::open(&file)?,
-            size.saturating_add(1),
-        ))?;
+        };
+        let (actual, length) =
+            Hash::of_reader(std::io::Read::take(reader, size.saturating_add(1)))?;
         if length == size && actual == expected {
             checked += 1;
         } else {

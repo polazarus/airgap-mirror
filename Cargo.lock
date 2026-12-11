@@ -214,6 +214,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff",
+ "nix",
  "rustls",
  "rustls-native-certs",
  "serde",

@@ -20,6 +20,8 @@ use agm_archive::options::{ArchiveFormat, Layout};
 
 mod carried;
 mod error;
+pub mod media;
+pub mod parts;
 mod readback;
 mod source;
 mod split;
@@ -91,6 +93,14 @@ pub struct WriteOptions {
     /// a scanner sees it whole under its own name (protocol §5.5); 0 keeps
     /// every file in the archives.
     pub loose_above: u64,
+    /// A plain payload file of this many bytes or more is cut into parts
+    /// of `part_size` bytes (protocol §5.8); 0 never cuts.
+    pub part_from: u64,
+    /// The size of every part but the last.
+    pub part_size: u64,
+    /// The medium the volume is checked for before it is written
+    /// (protocol §5.8); see [`media::Media::apply`].
+    pub media: Option<media::Media>,
 }
 
 impl Default for WriteOptions {
@@ -104,6 +114,9 @@ impl Default for WriteOptions {
             max_volume_bytes: 0,
             layout: Layout::Archives,
             loose_above: 1_073_741_824,
+            part_from: 0,
+            part_size: 0,
+            media: None,
         }
     }
 }

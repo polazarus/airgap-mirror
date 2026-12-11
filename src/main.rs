@@ -19,6 +19,7 @@ mod copy;
 #[cfg(test)]
 mod e2e;
 mod import;
+mod media_cmds;
 mod online;
 mod online_cmds;
 mod online_gc;
@@ -107,6 +108,13 @@ enum OnlineSubcommands {
         /// is split across volumes. No limit when absent.
         #[arg(long, value_name = "SIZE", value_parser = online::parse_size)]
         volume_size: Option<u64>,
+        /// The transfer medium: exfat or ntfs (sized to the free space at
+        /// --to), or iso:cd, iso:dvd, iso:dvd-dl, iso:bd25, iso:bd50,
+        /// iso:bd100 or iso:<size>. Volumes are checked against its rules
+        /// before they are written; on ISO, files of 4 GiB or more are cut
+        /// into parts.
+        #[arg(long, value_name = "PROFILE", value_parser = parse_media)]
+        media: Option<agm_export::media::Media>,
         /// Reference time, RFC 3339 UTC; now when absent.
         #[arg(long, value_name = "TIME")]
         reference_time: Option<String>,
@@ -438,6 +446,22 @@ enum BothSubcommands {
         #[arg(value_name = "MEDIUM-DIR")]
         medium: PathBuf,
     },
+    /// Join the payload files an ISO export cut into parts, so a scanner
+    /// sees each whole; import does not need it.
+    Join {
+        /// Volume directory that holds volume.json.
+        #[arg(value_name = "VOLUME-DIR")]
+        volume: PathBuf,
+    },
+    /// Make an ISO 9660 image of a volume through xorriso.
+    Iso {
+        /// Volume directory that holds volume.json.
+        #[arg(value_name = "VOLUME-DIR")]
+        volume: PathBuf,
+        /// The image to write; <VOLUME-DIR>.iso beside it when absent.
+        #[arg(long, short, value_name = "PATH")]
+        output: Option<PathBuf>,
+    },
     /// Print shell completions for agm.
     Completions {
         /// Shell to generate completions for; that of $SHELL when absent.
@@ -493,6 +517,7 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
             seed: _,
             to,
             volume_size,
+            media,
             reference_time,
             online,
         } => {
@@ -505,6 +530,7 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
                 &kind,
                 to,
                 volume_size.unwrap_or(0),
+                *media,
                 reference_time.as_deref(),
             )
         }
@@ -647,6 +673,28 @@ fn run_trust(commands: &TrustCommands) -> ExitCode {
 fn run_both(commands: &BothSubcommands) -> ExitCode {
     match commands {
         BothSubcommands::Copy { volume, medium } => run_copy(volume, medium),
+        BothSubcommands::Join { volume } => match media_cmds::join(volume) {
+            Ok(done) => {
+                for path in &done.bad {
+                    write_stderr(&format!(
+                        "{path}: its parts do not join to it; left as they are"
+                    ));
+                }
+                let line = format!("{} files joined, {} bad", done.joined.len(), done.bad.len());
+                if done.bad.is_empty() {
+                    finish(write_stdout(&line))
+                } else {
+                    fail(&line)
+                }
+            }
+            Err(message) => fail(&message),
+        },
+        BothSubcommands::Iso { volume, output } => {
+            match media_cmds::iso(volume, output.as_deref(), "xorriso") {
+                Ok(path) => finish(write_stdout(&format!("wrote {}", path.display()))),
+                Err(message) => fail(&message),
+            }
+        }
         BothSubcommands::Completions { shell } => match shell {
             Some(shell) => print_completions(*shell),
             // The shell of `$SHELL`, when it is one clap knows.
@@ -1332,6 +1380,11 @@ fn digest_matches(expected: &str, manifest: &[u8]) -> bool {
         && agm_core::crockford::canonical(&typed) == volume_digest(manifest).replace('-', "")
 }
 
+/// Parse a media profile for `--media` (protocol §5.8).
+fn parse_media(text: &str) -> Result<agm_export::media::Media, String> {
+    agm_export::media::Media::parse(text, online::parse_size)
+}
+
 /// Generate a signing key, write its secret key and certificate, and
 /// print its fingerprint. Neither file may exist already.
 fn run_keygen(user_id: &str, secret: &Path, certificate: &Path, hedge: bool) -> ExitCode {
@@ -1612,11 +1665,12 @@ fn run_export(
     kind: &online_cmds::ExportKind,
     to: &Path,
     volume_size: u64,
+    media: Option<agm_export::media::Media>,
     given: Option<&str>,
 ) -> ExitCode {
     let result = reference_time(given).and_then(|time| {
         online::Online::open(dir)
-            .and_then(|online| online_cmds::export(&online, kind, to, &time, volume_size))
+            .and_then(|online| online_cmds::export_to(&online, kind, to, &time, volume_size, media))
     });
     match result {
         Ok(volumes) => {

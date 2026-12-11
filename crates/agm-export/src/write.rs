@@ -182,6 +182,9 @@ pub fn write_volume(
     // The manifest is what the importer trusts, so it is complete and
     // valid before anything is created (protocol §5.3).
     manifest.validate().map_err(Error::Volume)?;
+    if let Some(media) = options.media {
+        crate::media::check(&manifest, options, media)?;
+    }
 
     let path = dir.join(volume_dir_name(plan));
     fs::create_dir_all(&path)?;
@@ -189,18 +192,21 @@ pub fn write_volume(
         // A volume whose archives are all complete only needs its manifest
         // and README written again, so no archive is touched (protocol §5.5).
         Layout::Archives => {
-            write_loose(&path, &loose, source)?;
+            write_loose(&path, &loose, source, options)?;
             if !all_archives_complete(&path, &archived, &payload_batches, &blobs, &meta_batches) {
                 write_payload_archives(&path, &archived, &payload_batches, source, options)?;
                 write_meta_archives(&path, &blobs, &meta_batches, options)?;
             }
         }
         Layout::Tree => {
-            write_loose(&path, &loose, source)?;
+            write_loose(&path, &loose, source, options)?;
             for blob in &blobs {
                 write_plain(&path, &blob.path, &blob.bytes)?;
             }
         }
+    }
+    if let Some(media) = options.media {
+        crate::media::check_written(&path, media)?;
     }
     write_manifest(&path, &manifest)?;
     write_readme(&path)?;
@@ -614,9 +620,21 @@ fn write_meta_archives(
 /// so a medium never holds a partial file under its final name. One that
 /// is already there with its size and hash is left alone, so an
 /// interrupted export resumes (protocol §5.5).
-fn write_loose(dir: &Path, files: &[&File], source: &dyn BlobSource) -> Result<(), Error> {
+///
+/// On ISO media a file of `part_from` bytes or more is cut into parts
+/// instead (protocol §5.8), with the same resumption.
+fn write_loose(
+    dir: &Path,
+    files: &[&File],
+    source: &dyn BlobSource,
+    options: &WriteOptions,
+) -> Result<(), Error> {
     for file in files {
         let path = plain_path(dir, &file.path)?;
+        if options.part_from > 0 && file.size >= options.part_from {
+            write_parts(&path, file, source, options.part_size)?;
+            continue;
+        }
         if is_written(&path, file) {
             continue;
         }
@@ -635,6 +653,52 @@ fn write_loose(dir: &Path, files: &[&File], source: &dyn BlobSource) -> Result<(
         fs::File::open(&temporary)?.sync_all()?;
         fs::rename(&temporary, &path)?;
     }
+    Ok(())
+}
+
+/// Write `file` as parts of `part_size` bytes beside `path`, unless they
+/// are already there and join to it (protocol §5.8). A whole copy left by
+/// an export for another medium is removed.
+fn write_parts(
+    path: &Path,
+    file: &File,
+    source: &dyn BlobSource,
+    part_size: u64,
+) -> Result<(), Error> {
+    let _ = fs::remove_file(path);
+    if let Some(found) = crate::parts::find(path)
+        && found.len() as u64 == crate::parts::count(file.size, part_size)
+        && found.iter().enumerate().all(|(index, part)| {
+            let expected = if index + 1 == found.len() {
+                file.size - part_size * index as u64
+            } else {
+                part_size
+            };
+            fs::metadata(part).is_ok_and(|meta| meta.len() == expected)
+        })
+        && Hash::of_reader(crate::parts::Joined::new(found))
+            .is_ok_and(|(hash, _)| hash == file.sha256)
+    {
+        return Ok(());
+    }
+    let reader = open_payload(source, file)?;
+    let cutter = crate::parts::Cutter::new(path, part_size);
+    let mut copy = Copy {
+        reader: reader.take(file.size),
+        sink: cutter,
+    };
+    let actual = match Hash::of_reader(&mut copy) {
+        Ok((actual, _)) => actual,
+        Err(error) => {
+            copy.sink.abandon();
+            return Err(error.into());
+        }
+    };
+    if let Err(error) = check_hash(file, actual) {
+        copy.sink.abandon();
+        return Err(error);
+    }
+    copy.sink.finish()?;
     Ok(())
 }
 

@@ -873,3 +873,90 @@ fn a_watched_landing_directory_settles_and_takes_late_files() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_export_for_a_medium_is_sized_and_checked_for_it() {
+    use agm_export::media::Media;
+
+    let dir = std::env::temp_dir().join(format!("agm-e2e-media-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        format!(
+            "[repository.misc]\nkind = \"http\"\nurls = [\"https://{HOST}/a.txt\", \"https://{HOST}/big.bin\"]\n\n\
+             [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n"
+        ),
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let upstream = Upstream::start(&dir, 1, &[("a.txt", b"one".to_vec()), ("big.bin", big(0))]);
+    sync(&online, &mut upstream.fetcher()).unwrap();
+    drop(upstream);
+    plan(&online, "2026-12-07T00:00:00Z").unwrap();
+    let kind = ExportKind::Channel("weekly".to_string());
+
+    // A capacity too small for the release's biggest file is refused
+    // before anything is written.
+    let tiny = Media::Iso { capacity: 1000 };
+    let error = crate::online_cmds::export_to(
+        &online,
+        &kind,
+        &dir.join("tiny"),
+        "2026-12-07T00:00:00Z",
+        0,
+        Some(tiny),
+    )
+    .unwrap_err();
+    assert!(error.contains("planning"), "{error}");
+
+    // A CD holds it; exFAT is sized by the free space at the destination.
+    let cd = Media::parse("iso:cd", crate::online::parse_size).unwrap();
+    let on_cd = crate::online_cmds::export_to(
+        &online,
+        &kind,
+        &dir.join("cd"),
+        "2026-12-07T00:00:00Z",
+        0,
+        Some(cd),
+    )
+    .unwrap();
+    assert_eq!(on_cd.len(), 1);
+    crate::test_signing::sign(&on_cd[0].path);
+    let site = site(&dir, "site");
+    import(&on_cd[0].path, &site);
+    assert_eq!((seq(&site), missing(&site)), (1, 0));
+
+    // The release is recorded now; a seed always has something to carry.
+    let on_exfat = crate::online_cmds::export_to(
+        &online,
+        &ExportKind::Seed,
+        &dir.join("exfat"),
+        "2026-12-07T00:00:00Z",
+        0,
+        Some(Media::Exfat),
+    )
+    .unwrap();
+    assert_eq!(on_exfat.len(), 1);
+
+    // `agm iso`: through xorriso when it is installed.
+    let error =
+        crate::media_cmds::iso(&on_cd[0].path, None, "agm-test-no-such-xorriso").unwrap_err();
+    assert!(error.contains("is not installed"), "{error}");
+    let installed = std::process::Command::new("xorriso")
+        .arg("-version")
+        .output()
+        .is_ok();
+    if installed {
+        let image = crate::media_cmds::iso(&on_cd[0].path, None, "xorriso").unwrap();
+        let image_bytes = fs::metadata(&image).unwrap().len();
+        assert!(
+            image_bytes > 0 && image_bytes < 737_280_000,
+            "{image_bytes}"
+        );
+    } else {
+        eprintln!("xorriso is not installed: the ISO image is not made");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

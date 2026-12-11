@@ -11,6 +11,7 @@ use agm_core::history::{History, Snapshot, TransitionRecord};
 use agm_core::root::{Kind, Root};
 use agm_core::store::Hash;
 use agm_core::volume::{Base, Transition, bundle_id};
+use agm_export::media::Media;
 use agm_export::{BuiltVolume, WriteOptions, carried_files, plan_volumes, read_back, write_volume};
 use agm_src_http::{FetchError, FetchSpec, Fetcher, Headers, IndexEntry, fetch_resumable};
 
@@ -367,6 +368,7 @@ pub(crate) enum ExportKind {
 /// # Errors
 /// Returns the message for stderr when the channel is unknown, nothing
 /// changed, or a volume cannot be planned, written or read back.
+#[cfg(test)]
 pub(crate) fn export(
     online: &Online,
     kind: &ExportKind,
@@ -374,6 +376,25 @@ pub(crate) fn export(
     reference_time: &str,
     volume_size: u64,
 ) -> Result<Vec<BuiltVolume>, String> {
+    export_to(online, kind, to, reference_time, volume_size, None)
+}
+
+/// [`export`] for a transfer medium (protocol §5.8): the volumes are
+/// checked against its rules before they are written, and no bigger than
+/// it holds. On exFAT and NTFS that is the free space at `to`, so the
+/// export must fit in one volume there.
+///
+/// # Errors
+/// As [`export`], and when a volume would not fit its medium.
+pub(crate) fn export_to(
+    online: &Online,
+    kind: &ExportKind,
+    to: &Path,
+    reference_time: &str,
+    volume_size: u64,
+    media: Option<Media>,
+) -> Result<Vec<BuiltVolume>, String> {
+    let volume_size = media_volume_size(to, volume_size, media)?;
     let mut current: BTreeMap<String, ReleaseSnapshot> = BTreeMap::new();
     for id in online.config.repositories.keys() {
         let history = online
@@ -457,7 +478,7 @@ pub(crate) fn export(
     for plan in &mut plans {
         plan.trust.clone_from(&trust);
     }
-    let built = write_volumes(online, &plans, to, volume_size)?;
+    let built = write_volumes(online, &plans, to, volume_size, media)?;
     // The history records each transition whole: carries are only how it
     // travels (protocol §5.3).
     record_transitions(online, &transitions)?;
@@ -473,6 +494,53 @@ pub(crate) fn export(
     Ok(built)
 }
 
+/// The most bytes per volume: `volume_size` (0: no limit), and no more
+/// than the medium holds (protocol §5.8).
+fn media_volume_size(to: &Path, volume_size: u64, media: Option<Media>) -> Result<u64, String> {
+    Ok(match media {
+        None => volume_size,
+        Some(media) => {
+            let free = if media.sized_by_free_space() {
+                fs::create_dir_all(to)
+                    .map_err(|error| format!("creating {}: {error}", to.display()))?;
+                free_space(to)?
+            } else {
+                0
+            };
+            let fits = media.volume_bytes(free);
+            if fits == 0 {
+                return Err(format!("{} has no room for a volume", to.display()));
+            }
+            if volume_size == 0 {
+                fits
+            } else {
+                volume_size.min(fits)
+            }
+        }
+    })
+}
+
+/// The bytes free for an unprivileged user at `path`.
+#[cfg(unix)]
+fn free_space(path: &Path) -> Result<u64, String> {
+    let stat = nix::sys::statvfs::statvfs(path)
+        .map_err(|error| format!("reading the free space of {}: {error}", path.display()))?;
+    #[allow(
+        clippy::useless_conversion,
+        reason = "the field types are u32 on some Unix systems"
+    )]
+    let free = u64::from(stat.blocks_available()).saturating_mul(u64::from(stat.fragment_size()));
+    Ok(free)
+}
+
+#[cfg(not(unix))]
+fn free_space(path: &Path) -> Result<u64, String> {
+    Err(format!(
+        "cannot read the free space of {} here; give --volume-size",
+        path.display()
+    ))
+}
+
 /// Write each planned volume below `to`, at most `volume_size` bytes
 /// each (0: no limit), and read each back (protocol §5.8).
 fn write_volumes(
@@ -480,12 +548,27 @@ fn write_volumes(
     plans: &[agm_export::VolumePlan],
     to: &Path,
     volume_size: u64,
+    media: Option<Media>,
 ) -> Result<Vec<BuiltVolume>, String> {
+    if let Some(media) = media
+        && media.sized_by_free_space()
+        && plans.len() > 1
+    {
+        return Err(format!(
+            "the export needs {} volumes of the free space at {}; export to a directory with \
+             --volume-size and copy each volume to its own medium",
+            plans.len(),
+            to.display()
+        ));
+    }
     fs::create_dir_all(to).map_err(|error| format!("creating {}: {error}", to.display()))?;
-    let options = WriteOptions {
+    let mut options = WriteOptions {
         max_volume_bytes: volume_size,
         ..WriteOptions::default()
     };
+    if let Some(media) = media {
+        media.apply(&mut options);
+    }
     let mut built = Vec::with_capacity(plans.len());
     for plan in plans {
         let volume = write_volume(plan, &online.store, to, &options)
