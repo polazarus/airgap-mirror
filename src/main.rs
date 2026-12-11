@@ -247,6 +247,10 @@ enum OfflineSubcommands {
         /// Drop every staged volume that is still waiting, and its files.
         #[arg(long, conflicts_with = "volume")]
         drop_pending: bool,
+        /// The digest `agm sign` printed, copied by hand: the import is
+        /// refused unless volume.json matches it.
+        #[arg(long, value_name = "DIGEST")]
+        expect_digest: Option<String>,
         /// How long a staged volume may wait for its base, such as
         /// "90 days" or "2 weeks".
         #[arg(long, value_name = "DURATION", default_value = "90 days", value_parser = parse_duration)]
@@ -523,8 +527,24 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
             no_verify,
             drop_pending,
             pending_retention,
+            expect_digest,
         } => match volume {
             Some(volume) if !drop_pending => {
+                if let Some(expected) = expect_digest {
+                    let manifest = volume.join(VOLUME_FILE);
+                    match fs::read(&manifest) {
+                        Ok(bytes) if digest_matches(expected, &bytes) => {}
+                        Ok(bytes) => {
+                            return fail(&format!(
+                                "digest-mismatch: volume.json has the digest {}, not {expected}",
+                                volume_digest(&bytes)
+                            ));
+                        }
+                        Err(error) => {
+                            return fail(&format!("reading {}: {error}", manifest.display()));
+                        }
+                    }
+                }
                 run_import(volume, store, !no_verify, *pending_retention)
             }
             _ => run_drop_pending(store),
@@ -1217,6 +1237,35 @@ fn run_statement(command: &StatementCommands) -> ExitCode {
     }
 }
 
+/// The characters of a manual digest: 100 bits of SHA-256, beyond a
+/// second-preimage search by whoever holds a signing key (modes.md §3.1).
+const DIGEST_CHARS: usize = 20;
+
+/// The short digest of `volume.json` an operator copies on paper: the
+/// first 100 bits of its SHA-256 in Crockford base32, in four groups of
+/// five, such as `7KQ2M-9XW4T-B3H8D-1RFZC`.
+fn volume_digest(manifest: &[u8]) -> String {
+    let encoded = agm_core::crockford::encode(Hash::of(manifest).as_bytes(), DIGEST_CHARS);
+    encoded
+        .as_bytes()
+        .chunks(5)
+        .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Whether `expected`, as an operator typed it, is the digest of
+/// `manifest`: case, hyphens, spaces and the look-alikes `O`, `I`, `L` do
+/// not matter.
+fn digest_matches(expected: &str, manifest: &[u8]) -> bool {
+    let typed: String = expected
+        .chars()
+        .filter(|c| !matches!(c, '-' | ' '))
+        .collect();
+    agm_core::crockford::is_valid(&typed, DIGEST_CHARS)
+        && agm_core::crockford::canonical(&typed) == volume_digest(manifest).replace('-', "")
+}
+
 /// Generate a signing key, write its secret key and certificate, and
 /// print its fingerprint. Neither file may exist already.
 fn run_keygen(user_id: &str, secret: &Path, certificate: &Path, hedge: bool) -> ExitCode {
@@ -1331,10 +1380,13 @@ fn run_sign(volume_dir: &Path, key: &Path, at: &str, cosign: bool) -> ExitCode {
     if let Err(error) = write_atomic(&path, &signature) {
         return fail(&format!("writing {}: {error}", path.display()));
     }
+    // The digest an operator may carry to the offline side on paper
+    // (modes.md §3.1, `agm import --expect-digest`).
     finish(write_stdout(&format!(
-        "signed {} bytes as {}",
+        "signed {} bytes as {}\ndigest {}",
         signature.len(),
-        key.fingerprint()
+        key.fingerprint(),
+        volume_digest(&bytes)
     )))
 }
 
@@ -1679,6 +1731,7 @@ mod tests {
                             no_verify: false,
                             drop_pending: false,
                             pending_retention,
+                            expect_digest: None,
                         }),
                     },
                     ..
@@ -2311,6 +2364,31 @@ mod tests {
         assert!(read_trust(&root).is_err());
         assert_eq!(run_trust_list(&root), ExitCode::FAILURE);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_manual_digest_is_short_and_forgiving_to_copy() {
+        let manifest = br#"{"agm":"volume/1"}"#;
+        let digest = volume_digest(manifest);
+        assert_eq!(digest.len(), 23, "{digest}");
+        assert_eq!(digest.matches('-').count(), 3, "{digest}");
+        assert!(digest_matches(&digest, manifest));
+        // As an operator types it back.
+        let typed = digest
+            .to_lowercase()
+            .replace('-', " ")
+            .replace('0', "o")
+            .replace('1', "l");
+        assert!(digest_matches(&typed, manifest), "{typed}");
+        assert!(!digest_matches(&digest, b"{}"));
+        assert!(
+            !digest_matches(&digest[..17], manifest),
+            "a prefix is not enough"
+        );
+        assert!(!digest_matches("", manifest));
+        // Spec check: the first 100 bits of SHA-256, most significant first.
+        let expected = agm_core::crockford::encode(Hash::of(manifest).as_bytes(), 20);
+        assert_eq!(digest.replace('-', ""), expected);
     }
 
     #[test]

@@ -85,7 +85,7 @@ These apply to any mode and stack with it.
 |---|---|---|
 | Default | one signer, `"algorithms": [30]`: OpenPGP v6 ML-DSA-65+Ed25519 | post-quantum hybrid. Third parties can verify with Sequoia `sqv` (tested with 2.6). Other RFC 9980 implementations should work but are untested. |
 | Hash-only hedge | `"algorithms": [30, 32]` | an SLH-DSA-SHAKE-128s signature is also required, relying on hash functions only |
-| Manual digest | operator compares a digest of `volume.json`, written on paper online, before import | protects against a compromised signing key only if the digest comes from an independent host, e.g. a second sign host that rebuilt the volume. Costs a person every round. |
+| Manual digest | operator compares a digest of `volume.json`, written on paper online, before import: `agm sign` and `agm cosign` print it (100 bits, four groups of five Crockford characters), `agm import --expect-digest` refuses a volume that does not match (`digest-mismatch`) | protects against a compromised signing key only if the digest comes from an independent host, e.g. a second sign host that rebuilt the volume. Costs a person every round. |
 | Several signers | `{ "signers": 2, "algorithms": [30] }`, or one signer from each of two groups (protocol §9.2) | no single online operator or host can authorise a volume. Trust changes need the same quorum. |
 
 ### 3.2 Separation of the online side
