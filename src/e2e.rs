@@ -960,3 +960,127 @@ fn an_export_for_a_medium_is_sized_and_checked_for_it() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Check a bootstrap directory: its sums, modes, README and signature,
+/// and with `sqv` when one that knows ML-DSA is at hand.
+fn check_bootstrap_dir(boot: &Path, written: &crate::bootstrap::Written, binary: &str) {
+    let sums = fs::read_to_string(boot.join("SHA256SUMS")).unwrap();
+    assert_eq!(sums.lines().count(), 3, "{sums}");
+    assert!(sums.contains(&format!("  {binary}\n")), "{sums}");
+    for (name, hash) in &written.sums {
+        let (actual, _) = Hash::of_reader(fs::File::open(boot.join(name)).unwrap()).unwrap();
+        assert_eq!(actual, *hash, "{name}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(boot.join(binary))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+    let readme = fs::read_to_string(boot.join("README.txt")).unwrap();
+    assert!(readme.contains(&written.fingerprint), "{readme}");
+    // The signed sums verify as an OpenPGP detached signature.
+    let sigs = fs::read(boot.join("SHA256SUMS.sig")).unwrap();
+    let certificate = fs::read_to_string(boot.join("signer.pgp")).unwrap();
+    agm_sign::verify_detached(&sigs, sums.as_bytes(), &certificate, &[]).unwrap();
+    let sqv = std::env::var("AGM_SQV").unwrap_or_else(|_| "sqv".to_string());
+    if let Ok(output) = std::process::Command::new(&sqv)
+        .current_dir(boot)
+        .args(["--keyring", "signer.pgp", "SHA256SUMS.sig", "SHA256SUMS"])
+        .output()
+    {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("No binding signature") {
+            eprintln!("{sqv} cannot check ML-DSA: the sqv cross-check is skipped");
+        } else {
+            assert!(output.status.success(), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn a_fresh_site_bootstraps_from_the_first_medium_and_updates_agm() {
+    use crate::bootstrap::{self, Updated};
+
+    let dir = std::env::temp_dir().join(format!("agm-e2e-bootstrap-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let key = crate::test_signing::key();
+    let platform = bootstrap::platform();
+    let binary = bootstrap::binary_name(&platform);
+    let old_agm = dir.join("agm-old");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(&old_agm, b"#!/bin/sh\necho agm 1\n").unwrap();
+
+    // Online: the first medium's bootstrap directory, for two platforms.
+    let medium = dir.join("medium");
+    let written = bootstrap::write(
+        &medium,
+        key,
+        &[
+            (platform.clone(), old_agm.clone()),
+            ("aarch64-linux".to_string(), old_agm.clone()),
+        ],
+    )
+    .unwrap();
+    let boot = medium.join(bootstrap::BOOTSTRAP_DIR);
+    check_bootstrap_dir(&boot, &written, &binary);
+
+    // Offline: a fresh site trusts the signer from the medium.
+    let site = dir.join("site");
+    crate::site::init(&site, "site").unwrap();
+    let code = crate::run_trust_add(
+        &boot.join("signer.pgp"),
+        "release",
+        "2026-12-01T00:00:00Z",
+        &[],
+        &site,
+    );
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    assert_eq!(crate::read_trust(&site).unwrap().fingerprints().len(), 1);
+    ImportStore::open(&site)
+        .unwrap()
+        .set_structural_missing("agm", &[])
+        .unwrap();
+
+    // A new agm travels as the http repository `agm`.
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        format!(
+            "[repository.agm]\nkind = \"http\"\nurls = [\"https://{HOST}/{binary}\"]\n\n\
+             [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n"
+        ),
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let new_agm = b"#!/bin/sh\necho agm 2\n".to_vec();
+    let upstream = Upstream::start(&dir, 1, &[(binary.as_str(), new_agm.clone())]);
+    sync(&online, &mut upstream.fetcher()).unwrap();
+    drop(upstream);
+    plan(&online, "2026-12-07T00:00:00Z").unwrap();
+    let week1 = release(&online, &dir, 1, "2026-12-07T00:00:00Z");
+    import(&week1, &site);
+
+    let installed = dir.join("installed-agm");
+    fs::copy(&old_agm, &installed).unwrap();
+    let updated = bootstrap::self_update(&site, "agm", None, &platform, &installed).unwrap();
+    assert!(
+        matches!(&updated, Updated::Replaced { path, .. } if path == &format!("{HOST}/{binary}")),
+        "{updated:?}"
+    );
+    assert_eq!(fs::read(&installed).unwrap(), new_agm);
+    assert!(matches!(
+        bootstrap::self_update(&site, "agm", None, &platform, &installed).unwrap(),
+        Updated::Current(_)
+    ));
+    let error =
+        bootstrap::self_update(&site, "agm", None, "riscv64-plan9", &installed).unwrap_err();
+    assert!(error.contains("no file named agm-riscv64-plan9"), "{error}");
+    let error = bootstrap::self_update(&site, "nothing", None, &platform, &installed).unwrap_err();
+    assert!(error.contains("no live snapshot"), "{error}");
+    let _ = fs::remove_dir_all(&dir);
+}

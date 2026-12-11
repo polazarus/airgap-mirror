@@ -14,6 +14,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
 mod backup;
+mod bootstrap;
 mod client;
 mod copy;
 #[cfg(test)]
@@ -122,6 +123,20 @@ enum OnlineSubcommands {
         #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
         online: PathBuf,
     },
+    /// Write the bootstrap directory of a first medium: agm binaries, the
+    /// signer's certificate, and their signed SHA256SUMS.
+    Bootstrap {
+        /// The medium or directory; bootstrap/ is made in it.
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
+        /// Armored secret key file that signs SHA256SUMS.
+        #[arg(long, value_name = "PATH")]
+        key: PathBuf,
+        /// A binary for an offline platform, as <arch>-<os>=<path> such as
+        /// x86_64-linux=target/release/agm; repeatable. This agm when absent.
+        #[arg(long = "binary", value_name = "PLATFORM=PATH")]
+        binaries: Vec<String>,
+    },
     /// Make and sign trust statements, which every later volume carries.
     #[command(subcommand)]
     Statement(StatementCommands),
@@ -224,6 +239,20 @@ enum OfflineSubcommands {
     /// Manage trust anchors and policies.
     #[command(subcommand)]
     Trust(TrustCommands),
+    /// Replace this agm with the binary for its platform from the live
+    /// snapshot of the agm repository.
+    SelfUpdate {
+        /// The repository that carries agm.
+        #[arg(long, value_name = "ID", default_value = bootstrap::DEFAULT_REPOSITORY)]
+        repository: String,
+        /// The binary's path in the snapshot, <host>/<path>, when the
+        /// repository holds several for this platform.
+        #[arg(long, value_name = "PATH")]
+        path: Option<String>,
+        /// Offline store directory.
+        #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
+        store: PathBuf,
+    },
     /// Subscribe the offline store to a repository.
     Subscribe {
         /// Repository to subscribe.
@@ -537,6 +566,7 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
         OnlineSubcommands::Sign { volume, key, at } => run_sign(volume, key, at, false),
         OnlineSubcommands::Cosign { volume, key, at } => run_sign(volume, key, at, true),
         OnlineSubcommands::Statement(command) => run_statement(command),
+        OnlineSubcommands::Bootstrap { to, key, binaries } => run_bootstrap(to, key, binaries),
         OnlineSubcommands::Keygen {
             user_id,
             secret,
@@ -563,6 +593,11 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
             Err(error) => fail(&error),
         },
         OfflineSubcommands::Trust(trust) => run_trust(trust),
+        OfflineSubcommands::SelfUpdate {
+            repository,
+            path,
+            store,
+        } => run_self_update(store, repository, path.as_deref()),
         OfflineSubcommands::Subscribe { repository, store } => run_subscribe(repository, store),
         OfflineSubcommands::Unsubscribe { repository, store } => run_unsubscribe(repository, store),
         OfflineSubcommands::Import {
@@ -577,24 +612,10 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
             interval,
             once,
         } => match volume {
-            Some(volume) if !drop_pending => {
-                if let Some(expected) = expect_digest {
-                    let manifest = volume.join(VOLUME_FILE);
-                    match fs::read(&manifest) {
-                        Ok(bytes) if digest_matches(expected, &bytes) => {}
-                        Ok(bytes) => {
-                            return fail(&format!(
-                                "digest-mismatch: volume.json has the digest {}, not {expected}",
-                                volume_digest(&bytes)
-                            ));
-                        }
-                        Err(error) => {
-                            return fail(&format!("reading {}: {error}", manifest.display()));
-                        }
-                    }
-                }
-                run_import(volume, store, !no_verify, *pending_retention)
-            }
+            Some(volume) if !drop_pending => match check_digest(volume, expect_digest.as_deref()) {
+                Ok(()) => run_import(volume, store, !no_verify, *pending_retention),
+                Err(message) => fail(&message),
+            },
             None if watch.is_some() => run_watch(
                 watch.as_deref().unwrap_or(Path::new(".")),
                 store,
@@ -1368,6 +1389,25 @@ fn volume_digest(manifest: &[u8]) -> String {
         .join("-")
 }
 
+/// With `--expect-digest`, refuse a volume whose `volume.json` does not
+/// have the digest the operator typed (modes.md §3.1).
+fn check_digest(volume: &Path, expected: Option<&str>) -> Result<(), String> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let manifest = volume.join(VOLUME_FILE);
+    let bytes =
+        fs::read(&manifest).map_err(|error| format!("reading {}: {error}", manifest.display()))?;
+    if digest_matches(expected, &bytes) {
+        Ok(())
+    } else {
+        Err(format!(
+            "digest-mismatch: volume.json has the digest {}, not {expected}",
+            volume_digest(&bytes)
+        ))
+    }
+}
+
 /// Whether `expected`, as an operator typed it, is the digest of
 /// `manifest`: case, hyphens, spaces and the look-alikes `O`, `I`, `L` do
 /// not matter.
@@ -1378,6 +1418,63 @@ fn digest_matches(expected: &str, manifest: &[u8]) -> bool {
         .collect();
     agm_core::crockford::is_valid(&typed, DIGEST_CHARS)
         && agm_core::crockford::canonical(&typed) == volume_digest(manifest).replace('-', "")
+}
+
+/// Write the bootstrap directory (protocol §9.4) and print its hashes and
+/// the signer's fingerprint, the values to send out of band.
+fn run_bootstrap(to: &Path, key: &Path, binaries: &[String]) -> ExitCode {
+    let binaries: Result<Vec<(String, PathBuf)>, String> = if binaries.is_empty() {
+        std::env::current_exe()
+            .map(|path| vec![(bootstrap::platform(), path)])
+            .map_err(|error| format!("finding this agm: {error}"))
+    } else {
+        binaries
+            .iter()
+            .map(|text| {
+                text.split_once('=')
+                    .filter(|(platform, path)| !platform.is_empty() && !path.is_empty())
+                    .map(|(platform, path)| (platform.to_string(), PathBuf::from(path)))
+                    .ok_or_else(|| format!("--binary {text:?}: give <arch>-<os>=<path>"))
+            })
+            .collect()
+    };
+    let result = binaries.and_then(|binaries| {
+        let text = fs::read_to_string(key)
+            .map_err(|error| format!("reading {}: {error}", key.display()))?;
+        let key = SigningKey::from_armored(&text).map_err(|error| error.to_string())?;
+        bootstrap::write(to, &key, &binaries)
+    });
+    match result {
+        Ok(written) => {
+            let mut lines: Vec<String> = written
+                .sums
+                .iter()
+                .map(|(name, hash)| format!("{}  {name}", hash.to_hex()))
+                .collect();
+            lines.push(format!("signer {}", written.fingerprint));
+            lines.push(format!("wrote {}", written.dir.display()));
+            print_lines(&lines)
+        }
+        Err(message) => fail(&message),
+    }
+}
+
+/// Replace the running agm from the store (protocol §9.4).
+fn run_self_update(store: &Path, repository: &str, path: Option<&str>) -> ExitCode {
+    let target = match std::env::current_exe() {
+        Ok(target) => target,
+        Err(error) => return fail(&format!("finding this agm: {error}")),
+    };
+    match bootstrap::self_update(store, repository, path, &bootstrap::platform(), &target) {
+        Ok(bootstrap::Updated::Current(hash)) => {
+            finish(write_stdout(&format!("agm is current ({hash})")))
+        }
+        Ok(bootstrap::Updated::Replaced { path, hash }) => finish(write_stdout(&format!(
+            "replaced {} with {path} ({hash})",
+            target.display()
+        ))),
+        Err(message) => fail(&message),
+    }
 }
 
 /// Parse a media profile for `--media` (protocol §5.8).

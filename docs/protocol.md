@@ -853,16 +853,16 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
 
 ### 9.4 Bootstrap
 
-- The first medium carries a `bootstrap/` directory:
-  - `agm` static binaries for the offline platforms;
-  - `signer.pgp`;
-  - `SHA256SUMS`, signed;
-  - instructions.
+- The first medium carries a `bootstrap/` directory, written by `agm bootstrap --to <medium> --key <key> [--binary <arch>-<os>=<path>]…` (this `agm` when no `--binary` is given):
+  - `agm-<arch>-<os>` static binaries for the offline platforms (`<arch>` and `<os>` as Rust names them, such as `x86_64-linux`), executable;
+  - `signer.pgp`, the certificate of the signing key;
+  - `SHA256SUMS` in `sha256sum` format, over the binaries and `signer.pgp`, and `SHA256SUMS.sig`, its detached OpenPGP signature. Any verifier that knows ML-DSA checks it: `sqv --keyring signer.pgp SHA256SUMS.sig SHA256SUMS`;
+  - `README.txt` with the steps below, the hashes and the signer's fingerprint. `agm bootstrap` prints the same values, for the operator to send out of band.
 - **On the offline side:**
   1. Check the hash of the `agm` binary by hand, against a value received out of band.
   2. Run `agm init --site <label>`. It creates the store, the local CA (DESIGN.md §5.1) and the trust store, at epoch 0. The label is local only and never leaves the site.
   3. Run `agm trust add bootstrap/signer.pgp`. It shows the v6 fingerprint, which the operator confirms out of band.
-- **Updates of `agm`:** later versions travel as an ordinary `http`-kind source named `agm`. `agm self-update` installs a binary from that live snapshot.
+- **Updates of `agm`:** later versions travel as an ordinary `http`-kind source named `agm`. `agm self-update` installs a binary from that live snapshot: the leaf named `agm-<arch>-<os>` for the running platform, or the one `--path <host>/<path>` names when the snapshot holds several. Its bytes came in signed volumes and are read from the store by hash; it is written beside the running binary as `<binary>.new`, checked, made executable and renamed over it. A binary already identical is left alone, and a binary that is a hole is an error.
 
 ### 9.5 Split fetch and sign hosts
 
