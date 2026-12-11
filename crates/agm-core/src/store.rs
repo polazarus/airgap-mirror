@@ -184,6 +184,21 @@ const BLOBS_TABLE: TableDefinition<Hash, Vec<u8>> = TableDefinition::new("blobs"
 /// (protocol §4.0).
 const HISTORIES_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("histories");
 
+/// Store-wide records: the format version under [`FORMAT_KEY`].
+const META_TABLE: TableDefinition<&str, u64> = TableDefinition::new("meta");
+
+/// The key of the format version in the `meta` table.
+const FORMAT_KEY: &str = "format";
+
+/// The store format this build writes and reads.
+///
+/// A store records its format when it is created. Opening a store with a
+/// newer format fails with [`Error::UnsupportedFormat`]; a store with an
+/// older one is brought up to date by [`migrate`] before anything else
+/// reads it. A store made before formats were recorded has the format 1
+/// layout and gets the record on its next open.
+pub const FORMAT_VERSION: u64 = 1;
+
 /// The error type of the store.
 #[derive(Debug)]
 pub enum Error {
@@ -211,6 +226,14 @@ pub enum Error {
     Io(std::io::Error),
     /// A redb error.
     Redb(redb::Error),
+    /// The store was written by a newer `agm`, in a format this build
+    /// does not know.
+    UnsupportedFormat {
+        /// The format the store records.
+        found: u64,
+        /// The newest format this build reads ([`FORMAT_VERSION`]).
+        supported: u64,
+    },
 }
 
 impl fmt::Display for Error {
@@ -230,6 +253,11 @@ impl fmt::Display for Error {
             }
             Error::Io(e) => write!(f, "io error: {e}"),
             Error::Redb(e) => write!(f, "redb error: {e}"),
+            Error::UnsupportedFormat { found, supported } => write!(
+                f,
+                "store format {found} is newer than this agm reads (format {supported}); \
+                 update agm"
+            ),
         }
     }
 }
@@ -239,9 +267,10 @@ impl std::error::Error for Error {
         match self {
             Error::Io(e) => Some(e),
             Error::Redb(e) => Some(e),
-            Error::HashMismatch { .. } | Error::InvalidHash { .. } | Error::SizeMismatch { .. } => {
-                None
-            }
+            Error::HashMismatch { .. }
+            | Error::InvalidHash { .. }
+            | Error::SizeMismatch { .. }
+            | Error::UnsupportedFormat { .. } => None,
         }
     }
 }
@@ -883,13 +912,41 @@ fn remove_stale_tmp_files(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// Create the tables, then check the format version and migrate an older
+/// store, all in one transaction: a store is either left as it was or
+/// brought fully up to date.
 fn ensure_tables(db: &Database) -> Result<(), Error> {
     let txn = db.begin_write().map_err(redb_err)?;
     {
         let _blobs = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
         let _histories = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
+        let mut meta = txn.open_table(META_TABLE).map_err(redb_err)?;
+        let found = meta
+            .get(FORMAT_KEY)
+            .map_err(redb_err)?
+            .map_or(1, |v| v.value());
+        if found > FORMAT_VERSION {
+            return Err(Error::UnsupportedFormat {
+                found,
+                supported: FORMAT_VERSION,
+            });
+        }
+        migrate(&txn, found)?;
+        meta.insert(FORMAT_KEY, FORMAT_VERSION).map_err(redb_err)?;
     }
     txn.commit().map_err(redb_err)?;
+    Ok(())
+}
+
+/// Bring a store from format `from` up to [`FORMAT_VERSION`], inside the
+/// opening transaction. Each format change adds one step here, from the
+/// oldest; format 1 is the first, so there is nothing to do yet.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the place where migrations will run"
+)]
+fn migrate(_txn: &redb::WriteTransaction, from: u64) -> Result<(), Error> {
+    debug_assert!(from <= FORMAT_VERSION);
     Ok(())
 }
 
@@ -923,6 +980,74 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("agm-core-{}-{}", tag, std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    fn format_of(root: &Path) -> Option<u64> {
+        let db = Database::open(root.join(DB_FILE)).unwrap();
+        let txn = db.begin_read().unwrap();
+        let meta = txn.open_table(META_TABLE).ok()?;
+        meta.get(FORMAT_KEY).unwrap().map(|v| v.value())
+    }
+
+    fn set_format(root: &Path, format: Option<u64>) {
+        let db = Database::open(root.join(DB_FILE)).unwrap();
+        let txn = db.begin_write().unwrap();
+        match format {
+            Some(format) => {
+                txn.open_table(META_TABLE)
+                    .unwrap()
+                    .insert(FORMAT_KEY, format)
+                    .unwrap();
+            }
+            None => {
+                txn.delete_table(META_TABLE).unwrap();
+            }
+        }
+        txn.commit().unwrap();
+    }
+
+    #[test]
+    fn a_new_store_records_its_format() {
+        let root = temp_root("format-new");
+        drop(Store::open(&root).unwrap());
+        assert_eq!(format_of(&root), Some(FORMAT_VERSION));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_store_from_before_formats_gets_format_1() {
+        let root = temp_root("format-old");
+        let bytes = b"kept across the upgrade";
+        let hash = Hash::of(bytes);
+        {
+            let store = Store::open(&root).unwrap();
+            store.insert(&hash, bytes).unwrap();
+        }
+        set_format(&root, None);
+        assert_eq!(format_of(&root), None);
+        let store = Store::open(&root).unwrap();
+        assert_eq!(store.get(&hash).unwrap(), Some(bytes.to_vec()));
+        drop(store);
+        assert_eq!(format_of(&root), Some(1));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_newer_format_is_refused_and_left_alone() {
+        let root = temp_root("format-newer");
+        drop(Store::open(&root).unwrap());
+        set_format(&root, Some(FORMAT_VERSION + 1));
+        let Err(error) = Store::open(&root) else {
+            panic!("a newer store format opened");
+        };
+        assert!(
+            matches!(error, Error::UnsupportedFormat { found, supported }
+                if found == FORMAT_VERSION + 1 && supported == FORMAT_VERSION),
+            "{error}"
+        );
+        assert!(error.to_string().contains("update agm"), "{error}");
+        assert_eq!(format_of(&root), Some(FORMAT_VERSION + 1));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

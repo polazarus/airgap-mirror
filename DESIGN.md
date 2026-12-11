@@ -53,6 +53,7 @@ How to run it for a given security level (one-way, paper feedback, reviewed repo
   - GC marks reachable hashes in a table and deletes the rest, rather than walking millions of directory entries.
 - **Cost:** the store can't be checked with `ls` and `sha256sum`, only with `agm verify`. Backups must copy `store.redb` consistently, with `agm backup` or with `agm` stopped.
 - The layout is local only. Nothing that crosses the gap changes: blobs keep their SHA-256 identity.
+- **Format version:** the database records its format (`meta` table, format 1). A newer `agm` migrates an older store when it opens it, in the same transaction; an older `agm` refuses a newer store rather than misread it. A deployed site cannot rebuild its store from upstream, so every format change comes with its migration.
 - SHA-256 is the hash Debian, crates.io and PyPI already publish, so every blob can be checked against upstream metadata, and duplicates are stored once.
 
 ### 3.2 Snapshots

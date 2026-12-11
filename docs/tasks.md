@@ -101,7 +101,8 @@ Status: **open**: R1–R17, R19 and R20 done, R18 open; R15–R17 found while do
 
 ## Found in the plan review (docs/review-plan.md §3, F8)
 
-- [ ] **R23. Version the store format.** `store.redb` records no format version, so a later change has no safe way to detect an old store or migrate it, and a deployed site cannot rebuild its store from upstream. Record a version in a `meta` table at `agm init`, refuse a store whose version is unknown, and give migrations one place to run.
+- [x] **R23. Version the store format.** `store.redb` records no format version, so a later change has no safe way to detect an old store or migrate it, and a deployed site cannot rebuild its store from upstream. Record a version in a `meta` table at `agm init`, refuse a store whose version is unknown, and give migrations one place to run.
+  - *Done 2026-12-11:* `agm_core::store::FORMAT_VERSION` (1) is written to a `meta` table by every open, in the transaction that creates the tables; a store without the record (made before) is format 1. A newer format is refused with `Error::UnsupportedFormat` and left untouched; an older one runs `migrate` (empty for now) in the same transaction. DESIGN §3.1. Tests: a new store records its format, an unversioned store keeps its blobs and gets format 1, a newer format is refused and left alone.
 - [ ] **R24. Interop tests in CI, and test hygiene.** CI installs neither `sqv` 1.6 (with ML-DSA) nor `xorriso`, so the PQC cross-checks and the ISO round trip skip there. Install both in the workflow (the `sqv` build line is in DESIGN §11.3, check C2). Fix the tests that leak `agm-resume-*` and `agm-read-*` temporary directories.
 
 # Plan: finish phase 1 (asked 2026-12-11)
