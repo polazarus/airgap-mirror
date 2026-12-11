@@ -14,7 +14,9 @@
 //! (default 10, i.e. 1%), its import, lookups, site GC and verify, online
 //! GC. Downloads are skipped: blobs go into the online store and the fetch
 //! index directly, as `agm sync` would leave them. Peak memory is the
-//! process's `VmHWM`.
+//! process's `VmHWM`. A small file has 1 to `AGM_SCALE_VERSIONS` lines of
+//! about 130 bytes (default 300, log-uniform, as in a registry index; 2
+//! gives the tiny files of the first C5 run).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -41,15 +43,19 @@ fn setting(name: &str, default: usize) -> usize {
 }
 
 /// The small file `n` at generation `generation`, about 300 bytes.
-/// An index file of one line per version: 1 to about 300 lines of 130
-/// bytes, log-uniform, so sizes run from 130 bytes to 40 KB and about half
-/// are above the store's inline limit, as in a registry index.
-fn small(n: usize, generation: u32) -> Vec<u8> {
+/// An index file of one line per version: 1 to about `versions` lines of
+/// 130 bytes, log-uniform. With 300, sizes run from 130 bytes to 40 KB and
+/// about half are above the store's inline limit, as in a registry index.
+fn small(n: usize, generation: u32, versions: usize) -> Vec<u8> {
     let seed = Hash::of(&n.to_le_bytes());
     let fraction = f64::from(u16::from_le_bytes([seed.as_bytes()[0], seed.as_bytes()[1]]))
         / f64::from(u16::MAX);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let versions = 300f64.powf(fraction) as usize;
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let versions = (versions as f64).powf(fraction) as usize;
     let mut text = String::new();
     for version in 0..versions.max(1) {
         let _ = writeln!(
@@ -166,6 +172,7 @@ fn scale_check() {
     let large_count = setting("AGM_SCALE_LARGE", 64);
     let large_mib = setting("AGM_SCALE_LARGE_MIB", 8);
     let changed = setting("AGM_SCALE_CHANGED_PERMILLE", 10);
+    let versions = setting("AGM_SCALE_VERSIONS", 300);
     let dir = agm_testutil::TestDir::new("scale");
     println!(
         "C5: {files} small files, {large_count} x {large_mib} MiB large, {changed}\u{2030} changed"
@@ -192,7 +199,7 @@ fn scale_check() {
     ingest(
         &online,
         (0..files)
-            .map(|n| (urls[n].clone(), small(n, 0)))
+            .map(|n| (urls[n].clone(), small(n, 0, versions)))
             .chain((0..large_count).map(|n| (urls[files + n].clone(), large(n, large_mib)))),
     );
     clock.lap(
@@ -244,7 +251,7 @@ fn scale_check() {
         &online,
         (0..files)
             .step_by(step)
-            .map(|n| (urls[n].clone(), small(n, 1))),
+            .map(|n| (urls[n].clone(), small(n, 1, versions))),
     );
     clock.lap("ingest the changed files", &format!("every {step}th file"));
     plan(&online, "2026-12-14T00:00:00Z").unwrap();

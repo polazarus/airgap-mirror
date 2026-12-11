@@ -13,7 +13,10 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+use redb::{
+    Database, ReadOnlyTable, ReadableDatabase, ReadableTable, ReadableTableMetadata,
+    TableDefinition,
+};
 use sha2::{Digest, Sha256};
 
 /// Blobs with fewer than this many bytes are stored in the database.
@@ -397,6 +400,19 @@ impl Store {
             metadata_bytes: stats.metadata_bytes(),
             fragmented_bytes: stats.fragmented_bytes(),
         })
+    }
+
+    /// A reader over one read transaction, for walks that look up many
+    /// blobs: each lookup through [`Store::get`] or [`Store::contains`]
+    /// opens a transaction of its own, which costs more than the lookup
+    /// (check C5). The reader sees the store as it was when it was made.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot begin a read transaction.
+    pub fn reader(&self) -> Result<StoreReader<'_>, Error> {
+        let txn = self.db.begin_read().map_err(redb_err)?;
+        let table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
+        Ok(StoreReader { store: self, table })
     }
 
     /// Begin a write transaction (S2).
@@ -796,6 +812,103 @@ impl Store {
     }
 }
 
+/// Blob lookups in one read transaction ([`Store::reader`]).
+///
+/// The methods are those of [`Store`] with the same names; large blobs
+/// are files, read as they are when asked for.
+pub struct StoreReader<'a> {
+    /// The store, for its files.
+    store: &'a Store,
+    /// The blob table, in the reader's transaction.
+    table: ReadOnlyTable<Hash, Vec<u8>>,
+}
+
+impl StoreReader<'_> {
+    /// The bytes of the blob `hash`, or `None` if the store does not
+    /// contain it.
+    ///
+    /// # Errors
+    /// Returns an error if the blob cannot be read.
+    pub fn get(&self, hash: &Hash) -> Result<Option<Vec<u8>>, Error> {
+        if let Some(guard) = self.table.get(hash).map_err(redb_err)? {
+            return Ok(Some(guard.value()));
+        }
+        match fs::read(self.store.object_path(hash)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::Io(e)),
+        }
+    }
+
+    /// Whether the store contains the blob `hash`.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be read.
+    pub fn contains(&self, hash: &Hash) -> Result<bool, Error> {
+        if self.table.get(hash).map_err(redb_err)?.is_some() {
+            return Ok(true);
+        }
+        Ok(self.store.object_path(hash).exists())
+    }
+
+    /// The size of the blob `hash`, without reading a large one, or
+    /// `None` if the store does not contain it.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be read.
+    pub fn size(&self, hash: &Hash) -> Result<Option<u64>, Error> {
+        if let Some(guard) = self.table.get(hash).map_err(redb_err)? {
+            return Ok(Some(guard.value().len() as u64));
+        }
+        match fs::metadata(self.store.object_path(hash)) {
+            Ok(metadata) => Ok(Some(metadata.len())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::Io(e)),
+        }
+    }
+
+    /// The blob `hash` opened for reading, or `None` if the store does not
+    /// contain it.
+    ///
+    /// # Errors
+    /// Returns an error if the blob cannot be read or opened.
+    pub fn open_blob(&self, hash: &Hash) -> Result<Option<BlobReader>, Error> {
+        if let Some(guard) = self.table.get(hash).map_err(redb_err)? {
+            let bytes = guard.value();
+            let len = bytes.len() as u64;
+            return Ok(Some(BlobReader {
+                inner: BlobInner::Inline(std::io::Cursor::new(bytes)),
+                len,
+            }));
+        }
+        match fs::File::open(self.store.object_path(hash)) {
+            Ok(file) => {
+                let len = file.metadata()?.len();
+                Ok(Some(BlobReader {
+                    inner: BlobInner::File(file),
+                    len,
+                }))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::Io(e)),
+        }
+    }
+
+    /// The hashes of all blobs in the store, sorted.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be read.
+    pub fn list(&self) -> Result<Vec<Hash>, Error> {
+        let mut set: BTreeSet<Hash> = BTreeSet::new();
+        for item in self.table.iter().map_err(redb_err)? {
+            let (key, _value) = item.map_err(redb_err)?;
+            set.insert(key.value());
+        }
+        set.extend(self.store.list_files()?);
+        Ok(set.into_iter().collect())
+    }
+}
+
 /// A blob opened by [`Store::open_blob`]: readable and seekable, and owned.
 #[derive(Debug)]
 pub struct BlobReader {
@@ -1090,6 +1203,38 @@ mod tests {
             }
         }
         txn.commit().unwrap();
+    }
+
+    #[test]
+    fn a_reader_sees_both_kinds_of_blob_as_of_its_start() {
+        let root = temp_root("reader");
+        let store = Store::open_with(&root, &StoreOptions { inline_max: 16 }).expect("open");
+        let small = b"small".to_vec();
+        let large = vec![9u8; 100];
+        let small_hash = store.insert(&Hash::of(&small), &small).expect("small");
+        let large_hash = store.insert(&Hash::of(&large), &large).expect("large");
+        let reader = store.reader().expect("reader");
+        assert_eq!(reader.get(&small_hash).expect("get"), Some(small.clone()));
+        assert_eq!(reader.get(&large_hash).expect("get"), Some(large.clone()));
+        assert!(reader.contains(&large_hash).expect("contains"));
+        assert_eq!(reader.size(&small_hash).expect("size"), Some(5));
+        assert_eq!(reader.size(&large_hash).expect("size"), Some(100));
+        let mut opened = reader
+            .open_blob(&large_hash)
+            .expect("open")
+            .expect("present");
+        let mut read = Vec::new();
+        opened.read_to_end(&mut read).expect("read");
+        assert_eq!(read, large);
+        let mut both = vec![small_hash, large_hash];
+        both.sort();
+        assert_eq!(reader.list().expect("list"), both);
+        // A blob inserted after the reader began is not in its snapshot.
+        let later = b"later".to_vec();
+        let later_hash = store.insert(&Hash::of(&later), &later).expect("later");
+        assert!(!reader.contains(&later_hash).expect("contains"));
+        assert!(store.contains(&later_hash).expect("contains"));
+        assert_eq!(reader.get(&Hash::of(b"absent")).expect("get"), None);
     }
 
     #[test]

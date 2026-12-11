@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use agm_core::root::Root;
-use agm_core::store::Hash;
+use agm_core::store::{Hash, StoreReader};
 use agm_core::tree::{EntryKind, Node};
 
 use crate::error::Error;
@@ -69,7 +69,10 @@ impl ImportStore {
     /// blob cannot be removed.
     pub fn gc(&self) -> Result<GcReport, Error> {
         let mut report = GcReport::default();
-        let marked = self.mark(&mut report)?;
+        let marked = {
+            let blobs = self.store().reader()?;
+            self.mark(&blobs, &mut report)?
+        };
         report.kept = marked.len();
         if report.damaged {
             // A root or node could not be read, so the reachable set is
@@ -78,7 +81,7 @@ impl ImportStore {
             return Ok(report);
         }
         // One transaction for the whole sweep: a commit per blob would
-        // cost an fsync each and fragment the database (check C5).
+        // cost an fsync and fragment the database (check C5).
         let mut txn = self.store().begin_write()?;
         for hash in self.store().list()? {
             if !marked.contains(&hash) {
@@ -97,76 +100,70 @@ impl ImportStore {
     /// Every kept root of every subscribed repository is read and walked:
     /// each blob must be present, each node must decode and hash to its
     /// id, every leaf must be present or listed in the missing set, and
-    /// the root's totals must match the walk.
+    /// the root's totals must match the walk. The walk reads in one
+    /// transaction, and the leaves are hashed after it, once each, in hash
+    /// order: the order of the database's keys and of `objects/`.
     ///
     /// # Errors
     /// Returns an error if the state cannot be read.
     pub fn verify(&self) -> Result<VerifyReport, Error> {
         let mut report = VerifyReport::default();
+        let blobs = self.store().reader()?;
+        let mut leaves: BTreeSet<(Hash, u64)> = BTreeSet::new();
         for repository in self.repositories()? {
             let Some(state) = self.state(&repository)? else {
                 continue;
             };
             report.repositories += 1;
+            let missing: BTreeSet<Hash> = state.missing.iter().copied().collect();
             for root in &state.keep {
                 report.roots += 1;
-                let mut problems = Vec::new();
-                let missing: BTreeSet<Hash> = state.missing.iter().copied().collect();
-                let totals = self.walk_root(root, &missing, &mut report, &mut problems)?;
-                if let Some((files, bytes)) = totals {
-                    let document = self.root_document(root)?;
-                    if let Some(document) = document
-                        && (document.files != files || document.bytes != bytes)
-                    {
-                        problems.push(format!(
-                            "{repository}: root {} totals say {} files and {} bytes, the tree has {files} and {bytes}",
-                            root.to_hex(),
-                            document.files,
-                            document.bytes
-                        ));
-                    }
+                let mut walk = Walk {
+                    blobs: &blobs,
+                    missing: &missing,
+                    leaves: &mut leaves,
+                    report: &mut report,
+                    totals: (0, 0),
+                };
+                if !walk.root(root)? {
+                    continue;
                 }
-                report.problems.extend(problems);
+                let (files, bytes) = walk.totals;
+                if let Some(document) = root_document(&blobs, root)?
+                    && (document.files != files || document.bytes != bytes)
+                {
+                    report.problems.push(format!(
+                        "{repository}: root {} totals say {} files and {} bytes, the tree has {files} and {bytes}",
+                        root.to_hex(),
+                        document.files,
+                        document.bytes
+                    ));
+                }
             }
         }
+        check_leaves(&blobs, &leaves, &mut report)?;
         report.problems.sort();
         Ok(report)
     }
 
-    /// The root document of `hash`, if it is present and parses.
-    fn root_document(&self, hash: &Hash) -> Result<Option<Root>, Error> {
-        let Some(bytes) = self.store().get(hash)? else {
-            return Ok(None);
-        };
-        let text = std::str::from_utf8(&bytes).map_err(|error| Error::State {
-            repository: "-".to_string(),
-            message: format!("an unreadable root: {error}"),
-        })?;
-        Root::from_cjson(text)
-            .map(Some)
-            .map_err(|error| Error::State {
-                repository: "-".to_string(),
-                message: format!("an invalid root: {error}"),
-            })
-    }
-
     /// Mark every blob a kept root reaches.
-    fn mark(&self, report: &mut GcReport) -> Result<BTreeSet<Hash>, Error> {
+    fn mark(&self, blobs: &StoreReader, report: &mut GcReport) -> Result<BTreeSet<Hash>, Error> {
         let mut marked: BTreeSet<Hash> = BTreeSet::new();
         let mut absent: Vec<Hash> = Vec::new();
         for repository in self.repositories()? {
             let Some(state) = self.state(&repository)? else {
                 continue;
             };
+            let missing: BTreeSet<Hash> = state.missing.iter().copied().collect();
+            let mut mark = Mark {
+                blobs,
+                missing: &missing,
+                marked: &mut marked,
+                absent: &mut absent,
+                damaged: &mut report.damaged,
+            };
             for root in &state.keep {
-                let absent_set: BTreeSet<Hash> = state.missing.iter().copied().collect();
-                self.mark_root(
-                    root,
-                    &absent_set,
-                    &mut marked,
-                    &mut absent,
-                    &mut report.damaged,
-                )?;
+                mark.root(root)?;
             }
         }
         // A staged transition that waits for its base or its carries
@@ -175,16 +172,18 @@ impl ImportStore {
         // the volume that brings it may still come.
         let mut pending_absent = Vec::new();
         let mut pending_damaged = false;
+        let none = BTreeSet::new();
+        let mut mark = Mark {
+            blobs,
+            missing: &none,
+            marked: &mut marked,
+            absent: &mut pending_absent,
+            damaged: &mut pending_damaged,
+        };
         for volume in self.staged_volumes()? {
             for transition in &volume.transitions {
                 for root in &transition.keep {
-                    self.mark_root(
-                        root,
-                        &BTreeSet::new(),
-                        &mut marked,
-                        &mut pending_absent,
-                        &mut pending_damaged,
-                    )?;
+                    mark.root(root)?;
                 }
             }
         }
@@ -193,46 +192,64 @@ impl ImportStore {
         report.already_missing = absent;
         Ok(marked)
     }
+}
 
-    fn mark_root(
-        &self,
-        root: &Hash,
-        missing: &BTreeSet<Hash>,
-        marked: &mut BTreeSet<Hash>,
-        absent: &mut Vec<Hash>,
-        damaged: &mut bool,
-    ) -> Result<(), Error> {
-        if !marked.insert(*root) {
+/// The root document of `hash`, if it is present and parses.
+fn root_document(blobs: &StoreReader, hash: &Hash) -> Result<Option<Root>, Error> {
+    let Some(bytes) = blobs.get(hash)? else {
+        return Ok(None);
+    };
+    let text = std::str::from_utf8(&bytes).map_err(|error| Error::State {
+        repository: "-".to_string(),
+        message: format!("an unreadable root: {error}"),
+    })?;
+    Root::from_cjson(text)
+        .map(Some)
+        .map_err(|error| Error::State {
+            repository: "-".to_string(),
+            message: format!("an invalid root: {error}"),
+        })
+}
+
+/// The marking walk of GC.
+struct Mark<'a, 'r> {
+    /// The store, in one read transaction.
+    blobs: &'a StoreReader<'r>,
+    /// The repository's missing set.
+    missing: &'a BTreeSet<Hash>,
+    /// Every blob reached so far.
+    marked: &'a mut BTreeSet<Hash>,
+    /// Blobs reached but not present.
+    absent: &'a mut Vec<Hash>,
+    /// Whether a root or node could not be read.
+    damaged: &'a mut bool,
+}
+
+impl Mark<'_, '_> {
+    fn root(&mut self, root: &Hash) -> Result<(), Error> {
+        if !self.marked.insert(*root) {
             return Ok(());
         }
-        let Some(document) = self.root_document(root)? else {
-            absent.push(*root);
-            *damaged = true;
+        let Some(document) = root_document(self.blobs, root)? else {
+            self.absent.push(*root);
+            *self.damaged = true;
             return Ok(());
         };
-        self.mark_node(&document.tree, missing, marked, absent, damaged)?;
-        Ok(())
+        self.node(&document.tree)
     }
 
-    fn mark_node(
-        &self,
-        node: &Hash,
-        missing: &BTreeSet<Hash>,
-        marked: &mut BTreeSet<Hash>,
-        absent: &mut Vec<Hash>,
-        damaged: &mut bool,
-    ) -> Result<(), Error> {
-        if !marked.insert(*node) {
+    fn node(&mut self, node: &Hash) -> Result<(), Error> {
+        if !self.marked.insert(*node) {
             return Ok(());
         }
-        let Some(bytes) = self.store().get(node)? else {
-            absent.push(*node);
-            *damaged = true;
+        let Some(bytes) = self.blobs.get(node)? else {
+            self.absent.push(*node);
+            *self.damaged = true;
             return Ok(());
         };
         let Ok(node) = Node::decode(&bytes) else {
             // A node that does not decode leaves its children unknown.
-            *damaged = true;
+            *self.damaged = true;
             return Ok(());
         };
         match node {
@@ -240,72 +257,76 @@ impl ImportStore {
                 for entry in entries {
                     match entry.kind {
                         EntryKind::File => {
-                            if missing.contains(&entry.hash) {
+                            if self.missing.contains(&entry.hash) {
                                 continue;
                             }
-                            if !marked.insert(entry.hash) {
+                            if !self.marked.insert(entry.hash) {
                                 continue;
                             }
-                            if !self.store().contains(&entry.hash)? {
-                                absent.push(entry.hash);
-                                *damaged = true;
+                            if !self.blobs.contains(&entry.hash)? {
+                                self.absent.push(entry.hash);
+                                *self.damaged = true;
                             }
                         }
-                        EntryKind::Tree => {
-                            self.mark_node(&entry.hash, missing, marked, absent, damaged)?;
-                        }
+                        EntryKind::Tree => self.node(&entry.hash)?,
                     }
                 }
             }
             Node::Bucket { children, .. } => {
                 for child in children {
-                    self.mark_node(&child.hash, missing, marked, absent, damaged)?;
+                    self.node(&child.hash)?;
                 }
             }
         }
         Ok(())
     }
+}
 
-    /// Walk one kept root and check it, returning its leaf totals.
-    fn walk_root(
-        &self,
-        root: &Hash,
-        missing: &BTreeSet<Hash>,
-        report: &mut VerifyReport,
-        problems: &mut Vec<String>,
-    ) -> Result<Option<(u64, u64)>, Error> {
-        let Some(bytes) = self.store().get(root)? else {
-            problems.push(format!("root {} is missing", root.to_hex()));
-            return Ok(None);
+/// The walk of one kept root by `verify`.
+struct Walk<'a, 'r> {
+    /// The store, in one read transaction.
+    blobs: &'a StoreReader<'r>,
+    /// The repository's missing set.
+    missing: &'a BTreeSet<Hash>,
+    /// The leaves to hash after the walk, with the size the tree gives.
+    leaves: &'a mut BTreeSet<(Hash, u64)>,
+    /// The report.
+    report: &'a mut VerifyReport,
+    /// The files and bytes of the leaves walked.
+    totals: (u64, u64),
+}
+
+impl Walk<'_, '_> {
+    /// Walk the root; `false` if it is missing or unreadable.
+    fn root(&mut self, root: &Hash) -> Result<bool, Error> {
+        let Some(bytes) = self.blobs.get(root)? else {
+            self.problem(format!("root {} is missing", root.to_hex()));
+            return Ok(false);
         };
-        report.blobs += 1;
+        self.report.blobs += 1;
         if Hash::of(&bytes) != *root {
-            problems.push(format!("root {} does not hash to its id", root.to_hex()));
+            self.problem(format!("root {} does not hash to its id", root.to_hex()));
         }
-        let Some(document) = self.root_document(root)? else {
-            problems.push(format!("root {} is unreadable", root.to_hex()));
-            return Ok(None);
+        let Some(document) = root_document(self.blobs, root)? else {
+            self.problem(format!("root {} is unreadable", root.to_hex()));
+            return Ok(false);
         };
-        let mut totals = (0u64, 0u64);
-        self.walk_node(&document.tree, missing, report, problems, &mut totals)?;
-        Ok(Some(totals))
+        self.node(&document.tree)?;
+        Ok(true)
     }
 
-    fn walk_node(
-        &self,
-        node: &Hash,
-        missing: &BTreeSet<Hash>,
-        report: &mut VerifyReport,
-        problems: &mut Vec<String>,
-        totals: &mut (u64, u64),
-    ) -> Result<(), Error> {
-        let Some(bytes) = self.store().get(node)? else {
-            problems.push(format!("tree node {} is missing", node.to_hex()));
+    fn problem(&mut self, problem: String) {
+        self.report.problems.push(problem);
+    }
+
+    fn node(&mut self, node: &Hash) -> Result<(), Error> {
+        let Some(bytes) = self.blobs.get(node)? else {
+            self.problem(format!("tree node {} is missing", node.to_hex()));
             return Ok(());
         };
-        report.blobs += 1;
+        self.report.blobs += 1;
         if Hash::of(&bytes) != *node {
-            problems.push(format!(
+            self.problem(format!(
                 "tree node {} does not hash to its id",
                 node.to_hex()
             ));
@@ -314,7 +335,7 @@ impl ImportStore {
         let node = match Node::decode(&bytes) {
             Ok(node) => node,
             Err(e) => {
-                problems.push(format!("tree node {} does not decode: {e}", node.to_hex()));
+                self.problem(format!("tree node {} does not decode: {e}", node.to_hex()));
                 return Ok(());
             }
         };
@@ -323,55 +344,85 @@ impl ImportStore {
                 for entry in entries {
                     match entry.kind {
                         EntryKind::File => {
-                            totals.0 += 1;
-                            totals.1 += entry.size;
-                            if missing.contains(&entry.hash) {
-                                continue;
-                            }
-                            // Streamed: a leaf can be larger than memory.
-                            match self.store().open_blob(&entry.hash)? {
-                                Some(blob) => {
-                                    report.blobs += 1;
-                                    match Hash::of_reader(blob) {
-                                        Ok((actual, _)) if actual != entry.hash => {
-                                            problems.push(format!(
-                                                "leaf {} does not hash to its id",
-                                                entry.hash.to_hex()
-                                            ));
-                                        }
-                                        Ok((_, size)) if size != entry.size => {
-                                            problems.push(format!(
-                                                "leaf {} is {size} bytes, the tree says {}",
-                                                entry.hash.to_hex(),
-                                                entry.size
-                                            ));
-                                        }
-                                        Ok(_) => {}
-                                        Err(error) => problems.push(format!(
-                                            "leaf {} cannot be read: {error}",
-                                            entry.hash.to_hex()
-                                        )),
-                                    }
-                                }
-                                None => problems.push(format!(
-                                    "leaf {} is neither present nor in the missing set",
-                                    entry.hash.to_hex()
-                                )),
+                            self.totals.0 += 1;
+                            self.totals.1 += entry.size;
+                            if !self.missing.contains(&entry.hash) {
+                                self.leaves.insert((entry.hash, entry.size));
                             }
                         }
-                        EntryKind::Tree => {
-                            self.walk_node(&entry.hash, missing, report, problems, totals)?;
-                        }
+                        EntryKind::Tree => self.node(&entry.hash)?,
                     }
                 }
             }
             Node::Bucket { children, .. } => {
                 for child in children {
-                    self.walk_node(&child.hash, missing, report, problems, totals)?;
+                    self.node(&child.hash)?;
                 }
             }
         }
         Ok(())
+    }
+}
+
+/// Hash every leaf once, streamed, in hash order, and check it against the
+/// size the trees give it.
+fn check_leaves(
+    blobs: &StoreReader,
+    leaves: &BTreeSet<(Hash, u64)>,
+    report: &mut VerifyReport,
+) -> Result<(), Error> {
+    // The same hash under two sizes is hashed once.
+    let mut last: Option<(Hash, Option<u64>)> = None;
+    for &(hash, size) in leaves {
+        let actual_size = match last {
+            Some((previous, actual)) if previous == hash => actual,
+            _ => {
+                let actual = hash_leaf(blobs, &hash, report)?;
+                last = Some((hash, actual));
+                actual
+            }
+        };
+        if let Some(actual) = actual_size
+            && actual != size
+        {
+            report.problems.push(format!(
+                "leaf {} is {actual} bytes, the tree says {size}",
+                hash.to_hex()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Hash one leaf and return its size when it hashes to its id.
+fn hash_leaf(
+    blobs: &StoreReader,
+    hash: &Hash,
+    report: &mut VerifyReport,
+) -> Result<Option<u64>, Error> {
+    // Streamed: a leaf can be larger than memory.
+    let Some(blob) = blobs.open_blob(hash)? else {
+        report.problems.push(format!(
+            "leaf {} is neither present nor in the missing set",
+            hash.to_hex()
+        ));
+        return Ok(None);
+    };
+    report.blobs += 1;
+    match Hash::of_reader(blob) {
+        Ok((actual, _)) if actual != *hash => {
+            report
+                .problems
+                .push(format!("leaf {} does not hash to its id", hash.to_hex()));
+            Ok(None)
+        }
+        Ok((_, size)) => Ok(Some(size)),
+        Err(error) => {
+            report
+                .problems
+                .push(format!("leaf {} cannot be read: {error}", hash.to_hex()));
+            Ok(None)
+        }
     }
 }
 
@@ -495,7 +546,9 @@ mod tests {
         apply_seed(&site, root, leaf, payload.len() as u64);
         // Corrupt the tree node: gc must not delete what it cannot see
         // through, and must not make the damage worse.
-        let document = site.root_document(&root).expect("root").expect("some root");
+        let document = root_document(&site.store().reader().expect("reader"), &root)
+            .expect("root")
+            .expect("some root");
         site.store()
             .remove(&document.tree)
             .expect("remove the node");
@@ -569,7 +622,9 @@ mod tests {
         site.stage_blob(&leaf, payload).expect("stage the leaf");
         apply_seed(&site, root, leaf, payload.len() as u64);
         // Rewrite the root document with a wrong file count under its hash.
-        let document = site.root_document(&root).expect("root").expect("some root");
+        let document = root_document(&site.store().reader().expect("reader"), &root)
+            .expect("root")
+            .expect("some root");
         let mut broken = document;
         broken.files = 99;
         let text = broken.to_cjson().expect("cjson");

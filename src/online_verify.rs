@@ -51,9 +51,12 @@ impl ScrubReport {
 /// index cannot be read or written. Damage is in the report instead.
 pub(crate) fn verify(online: &Online, fetcher: &mut impl Fetcher) -> Result<ScrubReport, String> {
     let mut report = ScrubReport::default();
-    for hash in online.store.list().map_err(|error| error.to_string())? {
+    // One read transaction for every lookup: one each costs more than the
+    // lookup (check C5).
+    let blobs = online.store.reader().map_err(|error| error.to_string())?;
+    for hash in blobs.list().map_err(|error| error.to_string())? {
         report.blobs += 1;
-        let intact = match online.store.open_blob(&hash) {
+        let intact = match blobs.open_blob(&hash) {
             Ok(Some(blob)) => match Hash::of_reader(blob) {
                 Ok((actual, size)) => {
                     report.bytes += size;
@@ -81,7 +84,7 @@ pub(crate) fn verify(online: &Online, fetcher: &mut impl Fetcher) -> Result<Scru
             continue;
         };
         for snapshot in &history.snapshots {
-            match agm_export::reachable(&online.store, snapshot.root) {
+            match agm_export::reachable(&blobs, snapshot.root) {
                 Ok(reached) => seen.extend(reached),
                 Err(error) => report
                     .problems
@@ -90,14 +93,12 @@ pub(crate) fn verify(online: &Online, fetcher: &mut impl Fetcher) -> Result<Scru
         }
     }
     for hash in seen {
-        if !online
-            .store
-            .contains(&hash)
-            .map_err(|error| error.to_string())?
-        {
+        if !blobs.contains(&hash).map_err(|error| error.to_string())? {
             report.missing.push(hash);
         }
     }
+    // The repairs write: the reader's snapshot ends here.
+    drop(blobs);
     let damaged: BTreeSet<Hash> = report
         .corrupt
         .iter()

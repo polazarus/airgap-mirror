@@ -160,6 +160,7 @@ fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, String> {
     let damaged = |error: agm_export::Error| {
         format!("the online store is damaged, nothing was removed: {error}")
     };
+    let blobs = online.store.reader().map_err(|error| error.to_string())?;
     let mut marked: BTreeSet<Hash> = BTreeSet::new();
     for id in online
         .store
@@ -175,14 +176,13 @@ fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, String> {
         };
         for snapshot in &history.snapshots {
             if !marked.contains(&snapshot.root) {
-                marked
-                    .extend(agm_export::reachable(&online.store, snapshot.root).map_err(damaged)?);
+                marked.extend(agm_export::reachable(&blobs, snapshot.root).map_err(damaged)?);
             }
         }
     }
     for snapshot in &retired.snapshots {
         if !marked.contains(&snapshot.root) {
-            marked.extend(agm_export::structure(&online.store, snapshot.root).map_err(damaged)?);
+            marked.extend(agm_export::structure(&blobs, snapshot.root).map_err(damaged)?);
         }
     }
     for repository in online.config.repositories.values() {

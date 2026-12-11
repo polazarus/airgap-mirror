@@ -464,8 +464,10 @@ pub(crate) fn export_to(
         });
     }
     let bundle = bundle_id(reference_time, &transitions).map_err(|error| error.to_string())?;
+    // The plan and the volumes read in one transaction (check C5).
+    let blobs = online.store.reader().map_err(|error| error.to_string())?;
     let mut plans = plan_volumes(
-        &online.store,
+        &blobs,
         &bundle,
         reference_time,
         &transitions,
@@ -569,9 +571,11 @@ fn write_volumes(
     if let Some(media) = media {
         media.apply(&mut options);
     }
+    // Every blob is read in one transaction (check C5).
+    let blobs = online.store.reader().map_err(|error| error.to_string())?;
     let mut built = Vec::with_capacity(plans.len());
     for plan in plans {
-        let volume = write_volume(plan, &online.store, to, &options)
+        let volume = write_volume(plan, &blobs, to, &options)
             .map_err(|error| format!("writing volume {}: {error}", plan.volume))?;
         let read = read_back(&volume)
             .map_err(|error| format!("reading volume {} back: {error}", plan.volume))?;

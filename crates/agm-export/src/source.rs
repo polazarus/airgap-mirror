@@ -2,7 +2,7 @@
 
 use std::io::{Cursor, Read, Seek};
 
-use agm_core::store::{Hash, Store};
+use agm_core::store::{Hash, Store, StoreReader};
 
 use crate::error::Error;
 
@@ -54,6 +54,23 @@ pub trait BlobRead: Read + Seek {}
 impl<T: Read + Seek> BlobRead for T {}
 
 impl BlobSource for Store {
+    fn blob(&self, hash: &Hash) -> Result<Option<Vec<u8>>, Error> {
+        self.get(hash).map_err(Error::Store)
+    }
+
+    fn open(&self, hash: &Hash) -> Result<Option<Opened<'_>>, Error> {
+        Ok(self.open_blob(hash).map_err(Error::Store)?.map(|reader| {
+            let len = reader.len();
+            (Box::new(reader) as Box<dyn BlobRead>, len)
+        }))
+    }
+
+    fn blobs(&self) -> Result<Vec<Hash>, Error> {
+        self.list().map_err(Error::Store)
+    }
+}
+
+impl BlobSource for StoreReader<'_> {
     fn blob(&self, hash: &Hash) -> Result<Option<Vec<u8>>, Error> {
         self.get(hash).map_err(Error::Store)
     }

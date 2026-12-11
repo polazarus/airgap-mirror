@@ -776,6 +776,19 @@ Tasks R21–R24 (`docs/tasks.md`): the serve node cache and benchmark, a store f
 
   *R25 (2026-12-11) corrected the first cause.* One transaction for the structural blobs saved fsyncs but not space: a full import has few structural blobs (25 at 20,000 files), and the bloat came from `apply`'s one transaction. In redb, a value that does not fit in a 4 KiB page costs about 2.5 times its size in the file, and small values inserted next to such values cost 10 to 17 times theirs. The inline limit went from 64 KiB to 3 KiB. With index files sized like a registry's (130 B to 40 KB, about half above 3 KiB), 20,000 files: site pages 218 MB → 15 MB, online store on disk 280 → 139 MiB, peak memory 469 → 95 MiB.
 
+  *After R25–R28 (2026-12-11),* the same tiny files as the first run (`AGM_SCALE_VERSIONS=2`):
+
+  | Step | C5, 100,000 | now | C5, 300,000 | now |
+  |---|---|---|---|---|
+  | import, full release | 26 s | 8.3 s | 133 s | 22.4 s |
+  | site GC | 1.5 s | 0.3 s | 62 s | 1.5 s |
+  | site verify | 2.4 s | 1.1 s | 114 s | 2.9 s |
+  | site on disk (store and staging) | 424 MiB | 186 MiB | 1,600 MiB | 346 MiB |
+  | export, full release | 6.4 s | 6.5 s | 20.8 s | 18.9 s |
+  | peak memory | 736 MiB | 333 MiB | — | 961 MiB |
+
+  Every step now grows about linearly. Memory is still R29 and R30. With registry-like sizes (the default, about 690 MB of index files for 100,000), the 100,000-file run took 44 s to export, 61 s to import and 14 s to verify, and peaked at 478 MiB.
+
 #### Phase 2a: cargo, explicit
 
 - the cargo source from explicit lists, pins and lockfiles (no popularity yet); closure (§7.3); `drop`;
