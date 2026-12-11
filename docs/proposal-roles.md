@@ -1,6 +1,6 @@
 # Proposal: one binary per role, two CA modes, one server
 
-*Status: proposed 2026-12-11, revised the same day with the operator's answers (§8) and a capacity estimate (§9). Not decided. It would change DESIGN §2 ("One binary, `agm`, is used on both sides") and §5.1–§5.3.*
+*Status: proposed 2026-12-11, revised the same day with the operator's answers (§8) a capacity estimate (§9), and off-the-shelf serving (§11). Not decided. It would change DESIGN §2 ("One binary, `agm`, is used on both sides") and §5.1–§5.3.*
 
 ## 1. The question
 
@@ -215,3 +215,71 @@ That averages about 42 requests and 42 MB a second, with peaks about five times 
 1. Is the cost of an outage high enough to warrant the standby from the start?
 2. Is CI configured to keep caches? Without them, CI is nearly all the traffic, and the link sizing above depends on it.
 3. How large are the git repositories to mirror, and does CI clone them in full? This decides whether phase 6 needs more than one server.
+4. Does the infra team require an approved web server on port 443, or only a load balancer in front? This decides between §11.2 and §11.3.
+
+## 11. Off-the-shelf components for the infra team
+
+In larger systems the infra team runs the server. Their usual tools are load balancers (HAProxy, F5, keepalived), reverse proxies and caches (nginx, Varnish), monitoring (Prometheus), and sometimes an approved web server they must use on port 443. Three patterns, from least to most change:
+
+### 11.1 What `agm serve` lacks for them today
+
+- **Health:** no endpoint a load balancer or monitor can probe.
+- **Metrics:** none.
+- **Plain HTTP behind a proxy:** none, and no handling of the forwarded client address.
+- **Cache headers:** no `Cache-Control`. A cache in front can revalidate (the `ETag` is the blob's hash), but cannot know what never changes.
+- **Certificates for a terminating proxy:** the issuing CA issues leaves only inside `serve`, on demand, so a proxy that terminates TLS has nothing to load.
+- **The store is not a file tree:** a blob up to 64 KiB (`DEFAULT_INLINE_MAX`), which includes most index files, lives inside the redb database. A stock web server cannot read it.
+
+### 11.2 Off-the-shelf in front of `agm serve` (recommended)
+
+- **Layer-4 load balancer, TLS passed through** (HAProxy `mode tcp`, F5 FastL4, keepalived/LVS):
+  - Works today, apart from health checks; nothing to export, since `agm serve` keeps its certificates.
+  - The load balancer routes by address, or by SNI without decrypting.
+  - **Recommended default.**
+- **Layer-7 proxy terminating TLS** (nginx, HAProxy `mode http`, F5 with TLS profiles):
+  - `agm-serve certs --to DIR` writes one certificate and key per served host name, from the issuing CA, with the chain, in the PEM layout these tools load.
+  - It runs again after a replica that adds host names or before the leaves expire, and the proxy reloads.
+  - In provided mode the PKI can instead issue the proxy's certificates directly, from the domain list `agm ca request` prints; `agm` is then not involved in TLS at all.
+  - `agm serve --listen-plain ADDR --trusted-proxy ADDR` answers the proxy without TLS, on an internal address only, and takes the client address from `Forwarded` / `X-Forwarded-For` for its logs.
+- **Caching proxy** (nginx `proxy_cache`, Varnish): `agm serve` sends `Cache-Control`.
+  - Files a source declares immutable (crate files, wheels, `.deb` files, toolchain archives: their URL names a version) get a long `max-age` with `immutable`.
+  - Everything else gets `no-cache`, with the hash as `ETag`, so caches revalidate and get `304`.
+  - `410 Gone` (a hole) gets a short `max-age`, so a filled hole shows up.
+- **For all three:**
+  - `GET /.agm/health`: `200` once a view is loaded, `503` before. With `?ready`, `503` while a replica is being applied.
+  - `GET /.agm/metrics`: Prometheus text with requests by status, bytes, the age of the live snapshots, the replica `seq`, and the holes.
+  - `--print-dns` with the load balancer's address.
+- **Nothing in the protocol changes,** and HTTP/2, `Range`, `If-Range` and `ETag` pass through standard proxies.
+
+### 11.3 Off-the-shelf instead of `agm serve`, for static content
+
+For an infra team that must use an approved web server on port 443, and runs no custom daemon there.
+
+- **`agm-serve replicate --materialize DIR`** writes the live snapshots as a plain file tree, `DIR/<generation>/<host>/<path>`, then switches `DIR/current` (a symlink) atomically.
+  - Files of the store are hard-linked when they are on the same file system, so large blobs take no second copy; small ones are written out.
+  - Overlay files replace the upstream ones at filtered paths, and the raw upstream index is never written there.
+  - Generations are kept for the retained roots, so a download in progress finishes on the files it started.
+- **`agm-serve web-config --nginx|--apache`** generates the web server configuration:
+  - one virtual host per served name;
+  - content types from the node attributes;
+  - `410` for each hole, from a generated map;
+  - the cache headers of §11.2;
+  - the certificates of §11.2.
+- **`agm` stays on the server machine,** but only applies replicas and writes files: it holds no listening socket.
+- **What is lost against `agm serve`:**
+  - `ETag` is the web server's (size and time), not the hash: still correct for revalidation, since the tree switches atomically.
+  - The 404 wishlist comes from parsing the web server's access log instead.
+  - The Git LFS batch API and the git viewer (phase 6) are `agm` handlers; with this pattern they need `agm serve` behind the web server for those paths only, or are unavailable. git smart HTTP itself works through the web server's CGI with `git http-backend`, since `agm` keeps real bare repositories.
+  - A hard-linked file must never be written: the tree is read-only for the web server, or copies are used when the file systems differ.
+
+### 11.4 Off-the-shelf artifact managers (Artifactory, Nexus)
+
+`agm serve` speaks each ecosystem's native protocol (sparse cargo index, PyPI simple, apt), so an artifact manager can use it as the upstream of its remote repositories. Clients then point at the artifact manager instead of the original host names, and the mirror is no longer transparent. This needs nothing from `agm`, and teams that already run one may prefer it.
+
+### 11.5 Plan
+
+| Step | What | Size | When |
+|---|---|---|---|
+| 5 | §11.2: `/.agm/health` and `/.agm/metrics`, `Cache-Control` per source, `--listen-plain` with `--trusted-proxy`, `agm-serve certs` | small | with step 2 (CA modes), before phase 2 |
+| 6 | §11.3: `--materialize` and `web-config` | medium | when an infra team requires its own web server; designed with the replica (step 4) so it is one more target |
+
