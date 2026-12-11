@@ -350,16 +350,18 @@ impl ImportStore {
         // rolling the repository back (protocol §6.3).
         let replay =
             transition.result.seq == document.seq && document.root == Some(transition.result.root);
-        if !replay && !matches(&document, &transition.bases) {
-            return Err(Error::WaitingForBase(base_roots(&transition.bases)));
-        }
         if transition.result.seq < document.seq
             || (transition.result.seq == document.seq && !replay)
         {
             // Not above the current sequence: an older volume or a
             // conflicting snapshot at the same number never rolls the
-            // repository back.
+            // repository back. This comes before the bases, since an old
+            // volume's bases are older still and never match: it is
+            // ignored, not waiting.
             return Ok(ignored(&document, &transition.result));
+        }
+        if !replay && !matches(&document, &transition.bases) {
+            return Err(Error::WaitingForBase(base_roots(&transition.bases)));
         }
 
         let (blobs, holes) = staged_files(&self.store, &self.root.join(STAGING_DIR), transition)?;

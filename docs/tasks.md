@@ -108,12 +108,13 @@ What DESIGN §11.3 lists for phases 1a and 1b and the code does not do yet. One 
   - *Done:* `src/online_verify.rs`; it also reports blobs a kept snapshot reaches that are missing, and re-fetches those the same way.
 - [x] **P4. Serving: HTTP/2, hosts and DNS snippets** (DESIGN §5). HTTP/2 through ALPN beside HTTP/1.1; `agm serve --print hosts|dnsmasq|unbound --address <ip>` prints the names the site serves in each form.
   - *Done:* ALPN offers `h2` then `http/1.1`; over HTTP/2 the host is the `:authority`. The flag is `--print-dns`, with BIND as a fourth form (`agm_serve::dns`). The built-in responder (`agm serve --dns`) stays out of phase 1, as §11.3 lists only the snippets.
-- [ ] **P5. The phase 1a tests still missing** (DESIGN §11.3):
+- [x] **P5. The phase 1a tests still missing** (DESIGN §11.3):
   - golden files for every JSON format and the tree-node encoding against the spec;
   - determinism: same inputs and reference time give byte-identical roots, bundle ids and `volume.json`;
   - a crash injected mid-import leaves the previous state intact;
   - signatures cross-checked with `sqv` (skipped when it is not installed);
   - end to end: a removed payload file is a hole, served `410`, then a late copy fills it; a replayed old volume is ignored; an export into a directory, interrupted and resumed.
+  - *Done:* golden formats, determinism and the crash tests were already in `tests/`; added `agm verify` catching a corrupted leaf (and verify now hashes leaves streamed, not in memory), the `sqv` cross-check, and `e2e::holes_late_copies_replays_and_a_resumed_export`. Found on the way: a replayed old volume was reported `waiting`, because `ImportStore::apply` checked the bases before the sequence; it is `ignored` now. The installed `sqv` 1.3.0 (sequoia-openpgp 2.0, Nettle) verifies our v6 Ed25519 signatures but has no ML-DSA, so algorithm 30 is checked only where `sqv` has it.
 
 ## Phase 1b
 

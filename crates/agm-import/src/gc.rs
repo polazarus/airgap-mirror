@@ -327,21 +327,29 @@ impl ImportStore {
                             if missing.contains(&entry.hash) {
                                 continue;
                             }
-                            match self.store().get(&entry.hash)? {
-                                Some(bytes) => {
+                            // Streamed: a leaf can be larger than memory.
+                            match self.store().open_blob(&entry.hash)? {
+                                Some(blob) => {
                                     report.blobs += 1;
-                                    if Hash::of(&bytes) != entry.hash {
-                                        problems.push(format!(
-                                            "leaf {} does not hash to its id",
+                                    match Hash::of_reader(blob) {
+                                        Ok((actual, _)) if actual != entry.hash => {
+                                            problems.push(format!(
+                                                "leaf {} does not hash to its id",
+                                                entry.hash.to_hex()
+                                            ));
+                                        }
+                                        Ok((_, size)) if size != entry.size => {
+                                            problems.push(format!(
+                                                "leaf {} is {size} bytes, the tree says {}",
+                                                entry.hash.to_hex(),
+                                                entry.size
+                                            ));
+                                        }
+                                        Ok(_) => {}
+                                        Err(error) => problems.push(format!(
+                                            "leaf {} cannot be read: {error}",
                                             entry.hash.to_hex()
-                                        ));
-                                    } else if bytes.len() as u64 != entry.size {
-                                        problems.push(format!(
-                                            "leaf {} is {} bytes, the tree says {}",
-                                            entry.hash.to_hex(),
-                                            bytes.len(),
-                                            entry.size
-                                        ));
+                                        )),
                                     }
                                 }
                                 None => problems.push(format!(
@@ -501,6 +509,30 @@ mod tests {
         assert!(report.already_missing.contains(&document.tree));
         assert_eq!(report.removed, 0, "nothing is deleted from a damaged store");
         assert!(site.store().contains(&leaf).expect("leaf kept"));
+    }
+
+    #[test]
+    fn verify_catches_a_corrupted_leaf() {
+        let (root_dir, site) = fixture("verify-corrupt");
+        // Larger than the inline limit, so the leaf is a file to damage.
+        let payload = vec![7u8; 100_000];
+        let (root, leaf) = build_snapshot(&site, &payload, "payload.bin");
+        site.stage_blob(&leaf, &payload).expect("stage the leaf");
+        apply_seed(&site, root, leaf, payload.len() as u64);
+        assert!(site.verify().expect("verify").ok());
+        let hex = leaf.to_hex();
+        let path = root_dir
+            .join("store/objects")
+            .join(&hex[..2])
+            .join(&hex[2..]);
+        let mut bytes = std::fs::read(&path).expect("the leaf is a file");
+        bytes[50_000] ^= 1;
+        std::fs::write(&path, bytes).expect("damage the leaf");
+        let report = site.verify().expect("verify");
+        assert_eq!(
+            report.problems,
+            vec![format!("leaf {hex} does not hash to its id")]
+        );
     }
 
     #[test]

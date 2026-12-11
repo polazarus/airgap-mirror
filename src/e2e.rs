@@ -452,3 +452,175 @@ fn serve_and_fetch(site_b: &Path) {
         fs::read_to_string(site_b.join(crate::site::LOGS_DIR).join("wishlist.log")).unwrap();
     assert_eq!(wishes, format!("https://{HOST}/missing.txt\n"));
 }
+
+/// Copy the directory `from` to `to`, as a second copy of a medium.
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// Every regular file below `dir`, sorted.
+fn files_below(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(files_below(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Serve `site` for one request of `https://files.test/<name>`: the body,
+/// or the fetch error.
+fn get(site: &Path, name: &str) -> Result<Vec<u8>, agm_src_http::FetchError> {
+    let (view, resolver, _) = crate::site::open_site(site).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    runtime.spawn(agm_serve::server::serve(
+        listener,
+        Arc::new(resolver),
+        Arc::new(view),
+        Arc::new(NoLog),
+    ));
+    let mut client = HttpFetcher::new(
+        Some(&site.join(crate::site::CA_DIR).join("ca.pem")),
+        Some(address),
+    )
+    .unwrap();
+    let spec = FetchSpec {
+        url: format!("https://{HOST}/{name}"),
+        etag: None,
+        last_modified: None,
+        expected_sha256: None,
+        range_from: 0,
+        if_range: None,
+    };
+    let mut body = Vec::new();
+    let result = fetch(&mut client, &spec, &mut body).map(|_| body);
+    // Dropping the runtime stops the server and closes the store.
+    drop(runtime);
+    result
+}
+
+fn missing(site: &Path) -> usize {
+    ImportStore::open(site)
+        .unwrap()
+        .state("misc")
+        .unwrap()
+        .map_or(0, |state| state.missing.len())
+}
+
+#[test]
+fn holes_late_copies_replays_and_a_resumed_export() {
+    let dir = std::env::temp_dir().join(format!("agm-e2e-holes-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        format!(
+            "[repository.misc]\nkind = \"http\"\nurls = [\"https://{HOST}/a.txt\", \"https://{HOST}/big.bin\"]\n\n\
+             [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n"
+        ),
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let upstream = Upstream::start(&dir, 1, &[("a.txt", b"one".to_vec()), ("big.bin", big(0))]);
+    sync(&online, &mut upstream.fetcher()).unwrap();
+    drop(upstream);
+    plan(&online, "2026-12-07T00:00:00Z").unwrap();
+
+    // An export straight to a directory, interrupted after its archives:
+    // no manifest, and the release not recorded. The re-run writes what is
+    // missing and leaves the complete archives alone (protocol §5.5).
+    let week1 = release(&online, &dir, 1, "2026-12-07T00:00:00Z");
+    for name in [crate::VOLUME_FILE, crate::SIGNATURE_FILE, "README.txt"] {
+        let _ = fs::remove_file(week1.join(name));
+    }
+    let archives: Vec<PathBuf> = files_below(&week1);
+    assert!(archives.len() >= 2, "{archives:?}");
+    let (lost, kept) = archives.split_last().unwrap();
+    fs::remove_file(lost).unwrap();
+    let before: Vec<_> = kept
+        .iter()
+        .map(|path| fs::metadata(path).unwrap().modified().unwrap())
+        .collect();
+    let mut releases = online.releases("weekly").unwrap();
+    releases.releases.pop();
+    online.save_releases(&releases).unwrap();
+    let again = release(&online, &dir, 1, "2026-12-07T00:00:00Z");
+    assert_eq!(
+        again, week1,
+        "the same release resumes in the same directory"
+    );
+    let after: Vec<_> = kept
+        .iter()
+        .map(|path| fs::metadata(path).unwrap().modified().unwrap())
+        .collect();
+    assert_eq!(before, after, "a complete archive was rewritten");
+    assert!(lost.is_file() && week1.join(crate::VOLUME_FILE).is_file());
+    assert_eq!(online.releases("weekly").unwrap().releases.len(), 1);
+
+    // A copy of the medium that lost its payload: the files become holes,
+    // served `410` (protocol §6.1).
+    let damaged = dir.join("damaged").join(week1.file_name().unwrap());
+    copy_dir(&week1, &damaged);
+    for path in files_below(&damaged) {
+        if path.to_string_lossy().contains("/payload/") {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    let site_a = site(&dir, "a");
+    import(&damaged, &site_a);
+    assert_eq!((seq(&site_a), missing(&site_a)), (1, 2));
+    assert_eq!(
+        get(&site_a, "a.txt"),
+        Err(agm_src_http::FetchError::Status { status: 410 })
+    );
+
+    // The intact copy, imported late, fills the holes.
+    import(&week1, &site_a);
+    assert_eq!((seq(&site_a), missing(&site_a)), (1, 0));
+    assert_eq!(get(&site_a, "a.txt").unwrap(), b"one");
+    assert_eq!(get(&site_a, "big.bin").unwrap(), big(0));
+
+    // Release 2; then release 1 again, replayed: it is ignored and the
+    // site stays at #2.
+    let upstream = Upstream::start(&dir, 2, &[("a.txt", b"two".to_vec()), ("big.bin", big(0))]);
+    sync(&online, &mut upstream.fetcher()).unwrap();
+    drop(upstream);
+    plan(&online, "2026-12-14T00:00:00Z").unwrap();
+    let week2 = release(&online, &dir, 2, "2026-12-14T00:00:00Z");
+    import(&week2, &site_a);
+    assert_eq!(seq(&site_a), 2);
+    let report = crate::import::run(&week1, &site_a, true).unwrap();
+    assert!(report.ok(), "{:?}", report.notes);
+    assert!(
+        report.lines.iter().all(|line| line.ends_with(" ignored")),
+        "{:?}",
+        report.lines
+    );
+    assert_eq!(seq(&site_a), 2);
+    assert_eq!(get(&site_a, "a.txt").unwrap(), b"two");
+
+    let _ = fs::remove_dir_all(&dir);
+}

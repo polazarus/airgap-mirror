@@ -1407,4 +1407,97 @@ mod tests {
             verify_volume_signature(&signature, VOLUME, &store, &REQUIRED_ALGORITHMS).unwrap();
         assert!(verification.created >= before, "{}", verification.created);
     }
+
+    /// Run `sqv` on `data` signed by `key`, and on other bytes: the output
+    /// for the good pair, and whether the other bytes were refused.
+    /// `None` when `sqv` is not installed.
+    fn sqv(key: &SigningKey, tag: &str) -> Option<(std::process::Output, bool)> {
+        std::process::Command::new("sqv")
+            .arg("--version")
+            .output()
+            .ok()?;
+        let data = b"{\"agm\":\"volume/1\"}";
+        let dir = std::env::temp_dir().join(format!("agm-sign-sqv-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("signer.pgp"), key.certificate_armored().unwrap()).unwrap();
+        std::fs::write(dir.join("volume.json"), data).unwrap();
+        std::fs::write(dir.join("other.json"), b"{}").unwrap();
+        std::fs::write(
+            dir.join("volume.json.sig"),
+            key.sign_detached(data).unwrap(),
+        )
+        .unwrap();
+        let run = |data: &str| {
+            std::process::Command::new("sqv")
+                .current_dir(&dir)
+                .args([
+                    "--keyring",
+                    "signer.pgp",
+                    "--signature-file",
+                    "volume.json.sig",
+                    data,
+                ])
+                .output()
+                .unwrap()
+        };
+        let good = run("volume.json");
+        let refused = !run("other.json").status.success();
+        let _ = std::fs::remove_dir_all(&dir);
+        Some((good, refused))
+    }
+
+    /// Sequoia `sqv` verifies the v6 certificates and detached signatures
+    /// this crate writes (DESIGN §4, protocol §9.1). The encoding is the
+    /// same whatever the algorithm, so an Ed25519 v6 key checks it with
+    /// any `sqv` built on sequoia-openpgp 2; algorithm 30 itself needs an
+    /// `sqv` whose backend has ML-DSA, and is checked where it has.
+    /// Skipped when `sqv` is not installed.
+    #[test]
+    fn sqv_verifies_what_this_crate_signs() {
+        let params = SecretKeyParamsBuilder::default()
+            .version(KeyVersion::V6)
+            .key_type(KeyType::Ed25519)
+            .can_sign(true)
+            .can_certify(true)
+            .primary_user_id("ed25519 <sqv@example.org>".to_string())
+            .build()
+            .unwrap();
+        let ed25519 = SigningKey {
+            key: params.generate(rand::thread_rng()).unwrap(),
+        };
+        let Some((good, refused)) = sqv(&ed25519, "ed25519") else {
+            eprintln!("sqv is not installed; skipped");
+            return;
+        };
+        let stderr = String::from_utf8_lossy(&good.stderr);
+        assert!(
+            good.status.success(),
+            "sqv refused a v6 signature: {stderr}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&good.stdout).trim(),
+            ed25519.fingerprint().to_uppercase()
+        );
+        assert!(refused, "sqv accepted other bytes");
+
+        let hybrid = generate("hybrid <sqv@example.org>");
+        let (good, refused) = sqv(&hybrid, "hybrid").unwrap();
+        let stderr = String::from_utf8_lossy(&good.stderr);
+        if !good.status.success() && stderr.contains("No binding signature") {
+            // An `sqv` without ML-DSA cannot check the binding of an
+            // algorithm 30 key, so the key looks unbound to it.
+            eprintln!("this sqv has no ML-DSA-65+Ed25519; algorithm 30 skipped: {stderr}");
+            return;
+        }
+        assert!(
+            good.status.success(),
+            "sqv refused an algorithm 30 signature: {stderr}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&good.stdout).trim(),
+            hybrid.fingerprint().to_uppercase()
+        );
+        assert!(refused, "sqv accepted other bytes");
+    }
 }
