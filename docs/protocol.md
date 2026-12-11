@@ -403,7 +403,7 @@ agm-<bundle-id>-v<k>/
 - Every payload blob and every git bundle has a **logical path** inside the volume:
   - payload blob: `files/<hh>/<h12>-<name>`;
   - git bundle: `git/<hh>/<h12>-<repo>.bundle`, where `<repo>` is the git repo's last path segment.
-- By default these files travel inside **transport archives** (§5.5). With `layout = "tree"` they are written directly as plain files at their logical paths instead.
+- By default these files travel inside **transport archives** (§5.5), except payload files of `loose_above` bytes or more (default: the archive size, 1 GiB), which are written beside them as plain files at their logical paths, so a scanner sees each whole under its own name. With `layout = "tree"` every file is written directly as a plain file at its logical path.
 - Either way, the importer finds each file **by its logical path**, wherever it ends up (§6.1).
 
 **Why one entry per blob, with the original name:**
@@ -533,6 +533,7 @@ Archives are **only a transport layer**. The signed `files` list (with logical p
 - ZIP64 is used when needed: more than 65,535 entries, or entries or archives over 4 GiB.
 - Each entry's name is its logical path.
 - About 1 GiB per archive. Files of one source are kept together where possible.
+- A payload file of `loose_above` bytes or more is not archived: it is a plain file at its logical path beside the archives (§5.2), written to `*.tmp` and renamed like an archive. `archives` does not list it; `files` does, as always. A file of 4 GiB or more cannot go on ISO 9660 media (§5.8); cutting it into parts is not specified yet.
 - Archives are written to `*.tmp` and renamed when complete. A re-run of `agm export` skips archives that already exist and pass a check against the entries they should hold, so exports can resume.
 
 **What may legitimately happen in transit**, all of which the importer accepts:

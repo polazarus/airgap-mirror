@@ -83,16 +83,24 @@ pub struct WriteOptions {
     /// Whether the files travel inside transport archives or as plain files
     /// at their logical paths (protocol §5.2).
     pub layout: Layout,
+    /// With [`Layout::Archives`], a payload file of this many bytes or more
+    /// travels beside the archives as a plain file at its logical path, so
+    /// a scanner sees it whole under its own name (protocol §5.5); 0 keeps
+    /// every file in the archives.
+    pub loose_above: u64,
 }
 
 impl Default for WriteOptions {
-    /// ZIP archives, about 1 GiB each, no volume limit (protocol §5.2, §5.5).
+    /// ZIP archives, about 1 GiB each, no volume limit; a payload file of
+    /// an archive's size or more travels beside them (protocol §5.2,
+    /// §5.5).
     fn default() -> Self {
         Self {
             archive: ArchiveFormat::Zip,
             max_archive_bytes: 1_073_741_824,
             max_volume_bytes: 0,
             layout: Layout::Archives,
+            loose_above: 1_073_741_824,
         }
     }
 }

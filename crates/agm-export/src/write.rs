@@ -130,9 +130,16 @@ pub fn write_volume(
 
     let files: Vec<&File> = payload.values().collect();
     let blobs: Vec<&Structural> = structural.values().collect();
+    // Large payload files travel beside the archives (protocol §5.5).
+    let (archived, loose): (Vec<&File>, Vec<&File>) = match options.layout {
+        Layout::Archives => files
+            .iter()
+            .partition(|file| options.loose_above == 0 || file.size < options.loose_above),
+        Layout::Tree => (Vec::new(), files.clone()),
+    };
     let payload_batches = match options.layout {
         Layout::Archives => {
-            archive_batches(PAYLOAD_DIR, files.iter().map(|file| file.size), options)
+            archive_batches(PAYLOAD_DIR, archived.iter().map(|file| file.size), options)
         }
         Layout::Tree => Vec::new(),
     };
@@ -182,12 +189,18 @@ pub fn write_volume(
         // A volume whose archives are all complete only needs its manifest
         // and README written again, so no archive is touched (protocol §5.5).
         Layout::Archives => {
-            if !all_archives_complete(&path, &files, &payload_batches, &blobs, &meta_batches) {
-                write_payload_archives(&path, &files, &payload_batches, source, options)?;
+            write_loose(&path, &loose, source)?;
+            if !all_archives_complete(&path, &archived, &payload_batches, &blobs, &meta_batches) {
+                write_payload_archives(&path, &archived, &payload_batches, source, options)?;
                 write_meta_archives(&path, &blobs, &meta_batches, options)?;
             }
         }
-        Layout::Tree => write_tree(&path, &files, &blobs, source)?,
+        Layout::Tree => {
+            write_loose(&path, &loose, source)?;
+            for blob in &blobs {
+                write_plain(&path, &blob.path, &blob.bytes)?;
+            }
+        }
     }
     write_manifest(&path, &manifest)?;
     write_readme(&path)?;
@@ -593,27 +606,44 @@ fn write_meta_archives(
     Ok(())
 }
 
-/// Write every entry as a plain file at its logical path, for
-/// `layout = "tree"` (protocol §5.2).
-fn write_tree(
-    dir: &Path,
-    files: &[&File],
-    blobs: &[&Structural],
-    source: &dyn BlobSource,
-) -> Result<(), Error> {
+/// Write payload files as plain files at their logical paths: every file
+/// for `layout = "tree"`, the large ones beside the archives otherwise
+/// (protocol §5.2, §5.5).
+///
+/// Each is streamed to `<path>.tmp`, checked against its hash, and renamed,
+/// so a medium never holds a partial file under its final name. One that
+/// is already there with its size and hash is left alone, so an
+/// interrupted export resumes (protocol §5.5).
+fn write_loose(dir: &Path, files: &[&File], source: &dyn BlobSource) -> Result<(), Error> {
     for file in files {
-        let reader = open_payload(source, file)?;
         let path = plain_path(dir, &file.path)?;
+        if is_written(&path, file) {
+            continue;
+        }
+        let mut temporary = path.clone().into_os_string();
+        temporary.push(".tmp");
+        let temporary = PathBuf::from(temporary);
+        let reader = open_payload(source, file)?;
         let (actual, _) = Hash::of_reader(Copy {
             reader: reader.take(file.size),
-            sink: fs::File::create(&path)?,
+            sink: fs::File::create(&temporary)?,
         })?;
-        check_hash(file, actual)?;
-    }
-    for blob in blobs {
-        write_plain(dir, &blob.path, &blob.bytes)?;
+        if let Err(error) = check_hash(file, actual) {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
+        }
+        fs::File::open(&temporary)?.sync_all()?;
+        fs::rename(&temporary, &path)?;
     }
     Ok(())
+}
+
+/// Whether `path` already holds `file`: its size, then its hash.
+fn is_written(path: &Path, file: &File) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == file.size)
+        && fs::File::open(path)
+            .and_then(Hash::of_reader)
+            .is_ok_and(|(hash, _)| hash == file.sha256)
 }
 
 /// Write `bytes` at `logical` below `dir`, creating the directories it

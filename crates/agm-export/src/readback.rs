@@ -77,6 +77,24 @@ pub fn read_back(volume: &BuiltVolume) -> Result<ReadBack, Error> {
             },
         )?;
     }
+    // Large payload files travel beside the archives as plain files
+    // (protocol §5.5); with `layout = "tree"` the scan above found them.
+    for (path, (expected, size)) in std::mem::take(&mut pending) {
+        let file = volume.path.join(&path);
+        if !file.is_file() {
+            pending.insert(path, (expected, size));
+            continue;
+        }
+        let (actual, length) = Hash::of_reader(std::io::Read::take(
+            std::fs::File::open(&file)?,
+            size.saturating_add(1),
+        ))?;
+        if length == size && actual == expected {
+            checked += 1;
+        } else {
+            bad.push(path);
+        }
+    }
     Ok(ReadBack {
         checked,
         missing: pending.into_keys().collect(),

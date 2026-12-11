@@ -1146,3 +1146,34 @@ fn a_file_bigger_than_a_volume_cannot_be_split() {
         "{error}"
     );
 }
+
+#[test]
+fn large_payload_files_travel_beside_the_archives() {
+    let case = fixture(&[("small.crate", &[1u8; 100]), ("big.crate", &[2u8; 5000])]);
+    let (small, big) = (&case.payload[0], &case.payload[1]);
+    let dir = temp_dir("loose");
+    let options = WriteOptions {
+        loose_above: 1000,
+        ..WriteOptions::default()
+    };
+    let built = write_volume(&case.plan, &case.source, &dir, &options).unwrap();
+    // The big file is a plain file at its logical path, and no archive
+    // holds it; the small one stays in the payload archive.
+    assert_eq!(std::fs::read(built.path.join(big)).unwrap(), [2u8; 5000]);
+    assert_eq!(built.manifest.archives.len(), 1);
+    let archived = entries(&built.path.join(&built.manifest.archives[0]), 1 << 20);
+    let paths: Vec<&str> = archived.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, [small.as_str()]);
+    assert!(!built.path.join(format!("{big}.tmp")).exists());
+    let read = read_back(&built).unwrap();
+    assert_eq!(read.checked, 2, "{read:?}");
+
+    // An altered copy is found by the read-back, and a second run
+    // rewrites it.
+    std::fs::write(built.path.join(big), [9u8; 5000]).unwrap();
+    assert_eq!(read_back(&built).unwrap().bad, std::slice::from_ref(big));
+    write_volume(&case.plan, &case.source, &dir, &options).unwrap();
+    assert_eq!(std::fs::read(built.path.join(big)).unwrap(), [2u8; 5000]);
+    assert_eq!(read_back(&built).unwrap().checked, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}

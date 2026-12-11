@@ -1103,6 +1103,21 @@ mod tests {
     }
 
     #[test]
+    fn a_payload_file_beside_the_archives_imports() {
+        let dir = temp_dir("loose");
+        let options = WriteOptions {
+            loose_above: 1,
+            ..WriteOptions::default()
+        };
+        let (built, _root, payload) = exported_as(&dir, PAYLOAD, &options);
+        let path = &built.manifest.transitions[0].files[0].path;
+        assert!(built.path.join(path).is_file());
+        assert_eq!(built.manifest.archives, Vec::<String>::new());
+        imports_whole(&built.path, &dir.join("site"), payload);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_extracted_or_renamed_archive_still_imports() {
         let dir = temp_dir("extracted");
         let (built, _root, payload) = exported(&dir);
