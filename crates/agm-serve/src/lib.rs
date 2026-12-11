@@ -13,6 +13,7 @@
 //! trees, the git handlers, HTTP/2 and the log files behind
 //! [`http::RequestLog`] are later steps of §11.3.
 
+pub mod cache;
 pub mod dns;
 pub mod http;
 pub mod server;
@@ -23,6 +24,8 @@ use std::sync::Arc;
 use agm_core::root::{Kind, Root};
 use agm_core::store::{BlobReader, Hash, Store};
 use agm_core::tree::{Attr, Entry, EntryKind, Node, is_valid_name, name_prefix};
+
+pub use cache::NodeCache;
 
 /// The name prefix of `agm`'s own tree entries, which are never served
 /// (protocol §3.3).
@@ -150,10 +153,15 @@ impl From<agm_core::root::Error> for Error {
 /// (protocol §3.1), so a live snapshot is a root id and a pointer swap is a
 /// new view (protocol §7.3). It owns that handle rather than borrowing it, so
 /// an `Arc<TreeView>` can outlive the caller and move into a connection task.
+///
+/// Decoded tree nodes are kept in a [`NodeCache`], which views of one server
+/// share ([`TreeView::with_cache`]), so a walk reads the store only for
+/// nodes it has not seen (DESIGN §5.3).
 pub struct TreeView {
     store: Arc<Store>,
     root: Root,
     missing: BTreeSet<Hash>,
+    cache: Arc<NodeCache>,
 }
 
 impl TreeView {
@@ -174,7 +182,23 @@ impl TreeView {
             store,
             root,
             missing: BTreeSet::new(),
+            cache: Arc::new(NodeCache::default()),
         })
+    }
+
+    /// Use `cache` for decoded tree nodes instead of the view's own, so that
+    /// every view of a server shares one bounded cache, and a new view after
+    /// an update finds the nodes it shares with the old one already decoded.
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<NodeCache>) -> Self {
+        self.cache = cache;
+        self
+    }
+
+    /// The node cache this view uses.
+    #[must_use]
+    pub fn cache(&self) -> &Arc<NodeCache> {
+        &self.cache
     }
 
     /// Record the missing set `M` of the repository this snapshot belongs
@@ -330,13 +354,12 @@ impl TreeView {
         let mut hosts = Vec::new();
         let mut stack = vec![self.root.tree];
         while let Some(node) = stack.pop() {
-            let blob = self.store.get(&node)?.ok_or(Error::MissingTree(node))?;
-            match Node::decode(&blob)? {
+            match &*self.node(node)? {
                 Node::Directory(entries) => {
-                    hosts.extend(entries.into_iter().map(|entry| entry.name));
+                    hosts.extend(entries.iter().map(|entry| entry.name.clone()));
                 }
                 Node::Bucket { children, .. } => {
-                    stack.extend(children.into_iter().map(|child| child.hash));
+                    stack.extend(children.iter().map(|child| child.hash));
                 }
             }
         }
@@ -344,23 +367,42 @@ impl TreeView {
         Ok(hosts)
     }
 
+    /// The decoded node `hash`, from the cache or else from the store.
+    fn node(&self, hash: Hash) -> Result<Arc<Node>, Error> {
+        if let Some(node) = self.cache.get(&hash) {
+            return Ok(node);
+        }
+        let blob = self.store.get(&hash)?.ok_or(Error::MissingTree(hash))?;
+        let node = Arc::new(Node::decode(&blob)?);
+        self.cache.insert(hash, Arc::clone(&node), blob.len());
+        Ok(node)
+    }
+
     /// The entry `name` of the tree node `node`, if it has one.
+    ///
+    /// Directory entries are sorted by name bytes and bucket children by
+    /// prefix (protocol §3.2, checked when a node is decoded), so each step
+    /// is a binary search.
     fn find(&self, node: Hash, name: &str) -> Result<Option<Entry>, Error> {
-        let blob = self.store.get(&node)?.ok_or(Error::MissingTree(node))?;
-        match Node::decode(&blob)? {
-            Node::Directory(entries) => Ok(entries.into_iter().find(|entry| entry.name == name)),
-            Node::Bucket { depth, children } => {
-                if usize::from(depth) >= HASH_LEN {
-                    return Err(Error::BucketDepth(depth));
+        let mut node = node;
+        loop {
+            let decoded = self.node(node)?;
+            match &*decoded {
+                Node::Directory(entries) => {
+                    return Ok(entries
+                        .binary_search_by(|entry| entry.name.as_bytes().cmp(name.as_bytes()))
+                        .ok()
+                        .map(|index| entries[index].clone()));
                 }
-                let prefix = name_prefix(name, usize::from(depth));
-                let child = children
-                    .binary_search_by_key(&prefix, |child| child.prefix)
-                    .ok()
-                    .and_then(|index| children.get(index));
-                match child {
-                    Some(child) => self.find(child.hash, name),
-                    None => Ok(None),
+                Node::Bucket { depth, children } => {
+                    if usize::from(*depth) >= HASH_LEN {
+                        return Err(Error::BucketDepth(*depth));
+                    }
+                    let prefix = name_prefix(name, usize::from(*depth));
+                    match children.binary_search_by_key(&prefix, |child| child.prefix) {
+                        Ok(index) => node = children[index].hash,
+                        Err(_) => return Ok(None),
+                    }
                 }
             }
         }
@@ -1129,6 +1171,68 @@ mod tests {
         );
         drop(view);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_directory_lookup_finds_every_entry_and_only_those() {
+        // A directory just under the bucket threshold is one node; its
+        // entries are found by binary search on the name bytes.
+        let dir = agm_testutil::TestDir::new("serve-binary-search");
+        let store = Arc::new(Store::open(&dir).unwrap());
+        let names: Vec<String> = (0..agm_core::tree::BUCKET_THRESHOLD)
+            .step_by(7)
+            .map(|i| format!("entry{i:04}"))
+            .collect();
+        let mut entries = Vec::new();
+        for name in &names {
+            let (hash, size) = blob(&store, name.as_bytes());
+            entries.push(Entry::file(name, hash, size));
+        }
+        let top = node(
+            &store,
+            vec![Entry::tree("wide.example", node(&store, entries), 0)],
+        );
+        let root = root(&store, Kind::Http, "http-test", top);
+        let view = TreeView::open(Arc::clone(&store), root).unwrap();
+        for name in &names {
+            let (hash, _, _) = file(view.lookup("wide.example", name).unwrap());
+            assert_eq!(hash, Hash::of(name.as_bytes()), "{name}");
+        }
+        // Before the first, between two, and after the last.
+        for absent in ["a", "entry0000x", "entry0001", "zzz"] {
+            assert_eq!(
+                view.lookup("wide.example", absent).unwrap(),
+                Response::NotFound,
+                "{absent}"
+            );
+        }
+    }
+
+    #[test]
+    fn tree_nodes_are_decoded_once_and_shared_between_views() {
+        let dir = agm_testutil::TestDir::new("serve-node-cache");
+        let store = Arc::new(Store::open(&dir).unwrap());
+        let (hash, size) = blob(&store, b"cached");
+        let leaf = node(&store, vec![Entry::file("file.txt", hash, size)]);
+        let host = node(&store, vec![Entry::tree("dir", leaf, 0)]);
+        let top = node(&store, vec![Entry::tree("cache.example", host, 0)]);
+        let root = root(&store, Kind::Http, "http-test", top);
+        let cache = Arc::new(NodeCache::default());
+        let first = TreeView::open(Arc::clone(&store), root)
+            .unwrap()
+            .with_cache(Arc::clone(&cache));
+        file(first.lookup("cache.example", "dir/file.txt").unwrap());
+        let cold = cache.stats();
+        assert_eq!((cold.misses, cold.nodes), (3, 3), "{cold:?}");
+        file(first.lookup("cache.example", "dir/file.txt").unwrap());
+        // A second view of the same snapshot, as after a view swap, reads
+        // nothing from the store either.
+        let second = TreeView::open(Arc::clone(&store), root)
+            .unwrap()
+            .with_cache(Arc::clone(&cache));
+        file(second.lookup("cache.example", "dir/file.txt").unwrap());
+        let warm = cache.stats();
+        assert_eq!((warm.misses, warm.hits), (3, 6), "{warm:?}");
     }
 
     #[test]

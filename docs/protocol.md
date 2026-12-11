@@ -969,7 +969,7 @@ candidate-<id>/
   - Otherwise the server streams the blob from the main or local store.
   - No leaf anywhere → `404`, logged to the wishlist.
 - **Handlers before lookup:** git smart HTTP, the LFS batch API and the git browsing URLs (handed to cgit or gitweb) are matched by URL pattern first.
-- **Node cache:** decoded tree nodes are kept in an in-memory LRU cache keyed by hash. Nodes never change, so the cache needs no invalidation.
+- **Node cache:** decoded tree nodes are kept in a bounded in-memory cache keyed by hash, shared by every repository's view and approximately least recently used. Nodes never change, so the cache needs no invalidation, and a new view after an update finds the nodes it shares with the old one.
 
 ## 13. Open points
 

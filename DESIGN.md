@@ -254,7 +254,7 @@ The usual setup is one Linux mirror host serving a LAN, but nothing assumes a si
 
 - **Everything is served straight from the sha256-named blob store.** There is no tree of files laid out by path.
   - For each request, the server walks the live snapshot's tree nodes, `host → path segments → leaf hash`, and streams the blob from the database or `objects/<hh>/<hex>`.
-  - Hot nodes are cached in memory, and a walk is a few binary searches.
+  - Hot nodes are cached in memory (`agm_serve::NodeCache`, 64 MiB of encoded nodes by default, shared by all repositories), and a walk is a few binary searches.
   - The hash is the `ETag`. Files are streamed from the store; zero-copy `sendfile` isn't possible through rustls (kTLS could add it later).
 - **Derived files** (filtered cargo/PyPI indexes, re-signed apt indexes) are sha256-named blobs too, in the local store. Each repository has an **overlay tree** in the same node format, checked before the upstream snapshot.
   - Under the paths a source declares **filtered** (the cargo index, PyPI simple and JSON pages), only the overlay answers. The raw upstream index is never served there, even for a path the overlay lacks.

@@ -1,0 +1,168 @@
+//! A bounded cache of decoded tree nodes (DESIGN §5.3, protocol §12).
+//!
+//! Nodes are named by their hash and never change, so the cache needs no
+//! invalidation: a new snapshot simply reaches other hashes, and what it
+//! shares with the old one stays hot across a view swap.
+//!
+//! Eviction is by two generations, an approximation of least recently used
+//! with constant-time operations and no dependency: new and recently used
+//! nodes live in the hot generation; when it reaches half the budget it
+//! becomes the cold one and the previous cold generation is dropped. A hit
+//! in the cold generation moves the node back to the hot one, so a node in
+//! steady use is never evicted.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use agm_core::store::Hash;
+use agm_core::tree::Node;
+
+/// The default budget: 64 MiB of encoded nodes. Decoded nodes take about
+/// twice their encoded size, so the cache holds up to about 128 MiB.
+pub const DEFAULT_BUDGET: usize = 64 * 1024 * 1024;
+
+/// Decoded tree nodes by hash, shared by every view of a server.
+pub struct NodeCache {
+    budget: usize,
+    generations: Mutex<Generations>,
+    hits: AtomicU64,
+    misses: AtomicU64,
+}
+
+#[derive(Default)]
+struct Generations {
+    hot: HashMap<Hash, (Arc<Node>, usize)>,
+    hot_bytes: usize,
+    cold: HashMap<Hash, (Arc<Node>, usize)>,
+    cold_bytes: usize,
+}
+
+impl Generations {
+    fn insert(&mut self, half: usize, hash: Hash, node: Arc<Node>, bytes: usize) {
+        if self.hot_bytes + bytes > half && !self.hot.is_empty() {
+            self.cold = std::mem::take(&mut self.hot);
+            self.cold_bytes = std::mem::take(&mut self.hot_bytes);
+        }
+        if self.hot.insert(hash, (node, bytes)).is_none() {
+            self.hot_bytes += bytes;
+        }
+    }
+}
+
+/// How the cache has been used, for tests and metrics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stats {
+    /// Lookups answered from the cache.
+    pub hits: u64,
+    /// Lookups that read and decoded the node from the store.
+    pub misses: u64,
+    /// The encoded bytes of the nodes held now.
+    pub bytes: usize,
+    /// The nodes held now.
+    pub nodes: usize,
+}
+
+impl NodeCache {
+    /// A cache holding about `budget` bytes of encoded nodes. A budget of
+    /// zero keeps only the last node.
+    #[must_use]
+    pub fn new(budget: usize) -> Self {
+        Self {
+            budget,
+            generations: Mutex::new(Generations::default()),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
+        }
+    }
+
+    /// The node `hash`, if it is cached: a hit in the cold generation moves
+    /// it back to the hot one.
+    pub fn get(&self, hash: &Hash) -> Option<Arc<Node>> {
+        let mut generations = self.lock();
+        if let Some((node, _)) = generations.hot.get(hash) {
+            let node = Arc::clone(node);
+            drop(generations);
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Some(node);
+        }
+        if let Some((node, bytes)) = generations.cold.remove(hash) {
+            generations.cold_bytes -= bytes;
+            generations.insert(self.budget / 2, *hash, Arc::clone(&node), bytes);
+            drop(generations);
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Some(node);
+        }
+        drop(generations);
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+
+    /// Keep `node`, decoded from `bytes` encoded bytes.
+    pub fn insert(&self, hash: Hash, node: Arc<Node>, bytes: usize) {
+        self.lock().insert(self.budget / 2, hash, node, bytes);
+    }
+
+    /// The counters and the current size.
+    pub fn stats(&self) -> Stats {
+        let generations = self.lock();
+        Stats {
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+            bytes: generations.hot_bytes + generations.cold_bytes,
+            nodes: generations.hot.len() + generations.cold.len(),
+        }
+    }
+
+    /// The generations. A panic while holding the lock leaves them
+    /// consistent (every update is a single map operation and its byte
+    /// count), so a poisoned lock is used as is.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Generations> {
+        self.generations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Default for NodeCache {
+    fn default() -> Self {
+        Self::new(DEFAULT_BUDGET)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(n: u8) -> (Hash, Arc<Node>) {
+        (Hash::of(&[n]), Arc::new(Node::Directory(Vec::new())))
+    }
+
+    #[test]
+    fn a_node_is_decoded_once_then_hit() {
+        let cache = NodeCache::new(1000);
+        let (hash, decoded) = node(1);
+        assert!(cache.get(&hash).is_none());
+        cache.insert(hash, decoded, 10);
+        assert!(cache.get(&hash).is_some());
+        assert!(cache.get(&hash).is_some());
+        let stats = cache.stats();
+        assert_eq!((stats.hits, stats.misses), (2, 1));
+        assert_eq!((stats.bytes, stats.nodes), (10, 1));
+    }
+
+    #[test]
+    fn the_budget_bounds_the_cache_and_a_used_node_stays() {
+        let cache = NodeCache::new(100);
+        let (kept, decoded) = node(0);
+        cache.insert(kept, decoded, 10);
+        for n in 1..=50 {
+            let (hash, decoded) = node(n);
+            cache.insert(hash, decoded, 10);
+            assert!(cache.get(&kept).is_some(), "node {n} evicted the used one");
+            assert!(cache.stats().bytes <= 100, "{:?}", cache.stats());
+        }
+        // An early node not used since has gone.
+        assert!(cache.get(&node(1).0).is_none());
+    }
+}

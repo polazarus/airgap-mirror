@@ -11,7 +11,7 @@ use agm_import::ImportStore;
 use agm_import::import::STORE_DIR;
 use agm_serve::http::RequestLog;
 use agm_serve::server::CertResolver;
-use agm_serve::{SiteView, TreeView};
+use agm_serve::{NodeCache, SiteView, TreeView};
 use agm_sign::TrustStore;
 
 /// The CA directory below the store.
@@ -120,12 +120,15 @@ pub(crate) fn open_site(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec
     }
     let store =
         Arc::new(Store::open(&store_dir.join(STORE_DIR)).map_err(|error| error.to_string())?);
+    // One node cache for every repository's view (DESIGN §5.3).
+    let cache = Arc::new(NodeCache::default());
     let mut views = Vec::new();
     let mut names = Vec::new();
     for (repository, root, missing) in live {
         let view = TreeView::open(Arc::clone(&store), root)
             .map_err(|error| format!("{repository}: {error}"))?
-            .with_holes(&missing);
+            .with_holes(&missing)
+            .with_cache(Arc::clone(&cache));
         views.push(view);
         names.push(repository);
     }

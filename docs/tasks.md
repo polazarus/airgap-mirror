@@ -96,7 +96,8 @@ Status: **open**: R1–R17, R19 and R20 done, R18 open; R15–R17 found while do
 
 ## Found while sizing the server (docs/proposal-roles.md §10)
 
-- [ ] **R21. Cache decoded tree nodes in `agm-serve`** (DESIGN §5.3). DESIGN promises hot nodes cached in memory and a walk of a few binary searches. `TreeView::find` reads each node from redb, decodes it whole, and scans its entries linearly on every request. Nodes are immutable and named by hash, so a bounded cache of decoded nodes needs no invalidation; directories are sorted, so the lookup can be a binary search.
+- [x] **R21. Cache decoded tree nodes in `agm-serve`** (DESIGN §5.3). DESIGN promises hot nodes cached in memory and a walk of a few binary searches. `TreeView::find` reads each node from redb, decodes it whole, and scans its entries linearly on every request. Nodes are immutable and named by hash, so a bounded cache of decoded nodes needs no invalidation; directories are sorted, so the lookup can be a binary search.
+  - *Done 2026-12-11:* `agm_serve::cache::NodeCache`: decoded nodes by hash, bounded by encoded bytes (64 MiB by default) with two generations, an approximate LRU with no dependency in which a node in use is never evicted. `agm serve` shares one cache across every repository's view. `TreeView::find` walks iteratively and binary-searches both directory entries and bucket children. Tests: the cache's bound and promotion, every entry of a 586-entry directory found and absent names not, and a second lookup and a second view reading no node from the store.
 - [ ] **R22. Benchmark `agm serve`**: requests a second for small files, MB/s for large blobs, TLS handshakes a second, with and without R21, on a known machine. The capacity estimate of `docs/proposal-roles.md` §10 rests on it.
 
 ## Found in the plan review (docs/review-plan.md §3, F8)

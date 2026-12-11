@@ -120,6 +120,7 @@ version = "0.1.0"
 dependencies = [
  "agm-core",
  "agm-pki",
+ "agm-testutil",
  "bytes",
  "hyper",
  "hyper-util",
