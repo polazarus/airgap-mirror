@@ -764,3 +764,112 @@ fn a_key_rotation_travels_in_volumes() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Copy the files of `from` that `pick` selects into `to`, keeping their
+/// paths, as a one-way link delivers them.
+fn deliver(from: &Path, to: &Path, pick: impl Fn(&str) -> bool) {
+    for file in files_below(from) {
+        let relative = file.strip_prefix(from).unwrap();
+        if pick(&relative.to_string_lossy()) {
+            let target = to.join(relative);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(&file, target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_watched_landing_directory_settles_and_takes_late_files() {
+    use crate::watch::{Event, pass};
+
+    let dir = std::env::temp_dir().join(format!("agm-e2e-watch-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        format!(
+            "[repository.misc]\nkind = \"http\"\nurls = [\"https://{HOST}/a.txt\", \"https://{HOST}/big.bin\"]\n\n\
+             [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n"
+        ),
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let site = site(&dir, "site");
+    let landing = dir.join("landing");
+    fs::create_dir_all(&landing).unwrap();
+    let settle = jiff::SignedDuration::from_hours(24);
+    let t0: jiff::Timestamp = "2026-12-07T12:00:00Z".parse().unwrap();
+    let at = |minutes: i64| t0 + jiff::SignedDuration::from_mins(minutes);
+    let only = |events: Vec<(String, Event)>| {
+        assert_eq!(events.len(), 1, "{events:?}");
+        events.into_iter().next().unwrap().1
+    };
+
+    let upstream = Upstream::start(&dir, 1, &[("a.txt", b"one".to_vec()), ("big.bin", big(0))]);
+    sync(&online, &mut upstream.fetcher()).unwrap();
+    drop(upstream);
+    plan(&online, "2026-12-07T00:00:00Z").unwrap();
+    let week1 = release(&online, &dir, 1, "2026-12-07T00:00:00Z");
+    let name = week1.file_name().unwrap();
+    let landed = landing.join(name);
+
+    // The manifest arrives first, then the structural archive: not yet.
+    deliver(&week1, &landed, |path| {
+        path.starts_with("volume.json") || path == "README.txt"
+    });
+    assert_eq!(
+        only(pass(&landing, &site, settle, at(0)).unwrap()),
+        Event::Settling
+    );
+    deliver(&week1, &landed, |path| path.starts_with("meta"));
+    assert_eq!(
+        only(pass(&landing, &site, settle, at(1)).unwrap()),
+        Event::Settling
+    );
+    assert_eq!(seq(&site), 0);
+    // The payload arrives; one more quiet pass and the volume settles.
+    deliver(&week1, &landed, |path| path.starts_with("payload"));
+    assert_eq!(
+        only(pass(&landing, &site, settle, at(2)).unwrap()),
+        Event::Settling
+    );
+    let event = only(pass(&landing, &site, settle, at(3)).unwrap());
+    assert!(matches!(event, Event::Imported(_)), "{event:?}");
+    assert_eq!((seq(&site), missing(&site)), (1, 0));
+    // A second pass of the carousel delivers the same files: nothing to do.
+    deliver(&week1, &landed, |_| true);
+    assert_eq!(pass(&landing, &site, settle, at(4)).unwrap(), Vec::new());
+
+    // Release 2 loses its payload on the way: it settles by the timeout,
+    // with holes, and the next pass of the carousel fills them.
+    let upstream = Upstream::start(&dir, 2, &[("a.txt", b"two".to_vec()), ("big.bin", big(0))]);
+    sync(&online, &mut upstream.fetcher()).unwrap();
+    drop(upstream);
+    plan(&online, "2026-12-14T00:00:00Z").unwrap();
+    let week2 = release(&online, &dir, 2, "2026-12-14T00:00:00Z");
+    let landed2 = landing.join(week2.file_name().unwrap());
+    deliver(&week2, &landed2, |path| !path.starts_with("payload"));
+    assert_eq!(
+        only(pass(&landing, &site, settle, at(10)).unwrap()),
+        Event::Settling
+    );
+    assert_eq!(
+        only(pass(&landing, &site, settle, at(20)).unwrap()),
+        Event::Settling
+    );
+    let event = only(pass(&landing, &site, settle, at(10 + 24 * 60)).unwrap());
+    assert!(matches!(event, Event::Imported(_)), "{event:?}");
+    assert_eq!((seq(&site), missing(&site)), (2, 1));
+    deliver(&week2, &landed2, |path| path.starts_with("payload"));
+    assert_eq!(
+        only(pass(&landing, &site, settle, at(11 + 24 * 60)).unwrap()),
+        Event::Settling
+    );
+    let event = only(pass(&landing, &site, settle, at(12 + 24 * 60)).unwrap());
+    assert!(matches!(event, Event::Repaired(_)), "{event:?}");
+    assert_eq!((seq(&site), missing(&site)), (2, 0));
+    assert_eq!(get(&site, "a.txt").unwrap(), b"two");
+
+    let _ = fs::remove_dir_all(&dir);
+}

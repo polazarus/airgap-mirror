@@ -734,7 +734,7 @@ Written ahead of their phases: the parsers of `agm-src-cargo`, `-pypi`, `-apt`, 
 - signer groups and quorum policies, `agm cosign`, trust statements with epochs, `agm trust accept-policy`;
 - optional SLH-DSA-SHAKE-128s signatures (algorithm 32);
 - manual digest check (modes.md §3.1): `agm sign` prints a short digest of `volume.json`, and `agm import --expect-digest` compares it;
-- `agm import --watch` with settling (protocol §5.7);
+- `agm import --watch` with settling (protocol §5.7) — done;
 - media profiles (`exfat`, `ntfs`, `iso:<capacity>`) and `agm iso` through `xorriso`; on ISO, payload files of 4 GiB or more cut into parts and joined before scanning, and a volume its medium cannot hold refused (task R18);
 - bootstrap directory on the first medium, and `agm self-update` from the `agm` repository (protocol §9.4).
 - **Tests:** concatenated signatures checked with `sqv --signatures 2`; a replayed trust statement is skipped; a site that missed a key rotation catches up from a later volume; a loosening policy waits for confirmation; files arriving shuffled and duplicated settle correctly; ISO round trip when `xorriso` is available; bootstrap of a fresh offline store.

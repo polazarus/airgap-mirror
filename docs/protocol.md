@@ -596,10 +596,11 @@ Volumes can travel over a **hardware data diode**: a one-way network link with n
 
 **Receiver (`agm import --watch <landing dir>`):**
 - **Any order:** files may arrive in any order and more than once. Every file is checked by hash, so a duplicate is harmless and a damaged copy is ignored.
-- **Settling:** a volume is **settled** when its `volume.json` and signatures verify and either every listed file has arrived intact, or the `settle` timeout (default: one cadence period) has expired. Transitions are applied only once a volume settles, so a file still coming on the next pass isn't counted as a hole too early.
+- **Settling:** a volume is **settled** when its `volume.json` and signatures verify and either every listed file has arrived intact, or the `settle` timeout has expired. The offline side does not know the channel's cadence, so `--settle` defaults to one day; set it to the cadence period. Transitions are applied only once a volume settles, so a file still coming on the next pass isn't counted as a hole too early.
 - **Late arrivals:** a payload file arriving **after** settling is still accepted. If it fills a hole, the blob is stored and removed from `M`, and the overlay indexes are refreshed. A structural blob arriving late completes a transition left `structural-missing`.
 - **Losses:** a file missing after settling is a hole (`payload-missing`). A missing `meta` archive leaves its transitions waiting. A later pass, the next release within the overlap, or a seed repairs either. No feedback is needed.
 - **Scanning** can sit on the receiving side, between the landing directory and import, exactly as with removable media.
+- **Running it:** `agm import --watch <dir>` passes over the landing directory every `--interval` (default one minute); `--once` runs one pass and exits, for a timer. A volume is imported once every archive its manifest lists is present and the directory did not change between two passes, or once `--settle` has passed since it was first seen. A volume that changes after its import (late files) is imported again, which fills holes. A refused volume is not tried again until its directory changes. What the watcher has seen is kept in `<store>/watch.json`.
 
 ### 5.8 Transfer media
 

@@ -27,6 +27,7 @@ mod site;
 #[cfg(test)]
 mod test_signing;
 mod trust_chain;
+mod watch;
 
 /// The offline store directory when `--store` is not given.
 const DEFAULT_STORE: &str = "./agm-store";
@@ -236,7 +237,10 @@ enum OfflineSubcommands {
     /// Verify and import a volume from a transfer medium.
     Import {
         /// Volume directory that holds volume.json.
-        #[arg(value_name = "VOLUME-DIR", required_unless_present = "drop_pending")]
+        #[arg(
+            value_name = "VOLUME-DIR",
+            required_unless_present_any = ["drop_pending", "watch"]
+        )]
         volume: Option<PathBuf>,
         /// Offline store directory.
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
@@ -245,8 +249,22 @@ enum OfflineSubcommands {
         #[arg(long)]
         no_verify: bool,
         /// Drop every staged volume that is still waiting, and its files.
-        #[arg(long, conflicts_with = "volume")]
+        #[arg(long, conflicts_with_all = ["volume", "watch"])]
         drop_pending: bool,
+        /// Import volumes as they land in this directory, from a one-way
+        /// link: each once it has settled, again when late files arrive.
+        #[arg(long, value_name = "DIR", conflicts_with = "volume")]
+        watch: Option<PathBuf>,
+        /// With --watch: how long to wait for a volume's missing files
+        /// before importing it with holes, such as "1 day".
+        #[arg(long, value_name = "DURATION", default_value = "1 day", value_parser = parse_duration)]
+        settle: jiff::SignedDuration,
+        /// With --watch: the time between passes.
+        #[arg(long, value_name = "DURATION", default_value = "1 minute", value_parser = parse_duration)]
+        interval: jiff::SignedDuration,
+        /// With --watch: one pass, then exit, for running from a timer.
+        #[arg(long, requires = "watch")]
+        once: bool,
         /// The digest `agm sign` printed, copied by hand: the import is
         /// refused unless volume.json matches it.
         #[arg(long, value_name = "DIGEST")]
@@ -528,6 +546,10 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
             drop_pending,
             pending_retention,
             expect_digest,
+            watch,
+            settle,
+            interval,
+            once,
         } => match volume {
             Some(volume) if !drop_pending => {
                 if let Some(expected) = expect_digest {
@@ -547,6 +569,13 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
                 }
                 run_import(volume, store, !no_verify, *pending_retention)
             }
+            None if watch.is_some() => run_watch(
+                watch.as_deref().unwrap_or(Path::new(".")),
+                store,
+                *settle,
+                *interval,
+                *once,
+            ),
             _ => run_drop_pending(store),
         },
         OfflineSubcommands::Status { repository, store } => {
@@ -660,6 +689,43 @@ fn parse_duration(text: &str) -> Result<jiff::SignedDuration, String> {
         Ok(duration)
     } else {
         Err(format!("{text:?} is not a positive duration"))
+    }
+}
+
+/// Watch a landing directory (protocol §5.7): one pass with `once`,
+/// otherwise a pass every `interval` until stopped.
+fn run_watch(
+    landing: &Path,
+    store_dir: &Path,
+    settle: jiff::SignedDuration,
+    interval: jiff::SignedDuration,
+    once: bool,
+) -> ExitCode {
+    let pause = interval.unsigned_abs();
+    loop {
+        match watch::pass(landing, store_dir, settle, jiff::Timestamp::now()) {
+            Ok(events) => {
+                for (name, event) in events {
+                    match event {
+                        watch::Event::Settling => {}
+                        watch::Event::Imported(summary) => {
+                            write_stdout(&format!("{name}: {summary}"));
+                        }
+                        watch::Event::Repaired(summary) => {
+                            write_stdout(&format!("{name}: again, late files: {summary}"));
+                        }
+                        watch::Event::Refused(message) => {
+                            write_stderr(&format!("{name}: {message}"));
+                        }
+                    }
+                }
+            }
+            Err(message) => return fail(&message),
+        }
+        if once {
+            return ExitCode::SUCCESS;
+        }
+        std::thread::sleep(pause);
     }
 }
 
@@ -1732,6 +1798,7 @@ mod tests {
                             drop_pending: false,
                             pending_retention,
                             expect_digest: None,
+                            ..
                         }),
                     },
                     ..

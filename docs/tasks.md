@@ -128,7 +128,8 @@ What DESIGN §11.3 lists for phases 1a and 1b and the code does not do yet. One 
   - *Done:* `agm_sign::statement` (format, signed body, `apply_chain`, a conservative strictness check) and `src/trust_chain.rs` (online list, offline state with a journal, pending loosening). `e2e::a_key_rotation_travels_in_volumes` covers a two-epoch rotation, a site that missed a release catching up, a replay skipped and refused by the revoked key, an immediate tightening, and a loosening held for the operator. The encoding details the protocol left open are now in protocol §9.3.
 - [x] **P10. Manual digest** (modes.md §3.1): `agm sign` prints a short digest of `volume.json`; `agm import --expect-digest` compares it.
   - *Done:* 100 bits of SHA-256 as `XXXXX-XXXXX-XXXXX-XXXXX` in Crockford base32, enough against a second-preimage search by whoever holds a signing key; the comparison ignores case, hyphens, spaces and look-alikes.
-- [ ] **P11. `agm import --watch`** (protocol §5.7): a landing directory, settling, late arrivals.
+- [x] **P11. `agm import --watch`** (protocol §5.7): a landing directory, settling, late arrivals.
+  - *Done:* `src/watch.rs`, one pass per `--interval` or `--once`. `e2e::a_watched_landing_directory_settles_and_takes_late_files` covers files arriving in stages, a duplicate carousel pass, a volume settled by timeout with a hole, and the late copy that fills it. The protocol's default settle of "one cadence period" became one day, since the offline side does not know the cadence.
 - [ ] **P12. Media profiles** (protocol §5.8, R18): `agm export --media exfat|ntfs|iso:<capacity>`, the §5.8 checks, parts for files of 4 GiB or more on ISO, and `agm iso` through `xorriso` (its test skipped when it is not installed).
 - [ ] **P13. Bootstrap and `agm self-update`** (protocol §9.4).
 - [ ] **P14. The phase 1b tests** (DESIGN §11.3) not covered by P6–P13.
