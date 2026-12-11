@@ -1114,6 +1114,20 @@ mod tests {
         assert!(built.path.join(path).is_file());
         assert_eq!(built.manifest.archives, Vec::<String>::new());
         imports_whole(&built.path, &dir.join("site"), payload);
+
+        // A scanner removes it: the transition still applies, and the
+        // file is a hole.
+        fs::remove_file(built.path.join(path)).unwrap();
+        let site = dir.join("site-scanned");
+        crate::test_signing::trust(&site);
+        let report = run(&built.path, &site, true).expect("import the volume");
+        assert_eq!(report.applied, 1, "{report:?}");
+        let state = ImportStore::open(&site)
+            .unwrap()
+            .state(REPOSITORY)
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.missing, vec![payload]);
         let _ = fs::remove_dir_all(&dir);
     }
 
