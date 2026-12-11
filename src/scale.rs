@@ -1,0 +1,297 @@
+//! Check C5 (DESIGN §11.3, "Before phase 2"): the store at scale.
+//!
+//! An ignored test, run on purpose and in release mode:
+//!
+//! ```text
+//! cargo test --release --bin agm scale -- --ignored --nocapture
+//! ```
+//!
+//! It runs the real pipeline over one `http` repository of `AGM_SCALE_FILES`
+//! small files (default 1,000,000, laid out like the cargo sparse index) and
+//! `AGM_SCALE_LARGE` large ones of `AGM_SCALE_LARGE_MIB` each (default 64
+//! of 8 MiB), and times each step: ingest, plan, a full release, its import,
+//! a release changing `AGM_SCALE_CHANGED_PERMILLE` of the small files
+//! (default 10, i.e. 1%), its import, lookups, site GC and verify, online
+//! GC. Downloads are skipped: blobs go into the online store and the fetch
+//! index directly, as `agm sync` would leave them. Peak memory is the
+//! process's `VmHWM`.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use agm_core::store::{Hash, Store};
+use agm_import::ImportStore;
+use agm_serve::{NodeCache, Response, TreeView};
+use agm_src_http::IndexEntry;
+
+use crate::online::{CONFIG_FILE, Online};
+use crate::online_cmds::{ExportKind, export, plan};
+
+const HOST: &str = "index.example";
+const BATCH: usize = 20_000;
+
+fn setting(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+/// The small file `n` at generation `generation`, about 300 bytes.
+fn small(n: usize, generation: u32) -> Vec<u8> {
+    format!(
+        "{{\"name\":\"crate{n:07}\",\"vers\":\"1.{generation}.0\",\"deps\":[],\"cksum\":\"{}\"}}\n",
+        Hash::of(&n.to_le_bytes())
+    )
+    .repeat(2)
+    .into_bytes()
+}
+
+fn small_path(n: usize) -> String {
+    let name = format!("crate{n:07}");
+    format!("{}/{}/{name}", &name[5..7], &name[7..9])
+}
+
+fn large(n: usize, mib: usize) -> Vec<u8> {
+    let seed = Hash::of(&n.to_le_bytes());
+    let block = seed.to_hex().into_bytes();
+    block
+        .iter()
+        .copied()
+        .cycle()
+        .take(mib * 1024 * 1024)
+        .collect()
+}
+
+fn peak_mib() -> u64 {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status
+                .lines()
+                .find(|line| line.starts_with("VmHWM:"))
+                .and_then(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
+        })
+        .map_or(0, |kib| kib / 1024)
+}
+
+fn size_mib(path: &Path) -> u64 {
+    fn walk(path: &Path) -> u64 {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return 0;
+        };
+        if meta.is_dir() {
+            fs::read_dir(path).map_or(0, |entries| {
+                entries.flatten().map(|entry| walk(&entry.path())).sum()
+            })
+        } else {
+            meta.len()
+        }
+    }
+    walk(path) / (1024 * 1024)
+}
+
+struct Clock(Instant);
+
+impl Clock {
+    fn lap(&mut self, step: &str, detail: &str) {
+        println!(
+            "{step:<34} {:>8.1} s   peak {:>6} MiB   {detail}",
+            self.0.elapsed().as_secs_f64(),
+            peak_mib()
+        );
+        self.0 = Instant::now();
+    }
+}
+
+/// Insert `items` into the online store in batches, and record them in the
+/// fetch index.
+fn ingest(online: &Online, items: impl Iterator<Item = (String, Vec<u8>)>) {
+    let mut index = online.fetch_index("big").unwrap();
+    let mut txn = online.store.begin_write().unwrap();
+    let mut in_txn = 0;
+    for (url, bytes) in items {
+        let hash = Hash::of(&bytes);
+        txn.insert(&hash, &bytes).unwrap();
+        index.insert(IndexEntry {
+            url,
+            etag: None,
+            last_modified: None,
+            sha256: hash,
+            size: bytes.len() as u64,
+        });
+        in_txn += 1;
+        if in_txn == BATCH {
+            txn.commit().unwrap();
+            txn = online.store.begin_write().unwrap();
+            in_txn = 0;
+        }
+    }
+    txn.commit().unwrap();
+    online.save_fetch_index("big", &index).unwrap();
+}
+
+fn release(online: &Online, dir: &Path, n: u32, time: &str) -> std::path::PathBuf {
+    let built = export(
+        online,
+        &ExportKind::Channel("weekly".to_string()),
+        &dir.join(format!("media-{n}")),
+        time,
+        0,
+    )
+    .unwrap();
+    assert_eq!(built.len(), 1);
+    crate::test_signing::sign(&built[0].path);
+    built[0].path.clone()
+}
+
+#[test]
+#[ignore = "a scale check: run it with --release --ignored --nocapture"]
+#[allow(clippy::too_many_lines, reason = "one pipeline, timed step by step")]
+fn scale_check() {
+    let files = setting("AGM_SCALE_FILES", 1_000_000);
+    let large_count = setting("AGM_SCALE_LARGE", 64);
+    let large_mib = setting("AGM_SCALE_LARGE_MIB", 8);
+    let changed = setting("AGM_SCALE_CHANGED_PERMILLE", 10);
+    let dir = agm_testutil::TestDir::new("scale");
+    println!(
+        "C5: {files} small files, {large_count} x {large_mib} MiB large, {changed}\u{2030} changed"
+    );
+
+    let mut clock = Clock(Instant::now());
+    let urls: Vec<String> = (0..files)
+        .map(|n| format!("https://{HOST}/{}", small_path(n)))
+        .chain((0..large_count).map(|n| format!("https://static.example/large-{n}.bin")))
+        .collect();
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    let mut config = String::from("[repository.big]\nkind = \"http\"\nurls = [\n");
+    for url in &urls {
+        writeln!(config, "\"{url}\",").unwrap();
+    }
+    config.push_str(
+        "]\n\n[channel.weekly]\ncadence = \"weekly\"\noverlap = 1\nseed = \"quarterly\"\n",
+    );
+    fs::write(online_dir.join(CONFIG_FILE), config).unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    clock.lap("config with every URL, parsed", "");
+
+    ingest(
+        &online,
+        (0..files)
+            .map(|n| (urls[n].clone(), small(n, 0)))
+            .chain((0..large_count).map(|n| (urls[files + n].clone(), large(n, large_mib)))),
+    );
+    clock.lap(
+        "ingest into the online store",
+        &format!("{} MiB online", size_mib(&online_dir)),
+    );
+
+    let lines = plan(&online, "2026-12-07T00:00:00Z").unwrap();
+    clock.lap(
+        "plan #1",
+        &lines.join("; ")[..24.min(lines.join("; ").len())],
+    );
+
+    let first = release(&online, &dir, 1, "2026-12-07T00:00:00Z");
+    clock.lap(
+        "export release #1 (full)",
+        &format!("{} MiB volume", size_mib(&first)),
+    );
+
+    let site = dir.join("site");
+    crate::site::init(&site, "scale").unwrap();
+    crate::test_signing::trust(&site);
+    let report = crate::import::run(&first, &site, true).unwrap();
+    assert!(report.ok(), "{:?}", report.notes);
+    println!("  online store: {:?}", online.store.space().unwrap());
+    println!(
+        "  site store:   {:?}",
+        ImportStore::open(&site).unwrap().store().space().unwrap()
+    );
+    let parts: Vec<String> = fs::read_dir(&site)
+        .unwrap()
+        .flatten()
+        .map(|entry| {
+            format!(
+                "{} {}",
+                entry.file_name().to_string_lossy(),
+                size_mib(&entry.path())
+            )
+        })
+        .collect();
+    clock.lap(
+        "import release #1",
+        &format!("{} MiB site ({})", size_mib(&site), parts.join(", ")),
+    );
+    fs::remove_dir_all(&first).unwrap();
+
+    let step = (1000 / changed.max(1)).max(1);
+    ingest(
+        &online,
+        (0..files)
+            .step_by(step)
+            .map(|n| (urls[n].clone(), small(n, 1))),
+    );
+    clock.lap("ingest the changed files", &format!("every {step}th file"));
+    plan(&online, "2026-12-14T00:00:00Z").unwrap();
+    clock.lap("plan #2", "");
+    let second = release(&online, &dir, 2, "2026-12-14T00:00:00Z");
+    clock.lap(
+        "export release #2 (incremental)",
+        &format!("{} MiB volume", size_mib(&second)),
+    );
+    let report = crate::import::run(&second, &site, true).unwrap();
+    assert!(report.ok(), "{:?}", report.notes);
+    clock.lap("import release #2", "");
+
+    let store = ImportStore::open(&site).unwrap();
+    let live = store.state("big").unwrap().unwrap();
+    let root = live.live.unwrap();
+    drop(store);
+    let served = Arc::new(Store::open(&site.join("store")).unwrap());
+    let view = TreeView::open(Arc::clone(&served), root)
+        .unwrap()
+        .with_cache(Arc::new(NodeCache::default()));
+    let lookups = 100_000.min(files);
+    for pass in ["cold", "warm"] {
+        let started = Instant::now();
+        for i in 0..lookups {
+            let n = (i * 7919) % files;
+            assert!(matches!(
+                view.lookup(HOST, &small_path(n)).unwrap(),
+                Response::File { .. }
+            ));
+        }
+        #[allow(clippy::cast_precision_loss, reason = "a rate for a report")]
+        let micros = started.elapsed().as_secs_f64() * 1e6 / lookups as f64;
+        clock.lap(
+            &format!("{lookups} lookups, {pass}"),
+            &format!("{micros:.1} µs each"),
+        );
+    }
+    drop(view);
+    drop(served);
+
+    let store = ImportStore::open(&site).unwrap();
+    let gc = store.gc().unwrap();
+    clock.lap(
+        "site gc",
+        &format!("{gc:?}").chars().take(60).collect::<String>(),
+    );
+    let verified = store.verify().unwrap();
+    clock.lap(
+        "site verify",
+        &format!("{verified:?}").chars().take(60).collect::<String>(),
+    );
+    drop(store);
+
+    let report = crate::online_gc::gc(&online, "2026-12-15T00:00:00Z".parse().unwrap()).unwrap();
+    clock.lap(
+        "online gc",
+        &format!("{report:?}").chars().take(60).collect::<String>(),
+    );
+}

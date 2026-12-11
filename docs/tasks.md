@@ -108,6 +108,18 @@ Status: **open**: R1–R17, R19 and R20 done, R18 open; R15–R17 found while do
 - [x] **R24. Interop tests in CI, and test hygiene.** CI installs neither `sqv` 1.6 (with ML-DSA) nor `xorriso`, so the PQC cross-checks and the ISO round trip skip there. Install both in the workflow (the `sqv` build line is in DESIGN §11.3, check C2). Fix the tests that leak `agm-resume-*` and `agm-read-*` temporary directories.
   - *Done 2026-12-11:* CI installs `xorriso` and `sqv` 1.6 and runs the tests with `AGM_REQUIRE_INTEROP=1`, under which a missing or too old tool fails the test instead of skipping it. Run locally with an unpacked `xorriso` 1.5.6 and `sqv` 1.6.0: all 614 tests pass, the ISO round trip included, for the first time. The new dev-only crate `agm-testutil` gives `TestDir`, removed on drop; the leaking helpers of `agm-core`, `agm-archive`, `agm-import` and the online GC and verify tests use it. A full run under an empty `TMPDIR` now leaves nothing (it left 75 directories).
 
+## Found by check C5, the scale check (DESIGN §11.3)
+
+Run: `cargo test --release --bin agm scale_check -- --ignored --nocapture`, sized by `AGM_SCALE_*` (`src/scale.rs`). Figures in DESIGN §11.3.
+
+- [ ] **R25. Commit a volume's structural blobs in one transaction.** `agm import` moves each reachable structural blob into the store with `commit_staged`, one write transaction and one fsync each. Thousands of small copy-on-write commits fragment the database: at 20,000 files the site holds 6.7 MB of data in 62 MB of pages, the online store 9.8 MB in 14 MB. Commit them with the transition's blobs, in the transaction `apply` already makes (DESIGN §3.1), or in one transaction of their own.
+- [ ] **R26. Stage small blobs in the database.** Every payload blob passes through `staging/blobs/<hh>/<hex>`: a file, a file fsync, a rename and a directory fsync, even for 300 bytes. That is the per-file cost DESIGN §3.1 chose redb to avoid, and a million inodes in staging. Stage blobs under `inline_max` in a staging table (or a `staging.redb`) in batched transactions; keep files for large ones.
+- [ ] **R27. GC must not read blobs to check them.** `mark_node` tests a leaf with `Store::get`, which reads the whole blob, large ones included (a 4 GiB blob is a 4 GiB allocation); the sweep reads each removed blob for its size. Use `contains` and the file's length.
+- [ ] **R28. Walk in one read transaction.** GC, verify and the export's carried-set walk open a read transaction per blob. From 100,000 to 300,000 files, site GC grew 40× and verify 47×. Walk with one transaction (a `Store::reader()`), and visit large blobs in path order. Measure again after R25.
+- [ ] **R29. Size the redb cache.** Every open store takes redb's default cache of up to 1 GiB, and `import` and `serve` may hold two stores. Make it an explicit option with a default sized for a small server, and document it.
+- [ ] **R30. Bound memory per blob in export and import.** The process peaked at 848 MiB for 300,000 files with the cache capped at 64 MiB: roughly 2–3 KB per blob in the volume's file list, the carried set and the staging sets. Find the largest holders and stream or compact them, so that a million-file cargo or PyPI index fits a small machine.
+- [ ] **R31. Rerun C5 at full size** — a million small files and 100 GB of large ones — on a machine with the disk, after R25–R30, and record it in DESIGN §11.3.
+
 # Plan: finish phase 1 (asked 2026-12-11)
 
 What DESIGN §11.3 lists for phases 1a and 1b and the code does not do yet. One commit per item, with its tests and its docs; each is ticked here when done.

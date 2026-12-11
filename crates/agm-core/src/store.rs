@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use sha2::{Digest, Sha256};
 
 /// Blobs with fewer than this many bytes are stored in the database.
@@ -302,6 +302,21 @@ impl Default for StoreOptions {
     }
 }
 
+/// How a store's database uses its space ([`Store::space`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Space {
+    /// Blobs held in the database.
+    pub inline_blobs: u64,
+    /// Bytes of allocated pages.
+    pub allocated_bytes: u64,
+    /// Bytes of keys and values.
+    pub stored_bytes: u64,
+    /// Bytes of branch keys and other metadata.
+    pub metadata_bytes: u64,
+    /// Bytes lost to fragmentation.
+    pub fragmented_bytes: u64,
+}
+
 /// The store: a `redb` database for small blobs and the `objects/` files
 /// for large blobs.
 pub struct Store {
@@ -352,6 +367,28 @@ impl Store {
             db,
             objects_root: std::env::temp_dir().join(format!("agm-mem-{}", tmp_counter())),
             inline_max: usize::MAX,
+        })
+    }
+
+    /// How the database's space is used, for `agm status` and the scale
+    /// check (DESIGN §11.3, C5).
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be read.
+    pub fn space(&self) -> Result<Space, Error> {
+        let txn = self.db.begin_write().map_err(redb_err)?;
+        let stats = txn.stats().map_err(redb_err)?;
+        let inline_blobs =
+            ReadableTableMetadata::len(&txn.open_table(BLOBS_TABLE).map_err(redb_err)?)
+                .map_err(redb_err)?;
+        txn.abort().map_err(redb_err)?;
+        let page = stats.page_size() as u64;
+        Ok(Space {
+            inline_blobs,
+            allocated_bytes: stats.allocated_pages() * page,
+            stored_bytes: stats.stored_bytes(),
+            metadata_bytes: stats.metadata_bytes(),
+            fragmented_bytes: stats.fragmented_bytes(),
         })
     }
 
@@ -1002,6 +1039,18 @@ mod tests {
             }
         }
         txn.commit().unwrap();
+    }
+
+    #[test]
+    fn space_counts_the_inline_blobs() {
+        let root = temp_root("space");
+        let store = Store::open(&root).unwrap();
+        for n in 0..3u8 {
+            store.insert(&Hash::of(&[n]), &[n]).unwrap();
+        }
+        let space = store.space().unwrap();
+        assert_eq!(space.inline_blobs, 3);
+        assert!(space.stored_bytes > 0 && space.allocated_bytes >= space.stored_bytes);
     }
 
     #[test]

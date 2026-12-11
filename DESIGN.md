@@ -757,6 +757,21 @@ Tasks R21–R24 (`docs/tasks.md`): the serve node cache and benchmark, a store f
 
 **Check C5, scale:** a synthetic store with a million small blobs and 100 GB of large ones. Time import, export (the carried-set walk, R13), GC, `verify` and serving. Record the result here; anything that does not scale becomes a task before phase 2b.
 
+  *Outcome (2026-12-11): does not scale yet; tasks R25–R31.* `src/scale.rs` runs the real pipeline (config, ingest, plan, release, import, a 1% release, lookups, site GC and verify, online GC) as an ignored test. This machine (4 cores, 7 GB of RAM, 9.7 GB of free disk) could not hold a million files or 100 GB, so it ran 20,000, 100,000 and 300,000 small files with up to 64 MiB of large ones. From 100,000 to 300,000 files:
+
+  | Step | 100,000 | 300,000 | Growth for 3× |
+  |---|---|---|---|
+  | export, full release | 6.4 s | 20.8 s | 3.2× |
+  | import, full release | 26 s | 133 s | 5.2× |
+  | site store on disk | 424 MiB | 1,600 MiB | 3.8× (online store: 2×) |
+  | site GC | 1.5 s | 62 s | 40× |
+  | site verify | 2.4 s | 114 s | 47× |
+  | lookup, warm | 2.4 µs | 3.3 µs | fine |
+  | incremental release, export and import | 2.8 s | 11 s | fine |
+  | peak memory (whole process) | 736 MiB | 848 MiB with a 64 MiB redb cache | — |
+
+  Causes found: the import commits each structural blob in its own write transaction, which fragments the copy-on-write B-tree (20,000 files: 6.7 MB of data in 62 MB of pages, against 9.8 MB in 14 MB online) and costs an fsync each (R25); every payload blob, however small, passes through its own staging file with two fsyncs, the per-file cost §3.1 chose redb to avoid (R26); GC checks presence with `Store::get`, which reads every blob whole, large ones included (R27); GC and verify open a read transaction per blob over a fragmented store larger than the cache (R28); redb's cache defaults to 1 GiB per open store (R29); export and import hold about 2–3 KB per blob in memory (R30). The full-size run is R31.
+
 #### Phase 2a: cargo, explicit
 
 - the cargo source from explicit lists, pins and lockfiles (no popularity yet); closure (§7.3); `drop`;

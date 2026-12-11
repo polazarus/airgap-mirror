@@ -27,6 +27,8 @@ mod online;
 mod online_cmds;
 mod online_gc;
 mod online_verify;
+#[cfg(test)]
+mod scale;
 mod site;
 #[cfg(test)]
 mod test_signing;
