@@ -856,3 +856,56 @@ fn declared_structural_leaves_are_not_payload() {
     let hashes: Vec<Hash> = files.iter().map(|file| file.sha256).collect();
     assert_eq!(hashes, vec![krate]);
 }
+
+/// How long the exact base subtraction takes on a crates.io-sized index:
+/// 150,000 files in the sparse index layout, one changed file between
+/// base and result. Run with
+/// `cargo test --release -p agm-export -- --ignored --nocapture scale`.
+#[test]
+#[ignore = "a timing, not a check"]
+fn scale_of_the_base_subtraction() {
+    use agm_core::build::{SnapshotFile, SnapshotSpec, build_snapshot};
+    use agm_core::root::Kind;
+    let dir = std::env::temp_dir().join(format!("agm-export-scale-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Store::open(&dir).unwrap();
+    let files = |change: u32| -> Vec<SnapshotFile> {
+        (0..150_000_u32)
+            .map(|index| {
+                let name = format!("crate{index:06}");
+                let body = format!("{name} v{}", u32::from(index == 7) * change);
+                let hash = store
+                    .insert(&Hash::of(body.as_bytes()), body.as_bytes())
+                    .unwrap();
+                SnapshotFile {
+                    path: format!("index.crates.io/{}/{}/{name}", &name[5..7], &name[7..9]),
+                    hash,
+                    size: body.len() as u64,
+                }
+            })
+            .collect()
+    };
+    let spec = |seq: u64, files: Vec<SnapshotFile>| SnapshotSpec {
+        repository: "crates".to_string(),
+        kind: Kind::Cargo,
+        seq,
+        created: "2026-12-08T19:47:50Z".to_string(),
+        upstream_point: "index".to_string(),
+        parent: (seq > 1).then(|| Hash::of(b"parent")),
+        files,
+    };
+    let base = build_snapshot(&store, &spec(1, files(0))).unwrap();
+    let result = build_snapshot(&store, &spec(2, files(1))).unwrap();
+    let base_point = Some(Base { seq: 1, root: base });
+    let started = std::time::Instant::now();
+    let present = present_in_bases(&store, &[base_point]).unwrap();
+    let walked = started.elapsed();
+    let carried = carried_files(&store, &[result], &[base_point], &BTreeSet::new()).unwrap();
+    let total = started.elapsed();
+    eprintln!(
+        "base reaches {} blobs; walk {walked:?}; walk + carried {total:?}; carried {} files",
+        present.len(),
+        carried.len()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
