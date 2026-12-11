@@ -301,7 +301,7 @@ On-premises S3-compatible storage (Ceph RGW, MinIO, NetApp StorageGRID, Dell ECS
 
 | Host | Use | Gain |
 |---|---|---|
-| Fetch host | the online store's large blobs | it grows for years (DESIGN §4.6 retention): scale-out storage instead of resizing a disk |
+| Fetch host | the online store's large blobs | it grows for years (DESIGN §3.5 retention): scale-out storage instead of resizing a disk |
 | Site master and server | one bucket shared by both: the site writes at import, the server only reads | the replica (§6) carries only the small database part and the signed document, since the large blobs are already in the bucket. A standby server (§9.3) needs no copy of the terabytes, so adding one becomes nearly free |
 | Backups | `agm backup --to s3://…` | object lock (WORM) for retention, and no second copy of what never changes |
 
@@ -329,7 +329,7 @@ On-premises S3-compatible storage (Ceph RGW, MinIO, NetApp StorageGRID, Dell ECS
 
 ### 12.5 Integrity and operations
 
-- **Hash checks:** an S3 `ETag` is not a SHA-256. `agm` sends `x-amz-checksum-sha256` where the store supports it, and checks by hash on read anyway, as it does on local disk (`agm verify` re-hashes, R7).
+- **Hash checks:** an S3 `ETag` is not a SHA-256. `agm` sends `x-amz-checksum-sha256` where the store supports it, and checks by hash on read anyway, as it does on local disk (`agm verify` re-hashes).
 - **Garbage collection:** `agm gc` lists the bucket and deletes what no kept root reaches. A bucket lifecycle rule cannot know reachability, so it is not used for that; a lifecycle rule may still clean up incomplete multipart uploads.
 - **Large files:** above 5 GiB a blob is uploaded in multipart; parts of up to 2 GiB (§5.8 of the protocol) do not change this.
 - **Client library:** a minimal SigV4 signer over the HTTP client `agm` already has (as `rusty-s3` does), rather than `aws-sdk-s3` and its hundreds of crates. `ring` stays the only C dependency.
