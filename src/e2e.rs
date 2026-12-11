@@ -955,6 +955,24 @@ fn an_export_for_a_medium_is_sized_and_checked_for_it() {
             image_bytes > 0 && image_bytes < 737_280_000,
             "{image_bytes}"
         );
+        // The round trip: extract the image and import what it held.
+        let extracted = dir.join("extracted");
+        let status = std::process::Command::new("xorriso")
+            .args(["-osirrox", "on", "-indev"])
+            .arg(&image)
+            .args(["-extract", "/"])
+            .arg(&extracted)
+            .output()
+            .unwrap();
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        let volume = extracted.join(on_cd[0].path.file_name().unwrap());
+        let from_iso = crate::e2e::site(&dir, "from-iso");
+        import(&volume, &from_iso);
+        assert_eq!((seq(&from_iso), missing(&from_iso)), (1, 0));
     } else {
         eprintln!("xorriso is not installed: the ISO image is not made");
     }
@@ -1082,5 +1100,104 @@ fn a_fresh_site_bootstraps_from_the_first_medium_and_updates_agm() {
     assert!(error.contains("no file named agm-riscv64-plan9"), "{error}");
     let error = bootstrap::self_update(&site, "nothing", None, &platform, &installed).unwrap_err();
     assert!(error.contains("no live snapshot"), "{error}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_bundle_landing_shuffled_and_duplicated_settles_whole() {
+    use crate::watch::{Event, pass};
+
+    let dir = std::env::temp_dir().join(format!("agm-e2e-shuffled-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        format!(
+            "[repository.misc]\nkind = \"http\"\nurls = [\"https://{HOST}/a.bin\", \"https://{HOST}/b.bin\"]\n\n\
+             [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n"
+        ),
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let upstream = Upstream::start(&dir, 1, &[("a.bin", big(1)), ("b.bin", big(2))]);
+    sync(&online, &mut upstream.fetcher()).unwrap();
+    drop(upstream);
+    plan(&online, "2026-12-07T00:00:00Z").unwrap();
+    // Two files of 200 kB under a 250 kB limit: the release travels as
+    // carry transitions over several volumes (protocol §5.3).
+    let built = export(
+        &online,
+        &ExportKind::Channel("weekly".to_string()),
+        &dir.join("media"),
+        "2026-12-07T00:00:00Z",
+        250_000,
+    )
+    .unwrap();
+    assert!(built.len() >= 2, "{} volumes", built.len());
+    for volume in &built {
+        crate::test_signing::sign(&volume.path);
+    }
+    let site = site(&dir, "site");
+    let landing = dir.join("landing");
+    fs::create_dir_all(&landing).unwrap();
+    let settle = jiff::SignedDuration::from_hours(24);
+    let t0: jiff::Timestamp = "2026-12-07T12:00:00Z".parse().unwrap();
+    let mut minute = 0;
+    let mut next_pass = |landing: &Path| {
+        minute += 1;
+        pass(
+            landing,
+            &site,
+            settle,
+            t0 + jiff::SignedDuration::from_mins(minute),
+        )
+        .unwrap()
+    };
+
+    // The payload of every volume first, last volume first; then the
+    // structural archives; then the manifests; each file twice, in the
+    // same pass of the link.
+    let into = |volume: &agm_export::BuiltVolume| landing.join(volume.path.file_name().unwrap());
+    let stages: [&dyn Fn(&str) -> bool; 3] = [
+        &|path: &str| path.starts_with("payload") || path.starts_with("files"),
+        &|path: &str| path.starts_with("meta"),
+        &|path: &str| path.starts_with("volume.json") || path == "README.txt",
+    ];
+    for stage in stages {
+        for volume in built.iter().rev() {
+            deliver(&volume.path, &into(volume), stage);
+            deliver(&volume.path, &into(volume), stage);
+        }
+        assert!(
+            next_pass(&landing)
+                .iter()
+                .all(|(_, event)| *event == Event::Settling),
+            "nothing is imported before a manifest arrives and settles"
+        );
+    }
+    // Two quiet passes: every volume settles and imports, in whatever
+    // order the directory lists them.
+    let mut events = next_pass(&landing);
+    events.extend(next_pass(&landing));
+    let imported = events
+        .iter()
+        .filter(|(_, event)| matches!(event, Event::Imported(_)))
+        .count();
+    assert_eq!(imported, built.len(), "{events:?}");
+    assert!(
+        !events
+            .iter()
+            .any(|(_, event)| matches!(event, Event::Refused(_))),
+        "{events:?}"
+    );
+    assert_eq!((seq(&site), missing(&site)), (1, 0));
+    assert_eq!(get(&site, "a.bin").unwrap(), big(1));
+    assert_eq!(get(&site, "b.bin").unwrap(), big(2));
+    // A third copy of everything changes nothing.
+    for volume in &built {
+        deliver(&volume.path, &into(volume), |_| true);
+    }
+    assert_eq!(next_pass(&landing), Vec::new());
     let _ = fs::remove_dir_all(&dir);
 }

@@ -640,7 +640,7 @@ Goal: one machine with an online store and two offline stores, exchanging channe
 | `agm-core`: store, CJSON, roots, trees, histories, bundle ids, `volume.json`, `tid`, carry transitions, names, state and repair lines | done |
 | `agm-archive`: writer with per-entry compression, bounded reader, resume | done |
 | export: volume writer, carried set (protocol §5.1), read-back, `agm copy` | done |
-| export: channel releases and seeds (overlap), `agm export` | done, streaming, split across volumes by `--volume-size` with carry transitions; `--media` is phase 1b |
+| export: channel releases and seeds (overlap), `agm export` | done, streaming, split across volumes by `--volume-size` with carry transitions; `--media` sizes and checks them for exFAT, NTFS or ISO |
 | `agm-import`: staging, holes, transitions, activation, GC, `verify`, `backup`, signature check | done, streaming; site histories may skip numbers (protocol §5.6); staged volumes are kept, so a transition waiting for its base or its carries applies in the run that brings them; every import prunes staging (applied copies, volumes past `--pending-retention`), `--drop-pending` empties it, and GC keeps what waiting volumes reach |
 | `agm-sign`: signing and `agm cosign`, trust store, groups and quorum policy (`trust/groups.json`, `trust/policy.json`, `agm trust add --group`, `agm trust set-policy`), age bound per signer; `agm keygen [--hedge]`, the SLH-DSA-SHAKE-128s subkey signing beside the primary key, cross-checked with `sqv` 1.6; trust statements with epochs (`agm statement add|sign`, carried by every volume, applied before the volume's signatures, loosening held for `agm trust accept-policy`); manual digest (`agm sign` prints it, `agm import --expect-digest`) | done |
 | online side: `agm-src-http` fetch index and download logic, snapshot building | done for `http`: HTTPS client, `sync` with resumed downloads, `plan`; `agm gc --online` applies `[history]` retention (release bases pinned) and keeps retired snapshots' structure for `metadata_retention`; `agm verify --online` re-hashes every blob, walks the kept snapshots and fetches damaged blobs again where a fetch index still names them |
@@ -672,9 +672,9 @@ Written ahead of their phases: the parsers of `agm-src-cargo`, `-pypi`, `-apt`, 
   - **seed:** one transition per repository with `bases = [null]` and `keep = [result]`; the release list is not touched.
   - Payload files come from `carried_files` (protocol §5.1). The volume still needs `agm sign`.
   - Cadence is the operator's schedule (a timer runs `agm export`): the command does not check the calendar.
-  - **Volumes** (`agm_export::plan_volumes`): without `--volume-size`, one volume. With it (`4.7GB`, `700MiB`: decimal or binary units), transitions are placed in order, each whole where it fits: in the last volume if there is room, else in a new one. A transition bigger than a volume has its payload files moved into carry transitions (`agm-core` `carry`), one volume each, and travels itself beside the last of them, listing them in `needs`; its structural blobs stay with it (protocol §5.3). Sizes are counted per transition, so a volume can come out smaller than the limit, never larger. One file bigger than a volume is refused (R18 will let it travel in parts). The history records each transition whole; its carries are only how it travels.
+  - **Volumes** (`agm_export::plan_volumes`): without `--volume-size`, one volume. With it (`4.7GB`, `700MiB`: decimal or binary units), transitions are placed in order, each whole where it fits: in the last volume if there is room, else in a new one. A transition bigger than a volume has its payload files moved into carry transitions (`agm-core` `carry`), one volume each, and travels itself beside the last of them, listing them in `needs`; its structural blobs stay with it (protocol §5.3). Sizes are counted per transition, so a volume can come out smaller than the limit, never larger. One file bigger than a volume is refused; parts (R18) exist only within a volume, for ISO. The history records each transition whole; its carries are only how it travels.
   - Each volume is read back, and one with a file missing or altered fails the export.
-  - `--media` (exFAT, NTFS, ISO capacities) comes with phase 1b.
+  - `--media` (exFAT, NTFS, ISO capacities) sizes and checks the volumes for their medium (protocol §5.8).
 - **`agm init --site <label> [--store <dir>]`:** creates the store, an empty trust store, and the local CA (§5.1) under `ca/` (`ca.pem`, `ca.key` mode 0600, `trust-setup.sh` from `agm-pki`). The label names the CA and stays local. It refuses a store that already has a CA.
 - **`agm serve [--store <dir>] [--listen <addr>]`:** serves the live root of every subscribed repository, with its holes, through one TLS listener (default `0.0.0.0:443`). Hosts are looked up repository by repository in name order, and the first answer other than `404` wins. Requests are logged to `logs/wishlist.log` (`404`, mirrored hosts only, protocol §10) and `logs/blocked.log` (`410`, with the hash), one line each.
 - **HTTP client** (online): `hyper`'s HTTP/1.1 client connection over `tokio-rustls`, the same stack as the server, with the system's root certificates through `rustls-native-certs` (2 more crates, pure Rust: `openssl-probe` only looks for certificate files). Redirects are followed up to 10 times, to `https://` only. Connect and read timeouts are 30 s. Proxies are not supported yet.
@@ -727,16 +727,18 @@ Written ahead of their phases: the parsers of `agm-src-cargo`, `-pypi`, `-apt`, 
 
 #### Phase 1b: trust and transport
 
+*Status (2026-12-11): done.* Every item below is in the code with its tests (`docs/tasks.md`, P6–P14). The ISO round trip runs only where `xorriso` is installed; elsewhere its test checks the image step's error and skips the rest.
+
 **Check C2, first:** concatenated signatures from several signers. Make two v6 ML-DSA-65+Ed25519 keys with rPGP, concatenate their detached signatures over one file, and verify with Sequoia `sqv --signatures 2`. Also check that rPGP parses the concatenated file. If either fails, store one signature file per signer (`volume.json.<n>.sig`) and update protocol §9.1.
 
   *Outcome (2026-12-11): passed, concatenation stays.* `agm_sign::tests::check_c2_concatenated_signatures` signs one file with two rPGP v6 keys and concatenates the signatures. rPGP parses two packets and verifies each against its own signer. `sqv --signatures 2` with one `--keyring` per signer accepts the file, `--signatures 3` refuses it, and the same signer twice counts once. Tested with algorithm 30 on `sqv` 1.6.0 (sequoia-openpgp 2.6.0, RustCrypto backend), and with v6 Ed25519 keys on Debian's `sqv` 1.3.0 (sequoia-openpgp 2.0.0, Nettle), which has no ML-DSA: an algorithm 30 key looks unbound to it. The tests use `$AGM_SQV`, else `sqv` on the path, and skip algorithm 30 when that `sqv` lacks it. A capable `sqv` for testing: `cargo install sequoia-sqv --no-default-features --features crypto-rust,sequoia-openpgp/allow-experimental-crypto,sequoia-openpgp/allow-variable-time-crypto`. The last feature is acceptable for a verifier on test data, not for signing.
 
-- signer groups and quorum policies, `agm cosign`, trust statements with epochs, `agm trust accept-policy`;
-- optional SLH-DSA-SHAKE-128s signatures (algorithm 32);
+- signer groups and quorum policies, `agm cosign`, trust statements with epochs (`agm statement add|sign`), `agm trust accept-policy`;
+- optional SLH-DSA-SHAKE-128s signatures (algorithm 32), `agm keygen --hedge`;
 - manual digest check (modes.md §3.1): `agm sign` prints a short digest of `volume.json`, and `agm import --expect-digest` compares it;
-- `agm import --watch` with settling (protocol §5.7) — done;
-- media profiles (`exfat`, `ntfs`, `iso:<capacity>`) and `agm iso` through `xorriso`; on ISO, payload files of 4 GiB or more cut into parts and joined before scanning, and a volume its medium cannot hold refused (task R18) — done;
-- bootstrap directory on the first medium, and `agm self-update` from the `agm` repository (protocol §9.4) — done;
+- `agm import --watch` with settling (protocol §5.7);
+- media profiles (`exfat`, `ntfs`, `iso:<capacity>`), `agm join`, and `agm iso` through `xorriso`; on ISO, payload files of 4 GiB or more cut into parts and joined before scanning, and a volume its medium cannot hold refused (task R18);
+- bootstrap directory on the first medium (`agm bootstrap`), and `agm self-update` from the `agm` repository (protocol §9.4);
 - **Tests:** concatenated signatures checked with `sqv --signatures 2`; a replayed trust statement is skipped; a site that missed a key rotation catches up from a later volume; a loosening policy waits for confirmation; files arriving shuffled and duplicated settle correctly; ISO round trip when `xorriso` is available; bootstrap of a fresh offline store.
 
 #### Phase 2: planner, cargo and feedback mode
