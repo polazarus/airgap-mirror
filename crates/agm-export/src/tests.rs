@@ -12,7 +12,10 @@ use agm_core::store::{Hash, Store};
 use agm_core::tree::{Entry, Node};
 use agm_core::volume::{Base, File, FileKind, Transition, Volume};
 
-use crate::{BlobSource, Error, VolumePlan, WriteOptions, read_back, write_volume};
+use crate::{
+    BlobSource, Error, VolumePlan, WriteOptions, carried_files, present_in_bases, read_back,
+    write_volume,
+};
 
 const BUNDLE: &str = "20261208T1947Z-3f2a9c1e";
 const CREATED: &str = "2026-12-08T19:47:50Z";
@@ -494,7 +497,10 @@ fn a_payload_blob_a_base_supplies_is_not_structural() {
         !meta.iter().any(|(path, _)| path.starts_with(&shared_meta)),
         "the shared payload blob is in meta: {meta:?}"
     );
-    assert_eq!(meta.len(), 4, "{meta:?}");
+    // B's own root and tree node only: A's root and tree are kept as the
+    // fallback, but the only allowed base already reaches them, so they are
+    // not carried again (protocol §5.1).
+    assert_eq!(meta.len(), 2, "{meta:?}");
     assert_eq!(built.manifest.totals.blobs, 1);
 
     let read = read_back(&built).unwrap();
@@ -684,4 +690,169 @@ fn a_store_is_a_blob_source() {
     assert!(store.blob(&Hash::of(b"other")).unwrap().is_none());
     assert_eq!(store.blobs().unwrap(), vec![hash]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A directory node over `entries`, stored in `source`.
+fn dir(source: &mut Memory, entries: Vec<Entry>) -> Hash {
+    source.put(&Node::Directory(entries).encode().unwrap())
+}
+
+/// A snapshot root over `tree`, stored in `source`.
+fn root_over(source: &mut Memory, seq: u64, tree: Hash) -> Hash {
+    let root = Root {
+        repository: REPOSITORY.to_string(),
+        kind: Kind::Cargo,
+        seq,
+        created: CREATED.to_string(),
+        upstream_point: "index".to_string(),
+        // Only `#1` has no parent (protocol §3.1); the tests here never
+        // follow it.
+        parent: (seq > 1).then(|| Hash::of(b"parent")),
+        tree,
+        files: 0,
+        bytes: 0,
+    };
+    source.put(root.to_cjson().unwrap().as_bytes())
+}
+
+/// A snapshot whose host directory holds `leaves` and, when given, the
+/// subdirectory `stable`.
+fn snapshot(source: &mut Memory, seq: u64, stable: Option<Hash>, leaves: &[(&str, Hash)]) -> Hash {
+    let mut entries: Vec<Entry> = leaves
+        .iter()
+        .map(|(name, hash)| Entry::file(*name, *hash, 1))
+        .collect();
+    if let Some(stable) = stable {
+        entries.push(Entry::tree("stable", stable, 1));
+    }
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let host = dir(source, entries);
+    let top = dir(source, vec![Entry::tree("static.crates.io", host, 1)]);
+    root_over(source, seq, top)
+}
+
+#[test]
+fn an_unchanged_subtree_is_not_carried() {
+    let mut source = Memory::default();
+    let old = source.put(b"old crate");
+    let new = source.put(b"new crate");
+    let kept = source.put(b"stable crate");
+    let stable = dir(&mut source, vec![Entry::file("kept-1.0.0.crate", kept, 1)]);
+    let base = snapshot(&mut source, 1, Some(stable), &[("old-1.0.0.crate", old)]);
+    let result = snapshot(&mut source, 2, Some(stable), &[("new-1.0.0.crate", new)]);
+    let bases = [Some(Base { seq: 1, root: base })];
+
+    let present = present_in_bases(&source, &bases).unwrap();
+    assert!(present.contains(&stable) && present.contains(&kept));
+
+    let files = carried_files(&source, &[result], &bases, &BTreeSet::new()).unwrap();
+    let hashes: Vec<Hash> = files.iter().map(|file| file.sha256).collect();
+    assert_eq!(hashes, vec![new], "only the new crate travels: {files:?}");
+    assert!(
+        files[0].path.ends_with("-new-1.0.0.crate"),
+        "{}",
+        files[0].path
+    );
+
+    // The structural walk stops at the shared subtree too: the new root,
+    // its top node and its host node travel, the `stable` node does not.
+    let plan = VolumePlan {
+        bundle: BUNDLE.to_string(),
+        volume: 1,
+        volumes: 1,
+        created: CREATED.to_string(),
+        transitions: vec![Transition {
+            repository: REPOSITORY.to_string(),
+            bases: bases.to_vec(),
+            result: Base {
+                seq: 2,
+                root: result,
+            },
+            // The fallback root (protocol §5.3): kept, but the base reaches
+            // it, so it does not travel.
+            keep: vec![result, base],
+            needs: Vec::new(),
+            files,
+        }],
+        structural: BTreeSet::new(),
+    };
+    let out = temp_dir("unchanged-subtree");
+    let built = write_volume(&plan, &source, &out, &WriteOptions::default()).unwrap();
+    let meta = entries(&built.path.join("meta/0001.zip"), 1 << 30);
+    assert_eq!(meta.len(), 3, "{meta:?}");
+    let stable_hex = stable.to_hex();
+    assert!(
+        !meta
+            .iter()
+            .any(|(path, _)| path.contains(&stable_hex[2..14])),
+        "{meta:?}"
+    );
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn a_site_that_joined_by_a_seed_gets_a_blob_dropped_and_added_back() {
+    // `#40` has the blob, `#41` dropped it, `#43` adds it back. A site that
+    // joined at `#41` by a seed never had it. Only what the base root
+    // reaches counts as present, so the blob travels (protocol §5.1).
+    let mut source = Memory::default();
+    let back = source.put(b"dropped then re-added");
+    let other = source.put(b"always there");
+    let _r40 = snapshot(
+        &mut source,
+        40,
+        None,
+        &[("back-1.0.0.crate", back), ("other-1.0.0.crate", other)],
+    );
+    let r41 = snapshot(&mut source, 41, None, &[("other-1.0.0.crate", other)]);
+    let r42 = snapshot(
+        &mut source,
+        42,
+        None,
+        &[("back-1.0.0.crate", back), ("other-1.0.0.crate", other)],
+    );
+    let r43 = snapshot(
+        &mut source,
+        43,
+        None,
+        &[("back-1.0.0.crate", back), ("other-1.0.0.crate", other)],
+    );
+    let bases = [
+        Some(Base { seq: 41, root: r41 }),
+        Some(Base { seq: 42, root: r42 }),
+    ];
+    let files = carried_files(&source, &[r43, r42], &bases, &BTreeSet::new()).unwrap();
+    let hashes: Vec<Hash> = files.iter().map(|file| file.sha256).collect();
+    assert_eq!(hashes, vec![back], "{files:?}");
+}
+
+#[test]
+fn a_null_base_carries_everything() {
+    let mut source = Memory::default();
+    let one = source.put(b"one");
+    let two = source.put(b"two");
+    let root = snapshot(&mut source, 1, None, &[("a.crate", one), ("b.crate", two)]);
+    assert!(present_in_bases(&source, &[None]).unwrap().is_empty());
+    let files = carried_files(&source, &[root], &[None], &BTreeSet::new()).unwrap();
+    let mut hashes: Vec<Hash> = files.iter().map(|file| file.sha256).collect();
+    hashes.sort_unstable();
+    let mut expected = vec![one, two];
+    expected.sort_unstable();
+    assert_eq!(hashes, expected);
+}
+
+#[test]
+fn declared_structural_leaves_are_not_payload() {
+    let mut source = Memory::default();
+    let index = source.put(b"{\"name\":\"serde\"}");
+    let krate = source.put(b"crate");
+    let root = snapshot(
+        &mut source,
+        1,
+        None,
+        &[("serde", index), ("serde-1.0.0.crate", krate)],
+    );
+    let files = carried_files(&source, &[root], &[None], &BTreeSet::from([index])).unwrap();
+    let hashes: Vec<Hash> = files.iter().map(|file| file.sha256).collect();
+    assert_eq!(hashes, vec![krate]);
 }

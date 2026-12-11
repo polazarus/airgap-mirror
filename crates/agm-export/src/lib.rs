@@ -6,9 +6,11 @@
 //! [`VolumePlan`] and a [`BlobSource`] with [`write_volume`], and re-reads
 //! it afterwards with [`read_back`] (protocol §5.8).
 //!
-//! What one volume carries is decided by the caller: the plan names the
-//! transitions, their payload files and their logical paths, and it carries
-//! the reference time. Nothing here reads a clock, so the same plan and the
+//! What a transition carries follows protocol §5.1: everything its `keep`
+//! roots reach, minus what every allowed base root already reaches.
+//! [`carried_files`] computes the payload files for a plan, and
+//! [`write_volume`] applies the same subtraction to the structural blobs
+//! it walks. The plan carries the transitions and the reference time. Nothing here reads a clock, so the same plan and the
 //! same blobs always give the same volume (DESIGN §3.3).
 
 use std::collections::BTreeSet;
@@ -16,6 +18,7 @@ use std::path::PathBuf;
 
 use agm_archive::options::{ArchiveFormat, Layout};
 
+mod carried;
 mod error;
 mod readback;
 mod source;
@@ -24,6 +27,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
+pub use carried::{carried_files, present_in_bases, reachable};
 pub use error::Error;
 pub use readback::{ReadBack, read_back};
 pub use source::BlobSource;

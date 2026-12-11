@@ -34,6 +34,9 @@ const NOT_FOUND: u16 = 404;
 const METHOD_NOT_ALLOWED: u16 = 405;
 /// The status of a hole (protocol §6.1, §7.1.1).
 const GONE: u16 = 410;
+
+/// The body of a `410` for a hole (protocol §7.1.1).
+pub const BLOCKED: &str = "blocked in transfer\n";
 /// The status of a range the leaf cannot satisfy (RFC 9110 §15.5.17).
 const RANGE_NOT_SATISFIABLE: u16 = 416;
 
@@ -182,8 +185,10 @@ fn parse_bytes(value: &str) -> Result<u64, Error> {
 /// Where the body of a response comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
-    /// No body: `HEAD`, `404`, `405`, `410` and `416` answers.
+    /// No body: `HEAD`, `404`, `405` and `416` answers.
     Empty,
+    /// A short fixed text, such as the `410` message (protocol §7.1.1).
+    Text(&'static str),
     /// Stream `len` bytes of the blob `hash`, starting at byte `offset`.
     Blob {
         /// The blob to stream, which is also the leaf's `ETag`.
@@ -231,7 +236,9 @@ pub trait Wishlist {
 ///   satisfy is `416` with `Content-Range: bytes */<size>`; a `GET` streams
 ///   the blob, a `HEAD` sends the headers alone;
 /// - a directory URL answers `301` to the location;
-/// - a hole answers `410` with the hash in `x-agm-hole`;
+/// - a hole answers `410` with the text "blocked in transfer" and the
+///   blob hash in `x-agm-hole`, so an operator can match it with
+///   `agm holes` (protocol §7.1.1); a `HEAD` gets the headers alone;
 /// - an unknown path answers `404`, and is recorded on `wishlist`;
 /// - a path that cannot name anything in a tree answers `400`;
 /// - a method other than `GET` and `HEAD` answers `405`.
@@ -277,8 +284,15 @@ pub fn respond(
         }
         Response::Gone(hash) => HttpResponse {
             status: GONE,
-            headers: headers(vec![("x-agm-hole", hash.to_string())]),
-            body: Body::Empty,
+            headers: headers(vec![
+                ("content-type", "text/plain; charset=utf-8".to_string()),
+                ("x-agm-hole", hash.to_string()),
+            ]),
+            body: if request.method == Method::Head {
+                Body::Empty
+            } else {
+                Body::Text(BLOCKED)
+            },
         },
         Response::BadRequest => empty(BAD_REQUEST),
     })
@@ -742,7 +756,7 @@ mod tests {
         assert_eq!(response.status, GONE);
         let hole_hash = fixture.hole.to_string();
         assert_eq!(header(&response, "x-agm-hole"), Some(hole_hash.as_str()));
-        assert_eq!(response.body, Body::Empty);
+        assert_eq!(response.body, Body::Text(BLOCKED));
         // Without the hole the same leaf is served.
         assert_eq!(
             answer(&fixture.view(), &request(Method::Get, HOLE)).status,

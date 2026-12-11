@@ -221,7 +221,7 @@ The online side uses the same sha256-named blob store as the offline side.
   - `cargo deny check advisories` is clean on the workspace. The `ml-dsa` advisory is ignored once, as planned, and is unmatched until `pgp` becomes a dependency; re-run the check when `agm-sign` lands.
   - Consequence for the code: verification is bounded like every other read from transfer media (a maximum signature and key size, no unbounded parsing), since a signature file arrives from the same disks as the payload.
   - **2026-12-10, once `agm-sign` existed:** `cargo deny check advisories` reports four advisories in rPGP 0.22's crypto stack, and no fixed rPGP release exists. Each is ignored in `deny.toml` with its reason, and the reasoning is:
-    - RUSTSEC-2023-0071 (`rsa`, Marvin) and RUSTSEC-2026-0387 (`crypto-bigint`, constant-time ops): both are reached only through rPGP's RSA support, which `agm` never uses. It makes and accepts algorithm-30 keys and signatures only, and the trust policy refuses everything else (`PolicyNotMet`), so the RSA code path is never entered.
+    - RUSTSEC-2023-0071 (`rsa`, Marvin) and RUSTSEC-2026-0387 (`crypto-bigint`, constant-time ops): both are timing leaks of **secret** RSA operands (private-key operations). `agm` holds no RSA private key: it makes algorithm-30 keys and signatures only, and its trust policy accepts nothing else for volumes (`PolicyNotMet`). RSA appears only to **verify** upstream signatures on the sign host (Debian `InRelease`, rustup `.asc`; check C4), where every operand is public, so neither leak applies.
     - RUSTSEC-2025-0144 (`ml-dsa`, timing in decomposition): decomposition runs only when **signing**, on the sign host, over `volume.json` that `agm` built itself. Verifying an untrusted volume does not exercise it, so an attacker watching the air gap gains nothing from it.
     - RUSTSEC-2026-0620 (`curve25519-dalek`, AVX-512 arithmetic): only builds with the non-default AVX-512 backend (`--cfg curve25519_dalek_backend=\"unstable_avx512\"`, nightly) are affected. `agm` builds on stable with the default backend.
     - Revisit all four when rPGP 0.23 lands; that is the trigger to re-run C1. Recorded as an open question in §13.
@@ -627,6 +627,24 @@ Each phase ends with its tests passing and the docs matching the code. Checks ar
 #### Phase 1a: the core loop, feedback-free, with the generic URL source
 
 Goal: one machine with an online store and two offline stores, exchanging channel releases end to end.
+
+**Status (2026-12-11).** Libraries are mostly done; the end-to-end loop is not, because five commands are stubs. Open work is tracked in `docs/tasks.md`.
+
+| Item | Status |
+|---|---|
+| workspace, clippy `pedantic`, `deny.toml`, CI | done; CI does not run `cargo deny` yet |
+| `agm-core`: store, CJSON, roots, trees, histories, bundle ids, `volume.json`, `tid`, carry transitions, names, state and repair lines | done |
+| `agm-archive`: writer with per-entry compression, bounded reader, resume | done |
+| export: volume writer, carried set (protocol §5.1), read-back, `agm copy` | done |
+| export: channel releases and seeds (cadence, overlap), `agm export` | **not started**; the command is a stub |
+| `agm-import`: staging, holes, transitions, activation, GC, `verify`, `backup`, signature check | done; import holds the volume in memory (task R3); `--drop-pending` not on the CLI |
+| `agm-sign`: single signer, trust store, policy | done; the age bound (`max_age`) is a TODO |
+| online side: `agm-src-http` fetch index and download logic, snapshot building | partial: no HTTP client, bodies in memory (R4); online GC, `metadata_retention` and `verify --online` not started |
+| `agm-pki`: CA, leaves, client trust setup | done |
+| `agm-serve`: lookups, overlays, filtered paths, `410`, TLS server | done as a library; serves blobs from memory; `agm serve`, the blocked log and DNS snippets not started |
+| CLI | `sync`, `plan`, `export`, `init`, `serve` are stubs (R5) |
+
+Written ahead of their phases: the parsers of `agm-src-cargo`, `-pypi`, `-apt`, `-git`, `-rustup`, `-uv` and `-ghrel`. They fetch nothing yet.
 
 **Check C1, before `agm-sign`:** rPGP's security status. Read its `docs/SECURITY_STATUS.md` (it mentions an audit by Radically Open Security), and run `cargo deny check advisories` on the workspace, in particular for the `ml-dsa` advisory rPGP once ignored. Record the result in §4. If it is not acceptable, re-evaluate `sequoia-openpgp` (§11.1).
 

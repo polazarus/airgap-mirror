@@ -264,7 +264,9 @@ fn check_file_path(file: &File) -> Result<(), Error> {
 ///
 /// They are not listed in `volume.json`: each is authenticated by being
 /// reachable from a root in `keep`, so the writer derives them by walking
-/// those trees.
+/// those trees. A blob that every allowed base of the transition already
+/// reaches is not carried, and a node every base reaches is not descended
+/// into (protocol §5.1).
 fn structural_entries(
     plan: &VolumePlan,
     source: &dyn BlobSource,
@@ -272,11 +274,13 @@ fn structural_entries(
 ) -> Result<BTreeMap<Hash, Structural>, Error> {
     let mut set = StructuralSet::new(source, payload, &plan.structural);
     for transition in &plan.transitions {
+        let present = crate::carried::present_in_bases(source, &transition.bases)?;
         let mut roots = transition.keep.clone();
         roots.sort_unstable();
         for hash in roots {
-            set.add_root(hash)?;
+            set.add_root(hash, &present)?;
         }
+        set.present.extend(present);
     }
     set.finish()
 }
@@ -296,6 +300,9 @@ struct StructuralSet<'a> {
     declared: &'a BTreeSet<Hash>,
     /// Every hash reached from `keep`, for the declared-blob check.
     reachable: BTreeSet<Hash>,
+    /// Every hash some transition's bases all hold: declared there, but not
+    /// carried.
+    present: BTreeSet<Hash>,
     /// The structural blobs found so far.
     blobs: BTreeMap<Hash, Structural>,
 }
@@ -313,27 +320,32 @@ impl<'a> StructuralSet<'a> {
             payload,
             declared,
             reachable: BTreeSet::new(),
+            present: BTreeSet::new(),
             blobs: BTreeMap::new(),
         }
     }
 
-    /// Add one kept root and the tree below it (protocol §5.2).
-    fn add_root(&mut self, hash: Hash) -> Result<(), Error> {
+    /// Add one kept root and the tree below it, except what `present`
+    /// holds (protocol §5.1, §5.2).
+    fn add_root(&mut self, hash: Hash, present: &BTreeSet<Hash>) -> Result<(), Error> {
+        if present.contains(&hash) {
+            return Ok(());
+        }
         let bytes = self.source.blob(&hash)?.ok_or(Error::MissingBlob(hash))?;
         let text = std::str::from_utf8(&bytes).map_err(|_| Error::RootNotUtf8(hash))?;
         let root = Root::from_cjson(text).map_err(|source| Error::Root { hash, source })?;
         self.reachable.insert(hash);
         insert_structural(&mut self.blobs, hash, root_path(&hash), bytes);
-        self.walk(root.tree, root.kind)
+        self.walk(root.tree, root.kind, present)
     }
 
     /// Walk the tree below `hash`, adding every node and every declared
     /// leaf; `kind` is the source type of the root the walk started from,
     /// which decides a leaf's default extension (protocol §5.2).
-    fn walk(&mut self, hash: Hash, kind: Kind) -> Result<(), Error> {
+    fn walk(&mut self, hash: Hash, kind: Kind, present: &BTreeSet<Hash>) -> Result<(), Error> {
         let mut stack = vec![hash];
         while let Some(hash) = stack.pop() {
-            if !self.reachable.insert(hash) {
+            if present.contains(&hash) || !self.reachable.insert(hash) {
                 continue;
             }
             let bytes = self.source.blob(&hash)?.ok_or(Error::MissingBlob(hash))?;
@@ -344,7 +356,9 @@ impl<'a> StructuralSet<'a> {
                     for entry in entries {
                         match entry.kind {
                             EntryKind::Tree => stack.push(entry.hash),
-                            EntryKind::File => self.add_leaf(entry.hash, &entry.name, kind)?,
+                            EntryKind::File => {
+                                self.add_leaf(entry.hash, &entry.name, kind, present)?;
+                            }
                         }
                     }
                 }
@@ -359,9 +373,16 @@ impl<'a> StructuralSet<'a> {
     /// Add one leaf the tree reaches, when the source declares it
     /// structural and it is not already a listed payload file
     /// (protocol §2, §5.2).
-    fn add_leaf(&mut self, hash: Hash, name: &str, kind: Kind) -> Result<(), Error> {
+    fn add_leaf(
+        &mut self,
+        hash: Hash,
+        name: &str,
+        kind: Kind,
+        present: &BTreeSet<Hash>,
+    ) -> Result<(), Error> {
         self.reachable.insert(hash);
-        if self.payload.contains(&hash) || !self.declared.contains(&hash) {
+        if present.contains(&hash) || self.payload.contains(&hash) || !self.declared.contains(&hash)
+        {
             return Ok(());
         }
         let bytes = self.source.blob(&hash)?.ok_or(Error::MissingBlob(hash))?;
@@ -378,10 +399,12 @@ impl<'a> StructuralSet<'a> {
     }
 
     /// The collected blobs. A declared blob that no kept root reaches is
-    /// an error: nothing would authenticate it (protocol §5.2).
+    /// an error: nothing would authenticate it (protocol §5.2). One that
+    /// every base of a transition already holds is fine: it is simply not
+    /// carried.
     fn finish(self) -> Result<BTreeMap<Hash, Structural>, Error> {
         for hash in self.declared {
-            if !self.reachable.contains(hash) {
+            if !self.reachable.contains(hash) && !self.present.contains(hash) {
                 return Err(Error::ExtraBlob(*hash));
             }
         }

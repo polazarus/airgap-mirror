@@ -1,0 +1,57 @@
+# Tasks: review of 2026-12-11
+
+Status: **open** (R1, R2, R6, R7, R8 done). This review covers `e65f02b..6c6bad0`. The build, clippy pedantic, fmt, 508 tests and `cargo deny` all pass; the issues below are what the tests don't cover. Tick a task in the change that does it.
+
+- [x] **R1. Import verifies signatures** (protocol §6.1 check 2, §9.2).
+  - *Problem:* `agm import` never reads `volume.json.sig` or the trust store. `src/import.rs`'s roundtrip test imports an unsigned volume into a store with no trust store, and it goes live.
+  - *Fix:* before staging anything, read `volume.json.sig` (bounded), and check it with `agm_sign::verify_volume_signature` against the store's trust store and policy. Reject with the protocol §6.5 codes (`bad-signature`, `untrusted-signer`, `policy-not-met`, `signature-too-old`); nothing is staged on rejection.
+  - *Done when:* tests cover a signed volume that applies, and rejection of each of:
+    - a missing signature;
+    - an untrusted signer;
+    - a `volume.json` changed after signing;
+    - an empty trust store.
+
+    The existing roundtrip test signs its volume.
+  - *Done 2026-12-11:* `src/import.rs` checks before reading any archive; four rejection tests; shared helpers in `src/test_signing.rs`. The age bound is still open (R11).
+
+- [x] **R2. Export computes the carried set** (protocol §5.1, §5.3).
+  - *Problem:* `agm-export` writes every structural blob reachable from `keep`, whatever the bases, and takes the payload `files` list from its caller. Nothing implements `carried = reachable(keep) − ⋂ reachable(root_x)`, so every volume re-sends all metadata.
+  - *Fix:* a function in `agm-core` (or `agm-export`) that, given `keep`, the allowed base roots and a blob source, returns the carried structural blobs and the carried payload files. `null` bases reach nothing. Export uses it for both.
+  - *Done when:*
+    - a release after an unchanged repository carries only the new root and the changed nodes;
+    - the seed-joined-site case (DESIGN §11.3 phase 1a) passes: a blob in `#40`, dropped in `#41`, back in `#43`, reaches a site that joined at `#41`.
+  - *Done 2026-12-11:* `agm_export::{reachable, present_in_bases, carried_files}`; the structural walk skips what every base reaches and doesn't descend into shared subtrees. Exact, but each base is walked in full (R13).
+
+- [ ] **R3. Import streams** (DESIGN §3.1, protocol §5.5).
+  - *Problem:* import holds every blob of the volume in memory (`Collected`: `BTreeMap<Hash, Vec<u8>>`).
+  - *Fix:* stream each matching entry into staging with `Store::insert_reader`, bounded by the listed size (payload) or `max_blob` (structural). Keep only hashes in memory.
+  - *Done when:* a test imports a payload larger than `inline_max` with memory bounded by one entry at a time.
+
+- [ ] **R4. Downloads stream** (`agm-src-http`).
+  - *Problem:* `Fetcher::get` returns the whole body as `Vec<u8>`.
+  - *Fix:* return a reader (or write to a sink); `fetch` hashes while storing through `Store::insert_reader`.
+  - *Done when:* the existing tests pass on the streaming API.
+
+- [ ] **R5. Wire the phase 1a loop** (DESIGN §11.3).
+  - *Problem:* `sync`, `plan`, `export`, `init` and `serve` print "not implemented yet"; `agm-src-http` has no real `Fetcher`.
+  - *Fix:* implement them in that order of usefulness for an end-to-end test: `init`, `export`, `serve`, then an HTTP `Fetcher` (hyper client on the rustls stack already in the tree) for `sync`, and `plan` for `http` repositories.
+  - *Done when:* the phase 1a end-to-end test runs through the binary's own commands.
+
+- [x] **R6. Advisory reasons** (`deny.toml`, DESIGN §4).
+  - *Problem:* the RSA ignores say "RSA is unused", but check C4 (phase 7) will verify RSA signatures.
+  - *Fix:* reword them: `agm` holds no RSA private keys, and only verifies RSA signatures; Marvin and the `crypto-bigint` issue concern private-key operations.
+
+- [x] **R7. Progress in the plan** (DESIGN §11.3).
+  - Mark each phase 1a item as done, partial or not started, and note the source crates written ahead of their phases (parsers only, no fetching).
+
+- [x] **R8. The `x-agm-hole` header** (protocol §7.1.1).
+  - `agm-serve` adds the blob hash to `410` answers in `x-agm-hole`. Specify it in §7.1.1 (useful to operators with `agm holes`), or drop it.
+  - *Done 2026-12-11:* specified in §7.1.1; the `410` now also carries the "blocked in transfer" body the spec already required. The blocked log is still open (R12).
+
+## Found while doing R1–R8
+
+- [ ] **R9. Serving streams blobs.** `agm-serve` reads a whole blob slice into memory per request (`body_bytes` → `blob_slice`); a multi-GB toolchain or LFS object costs that much RAM per client. Stream file-backed blobs from `objects/` in chunks; inline blobs are small.
+- [ ] **R10. CI runs `cargo deny`.** `.github/workflows/ci.yml` runs build, test, clippy and fmt, but not `cargo deny check`, which `AGENT.md` lists.
+- [ ] **R11. Signature age bound** (protocol §9.2). `verify_volume_signature` has a TODO: reject a signature created more than `max_age` (90 days) before the newest accepted volume. Record the newest accepted signature time in the store, and add `signature-too-old`.
+- [ ] **R12. The blocked log** (protocol §7.1.1). Requests answered `410` should go to a separate blocked log, as `404`s go to the wishlist. Nothing records them yet.
+- [ ] **R13. Base reachability at scale.** `present_in_bases` walks each base root in full. For crates.io-sized trees, cache the reachable set per root (it never changes: roots are immutable), or walk result and bases together by path and compare node hashes, falling back to the full set only where paths differ.

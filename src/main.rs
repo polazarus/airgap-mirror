@@ -16,6 +16,8 @@ use clap_complete::Shell;
 mod backup;
 mod copy;
 mod import;
+#[cfg(test)]
+mod test_signing;
 
 /// The offline store directory when `--store` is not given.
 const DEFAULT_STORE: &str = "./agm-store";
@@ -377,6 +379,9 @@ fn run_import(volume_dir: &Path, store_dir: &Path, verify: bool) -> ExitCode {
         if !write_stdout(line) {
             return ExitCode::FAILURE;
         }
+    }
+    if let Some(signer) = &report.signer {
+        write_stderr(&format!("signed by {signer}"));
     }
     for note in &report.notes {
         write_stderr(note);
@@ -1597,6 +1602,7 @@ mod tests {
         };
         let built =
             write_volume(&plan, &source, dir, &WriteOptions::default()).expect("write the volume");
+        crate::test_signing::sign(&built.path);
         VolumeFixture {
             built,
             payload: payload_path,
@@ -1610,6 +1616,7 @@ mod tests {
         let volume = temp_dir("backup-volume");
         let fixture = build_volume(&volume);
         assert_eq!(run_subscribe(FIXTURE_REPOSITORY, &store), ExitCode::SUCCESS);
+        crate::test_signing::trust(&store);
         let imported = import::run(&fixture.built.path, &store, true).expect("import the volume");
         assert!(imported.ok(), "{:?}", imported.notes);
 
@@ -1681,12 +1688,16 @@ mod tests {
         assert!(copy.join("README.txt").is_file());
         assert!(copy.join("payload/0001.zip").is_file());
         assert!(copy.join("meta/0001.zip").is_file());
-        assert_eq!(report.files, 4);
+        assert!(
+            copy.join(SIGNATURE_FILE).is_file(),
+            "the signature travels too"
+        );
+        assert_eq!(report.files, 5);
         assert!(report.bytes > 0, "{}", report.bytes);
         assert_eq!(report.entries, 4, "one payload file and three meta entries");
         assert_eq!(
             report.summary(),
-            format!("copied 4 files, {} bytes; verified 4 entries", report.bytes)
+            format!("copied 5 files, {} bytes; verified 4 entries", report.bytes)
         );
 
         let _ = fs::remove_dir_all(&volume);

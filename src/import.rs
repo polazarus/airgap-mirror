@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use agm_archive::reader::{self, Entry, Limits};
@@ -25,7 +26,7 @@ use agm_core::volume::{FileKind, Transition, Volume};
 use agm_import::import::STAGING_DIR;
 use agm_import::{Error as ImportError, ImportStore, staging};
 
-use crate::VOLUME_FILE;
+use crate::{SIGNATURE_FILE, VOLUME_FILE};
 
 /// What one import run did.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -47,6 +48,8 @@ pub(crate) struct Report {
     /// How many entries matched neither a payload file nor a structural
     /// blob, and were dropped.
     pub ignored: u64,
+    /// The fingerprint of the trusted signer whose signature was accepted.
+    pub signer: Option<String>,
 }
 
 impl Report {
@@ -64,6 +67,74 @@ impl Report {
             self.applied, self.waiting, self.staged
         )
     }
+}
+
+/// Check `volume.json.sig` beside the manifest against the trust store of
+/// the site, and return the accepted signer's fingerprint.
+///
+/// The signature file is read no further than [`agm_sign::MAX_SIGNATURE`]
+/// bytes, since it comes from the same media as the payload. An empty trust
+/// store accepts nothing: a site trusts no volume before `agm trust add`.
+fn check_signature(volume_dir: &Path, manifest: &[u8], store_dir: &Path) -> Result<String, String> {
+    let path = volume_dir.join(SIGNATURE_FILE);
+    let signature = read_bounded(&path, agm_sign::MAX_SIGNATURE).map_err(|error| match error {
+        Bounded::Missing => format!("bad-signature: {} is missing", path.display()),
+        Bounded::TooLarge => format!(
+            "bad-signature: {} is larger than {} bytes",
+            path.display(),
+            agm_sign::MAX_SIGNATURE
+        ),
+        Bounded::Io(error) => format!("reading {}: {error}", path.display()),
+    })?;
+    let trust = crate::read_trust(store_dir)?;
+    if trust.fingerprints().is_empty() {
+        return Err("untrusted-signer: the trust store is empty; run `agm trust add` first".into());
+    }
+    agm_sign::verify_volume_signature(&signature, manifest, &trust, &agm_sign::REQUIRED_ALGORITHMS)
+        .map(|verification| verification.fingerprint)
+        .map_err(|error| format!("{}: {error}", signature_code(&error)))
+}
+
+/// The protocol §6.5 code of a rejected signature.
+fn signature_code(error: &agm_sign::Error) -> &'static str {
+    match error {
+        agm_sign::Error::Untrusted
+        | agm_sign::Error::NotSignedByCertificate
+        | agm_sign::Error::Revoked { .. } => "untrusted-signer",
+        agm_sign::Error::PolicyNotMet { .. } => "policy-not-met",
+        _ => "bad-signature",
+    }
+}
+
+/// Why [`read_bounded`] failed.
+enum Bounded {
+    /// The file does not exist.
+    Missing,
+    /// The file is larger than the bound.
+    TooLarge,
+    /// Reading failed.
+    Io(std::io::Error),
+}
+
+/// Read the whole file at `path`, refusing one larger than `limit` bytes
+/// without reading past `limit + 1`.
+fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, Bounded> {
+    let file = fs::File::open(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Bounded::Missing
+        } else {
+            Bounded::Io(error)
+        }
+    })?;
+    let mut bytes = Vec::new();
+    let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    file.take(cap)
+        .read_to_end(&mut bytes)
+        .map_err(Bounded::Io)?;
+    if bytes.len() > limit {
+        return Err(Bounded::TooLarge);
+    }
+    Ok(bytes)
 }
 
 /// What one run collected from the volume, before anything is staged.
@@ -85,16 +156,24 @@ struct Collected {
 /// way `agm export` re-reads the medium it wrote (protocol §5.8); the
 /// `--no-verify` flag turns that off.
 ///
+/// Nothing is read from the archives, and nothing is staged, until the
+/// signatures over the exact bytes of `volume.json` satisfy the site's
+/// trust store (protocol §6.1 check 2, §9.2).
+///
 /// # Errors
 /// Returns the message for stderr when the manifest cannot be read or
-/// parsed, an archive cannot be scanned, a blob cannot be staged or
-/// committed, or a repository state cannot be read.
+/// parsed, its signature is missing or not accepted (the message starts
+/// with the protocol §6.5 code), an archive cannot be scanned, a blob
+/// cannot be staged or committed, or a repository state cannot be read.
 pub(crate) fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<Report, String> {
     let manifest = volume_dir.join(VOLUME_FILE);
-    let text = fs::read_to_string(&manifest)
-        .map_err(|error| format!("reading {}: {error}", manifest.display()))?;
+    let bytes =
+        fs::read(&manifest).map_err(|error| format!("reading {}: {error}", manifest.display()))?;
+    let signer = check_signature(volume_dir, &bytes, store_dir)?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| format!("parse-error: {} is not UTF-8", manifest.display()))?;
     let volume =
-        Volume::from_cjson(&text).map_err(|error| format!("{}: {error}", manifest.display()))?;
+        Volume::from_cjson(text).map_err(|error| format!("{}: {error}", manifest.display()))?;
     let store = ImportStore::open(store_dir).map_err(|error| error.to_string())?;
 
     let mut collected = Collected::default();
@@ -127,6 +206,7 @@ pub(crate) fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<R
     let mut report = Report {
         staged: count(hashes.len()),
         ignored,
+        signer: Some(signer),
         ..Report::default()
     };
     if verify {
@@ -591,6 +671,7 @@ mod tests {
         };
         let built = write_volume(&plan, &store, &dir.join("media"), &WriteOptions::default())
             .expect("write the volume");
+        crate::test_signing::sign(&built.path);
         (built, root, payload)
     }
 
@@ -602,11 +683,17 @@ mod tests {
             .tid()
             .expect("the transition has a tid");
 
-        // The volume imports into a fresh store: the transition applies,
-        // its root is live and its payload file is in the store.
+        // The volume imports into a fresh store that trusts its signer: the
+        // transition applies, its root is live and its payload file is in
+        // the store.
         let site = dir.join("site");
+        crate::test_signing::trust(&site);
         let report = run(&built.path, &site, true).expect("import the volume");
         assert!(report.ok(), "{:?}", report.notes);
+        assert_eq!(
+            report.signer.as_deref(),
+            Some(crate::test_signing::key().fingerprint().as_str())
+        );
         assert_eq!(report.summary(), "applied 1, waiting 0, staged 5 blobs");
         assert_eq!(report.lines, vec![format!("{REPOSITORY} 1 {tid} applied")]);
         assert_eq!(report.ignored, 0, "every entry of the volume is used");
@@ -655,6 +742,7 @@ mod tests {
         // data is complete (protocol §5.5 case 4, §7.1).
         fs::remove_file(built.path.join("payload/0001.zip")).expect("remove the payload archive");
         let holes = dir.join("site-without-payload");
+        crate::test_signing::trust(&holes);
         let report = run(&built.path, &holes, true).expect("import the partial volume");
         assert!(report.ok(), "{:?}", report.notes);
         assert_eq!(report.summary(), "applied 1, waiting 0, staged 4 blobs");
@@ -684,6 +772,7 @@ mod tests {
         let dir = temp_dir("no-verify");
         let (built, root, _payload) = exported(&dir);
         let site = dir.join("site");
+        crate::test_signing::trust(&site);
         let report = run(&built.path, &site, false).expect("import the volume");
         assert!(report.ok(), "{:?}", report.notes);
         assert_eq!(report.summary(), "applied 1, waiting 0, staged 5 blobs");
@@ -703,8 +792,81 @@ mod tests {
         fs::create_dir_all(&volume).expect("create the volume directory");
         fs::write(volume.join(super::VOLUME_FILE), r#"{"agm":"volume/1"}"#)
             .expect("write the manifest");
-        let error = run(&volume, &dir.join("site"), true).expect_err("refused");
+        // Signed and trusted, so the refusal is the parser's, not the
+        // signature check's.
+        crate::test_signing::sign(&volume);
+        let site = dir.join("site");
+        crate::test_signing::trust(&site);
+        let error = run(&volume, &site, true).expect_err("refused");
         assert!(error.contains("volume.json"), "{error}");
+        assert!(!error.starts_with("bad-signature"), "{error}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Assert that importing `volume` into `site` is refused with `code`,
+    /// and that nothing was staged or applied (protocol §6.1).
+    fn assert_refused(volume: &Path, site: &Path, code: &str) {
+        let error = run(volume, site, true).expect_err("the volume is refused");
+        assert!(error.starts_with(&format!("{code}: ")), "{error}");
+        let store = ImportStore::open(site).expect("open the site");
+        assert_eq!(store.state(REPOSITORY).expect("read the state"), None);
+        let staging = site.join(super::STAGING_DIR);
+        let staged = fs::read_dir(&staging).map_or(0, |entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().is_file())
+                .count()
+        });
+        assert_eq!(staged, 0, "nothing is staged from a refused volume");
+    }
+
+    #[test]
+    fn an_unsigned_volume_is_refused() {
+        let dir = temp_dir("unsigned");
+        let (built, _root, _payload) = exported(&dir);
+        fs::remove_file(built.path.join(crate::SIGNATURE_FILE)).expect("remove the signature");
+        let site = dir.join("site");
+        crate::test_signing::trust(&site);
+        assert_refused(&built.path, &site, "bad-signature");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_volume_by_an_untrusted_signer_is_refused() {
+        let dir = temp_dir("untrusted");
+        let (built, _root, _payload) = exported(&dir);
+        let other = agm_sign::SigningKey::generate("Other <other@example.com>")
+            .expect("generate another key");
+        let site = dir.join("site");
+        crate::test_signing::trust_only(&site, &other);
+        assert_refused(&built.path, &site, "untrusted-signer");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_manifest_changed_after_signing_is_refused() {
+        let dir = temp_dir("tampered");
+        let (built, _root, _payload) = exported(&dir);
+        let manifest = built.path.join(super::VOLUME_FILE);
+        let text = fs::read_to_string(&manifest).expect("read the manifest");
+        let tampered = text.replacen(REPOSITORY, "crates-top5001", 1);
+        assert_ne!(text, tampered, "the manifest names the repository");
+        fs::write(&manifest, tampered).expect("tamper with the manifest");
+        let site = dir.join("site");
+        crate::test_signing::trust(&site);
+        let error = run(&built.path, &site, true).expect_err("the volume is refused");
+        assert!(
+            error.starts_with("bad-signature: ") || error.starts_with("untrusted-signer: "),
+            "{error}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_trust_store_accepts_nothing() {
+        let dir = temp_dir("no-trust");
+        let (built, _root, _payload) = exported(&dir);
+        assert_refused(&built.path, &dir.join("site"), "untrusted-signer");
         let _ = fs::remove_dir_all(&dir);
     }
 }

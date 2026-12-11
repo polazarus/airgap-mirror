@@ -387,6 +387,7 @@ fn strip_port(host: &str) -> &str {
 fn body_bytes(view: &TreeView, body: &Body) -> Result<Bytes, ServeError> {
     match body {
         Body::Empty | Body::Redirect(_) => Ok(Bytes::new()),
+        Body::Text(text) => Ok(Bytes::from_static(text.as_bytes())),
         Body::Blob { hash, offset, len } => Ok(Bytes::from(view.blob_slice(*hash, *offset, *len)?)),
     }
 }
@@ -706,7 +707,7 @@ mod tests {
         // A path whose leaf is in the missing set (protocol §6.1).
         let (status, body) = exchange(addr, &config, "GET", HOST_A, HOLE_PATH).await;
         assert_eq!(status, 410);
-        assert_eq!(body, Vec::<u8>::new());
+        assert_eq!(body, http::BLOCKED.as_bytes());
         // A leaf the store has, at a path under a directory.
         let (status, body) = exchange(addr, &config, "GET", HOST_A, PAGE_PATH).await;
         assert_eq!(status, 200);
