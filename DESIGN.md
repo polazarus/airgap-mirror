@@ -640,7 +640,7 @@ Goal: one machine with an online store and two offline stores, exchanging channe
 | export: channel releases and seeds (cadence, overlap), `agm export` | **not started**; the command is a stub |
 | `agm-import`: staging, holes, transitions, activation, GC, `verify`, `backup`, signature check | done, streaming; `--drop-pending` not on the CLI |
 | `agm-sign`: single signer, trust store, policy | done; the age bound (`max_age`) is a TODO |
-| online side: `agm-src-http` fetch index and download logic, snapshot building | partial: no HTTP client, bodies in memory (R4); online GC, `metadata_retention` and `verify --online` not started |
+| online side: `agm-src-http` fetch index and download logic, snapshot building | partial: no HTTP client (streaming `Fetcher` API ready); online GC, `metadata_retention` and `verify --online` not started |
 | `agm-pki`: CA, leaves, client trust setup | done |
 | `agm-serve`: lookups, overlays, filtered paths, `410`, TLS server | done as a library; serves blobs from memory; `agm serve`, the blocked log and DNS snippets not started |
 | CLI | `sync`, `plan`, `export`, `init`, `serve` are stubs (R5) |

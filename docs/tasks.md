@@ -28,10 +28,11 @@ Status: **open** (R1, R2, R6, R7, R8 done). This review covers `e65f02b..6c6bad0
   - *Done when:* a test imports a payload larger than `inline_max` with memory bounded by one entry at a time.
   - *Done 2026-12-11:* `ImportStore::receive` streams an entry to `staging/incoming/` while hashing it, and the caller keeps or drops it; commits and transitions stream staged files through `WriteTxn::insert_reader`; reachability reads one node at a time from staging. Tests: a 3 MiB payload lands in `objects/`; an altered entry leaves nothing staged. Fixed on the way: an entry with a bad ZIP checksum aborted the whole import; it is now a hole, as §5.5 says.
 
-- [ ] **R4. Downloads stream** (`agm-src-http`).
+- [x] **R4. Downloads stream** (`agm-src-http`).
   - *Problem:* `Fetcher::get` returns the whole body as `Vec<u8>`.
   - *Fix:* return a reader (or write to a sink); `fetch` hashes while storing through `Store::insert_reader`.
   - *Done when:* the existing tests pass on the streaming API.
+  - *Done 2026-12-11:* `Fetcher::get` returns a body reader; `fetch` and `fetch_resumable` copy it into a caller's `Write` sink while hashing (the prefix is hashed from a reader, not held). Fixed on the way: a `200` to a ranged request was appended to the prefix; it is now `FetchError::RangeIgnored`. Storing into the store without a known hash is left to the `sync` wiring (R5).
 
 - [ ] **R5. Wire the phase 1a loop** (DESIGN §11.3).
   - *Problem:* `sync`, `plan`, `export`, `init` and `serve` print "not implemented yet"; `agm-src-http` has no real `Fetcher`.
