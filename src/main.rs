@@ -333,7 +333,7 @@ enum BothSubcommands {
     },
     /// Print shell completions for agm.
     Completions {
-        /// Shell to generate completions for.
+        /// Shell to generate completions for; that of $SHELL when absent.
         #[arg(value_name = "SHELL")]
         shell: Option<Shell>,
     },
@@ -364,7 +364,10 @@ fn run(cli: &Cli) -> ExitCode {
     if let Some(both) = &cli.both.command {
         return run_both(both);
     }
-    todo_command("agm")
+    // No subcommand: the help, as a usage error.
+    let help = <Cli as clap::CommandFactory>::command().render_help();
+    write_stderr(help.to_string().trim_end());
+    ExitCode::from(2)
 }
 
 fn run_online(commands: &OnlineSubcommands) -> ExitCode {
@@ -498,7 +501,11 @@ fn run_both(commands: &BothSubcommands) -> ExitCode {
         BothSubcommands::Copy { volume, medium } => run_copy(volume, medium),
         BothSubcommands::Completions { shell } => match shell {
             Some(shell) => print_completions(*shell),
-            None => todo_command("completions"),
+            // The shell of `$SHELL`, when it is one clap knows.
+            None => match Shell::from_env() {
+                Some(shell) => print_completions(shell),
+                None => fail(&"no shell given, and $SHELL names none agm knows"),
+            },
         },
     }
 }
@@ -1129,11 +1136,6 @@ fn run_export(
         }
         Err(error) => fail(&error),
     }
-}
-
-fn todo_command(name: &str) -> ExitCode {
-    writeln!(io::stderr(), "not implemented yet: {name}").ok();
-    ExitCode::FAILURE
 }
 
 #[allow(clippy::missing_panics_doc, reason = "tests assert, which fail loudly")]
