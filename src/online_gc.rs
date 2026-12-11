@@ -51,6 +51,11 @@ pub(crate) fn gc(online: &Online, now: Timestamp) -> Result<GcReport, String> {
     let mut report = GcReport::default();
     let retired = retain(online, now, &mut report)?;
     let marked = mark(online, &retired)?;
+    // One transaction for the sweep, not a commit per blob (check C5).
+    let mut txn = online
+        .store
+        .begin_write()
+        .map_err(|error| error.to_string())?;
     for hash in online.store.list().map_err(|error| error.to_string())? {
         if marked.contains(&hash) {
             report.kept += 1;
@@ -58,16 +63,14 @@ pub(crate) fn gc(online: &Online, now: Timestamp) -> Result<GcReport, String> {
         }
         let size = online
             .store
-            .open_blob(&hash)
+            .size(&hash)
             .map_err(|error| error.to_string())?
-            .map_or(0, |blob| blob.len());
-        online
-            .store
-            .remove(&hash)
-            .map_err(|error| error.to_string())?;
+            .unwrap_or(0);
+        txn.remove(&hash).map_err(|error| error.to_string())?;
         report.removed += 1;
         report.bytes_freed += size;
     }
+    txn.commit().map_err(|error| error.to_string())?;
     Ok(report)
 }
 

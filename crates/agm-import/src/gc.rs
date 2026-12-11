@@ -77,17 +77,18 @@ impl ImportStore {
             report.already_missing.sort();
             return Ok(report);
         }
+        // One transaction for the whole sweep: a commit per blob would
+        // cost an fsync each and fragment the database (check C5).
+        let mut txn = self.store().begin_write()?;
         for hash in self.store().list()? {
             if !marked.contains(&hash) {
-                let size = self
-                    .store()
-                    .get(&hash)?
-                    .map_or(0, |bytes| bytes.len() as u64);
-                self.store().remove(&hash)?;
+                let size = self.store().size(&hash)?.unwrap_or(0);
+                txn.remove(&hash)?;
                 report.removed += 1;
                 report.bytes_freed += size;
             }
         }
+        txn.commit()?;
         Ok(report)
     }
 
@@ -245,7 +246,7 @@ impl ImportStore {
                             if !marked.insert(entry.hash) {
                                 continue;
                             }
-                            if self.store().get(&entry.hash)?.is_none() {
+                            if !self.store().contains(&entry.hash)? {
                                 absent.push(entry.hash);
                                 *damaged = true;
                             }

@@ -591,6 +591,29 @@ impl Store {
         Ok(self.object_path(hash).exists())
     }
 
+    /// The size of the blob `hash` in bytes, without reading a large one:
+    /// a file's length comes from its metadata.
+    ///
+    /// Returns `Ok(None)` if the store does not contain the blob.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be read.
+    pub fn size(&self, hash: &Hash) -> Result<Option<u64>, Error> {
+        {
+            let txn = self.db.begin_read().map_err(redb_err)?;
+            let table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
+            if let Some(guard) = table.get(hash).map_err(redb_err)? {
+                // Inline blobs are below `inline_max`: the copy is small.
+                return Ok(Some(guard.value().len() as u64));
+            }
+        }
+        match fs::metadata(self.object_path(hash)) {
+            Ok(metadata) => Ok(Some(metadata.len())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::Io(e)),
+        }
+    }
+
     /// Remove the blob `hash`, if present.
     ///
     /// Removing a blob that is not present is not an error.
@@ -1039,6 +1062,19 @@ mod tests {
             }
         }
         txn.commit().unwrap();
+    }
+
+    #[test]
+    fn size_reads_neither_kind_of_blob() {
+        let root = temp_root("size");
+        let store = Store::open_with(&root, &StoreOptions { inline_max: 16 }).expect("open");
+        let small = b"small".to_vec();
+        let large = vec![7u8; 100];
+        let small_hash = store.insert(&Hash::of(&small), &small).expect("small");
+        let large_hash = store.insert(&Hash::of(&large), &large).expect("large");
+        assert_eq!(store.size(&small_hash).expect("size"), Some(5));
+        assert_eq!(store.size(&large_hash).expect("size"), Some(100));
+        assert_eq!(store.size(&Hash::of(b"absent")).expect("size"), None);
     }
 
     #[test]
