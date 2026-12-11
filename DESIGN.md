@@ -576,7 +576,7 @@ keep_catchups      = false    # protocol §4.0
 | Need | Choice | Note |
 |---|---|---|
 | async runtime, HTTP client and server | `tokio`, `hyper`, `hyper-util` | one stack for both sides |
-| TLS | `rustls` with the `ring` provider | avoids aws-lc's cmake build |
+| TLS and certificates | `rustls` with the `ring` provider; `ring` also backs `rcgen` and `x509-parser` | **the one C exception:** `ring` compiles vendored C and assembly (BoringSSL-derived) with `cc`. It needs a C compiler at build time, but no system library and no cmake (unlike `aws-lc-rs`). Kept for maturity over the pure-Rust providers (`rustls-graviola`, `rustls-rustcrypto`), checked 2026-12-11. |
 | certificates | `rcgen` | |
 | hashing | `sha2` | |
 | bundle signatures | `pgp` (rPGP) with `default-features = false, features = ["pqc"]` | OpenPGP v6, ML-DSA-65+Ed25519 (§4). About 157 crates in total, no C. Chosen over `sequoia-openpgp` (about 172 crates), whose pure-Rust backend Sequoia itself still calls "not production ready" |
@@ -745,6 +745,7 @@ Decided 2026-12-08:
 18. **Tier-1 report:** leaves only on outbound media, write-once preferably. There is no paper encoding; paper is for state and repair lines.
 19. **CLI:** `clap` with `clap_complete`, for help on every command and shell completions.
 20. **Store:** hybrid. Small blobs (under 64 KiB) and all metadata live in a `redb` database; large blobs stay plain files. Local only: the protocol is unchanged (§3.1).
+21. **`ring` stays:** it is the one dependency that compiles C (vendored, through `cc`, no system library). The pure-Rust rustls providers were evaluated on 2026-12-11 and judged less mature (§11.1).
 
 ## 13. Open questions
 

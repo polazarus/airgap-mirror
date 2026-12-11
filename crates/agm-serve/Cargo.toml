@@ -20,7 +20,8 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 # Adapts tokio streams to hyper's IO traits (`TokioIo`).
 hyper-util = { version = "0.1", features = ["tokio"] }
-# TLS with the `ring` provider, and no C build (DESIGN §11.1).
+# TLS with the `ring` provider: the one C exception, vendored and built
+# with `cc`, no system library or cmake (DESIGN §11.1, decision 21).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # The certificates and keys of `agm-pki` arrive as PEM text.
 rustls-pemfile = "2"

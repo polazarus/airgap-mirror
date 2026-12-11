@@ -13,7 +13,7 @@
 
 - **Docs first:** a design or format change goes into the docs, in the same change as the code.
 - **Plan:** work follows the phases in `DESIGN.md` §11.3. Run each check (C1–C4) when its phase says, and record the outcome there.
-- **Minimal dependencies:** pure Rust, no C. Discuss every new crate (DESIGN §11.1). The only external binaries are `git` and, optionally, `xorriso`.
+- **Minimal dependencies:** pure Rust, no C, except `ring` (vendored C and assembly for TLS and certificates, DESIGN §11.1); no other crate that builds C or links a system library. Discuss every new crate (DESIGN §11.1). The only external binaries are `git` and, optionally, `xorriso`.
 - **Determinism:** online outputs depend only on inputs, configuration, histories and the reference time. No clock reads, no randomness, sorted iteration.
 - **No site state online:** never store or log what a site sends after its planning run.
 - **Strict parsing:** unknown fields are errors. Bound every read from transfer media.
