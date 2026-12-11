@@ -26,7 +26,9 @@ use agm_core::naming::{self, Category};
 use agm_core::root::{Kind, Root, is_rfc3339_utc};
 use agm_core::store::Hash;
 use agm_core::tree::{EntryKind, Node};
-use agm_core::volume::{self, File, FileKind, MetaArchive, Totals, Volume, is_bundle_id};
+use agm_core::volume::{
+    self, File, FileKind, MetaArchive, Totals, Transition, Volume, is_bundle_id,
+};
 
 use crate::error::Error;
 use crate::source::{BlobRead, BlobSource};
@@ -284,6 +286,24 @@ fn structural_entries(
         set.present.extend(present);
     }
     set.finish()
+}
+
+/// The bytes of the structural blobs `transition` carries alone
+/// (protocol §5.1), for sizing a volume before it is planned.
+pub(crate) fn structural_bytes(
+    source: &dyn BlobSource,
+    transition: &Transition,
+    declared: &BTreeSet<Hash>,
+) -> Result<u64, Error> {
+    let payload: BTreeSet<Hash> = transition.files.iter().map(|file| file.sha256).collect();
+    let mut set = StructuralSet::new(source, &payload, declared);
+    let present = crate::carried::present_in_bases(source, &transition.bases)?;
+    let mut roots = transition.keep.clone();
+    roots.sort_unstable();
+    for hash in roots {
+        set.add_root(hash, &present)?;
+    }
+    Ok(total(set.blobs.values().map(|blob| length(&blob.bytes))))
 }
 
 /// The structural blobs of a volume while they are collected.

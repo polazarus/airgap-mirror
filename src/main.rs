@@ -99,6 +99,10 @@ enum OnlineSubcommands {
         /// Destination medium or directory.
         #[arg(long, value_name = "DIR")]
         to: PathBuf,
+        /// Most bytes per volume, such as 4GB or 700MiB; a bigger export
+        /// is split across volumes. No limit when absent.
+        #[arg(long, value_name = "SIZE", value_parser = online::parse_size)]
+        volume_size: Option<u64>,
         /// Reference time, RFC 3339 UTC; now when absent.
         #[arg(long, value_name = "TIME")]
         reference_time: Option<String>,
@@ -348,6 +352,7 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
             channel,
             seed: _,
             to,
+            volume_size,
             reference_time,
             online,
         } => {
@@ -355,7 +360,13 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
                 Some(name) => online_cmds::ExportKind::Channel(name.clone()),
                 None => online_cmds::ExportKind::Seed,
             };
-            run_export(online, &kind, to, reference_time.as_deref())
+            run_export(
+                online,
+                &kind,
+                to,
+                volume_size.unwrap_or(0),
+                reference_time.as_deref(),
+            )
         }
         OnlineSubcommands::Sign { volume, key, at } => run_sign(volume, key, at),
     }
@@ -944,29 +955,34 @@ fn run_export(
     dir: &Path,
     kind: &online_cmds::ExportKind,
     to: &Path,
+    volume_size: u64,
     given: Option<&str>,
 ) -> ExitCode {
     let result = reference_time(given).and_then(|time| {
-        online::Online::open(dir).and_then(|online| online_cmds::export(&online, kind, to, &time))
+        online::Online::open(dir)
+            .and_then(|online| online_cmds::export(&online, kind, to, &time, volume_size))
     });
     match result {
-        Ok(built) => {
-            for transition in &built.manifest.transitions {
-                writeln!(
-                    io::stdout(),
-                    "{} #{}: {} files",
-                    transition.repository,
-                    transition.result.seq,
-                    transition.files.len()
-                )
-                .ok();
+        Ok(volumes) => {
+            for built in &volumes {
+                for transition in &built.manifest.transitions {
+                    let what = if transition.is_carry() {
+                        "carry for"
+                    } else {
+                        "to"
+                    };
+                    writeln!(
+                        io::stdout(),
+                        "{} {what} #{}: {} files",
+                        transition.repository,
+                        transition.result.seq,
+                        transition.files.len()
+                    )
+                    .ok();
+                }
+                writeln!(io::stdout(), "wrote {}", built.path.display()).ok();
             }
-            writeln!(
-                io::stdout(),
-                "wrote {}; sign it with `agm sign`",
-                built.path.display()
-            )
-            .ok();
+            writeln!(io::stdout(), "sign each volume with `agm sign`").ok();
             ExitCode::SUCCESS
         }
         Err(error) => fail(&error),
@@ -1074,6 +1090,46 @@ mod tests {
                 }) if channel == "weekly" && to == Path::new("/media/x")
             ),
             "`agm export --channel weekly --to /media/x` should parse"
+        );
+    }
+
+    #[test]
+    fn parses_export_volume_size() {
+        let parsed = Cli::try_parse_from([
+            "agm",
+            "export",
+            "--seed",
+            "--to",
+            "/media/x",
+            "--volume-size",
+            "4.7GB",
+        ]);
+        assert!(
+            matches!(
+                parsed,
+                Ok(Cli {
+                    online: OnlineCommands {
+                        command: Some(OnlineSubcommands::Export {
+                            volume_size: Some(4_700_000_000),
+                            ..
+                        }),
+                    },
+                    ..
+                })
+            ),
+            "`--volume-size 4.7GB` should parse"
+        );
+        assert!(
+            Cli::try_parse_from([
+                "agm",
+                "export",
+                "--seed",
+                "--to",
+                "x",
+                "--volume-size",
+                "4.7XB"
+            ])
+            .is_err()
         );
     }
 

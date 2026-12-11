@@ -1036,3 +1036,110 @@ fn a_source_holding_another_size_fails_the_export() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_export_that_fits_is_one_volume() {
+    let case = fixture(&[("a.crate", &[1u8; 300]), ("b.crate", &[2u8; 300])]);
+    for capacity in [0, 1 << 30] {
+        let plans = crate::plan_volumes(
+            &case.source,
+            BUNDLE,
+            CREATED,
+            &case.plan.transitions,
+            &case.plan.structural,
+            capacity,
+        )
+        .unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!((plans[0].volume, plans[0].volumes), (1, 1));
+        assert_eq!(plans[0].transitions, case.plan.transitions);
+        assert_eq!(plans[0].structural, case.plan.structural);
+    }
+}
+
+#[test]
+fn a_transition_bigger_than_a_volume_becomes_carries() {
+    let case = fixture(&[
+        ("a.crate", &[1u8; 3000]),
+        ("b.crate", &[2u8; 3000]),
+        ("c.crate", &[3u8; 3000]),
+    ]);
+    let transition = &case.plan.transitions[0];
+    let meta =
+        crate::write::structural_bytes(&case.source, transition, &case.plan.structural).unwrap();
+    // Room for one file at a time, with the structural blobs.
+    assert!(meta < 2500, "{meta}");
+    let capacity = meta + 3500;
+    let plans = crate::plan_volumes(
+        &case.source,
+        BUNDLE,
+        CREATED,
+        &case.plan.transitions,
+        &case.plan.structural,
+        capacity,
+    )
+    .unwrap();
+    // One carry per file, and the transition with the last one.
+    assert_eq!(plans.len(), 3);
+    for (index, plan) in plans.iter().enumerate() {
+        assert_eq!(plan.volume as usize, index + 1);
+        assert_eq!(plan.volumes, 3);
+        assert!(plan.transitions[0].is_carry(), "volume {}", plan.volume);
+        assert_eq!(plan.transitions[0].files, [transition.files[index].clone()]);
+    }
+    let main = &plans[2].transitions[1];
+    assert_eq!(main.files, Vec::<File>::new());
+    assert_eq!(
+        (main.bases.clone(), main.result),
+        (transition.bases.clone(), transition.result)
+    );
+    let needed: Vec<u32> = main.needs.iter().map(|need| need.volume).collect();
+    assert_eq!(needed, [1, 2, 3]);
+    assert!(main.needs.iter().all(|need| need.bundle == BUNDLE));
+    // Each volume is written within the limit, and reads back.
+    let dir = temp_dir("carries");
+    let options = WriteOptions {
+        max_volume_bytes: capacity,
+        ..WriteOptions::default()
+    };
+    for plan in &plans {
+        let built = write_volume(plan, &case.source, &dir, &options).unwrap();
+        let read = read_back(&built).unwrap();
+        assert!(read.missing.is_empty() && read.bad.is_empty(), "{read:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_bigger_than_a_volume_cannot_be_split() {
+    let case = fixture(&[("huge.crate", &[7u8; 1000])]);
+    let error = crate::plan_volumes(
+        &case.source,
+        BUNDLE,
+        CREATED,
+        &case.plan.transitions,
+        &case.plan.structural,
+        900,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Carry(agm_core::carry::Error::FileTooLarge { size: 1000, .. })
+        ),
+        "{error}"
+    );
+    let error = crate::plan_volumes(
+        &case.source,
+        BUNDLE,
+        CREATED,
+        &case.plan.transitions,
+        &case.plan.structural,
+        10,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, Error::StructuralTooBig { limit: 10, .. }),
+        "{error}"
+    );
+}

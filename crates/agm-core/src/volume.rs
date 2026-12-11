@@ -498,6 +498,14 @@ impl Transition {
         Ok(transition)
     }
 
+    /// Whether this is a carry transition: its single base is its own
+    /// result, so it changes nothing and only brings files that another
+    /// transition of the same bundle `needs` (protocol §5.3).
+    #[must_use]
+    pub fn is_carry(&self) -> bool {
+        self.bases == [Some(self.result)]
+    }
+
     /// Validate the transition's invariants (protocol §5.3).
     ///
     /// # Errors
@@ -524,12 +532,22 @@ impl Transition {
         if self.result.seq == 0 {
             return Err(invalid(&format!("{path}.result.seq"), 0));
         }
-        for base in self.bases.iter().flatten() {
-            if base.seq >= self.result.seq {
+        if self.is_carry() {
+            // A carry changes nothing and depends on nothing (§5.3).
+            if !self.needs.is_empty() {
                 return Err(field(
-                    &format!("{path}.bases"),
-                    "a base must be older than the result",
+                    &format!("{path}.needs"),
+                    "a carry transition needs nothing",
                 ));
+            }
+        } else {
+            for base in self.bases.iter().flatten() {
+                if base.seq >= self.result.seq {
+                    return Err(field(
+                        &format!("{path}.bases"),
+                        "a base must be older than the result, except in a carry transition",
+                    ));
+                }
             }
         }
         if self.keep.is_empty() {
@@ -1136,6 +1154,19 @@ mod tests {
             seq: 42,
             root: hash(2),
         })];
+        assert!(volume.to_cjson().is_err());
+        // Except in a carry, whose single base is its result (§6.1 check
+        // 3), and which needs nothing.
+        let mut volume = sample();
+        let result = volume.transitions[0].result;
+        volume.transitions[0].bases = vec![Some(result)];
+        assert!(volume.transitions[0].is_carry());
+        let text = volume.to_cjson().unwrap();
+        assert_eq!(Volume::from_cjson(&text).unwrap(), volume);
+        volume.transitions[0].needs = vec![Need {
+            bundle: volume.bundle.clone(),
+            volume: 1,
+        }];
         assert!(volume.to_cjson().is_err());
         // keep must contain the result root.
         let mut volume = sample();

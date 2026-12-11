@@ -59,6 +59,13 @@ pub enum Error {
         /// What is wrong with it.
         message: String,
     },
+    /// A staged volume manifest no longer parses: staging was altered.
+    StagedVolume {
+        /// The file name below `staging/volumes/`.
+        name: String,
+        /// What is wrong with it.
+        message: String,
+    },
     /// A blob, history or store error from `agm-core`.
     Store(StoreError),
     /// A CJSON error while reading or writing a state document.
@@ -92,6 +99,9 @@ impl fmt::Display for Error {
             } => {
                 write!(f, "the state of {repository:?}: {message}")
             }
+            Error::StagedVolume { name, message } => {
+                write!(f, "the staged volume {name}: {message}")
+            }
             Error::Store(error) => write!(f, "store error: {error}"),
             Error::Cjson(error) => write!(f, "CJSON error: {error}"),
         }
@@ -111,7 +121,8 @@ impl std::error::Error for Error {
             | Error::NotKept { .. }
             | Error::UnknownRepository(_)
             | Error::InvalidRepository(_)
-            | Error::State { .. } => None,
+            | Error::State { .. }
+            | Error::StagedVolume { .. } => None,
         }
     }
 }

@@ -268,9 +268,10 @@ pub(crate) fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<R
             .commit_staged(hash)
             .map_err(|error| format!("committing {hash}: {error}"))?;
     }
-    for transition in &volume.transitions {
-        apply_transition(&store, &volume, transition, &mut report);
-    }
+    store
+        .stage_volume(&volume, &bytes)
+        .map_err(|error| format!("staging the manifest: {error}"))?;
+    apply_staged(&store, &volume, &mut report)?;
     record_newest_signature(store_dir, verification.created)?;
     Ok(report)
 }
@@ -568,65 +569,203 @@ fn verify_staged(store: &ImportStore, hashes: &[Hash]) -> Result<(), String> {
     Ok(())
 }
 
-/// Apply one transition and record its line (protocol §6.3).
+/// What became of one staged transition in this run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// Not tried yet, or waiting for its base or for a carry volume.
+    Waiting,
+    /// It moved its repository forward; `false` when the result is
+    /// recorded but not live (protocol §6.3 step 4).
+    Applied(bool),
+    /// A replay or an older snapshot, which changes nothing.
+    Ignored,
+    /// It failed, with the message.
+    Failed(String),
+}
+
+/// Apply every staged transition that can apply, until none can, and
+/// report those of `current` (protocol §6.3).
 ///
-/// A transition that fails for a reason other than waiting for its base
-/// prints its error and no status line, since none of the three statuses
-/// is true of it; the run then fails.
-fn apply_transition(
-    store: &ImportStore,
-    volume: &Volume,
-    transition: &Transition,
-    report: &mut Report,
-) {
-    let repository = &transition.repository;
-    let seq = transition.result.seq;
-    let tid = tid_or_dash(transition);
-    // The state before the apply says whether the transition could move
-    // the repository forward at all (protocol §6.3).
-    let before = match store.state(repository) {
-        Ok(state) => state.map_or(0, |state| state.seq),
-        Err(error) => {
-            report.failed = true;
-            report
-                .notes
-                .push(format!("{repository} {seq} {tid}: {error}"));
-            return;
-        }
-    };
-    let status = match store.apply(volume, transition) {
-        Ok(applied) => {
-            if seq > before {
-                report.applied += 1;
-                if !applied.activated {
-                    // The result is recorded, not live: a structural blob
-                    // is still missing (protocol §6.3 step 4).
-                    report.notes.push(format!(
-                        "{repository} {seq} {tid}: the result root is held until its structural data is present"
-                    ));
+/// The candidates are the transitions of every staged volume, `current`
+/// included, so a volume that arrived before its base, or before the
+/// carries it `needs`, applies in the run that brings the missing piece.
+/// They are tried highest `result.seq` first, and after each one that
+/// applies the search starts over, since the state moved. A transition of
+/// an earlier volume is tried only while it would move its repository
+/// forward; one of `current` is always tried, so an exact replay still
+/// fills holes. A transition that `needs` carries applies with their
+/// files, and only once every volume it names is staged. Carries
+/// themselves never apply: they only bring files (protocol §5.3).
+///
+/// Volumes none of whose transitions can apply any more are forgotten.
+///
+/// # Errors
+/// Returns the message for stderr when staging or a state document cannot
+/// be read.
+fn apply_staged(store: &ImportStore, current: &Volume, report: &mut Report) -> Result<(), String> {
+    let staged = store.staged_volumes().map_err(|error| error.to_string())?;
+    let is_current =
+        |volume: &Volume| volume.bundle == current.bundle && volume.volume == current.volume;
+    let mut candidates: Vec<(&Volume, &Transition)> = staged
+        .iter()
+        .flat_map(|volume| volume.transitions.iter().map(move |t| (volume, t)))
+        .filter(|(_, transition)| !transition.is_carry())
+        .collect();
+    candidates.sort_by_key(|(_, transition)| std::cmp::Reverse(transition.result.seq));
+    let mut outcomes = vec![Outcome::Waiting; candidates.len()];
+    'search: loop {
+        for (index, (volume, transition)) in candidates.iter().enumerate() {
+            if outcomes[index] != Outcome::Waiting {
+                continue;
+            }
+            let before = state_seq(store, &transition.repository)?;
+            if !is_current(volume) && before.is_none_or(|seq| transition.result.seq <= seq) {
+                outcomes[index] = Outcome::Ignored;
+                continue;
+            }
+            let Some(whole) = with_carries(store, &staged, transition) else {
+                continue;
+            };
+            outcomes[index] = match store.apply(volume, &whole) {
+                Ok(applied) if transition.result.seq > before.unwrap_or(0) => {
+                    outcomes[index] = Outcome::Applied(applied.activated);
+                    continue 'search;
                 }
-                "applied"
-            } else {
-                // A replay or an older volume, which never rolls the
-                // repository back (protocol §6.3).
-                "ignored"
+                Ok(_) => Outcome::Ignored,
+                Err(ImportError::WaitingForBase(_)) => Outcome::Waiting,
+                Err(error) => Outcome::Failed(error.to_string()),
+            };
+        }
+        break;
+    }
+    // The lines of `current`, in manifest order, then what else applied.
+    for transition in &current.transitions {
+        // `staged` holds the current manifest too, equal to `current`.
+        let found = candidates
+            .iter()
+            .position(|(volume, candidate)| is_current(volume) && *candidate == transition);
+        let outcome = found.map_or(Outcome::Waiting, |index| outcomes[index].clone());
+        if transition.is_carry() {
+            report_line(report, transition, "carried");
+        } else {
+            report_outcome(report, transition, &outcome, true);
+        }
+    }
+    for (index, (volume, transition)) in candidates.iter().enumerate() {
+        if !is_current(volume) && matches!(outcomes[index], Outcome::Applied(_)) {
+            report_outcome(report, transition, &outcomes[index], false);
+        }
+    }
+    for volume in &staged {
+        if spent(store, volume)? {
+            store
+                .unstage_volume(&volume.bundle, volume.volume)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// `transition` with the files of the carries it `needs`, or `None` while
+/// a volume it names is not staged (protocol §5.3, §6.3).
+fn with_carries(
+    store: &ImportStore,
+    staged: &[Volume],
+    transition: &Transition,
+) -> Option<Transition> {
+    let mut files = transition.files.clone();
+    for need in &transition.needs {
+        if !store.volume_staged(&need.bundle, need.volume) {
+            return None;
+        }
+        let volume = staged
+            .iter()
+            .find(|volume| volume.bundle == need.bundle && volume.volume == need.volume)?;
+        for carry in &volume.transitions {
+            if carry.is_carry()
+                && carry.repository == transition.repository
+                && carry.result == transition.result
+            {
+                files.extend(carry.files.iter().cloned());
             }
         }
-        Err(ImportError::WaitingForBase(_)) => {
-            report.waiting += 1;
+    }
+    Some(Transition {
+        files,
+        needs: Vec::new(),
+        ..transition.clone()
+    })
+}
+
+/// Whether no transition of `volume` can apply any more: each repository
+/// is unsubscribed or already at or past its result.
+fn spent(store: &ImportStore, volume: &Volume) -> Result<bool, String> {
+    for transition in &volume.transitions {
+        if state_seq(store, &transition.repository)?.is_some_and(|seq| seq < transition.result.seq)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The sequence number of a subscribed repository, `None` for one with no
+/// state.
+fn state_seq(store: &ImportStore, repository: &str) -> Result<Option<u64>, String> {
+    store
+        .state(repository)
+        .map(|state| state.map(|state| state.seq))
+        .map_err(|error| format!("{repository}: {error}"))
+}
+
+/// Record the line, notes and counts of one transition's outcome.
+///
+/// A transition that failed prints its error and no status line, since
+/// none of the statuses is true of it; the run then fails. Only the
+/// current volume's transitions count as waiting.
+fn report_outcome(report: &mut Report, transition: &Transition, outcome: &Outcome, current: bool) {
+    let status = match outcome {
+        Outcome::Applied(activated) => {
+            report.applied += 1;
+            if !activated {
+                report.notes.push(format!(
+                    "{} {} {}: the result root is held until its structural data is present",
+                    transition.repository,
+                    transition.result.seq,
+                    tid_or_dash(transition)
+                ));
+            }
+            "applied"
+        }
+        Outcome::Ignored => "ignored",
+        Outcome::Waiting => {
+            if current {
+                report.waiting += 1;
+            }
             "waiting"
         }
-        Err(error) => {
+        Outcome::Failed(error) => {
             report.failed = true;
-            report
-                .notes
-                .push(format!("{repository} {seq} {tid}: {error}"));
+            report.notes.push(format!(
+                "{} {} {}: {error}",
+                transition.repository,
+                transition.result.seq,
+                tid_or_dash(transition)
+            ));
             return;
         }
     };
-    report
-        .lines
-        .push(format!("{repository} {seq} {tid} {status}"));
+    report_line(report, transition, status);
+}
+
+/// Add the status line `<repository> <seq> <tid-or-dash> <status>`.
+fn report_line(report: &mut Report, transition: &Transition, status: &str) {
+    report.lines.push(format!(
+        "{} {} {} {status}",
+        transition.repository,
+        transition.result.seq,
+        tid_or_dash(transition)
+    ));
 }
 
 /// The transition id, or `-` when the transition is not valid enough to

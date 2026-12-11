@@ -92,6 +92,18 @@ pub enum Error {
         /// The size the source holds.
         actual: u64,
     },
+    /// A transition's structural blobs alone are bigger than one volume,
+    /// so no split can carry it (protocol §5.3).
+    StructuralTooBig {
+        /// The transition's repository.
+        repository: String,
+        /// The bytes of its structural blobs.
+        bytes: u64,
+        /// The volume size.
+        limit: u64,
+    },
+    /// A transition cannot be split into carries (protocol §5.3).
+    Carry(agm_core::carry::Error),
     /// A file or directory operation failed.
     Io(io::Error),
 }
@@ -138,6 +150,15 @@ impl fmt::Display for Error {
                 f,
                 "blob {hash} is listed with {listed} bytes but holds {actual}"
             ),
+            Error::StructuralTooBig {
+                repository,
+                bytes,
+                limit,
+            } => write!(
+                f,
+                "{repository}: its structural data alone is {bytes} bytes, over the volume size of {limit}"
+            ),
+            Error::Carry(e) => write!(f, "splitting into carry transitions: {e}"),
             Error::Io(e) => write!(f, "I/O error: {e}"),
         }
     }
@@ -150,6 +171,7 @@ impl std::error::Error for Error {
             Error::Tree { source, .. } => Some(source),
             Error::Store(e) => Some(e),
             Error::Volume(e) => Some(e),
+            Error::Carry(e) => Some(e),
             Error::Io(e) => Some(e),
             _ => None,
         }

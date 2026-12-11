@@ -11,7 +11,7 @@ use agm_core::history::{History, Snapshot, TransitionRecord};
 use agm_core::root::{Kind, Root};
 use agm_core::store::Hash;
 use agm_core::volume::{Base, Transition, bundle_id};
-use agm_export::{BuiltVolume, VolumePlan, WriteOptions, carried_files, read_back, write_volume};
+use agm_export::{BuiltVolume, WriteOptions, carried_files, plan_volumes, read_back, write_volume};
 use agm_src_http::{FetchError, FetchSpec, Fetcher, Headers, IndexEntry, fetch_resumable};
 
 use crate::online::{Online, Release, ReleaseSnapshot, served_path};
@@ -356,18 +356,24 @@ pub(crate) enum ExportKind {
     Seed,
 }
 
-/// Write one volume for a channel release or a seed to `to` (DESIGN
-/// §11.3), read it back, and record what it carried.
+/// Write the volumes of a channel release or a seed to `to` (DESIGN
+/// §11.3), read them back, and record what they carried.
+///
+/// With a nonzero `volume_size`, no volume holds more than that many
+/// bytes: transitions are spread over volumes, and one too big for a
+/// volume is split into carry transitions (protocol §5.3). Otherwise
+/// there is one volume.
 ///
 /// # Errors
 /// Returns the message for stderr when the channel is unknown, nothing
-/// changed, or the volume cannot be planned, written or read back.
+/// changed, or a volume cannot be planned, written or read back.
 pub(crate) fn export(
     online: &Online,
     kind: &ExportKind,
     to: &Path,
     reference_time: &str,
-) -> Result<BuiltVolume, String> {
+    volume_size: u64,
+) -> Result<Vec<BuiltVolume>, String> {
     let mut current: BTreeMap<String, ReleaseSnapshot> = BTreeMap::new();
     for id in online.config.repositories.keys() {
         let history = online
@@ -437,19 +443,19 @@ pub(crate) fn export(
         });
     }
     let bundle = bundle_id(reference_time, &transitions).map_err(|error| error.to_string())?;
-    let plan = VolumePlan {
-        bundle: bundle.clone(),
-        volume: 1,
-        volumes: 1,
-        created: reference_time.to_string(),
-        transitions: transitions.clone(),
-        structural: BTreeSet::new(),
-    };
-    fs::create_dir_all(to).map_err(|error| format!("creating {}: {error}", to.display()))?;
-    let built = write_volume(&plan, &online.store, to, &WriteOptions::default())
-        .map_err(|error| format!("writing the volume: {error}"))?;
-    read_back(&built).map_err(|error| format!("reading the volume back: {error}"))?;
-    record_transitions(online, &built)?;
+    let plans = plan_volumes(
+        &online.store,
+        &bundle,
+        reference_time,
+        &transitions,
+        &BTreeSet::new(),
+        volume_size,
+    )
+    .map_err(|error| format!("planning the volumes: {error}"))?;
+    let built = write_volumes(online, &plans, to, volume_size)?;
+    // The history records each transition whole: carries are only how it
+    // travels (protocol §5.3).
+    record_transitions(online, &transitions)?;
     if let Some(mut list) = releases {
         list.releases.push(Release {
             n: list.releases.len() as u64 + 1,
@@ -458,6 +464,38 @@ pub(crate) fn export(
             snapshots: current,
         });
         online.save_releases(&list)?;
+    }
+    Ok(built)
+}
+
+/// Write each planned volume below `to`, at most `volume_size` bytes
+/// each (0: no limit), and read each back (protocol §5.8).
+fn write_volumes(
+    online: &Online,
+    plans: &[agm_export::VolumePlan],
+    to: &Path,
+    volume_size: u64,
+) -> Result<Vec<BuiltVolume>, String> {
+    fs::create_dir_all(to).map_err(|error| format!("creating {}: {error}", to.display()))?;
+    let options = WriteOptions {
+        max_volume_bytes: volume_size,
+        ..WriteOptions::default()
+    };
+    let mut built = Vec::with_capacity(plans.len());
+    for plan in plans {
+        let volume = write_volume(plan, &online.store, to, &options)
+            .map_err(|error| format!("writing volume {}: {error}", plan.volume))?;
+        let read = read_back(&volume)
+            .map_err(|error| format!("reading volume {} back: {error}", plan.volume))?;
+        if !read.missing.is_empty() || !read.bad.is_empty() {
+            return Err(format!(
+                "volume {} reads back with {} files missing and {} bad",
+                plan.volume,
+                read.missing.len(),
+                read.bad.len()
+            ));
+        }
+        built.push(volume);
     }
     Ok(built)
 }
@@ -490,13 +528,13 @@ fn transition(
     })
 }
 
-/// Record the volume's transitions in their histories (protocol §4.0).
-fn record_transitions(online: &Online, built: &BuiltVolume) -> Result<(), String> {
+/// Record the export's transitions in their histories (protocol §4.0).
+fn record_transitions(online: &Online, transitions: &[Transition]) -> Result<(), String> {
     let mut txn = online
         .store
         .begin_write()
         .map_err(|error| error.to_string())?;
-    for transition in &built.manifest.transitions {
+    for transition in transitions {
         let id = &transition.repository;
         let mut history = online
             .store

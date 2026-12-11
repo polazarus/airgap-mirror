@@ -653,7 +653,7 @@ A candidate matches a `files` element of any transition when the candidate's pat
 
 ### 6.2 Staging
 
-- A verified volume is copied into **staging**: its blobs, after each entry's hash is checked, its git bundles, and its list of holes. With `--watch`, staging continues as files arrive, and transitions apply once the volume settles (§5.7).
+- A verified volume is copied into **staging**: its `volume.json`, its blobs, after each entry's hash is checked, its git bundles, and its list of holes. The staged `volume.json` is what later runs apply its transitions from, and what tells a transition that the carries it `needs` arrived. It is forgotten once none of its transitions can apply. With `--watch`, staging continues as files arrive, and transitions apply once the volume settles (§5.7).
 - **Filling holes later:** a payload file of an already applied volume that turns up later, intact (a second copy, a later diode pass), is stored and removed from `M`.
 - Importing a volume that is already staged or applied is a no-op.
 

@@ -132,10 +132,12 @@ fn release(online: &Online, dir: &Path, n: u32, time: &str) -> PathBuf {
         &ExportKind::Channel("weekly".to_string()),
         &dir.join(format!("media-{n}")),
         time,
+        0,
     )
     .unwrap();
-    crate::test_signing::sign(&built.path);
-    built.path
+    assert_eq!(built.len(), 1);
+    crate::test_signing::sign(&built[0].path);
+    built[0].path.clone()
 }
 
 fn seq(site: &Path) -> u64 {
@@ -195,7 +197,8 @@ fn weekly_releases_reach_two_sites_and_a_seeded_one() {
             &online,
             &ExportKind::Channel("weekly".to_string()),
             &dir.join("none"),
-            "2026-12-07T00:00:02Z"
+            "2026-12-07T00:00:02Z",
+            0
         )
         .is_err()
     );
@@ -250,15 +253,120 @@ fn weekly_releases_reach_two_sites_and_a_seeded_one() {
         &ExportKind::Seed,
         &dir.join("media-seed"),
         "2026-12-21T00:00:00Z",
+        0,
     )
     .unwrap();
-    crate::test_signing::sign(&seed.path);
+    crate::test_signing::sign(&seed[0].path);
     let site_c = site(&dir, "c");
-    import(&seed.path, &site_c);
+    import(&seed[0].path, &site_c);
     assert_eq!(seq(&site_c), 3);
 
     serve_and_fetch(&site_b);
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_release_split_across_volumes_applies_in_any_order() {
+    let dir = std::env::temp_dir().join(format!("agm-e2e-split-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        format!(
+            "[repository.misc]\nkind = \"http\"\n\
+             urls = [\"https://{HOST}/a.txt\", \"https://{HOST}/one.bin\", \"https://{HOST}/two.bin\"]\n\n\
+             [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n"
+        ),
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let weekly = ExportKind::Channel("weekly".to_string());
+    let release = |n: u32, files: &[(&str, Vec<u8>)], time: &str, size: u64| {
+        let upstream = Upstream::start(&dir, u64::from(n), files);
+        let report = sync(&online, &mut upstream.fetcher()).unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        drop(upstream);
+        plan(&online, time).unwrap();
+        let built = export(
+            &online,
+            &weekly,
+            &dir.join(format!("media-{n}")),
+            time,
+            size,
+        )
+        .unwrap();
+        built
+            .iter()
+            .map(|volume| {
+                crate::test_signing::sign(&volume.path);
+                volume.path.clone()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Release 1 is two 200 kB files on volumes of 300 kB: it travels as
+    // carries, with the transition beside the last one.
+    let week1 = release(
+        1,
+        &[
+            ("a.txt", b"one".to_vec()),
+            ("one.bin", big(1)),
+            ("two.bin", big(2)),
+        ],
+        "2026-12-07T00:00:00Z",
+        300_000,
+    );
+    assert_eq!(week1.len(), 2, "{week1:?}");
+    // Release 2 changes `a.txt` only, and fits in one volume.
+    let week2 = release(
+        2,
+        &[
+            ("a.txt", b"two".to_vec()),
+            ("one.bin", big(1)),
+            ("two.bin", big(2)),
+        ],
+        "2026-12-14T00:00:00Z",
+        300_000,
+    );
+    assert_eq!(week2.len(), 1, "{week2:?}");
+
+    // Site A: in order.
+    let site_a = site(&dir, "a");
+    let report = crate::import::run(&week1[0], &site_a, true).unwrap();
+    assert!(
+        report.lines.iter().all(|line| line.ends_with(" carried")),
+        "{report:?}"
+    );
+    assert_eq!(seq(&site_a), 0);
+    import(&week1[1], &site_a);
+    import(&week2[0], &site_a);
+    assert_eq!(seq(&site_a), 2);
+
+    // Site B: release 2 first, then the volumes of release 1 backwards.
+    let site_b = site(&dir, "b");
+    let report = crate::import::run(&week2[0], &site_b, true).unwrap();
+    assert_eq!(report.waiting, 1, "{report:?}");
+    let report = crate::import::run(&week1[1], &site_b, true).unwrap();
+    assert_eq!((report.applied, report.waiting), (0, 1), "{report:?}");
+    // The last piece: release 1 applies with its carries, then release 2
+    // from staging, in one run.
+    let report = crate::import::run(&week1[0], &site_b, true).unwrap();
+    assert!(report.ok(), "{:?}", report.notes);
+    assert_eq!(report.applied, 2, "{report:?}");
+    assert_eq!(seq(&site_b), 2);
+
+    for site in [&site_a, &site_b] {
+        let store = ImportStore::open(site).unwrap();
+        let state = store.state("misc").unwrap().unwrap();
+        assert!(state.missing.is_empty(), "{:?}", state.missing);
+        for bytes in [big(1), big(2), b"two".to_vec()] {
+            assert!(store.store().contains(&Hash::of(&bytes)).unwrap());
+        }
+        // Every staged manifest is spent and forgotten.
+        assert_eq!(store.staged_volumes().unwrap(), Vec::new());
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 

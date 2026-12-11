@@ -31,6 +31,10 @@ pub const STAGING_DIR: &str = "staging";
 /// The directory below the site root that holds the state documents.
 pub const STATE_DIR: &str = "state";
 
+/// The directory below the staging area that holds the manifests of the
+/// staged volumes, as `<bundle>-v<k>.json` (protocol §6.2).
+pub const VOLUMES_DIR: &str = "volumes";
+
 /// The result of applying a transition (protocol §6.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Applied {
@@ -165,6 +169,81 @@ impl ImportStore {
     /// Returns an error if the staging area cannot be read or removed.
     pub fn drop_pending(&self) -> Result<u64, Error> {
         staging::drop(&self.root.join(STAGING_DIR))
+    }
+
+    /// Keep the manifest of a verified volume in staging, so its
+    /// transitions can still apply in a later run and transitions of other
+    /// volumes that `need` it know it arrived (protocol §6.2, §6.3).
+    ///
+    /// `bytes` are the exact bytes of `volume.json` the signature was
+    /// checked over. Staging a volume twice is a no-op.
+    ///
+    /// # Errors
+    /// Returns an error if the file cannot be written.
+    pub fn stage_volume(&self, volume: &Volume, bytes: &[u8]) -> Result<(), Error> {
+        crate::fsutil::write_atomic(&self.volume_path(&volume.bundle, volume.volume), bytes)
+    }
+
+    /// Whether volume `number` of `bundle` is staged.
+    #[must_use]
+    pub fn volume_staged(&self, bundle: &str, number: u32) -> bool {
+        self.volume_path(bundle, number).is_file()
+    }
+
+    /// The manifests of every staged volume, in file-name order.
+    ///
+    /// # Errors
+    /// Returns an error if the directory cannot be read or a manifest no
+    /// longer parses.
+    pub fn staged_volumes(&self) -> Result<Vec<Volume>, Error> {
+        let dir = self.root.join(STAGING_DIR).join(VOLUMES_DIR);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            // The names are written by `stage_volume`, always in lowercase.
+            if Path::new(&name)
+                .extension()
+                .is_some_and(|ext| ext == "json")
+            {
+                names.push(name);
+            }
+        }
+        names.sort();
+        let mut volumes = Vec::with_capacity(names.len());
+        for name in names {
+            let text = fs::read_to_string(dir.join(&name))?;
+            let volume = Volume::from_cjson(&text).map_err(|error| Error::StagedVolume {
+                name: name.clone(),
+                message: error.to_string(),
+            })?;
+            volumes.push(volume);
+        }
+        Ok(volumes)
+    }
+
+    /// Forget a staged volume's manifest once none of its transitions can
+    /// apply any more. Its blobs stay until GC or `drop_pending`.
+    ///
+    /// # Errors
+    /// Returns an error if the file cannot be removed.
+    pub fn unstage_volume(&self, bundle: &str, number: u32) -> Result<(), Error> {
+        match fs::remove_file(self.volume_path(bundle, number)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// The path of a staged volume's manifest.
+    fn volume_path(&self, bundle: &str, number: u32) -> PathBuf {
+        self.root
+            .join(STAGING_DIR)
+            .join(VOLUMES_DIR)
+            .join(format!("{bundle}-v{number}.json"))
     }
 
     /// Apply `transition` to its repository, using the staged blobs of

@@ -353,8 +353,70 @@ mod hash_hex {
     }
 }
 
+/// A byte count such as `700MiB`, `4.7GB` or `1048576`: decimal units
+/// (`kB`, `MB`, `GB`, `TB`) count in powers of 1000, binary ones (`KiB`,
+/// `MiB`, `GiB`, `TiB`) in powers of 1024. Media capacities are sold in
+/// decimal units, so `4.7GB` is a DVD.
+///
+/// # Errors
+/// Returns a message when the text is not a positive size.
+pub(crate) fn parse_size(text: &str) -> Result<u64, String> {
+    let split = text
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let unit_bytes: u64 = match unit.trim() {
+        "" | "B" => 1,
+        "kB" | "KB" => 1000,
+        "MB" => 1000_u64.pow(2),
+        "GB" => 1000_u64.pow(3),
+        "TB" => 1000_u64.pow(4),
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        "TiB" => 1 << 40,
+        other => return Err(format!("unknown size unit {other:?}")),
+    };
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    let parse = |digits: &str| -> Result<u64, String> {
+        if digits.is_empty() {
+            Ok(0)
+        } else {
+            digits
+                .parse::<u64>()
+                .map_err(|_| format!("{text:?} is not a size"))
+        }
+    };
+    let mut bytes = parse(whole)?
+        .checked_mul(unit_bytes)
+        .ok_or_else(|| format!("{text:?} is too large"))?;
+    if !fraction.is_empty() {
+        let scale = 10_u64
+            .checked_pow(u32::try_from(fraction.len()).unwrap_or(u32::MAX))
+            .ok_or_else(|| format!("{text:?} has too many decimals"))?;
+        let part = u128::from(parse(fraction)?) * u128::from(unit_bytes) / u128::from(scale);
+        bytes = bytes.saturating_add(u64::try_from(part).unwrap_or(u64::MAX));
+    }
+    if number.is_empty() || bytes == 0 {
+        return Err(format!("{text:?} is not a positive size"));
+    }
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn sizes_parse_in_decimal_and_binary_units() {
+        assert_eq!(parse_size("1048576"), Ok(1_048_576));
+        assert_eq!(parse_size("700MiB"), Ok(700 << 20));
+        assert_eq!(parse_size("4.7GB"), Ok(4_700_000_000));
+        assert_eq!(parse_size("25 GB"), Ok(25_000_000_000));
+        assert_eq!(parse_size("1.5KiB"), Ok(1536));
+        for bad in ["", "0", "GB", "1XB", "1.2.3GB", "99999999999TB"] {
+            assert!(parse_size(bad).is_err(), "{bad}");
+        }
+    }
     use super::*;
 
     const CONFIG: &str = r#"

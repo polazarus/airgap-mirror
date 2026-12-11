@@ -22,6 +22,7 @@ mod carried;
 mod error;
 mod readback;
 mod source;
+mod split;
 mod write;
 
 #[cfg(test)]
@@ -31,6 +32,7 @@ pub use carried::{carried_files, present_in_bases, reachable};
 pub use error::Error;
 pub use readback::{ReadBack, read_back};
 pub use source::{BlobRead, BlobSource, Opened};
+pub use split::plan_volumes;
 pub use write::write_volume;
 
 /// What goes into one volume, already decided by the caller.
