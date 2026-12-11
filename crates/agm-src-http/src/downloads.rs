@@ -28,6 +28,11 @@ pub struct FetchSpec {
     pub expected_sha256: Option<Hash>,
     /// The byte offset the body starts at; `0` means the whole object.
     pub range_from: u64,
+    /// With a nonzero `range_from`, the validator of the response that
+    /// started the partial object, sent as `If-Range`: a server whose
+    /// object changed since then sends it whole, so a resumed download is
+    /// never spliced from two versions (RFC 9110 §13.1.5).
+    pub if_range: Option<String>,
 }
 
 /// The status and headers of one response.
@@ -39,6 +44,8 @@ pub struct Headers {
     pub last_modified: Option<String>,
     /// The response `Content-Length`, when the server sent one.
     pub content_length: Option<u64>,
+    /// The first byte of a `206` body, from its `Content-Range`.
+    pub range_start: Option<u64>,
     /// The HTTP status.
     pub status: u16,
 }
@@ -70,9 +77,10 @@ pub enum FetchError {
         /// The HTTP status the server sent.
         status: u16,
     },
-    /// A resumed request got a `200`: the server ignored the range and is
-    /// sending the whole object, which cannot be appended to the prefix.
-    /// Nothing was written; retry from offset `0`.
+    /// A resumed request got a `200`, because the server ignored the
+    /// range or the object changed since the prefix was fetched, or a
+    /// `206` that does not start at the offset asked: the body cannot be
+    /// appended to the prefix. Nothing was written; retry from offset `0`.
     RangeIgnored,
     /// Reading the body, the prefix, or writing the sink failed.
     Io(io::ErrorKind),
@@ -84,7 +92,7 @@ impl fmt::Display for FetchError {
             FetchError::HashMismatch => f.write_str("the body did not match the expected SHA-256"),
             FetchError::Status { status } => write!(f, "unexpected HTTP status {status}"),
             FetchError::RangeIgnored => {
-                f.write_str("the server ignored the range and sent the whole object")
+                f.write_str("the server did not continue the object from the offset asked")
             }
             FetchError::Io(kind) => write!(f, "I/O error: {kind}"),
         }
@@ -131,7 +139,7 @@ pub fn fetch(
     spec: &FetchSpec,
     sink: &mut impl Write,
 ) -> Result<Fetched, FetchError> {
-    fetch_resumable(fetcher, spec, io::empty(), sink)
+    fetch_resumable(fetcher, spec, io::empty(), sink, |_| Ok(()))
 }
 
 /// Fetch `spec` as the continuation of `existing`, append the body to
@@ -142,14 +150,20 @@ pub fn fetch(
 /// the hash; they are not written again), and give a `sink` that appends
 /// after them. A `304` is reported as in [`fetch`].
 ///
+/// `started` sees the headers of an accepted `200` or `206` before any of
+/// the body is read, so a caller can record the validator that a later
+/// resume of this object must send as `If-Range`.
+///
 /// # Errors
 /// As [`fetch`], plus [`FetchError::RangeIgnored`] when a request with a
-/// nonzero `range_from` is answered `200`.
+/// nonzero `range_from` is answered `200`, or `206` from another offset,
+/// and the error `started` returns.
 pub fn fetch_resumable(
     fetcher: &mut impl Fetcher,
     spec: &FetchSpec,
     existing: impl Read,
     sink: &mut impl Write,
+    started: impl FnOnce(&Headers) -> io::Result<()>,
 ) -> Result<Fetched, FetchError> {
     let (headers, body) = fetcher.get(spec)?;
     if headers.status == 304 {
@@ -165,9 +179,16 @@ pub fn fetch_resumable(
             status: headers.status,
         });
     }
-    if headers.status == 200 && spec.range_from > 0 {
+    if headers.status == 206 && spec.range_from == 0 {
+        // Nothing asked for a range.
+        return Err(FetchError::Status { status: 206 });
+    }
+    if spec.range_from > 0
+        && (headers.status == 200 || headers.range_start != Some(spec.range_from))
+    {
         return Err(FetchError::RangeIgnored);
     }
+    started(&headers)?;
     let tee = Tee { body, sink };
     let (sha256, size) = Hash::of_reader(existing.chain(tee))?;
     if let Some(expected) = spec.expected_sha256
@@ -241,10 +262,18 @@ mod tests {
                 content_length: Some(
                     u64::try_from(body.len()).expect("a byte length fits in a `u64`"),
                 ),
+                range_start: None,
                 status,
             },
             body.to_vec(),
         )
+    }
+
+    /// A `206` answer whose body starts at `start`.
+    fn continued(start: u64, body: &[u8]) -> (Headers, Vec<u8>) {
+        let (mut headers, body) = ok(206, None, None, body);
+        headers.range_start = Some(start);
+        (headers, body)
     }
 
     fn spec(
@@ -260,6 +289,7 @@ mod tests {
             last_modified: last_modified.map(ToString::to_string),
             expected_sha256: expected,
             range_from,
+            if_range: None,
         }
     }
 
@@ -347,11 +377,22 @@ mod tests {
             Some(Hash::of(&full)),
             range_from,
         );
-        let mut fetcher = FakeFetcher::new(vec![ok(206, None, None, &tail)]);
+        let mut fetcher = FakeFetcher::new(vec![continued(range_from, &tail)]);
         // The sink already holds the prefix, as a partial file would.
         let mut sink = prefix.clone();
-        let response = fetch_resumable(&mut fetcher, &request, prefix.as_slice(), &mut sink)
-            .expect("the concatenation matches");
+        let mut seen = None;
+        let response = fetch_resumable(
+            &mut fetcher,
+            &request,
+            prefix.as_slice(),
+            &mut sink,
+            |headers| {
+                seen = Some(headers.status);
+                Ok(())
+            },
+        )
+        .expect("the concatenation matches");
+        assert_eq!(seen, Some(206), "the caller saw the headers");
         assert_eq!(sink, full);
         assert_eq!(response.size, 13);
         assert_eq!(response.sha256, Hash::of(&full));
@@ -372,9 +413,15 @@ mod tests {
             Some(Hash::of(b"not this")),
             u64::try_from(prefix.len()).expect("a length fits in a `u64`"),
         );
-        let mut fetcher = FakeFetcher::new(vec![ok(206, None, None, &tail)]);
-        let error = fetch_resumable(&mut fetcher, &request, prefix.as_slice(), &mut Vec::new())
-            .expect_err("the hash does not match");
+        let mut fetcher = FakeFetcher::new(vec![continued(6, &tail)]);
+        let error = fetch_resumable(
+            &mut fetcher,
+            &request,
+            prefix.as_slice(),
+            &mut Vec::new(),
+            |_| Ok(()),
+        )
+        .expect_err("the hash does not match");
         assert_eq!(error, FetchError::HashMismatch);
     }
 
@@ -392,10 +439,34 @@ mod tests {
         // The server ignores `Range` and sends everything with a `200`.
         let mut fetcher = FakeFetcher::new(vec![ok(200, None, None, &full)]);
         let mut sink = prefix.clone();
-        let error = fetch_resumable(&mut fetcher, &request, prefix.as_slice(), &mut sink)
-            .expect_err("a 200 cannot be appended");
+        let error = fetch_resumable(&mut fetcher, &request, prefix.as_slice(), &mut sink, |_| {
+            panic!("a refused answer never starts")
+        })
+        .expect_err("a 200 cannot be appended");
         assert_eq!(error, FetchError::RangeIgnored);
         assert_eq!(sink, prefix, "nothing was appended");
+    }
+
+    #[test]
+    fn fetch_resumable_refuses_a_206_from_another_offset() {
+        let prefix = b"prefix".to_vec();
+        let request = spec("https://example.test/file", None, None, None, 6);
+        let mut fetcher = FakeFetcher::new(vec![continued(3, b"fix-suffix")]);
+        let mut sink = prefix.clone();
+        let error = fetch_resumable(&mut fetcher, &request, prefix.as_slice(), &mut sink, |_| {
+            Ok(())
+        })
+        .expect_err("the body starts elsewhere");
+        assert_eq!(error, FetchError::RangeIgnored);
+        assert_eq!(sink, prefix, "nothing was appended");
+    }
+
+    #[test]
+    fn an_unasked_206_is_refused() {
+        let request = spec("https://example.test/file", None, None, None, 0);
+        let mut fetcher = FakeFetcher::new(vec![continued(0, b"body")]);
+        let error = fetch(&mut fetcher, &request, &mut Vec::new()).expect_err("no range asked");
+        assert_eq!(error, FetchError::Status { status: 206 });
     }
 
     #[test]

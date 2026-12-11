@@ -145,6 +145,9 @@ impl HttpFetcher {
         }
         if spec.range_from > 0 {
             request = request.header(header::RANGE, format!("bytes={}-", spec.range_from));
+            if let Some(validator) = &spec.if_range {
+                request = request.header(header::IF_RANGE, value(validator)?);
+            }
         }
         let request = request
             .body(http_body_util_empty::Empty)
@@ -225,8 +228,16 @@ fn headers(response: &hyper::Response<Incoming>) -> Headers {
         etag: text(header::ETAG),
         last_modified: text(header::LAST_MODIFIED),
         content_length: text(header::CONTENT_LENGTH).and_then(|length| length.parse().ok()),
+        range_start: text(header::CONTENT_RANGE).and_then(|range| range_start(&range)),
         status: response.status().as_u16(),
     }
+}
+
+/// The first byte of a `Content-Range` value such as `bytes 6-12/13`
+/// (RFC 9110 §14.4).
+fn range_start(value: &str) -> Option<u64> {
+    let (first, _) = value.strip_prefix("bytes ")?.split_once('-')?;
+    first.parse().ok()
 }
 
 /// A response body, read frame by frame on the runtime as the caller reads.
@@ -371,7 +382,15 @@ mod http_body_util_empty {
 
 #[cfg(test)]
 mod tests {
-    use super::Url;
+    use super::{Url, range_start};
+
+    #[test]
+    fn a_content_range_gives_its_first_byte() {
+        assert_eq!(range_start("bytes 6-12/13"), Some(6));
+        assert_eq!(range_start("bytes 0-0/*"), Some(0));
+        assert_eq!(range_start("bytes */13"), None);
+        assert_eq!(range_start("items 1-2/3"), None);
+    }
 
     #[test]
     fn urls_split_and_join() {

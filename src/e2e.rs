@@ -296,16 +296,37 @@ fn serve_and_fetch(site_b: &Path) {
             last_modified: None,
             expected_sha256: Some(Hash::of(&expected)),
             range_from: 0,
+            if_range: None,
         };
         fetch(&mut client, &spec, &mut body).unwrap();
         assert_eq!(body, expected, "{name}");
     }
+    // A resumed download continues from the offset it asks for.
+    let whole = big(0);
+    let held = &whole[..1000];
+    let spec = FetchSpec {
+        url: format!("https://{HOST}/big.bin"),
+        etag: None,
+        last_modified: None,
+        expected_sha256: Some(Hash::of(&whole)),
+        range_from: 1000,
+        if_range: None,
+    };
+    let mut body = held.to_vec();
+    let resumed =
+        agm_src_http::fetch_resumable(&mut client, &spec, held, &mut body, |_| Ok(())).unwrap();
+    assert_eq!(
+        (resumed.headers.status, resumed.headers.range_start),
+        (206, Some(1000))
+    );
+    assert_eq!(body, whole);
     let spec = FetchSpec {
         url: format!("https://{HOST}/missing.txt"),
         etag: None,
         last_modified: None,
         expected_sha256: None,
         range_from: 0,
+        if_range: None,
     };
     let error = fetch(&mut client, &spec, &mut Vec::new()).unwrap_err();
     assert_eq!(error, agm_src_http::FetchError::Status { status: 404 });

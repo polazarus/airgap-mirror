@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use agm_core::build::{SnapshotFile, SnapshotSpec, build_snapshot};
@@ -11,7 +12,7 @@ use agm_core::root::{Kind, Root};
 use agm_core::store::Hash;
 use agm_core::volume::{Base, Transition, bundle_id};
 use agm_export::{BuiltVolume, VolumePlan, WriteOptions, carried_files, read_back, write_volume};
-use agm_src_http::{FetchSpec, Fetcher, IndexEntry, fetch};
+use agm_src_http::{FetchError, FetchSpec, Fetcher, Headers, IndexEntry, fetch_resumable};
 
 use crate::online::{Online, Release, ReleaseSnapshot, served_path};
 
@@ -51,6 +52,11 @@ pub(crate) fn sync(online: &Online, fetcher: &mut impl Fetcher) -> Result<SyncRe
 }
 
 /// Fetch one URL into the store: `None` when it is unchanged.
+///
+/// An interrupted download leaves its bytes in `tmp/partial/`, and the next
+/// sync continues it with `Range` and `If-Range` (DESIGN §3.5). When the
+/// server will not continue it, because the object changed or the server
+/// ignores ranges, the download starts over at once.
 fn sync_url(
     online: &Online,
     fetcher: &mut impl Fetcher,
@@ -67,30 +73,94 @@ fn sync_url(
             .then_some(entry),
         None => None,
     };
+    let partial = Partial::of(online, url)?;
+    let resume = partial.held();
+    let result = match attempt(online, fetcher, known, url, &partial, resume) {
+        Err(Failure::Fetch(FetchError::RangeIgnored)) => {
+            attempt(online, fetcher, known, url, &partial, None)
+        }
+        other => other,
+    };
+    match result {
+        Ok(entry) => {
+            partial.discard();
+            Ok(entry)
+        }
+        // A transfer that broke off is continued by the next sync.
+        Err(Failure::Fetch(error @ FetchError::Io(_))) => Err(error.to_string()),
+        Err(failure) => {
+            partial.discard();
+            Err(match failure {
+                Failure::Fetch(error) => error.to_string(),
+                Failure::Local(message) => message,
+            })
+        }
+    }
+}
+
+/// Why one download attempt failed.
+enum Failure {
+    /// The fetch itself.
+    Fetch(FetchError),
+    /// The local side: the partial file or the store.
+    Local(String),
+}
+
+/// A local error as a [`Failure`].
+fn local(error: impl std::fmt::Display) -> Failure {
+    Failure::Local(error.to_string())
+}
+
+/// Fetch `url` once into the partial file, from offset `resume.held` when
+/// resuming, and store it when complete.
+fn attempt(
+    online: &Online,
+    fetcher: &mut impl Fetcher,
+    known: Option<&IndexEntry>,
+    url: &str,
+    partial: &Partial,
+    resume: Option<Resume>,
+) -> Result<Option<IndexEntry>, Failure> {
+    let (range_from, if_range) = match resume {
+        Some(resume) => (resume.held, Some(resume.validator)),
+        None => (0, None),
+    };
     let spec = FetchSpec {
         url: url.to_string(),
         etag: known.and_then(|entry| entry.etag.clone()),
         last_modified: known.and_then(|entry| entry.last_modified.clone()),
         expected_sha256: None,
-        range_from: 0,
+        range_from,
+        if_range,
     };
-    let tmp = Temporary::new(&online.tmp());
-    let mut file = fs::File::create(&tmp.0).map_err(|error| error.to_string())?;
-    let response = fetch(fetcher, &spec, &mut file).map_err(|error| error.to_string())?;
+    let mut file = if range_from > 0 {
+        fs::OpenOptions::new().append(true).open(&partial.data)
+    } else {
+        fs::File::create(&partial.data)
+    }
+    .map_err(local)?;
+    let existing = fs::File::open(&partial.data)
+        .map_err(local)?
+        .take(range_from);
+    let response = fetch_resumable(fetcher, &spec, existing, &mut file, |headers| {
+        partial.record(url, headers)
+    });
+    // Whatever arrived stays on disk for the next attempt.
+    file.sync_all().map_err(local)?;
+    drop(file);
+    let response = response.map_err(Failure::Fetch)?;
     if response.not_modified {
         return if known.is_some() {
             Ok(None)
         } else {
-            Err("304 without a validator".to_string())
+            Err(Failure::Local("304 without a validator".to_string()))
         };
     }
-    file.sync_all().map_err(|error| error.to_string())?;
-    drop(file);
-    let reader = fs::File::open(&tmp.0).map_err(|error| error.to_string())?;
+    let reader = fs::File::open(&partial.data).map_err(local)?;
     online
         .store
         .insert_reader(&response.sha256, Some(response.size), reader)
-        .map_err(|error| error.to_string())?;
+        .map_err(local)?;
     Ok(Some(IndexEntry {
         url: url.to_string(),
         etag: response.headers.etag,
@@ -100,25 +170,87 @@ fn sync_url(
     }))
 }
 
-/// A file in `tmp/` that is removed when dropped.
-struct Temporary(PathBuf);
-
-impl Temporary {
-    fn new(dir: &Path) -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let name = format!(
-            "download-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        Self(dir.join(name))
-    }
+/// The download of one URL in progress, under `tmp/partial/`: the bytes
+/// so far, and beside them the validator of the response that sent them.
+struct Partial {
+    /// The bytes received so far.
+    data: PathBuf,
+    /// The URL and validator, as [`PartialMeta`] JSON.
+    meta: PathBuf,
 }
 
-impl Drop for Temporary {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+/// What a resumed request needs: how much is held and the validator to
+/// send as `If-Range`.
+struct Resume {
+    held: u64,
+    validator: String,
+}
+
+/// The sidecar of a partial download.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PartialMeta {
+    /// The URL, to tell a hash collision of names from the real thing.
+    url: String,
+    /// A strong `ETag` or, failing that, the `Last-Modified` of the
+    /// response that started the download.
+    validator: String,
+}
+
+impl Partial {
+    /// The partial download of `url`, named by the URL's SHA-256.
+    fn of(online: &Online, url: &str) -> Result<Self, String> {
+        let dir = online.tmp().join("partial");
+        fs::create_dir_all(&dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
+        let name = Hash::of(url.as_bytes()).to_hex();
+        Ok(Self {
+            data: dir.join(&name),
+            meta: dir.join(format!("{name}.json")),
+        })
+    }
+
+    /// What can be resumed: something held, with a validator recorded for
+    /// this URL. Anything else is thrown away.
+    fn held(&self) -> Option<Resume> {
+        let held = fs::metadata(&self.data).map_or(0, |meta| meta.len());
+        let meta = fs::read(&self.meta)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<PartialMeta>(&bytes).ok());
+        match meta {
+            Some(meta) if held > 0 => Some(Resume {
+                held,
+                validator: meta.validator,
+            }),
+            _ => {
+                self.discard();
+                None
+            }
+        }
+    }
+
+    /// Record the validator of a response about to be written, or forget
+    /// any: without one, a server cannot promise that a later range
+    /// continues the same object, so the download is not resumable.
+    fn record(&self, url: &str, headers: &Headers) -> std::io::Result<()> {
+        let strong_etag = headers.etag.clone().filter(|etag| !etag.starts_with("W/"));
+        match strong_etag.or_else(|| headers.last_modified.clone()) {
+            Some(validator) => {
+                let meta = PartialMeta {
+                    url: url.to_string(),
+                    validator,
+                };
+                fs::write(&self.meta, serde_json::to_vec(&meta)?)
+            }
+            None => match fs::remove_file(&self.meta) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            },
+        }
+    }
+
+    /// Remove the partial download.
+    fn discard(&self) {
+        let _ = fs::remove_file(&self.meta);
+        let _ = fs::remove_file(&self.data);
     }
 }
 
@@ -388,4 +520,159 @@ fn record_transitions(online: &Online, built: &BuiltVolume) -> Result<(), String
             .map_err(|error| error.to_string())?;
     }
     txn.commit().map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Read};
+
+    use super::*;
+
+    const URL: &str = "https://example.org/tool.tar.gz";
+
+    /// One scripted answer: headers, a body, and the byte after which
+    /// the connection breaks, if it does.
+    type Answer = (Headers, Vec<u8>, Option<usize>);
+
+    /// A fetcher that plays scripted answers in order and keeps the
+    /// requests.
+    struct Scripted {
+        answers: Vec<Answer>,
+        calls: Vec<FetchSpec>,
+    }
+
+    impl Fetcher for Scripted {
+        fn get<'a>(
+            &'a mut self,
+            spec: &FetchSpec,
+        ) -> Result<(Headers, Box<dyn Read + 'a>), FetchError> {
+            self.calls.push(spec.clone());
+            let (headers, body, breaks) = self.answers.remove(0);
+            let cut = breaks.unwrap_or(body.len());
+            let rest: Box<dyn Read> = match breaks {
+                Some(_) => Box::new(Broken),
+                None => Box::new(io::empty()),
+            };
+            Ok((
+                headers,
+                Box::new(io::Cursor::new(body[..cut].to_vec()).chain(rest)),
+            ))
+        }
+    }
+
+    /// A connection that broke off.
+    struct Broken;
+
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::ConnectionReset, "reset"))
+        }
+    }
+
+    fn answer(status: u16, etag: Option<&str>, range_start: Option<u64>, body: &[u8]) -> Answer {
+        let headers = Headers {
+            etag: etag.map(ToString::to_string),
+            last_modified: None,
+            content_length: Some(body.len() as u64),
+            range_start,
+            status,
+        };
+        (headers, body.to_vec(), None)
+    }
+
+    fn online(tag: &str) -> Online {
+        let dir = std::env::temp_dir().join(format!("agm-sync-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(crate::online::CONFIG_FILE),
+            format!("[repository.tools]\nkind = \"http\"\nurls = [\"{URL}\"]\n"),
+        )
+        .unwrap();
+        Online::open(&dir).unwrap()
+    }
+
+    fn body() -> Vec<u8> {
+        (0..5000u32).map(|i| (i % 251) as u8).collect()
+    }
+
+    fn partial_files(online: &Online) -> usize {
+        fs::read_dir(online.tmp().join("partial")).unwrap().count()
+    }
+
+    #[test]
+    fn an_interrupted_download_resumes_where_it_stopped() {
+        let online = online("resume");
+        let whole = body();
+        let mut first = answer(200, Some("\"v1\""), None, &whole);
+        first.2 = Some(1000);
+        let mut fetcher = Scripted {
+            answers: vec![
+                first,
+                answer(206, Some("\"v1\""), Some(1000), &whole[1000..]),
+            ],
+            calls: Vec::new(),
+        };
+        let report = sync(&online, &mut fetcher).unwrap();
+        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+        assert_eq!(
+            partial_files(&online),
+            2,
+            "the bytes and the validator stay"
+        );
+
+        let report = sync(&online, &mut fetcher).unwrap();
+        assert_eq!(report.fetched, 1, "{:?}", report.failed);
+        let resumed = &fetcher.calls[1];
+        assert_eq!(resumed.range_from, 1000);
+        assert_eq!(resumed.if_range.as_deref(), Some("\"v1\""));
+        assert_eq!(online.store.get(&Hash::of(&whole)).unwrap(), Some(whole));
+        assert_eq!(partial_files(&online), 0);
+        let _ = fs::remove_dir_all(&online.dir);
+    }
+
+    #[test]
+    fn a_changed_object_starts_over() {
+        let online = online("changed");
+        let old = body();
+        let new: Vec<u8> = old.iter().map(|byte| byte ^ 0x5a).collect();
+        let mut first = answer(200, Some("\"v1\""), None, &old);
+        first.2 = Some(1000);
+        let mut fetcher = Scripted {
+            answers: vec![
+                first,
+                // `If-Range` did not match: the whole new object.
+                answer(200, Some("\"v2\""), None, &new),
+                answer(200, Some("\"v2\""), None, &new),
+            ],
+            calls: Vec::new(),
+        };
+        sync(&online, &mut fetcher).unwrap();
+        let report = sync(&online, &mut fetcher).unwrap();
+        assert_eq!(report.fetched, 1, "{:?}", report.failed);
+        let offsets: Vec<u64> = fetcher.calls.iter().map(|call| call.range_from).collect();
+        assert_eq!(offsets, [0, 1000, 0]);
+        assert_eq!(online.store.get(&Hash::of(&new)).unwrap(), Some(new));
+        assert!(!online.store.contains(&Hash::of(&old)).unwrap());
+        let _ = fs::remove_dir_all(&online.dir);
+    }
+
+    #[test]
+    fn a_download_without_a_validator_is_not_resumed() {
+        let online = online("no-validator");
+        let whole = body();
+        // A weak `ETag` promises nothing about bytes.
+        let mut first = answer(200, Some("W/\"v1\""), None, &whole);
+        first.2 = Some(1000);
+        let mut fetcher = Scripted {
+            answers: vec![first, answer(200, None, None, &whole)],
+            calls: Vec::new(),
+        };
+        sync(&online, &mut fetcher).unwrap();
+        let report = sync(&online, &mut fetcher).unwrap();
+        assert_eq!(report.fetched, 1, "{:?}", report.failed);
+        assert_eq!(fetcher.calls[1].range_from, 0);
+        assert_eq!(online.store.get(&Hash::of(&whole)).unwrap(), Some(whole));
+        let _ = fs::remove_dir_all(&online.dir);
+    }
 }

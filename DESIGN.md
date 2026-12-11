@@ -172,7 +172,7 @@ See [`docs/protocol.md`](docs/protocol.md) §5–§8 for the volume layout, tran
 
 The online side uses the same sha256-named blob store as the offline side.
 
-- **Downloads:** each file is streamed to `tmp/`, hashed on the fly, then stored (§3.1): renamed into `objects/<hh>/<hex>`, or inserted into the database if small. Interrupted downloads resume with HTTP `Range`.
+- **Downloads:** each file is streamed to `tmp/`, hashed on the fly, then stored (§3.1): renamed into `objects/<hh>/<hex>`, or inserted into the database if small. Interrupted downloads resume with HTTP `Range`, sending as `If-Range` the strong `ETag` (or `Last-Modified`) of the response that started them, so a file that changed upstream in between is fetched again whole, never spliced. A download whose server gave no such validator starts over.
 - **Skip what is known:** when upstream metadata gives the SHA-256 in advance (crates.io `cksum`, PyPI `sha256`, Debian `SHA256`, rustup manifests, LFS oids), a blob already in the store is never downloaded again, whatever its URL or site.
 - **Check on arrival:** a download whose hash differs from the upstream metadata is rejected and never stored.
 - **Fetch index:** a small table mapping URL → hash, ETag, Last-Modified and fetch time. It serves two purposes:
@@ -659,11 +659,12 @@ Written ahead of their phases: the parsers of `agm-src-cargo`, `-pypi`, `-apt`, 
   fetch-index/<repo>.json   one fetch index per repository (protocol §3.3)
   releases/<channel>.json   the channel's release list (protocol §5.6)
   tmp/                      downloads in progress (§3.5)
+  tmp/partial/<url-sha256>  an interrupted download, with `.json` beside it: URL and validator
   ```
 
   The signing key is not in it: `agm sign --key` names it, so it can live on another host (protocol §9.5).
 - **Configuration:** strict, like every document. Phase 1a accepts `[repository.<id>]` with `kind = "http"` and `urls`, `[channel.<c>]` with `cadence`, `overlap` and `seed`, and `[history]` (parsed, enforced with online GC). Any other `kind` is refused as not supported yet, with the phase that brings it.
-- **`agm sync`:** for each `http` repository, a conditional `GET` of every URL with the fetch index's validators. A `200` streams to `tmp/`, hashed on the fly, then into the store; the index entry is replaced. A `304` keeps the entry. Only `https://` URLs are accepted, because the offline side serves HTTPS only. A failed URL is reported, the others continue, and the run fails at the end.
+- **`agm sync`:** for each `http` repository, a conditional `GET` of every URL with the fetch index's validators. A `200` streams to `tmp/partial/`, hashed on the fly, then into the store; the index entry is replaced. A transfer that breaks off leaves its bytes there, and the next `sync` continues it (§3.5); a `200` to that resumed request, or a `206` from another offset, starts it over at once. A `304` keeps the entry. Only `https://` URLs are accepted, because the offline side serves HTTPS only. A failed URL is reported, the others continue, and the run fails at the end.
 - **`agm plan [--reference-time T]`:** for each repository, builds the snapshot of its fetch index: one leaf per URL at `host/path` (a trailing `/` is the directory's `.`). `created` is `T` (default: now, to the second); `upstream_point` is the hash of the fetch index. A snapshot with the same tree as the latest one is not recorded; otherwise it is pushed onto the history with `seq + 1`. Selection for the other kinds comes with their phases.
 - **`agm export --channel <c> | --seed --to <dir> [--reference-time T]`:**
   - **release:** `R_n` is the latest snapshot of every repository. Each repository whose snapshot differs from `R_{n-1}` gets one transition: `bases` are its distinct snapshots in `R_{n-1} … R_{n-overlap}` (`null` if it is in none of them), and `keep` is the result and the newest base. `R_n` is appended to the release list only after the volume is written and read back.
