@@ -1,6 +1,6 @@
 # Proposal: a lean core with open seams
 
-*Status: proposed 2026-12-11, rewritten the same day around the operator's principle (§1). Not decided, except the principle, which is DESIGN §12 decision 22. It would change DESIGN §2 ("One binary, `agm`, is used on both sides"), §5 and §8.*
+*Status: proposed 2026-12-11, rewritten the same day around the operator's principle (§1). The principle is DESIGN §12 decision 22. After the plan review ([`review-plan.md`](review-plan.md)), decisions 23–26 settle the plan: static serving and `site run` come with phase 2a; the CA modes, role builds (through Cargo features, not separate binaries) and the replica wait for a deployment that needs them; cgit or gitweb replace `agm`'s own git viewer. §11 and §12 below are superseded where they differ (DESIGN §11.3). It would change DESIGN §2 ("One binary, `agm`, is used on both sides"), §5 and §8.*
 
 ## 1. The principle
 
@@ -222,7 +222,7 @@ objects/<hh>/<hex>  the blobs the server lacks
 
 - **Load:** about 1,000 developers with CI and cold caches. That is roughly 1.5 TB and 1.5 million requests a day, peaking around 200 requests and 210 MB/s (1.7 Gbit/s).
 - **One server carries it** with 8–16 cores, 32–64 GB of RAM, NVMe and 10 Gbit/s; the link is the limit, not the CPU. The same holds for nginx over the static tree.
-- **The exception is git at CI scale (phase 6):** packing a large repository costs seconds to minutes of CPU. Shallow clones, bitmaps and `bundle-uri` come first.
+- **The exception is git at CI scale (phase 5):** packing a large repository costs seconds to minutes of CPU. Shallow clones, bitmaps and `bundle-uri` come first.
 - **A second server is for availability, not speed.** An outage stops every build. Servers are stateless replicas (§8), so a second one costs a machine.
 
 ## 11. Role binaries

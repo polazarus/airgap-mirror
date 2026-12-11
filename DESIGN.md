@@ -7,7 +7,7 @@ Status: **draft**. Decisions are listed in [§12](#12-decisions), open questions
 - Mirror parts of the internet for use in an air-gapped network:
   - package repositories: Debian, Ubuntu, crates.io, PyPI (later npm, Go, OCI, …);
   - Rust toolchains through rustup, and Python toolchains through uv (plus the `uv` binary itself);
-  - Git repositories from GitHub and GitLab, with full history and Git LFS: clone/fetch plus a web viewer for browsing, nothing more.
+  - Git repositories from GitHub and GitLab, with full history and Git LFS: clone/fetch plus browsing through cgit or gitweb, nothing more.
 - Cross the gap **incrementally**, usually with nothing going back: sites subscribe to weekly or monthly releases of every repository. When a site needs something, a few lines on paper (or a reviewed report) go back, and the next disk carries **only what is missing**.
 - On the air-gapped side, serve everything **under the original domain names over HTTPS**. Clients use their default configuration: `cargo`, `pip`, `apt` and `git clone https://github.com/...` work unchanged.
 - With a limited budget, get the best coverage: choose by popularity, follow dependencies conservatively, and support pins.
@@ -33,7 +33,7 @@ Status: **draft**. Decisions are listed in [§12](#12-decisions), open questions
  └─────────────────────────────────┘             └──────────────────────────────────┘
 ```
 
-One binary, `agm`, is used on both sides. [`docs/proposal-roles.md`](docs/proposal-roles.md) proposes, after the principle of decision 22: full static serving, an issuing CA with two modes (`agm`'s own CA for small one-machine sites, an intermediate from the organisation's PKI for larger ones), one process that imports and serves, a signed replica for a server on its own machine, and one binary per role (not decided).
+One binary, `agm`, is used on both sides; per-role builds of it come from Cargo features, when a deployment asks for them (decision 25). [`docs/proposal-roles.md`](docs/proposal-roles.md) describes, after the principle of decision 22: full static serving and one process that imports and serves (phase 2a), and, when a deployment needs them, an issuing CA with two modes (`agm`'s own CA for small one-machine sites, an intermediate from the organisation's PKI for larger ones) and a signed replica for a server on its own machine (§11.3).
 
 The exact formats and rules for everything that crosses the gap are specified in [`docs/protocol.md`](docs/protocol.md). This document explains the model; the protocol spec takes precedence on details.
 
@@ -244,7 +244,7 @@ The online side uses the same sha256-named blob store as the offline side.
 
 Both modes are supported, chosen per site:
 
-- **Built in:** `agm serve --dns` runs a small authoritative DNS responder. It answers mirrored domains with the mirror's address and refuses everything else.
+- **Built in** (when a deployment asks for it, decision 26): `agm serve --dns` runs a small authoritative DNS responder. It answers mirrored domains with the mirror's address and refuses everything else.
 - **External:** `agm serve --print-dns <hosts|dnsmasq|unbound|bind> --address <ip>` emits a hosts file and dnsmasq/unbound/BIND snippets for an existing DNS server. Only names that are DNS host names are written, so a tree entry can never inject resolver configuration.
 
 The usual setup is one Linux mirror host serving a LAN, but nothing assumes a single host. The served tree is plain files plus one binary.
@@ -265,7 +265,7 @@ The usual setup is one Linux mirror host serving a LAN, but nothing assumes a si
 - **Exceptions:** git uses real bare repos, as `git http-backend` needs them. TLS material and configuration are plain local files.
 - One HTTPS server, virtual-hosted by SNI and `Host`. Rust handlers cover what blob lookups can't:
   - git smart HTTP (§8);
-  - the git web viewer (§8);
+  - routing the git browsing URLs to cgit or gitweb (§8);
   - the Git LFS batch API (§8.3);
   - building overlay trees (filtered indexes) at activation, before the switch;
   - logging 404s into the wishlist.
@@ -383,11 +383,7 @@ Repositories are mirrored with **full history** (all branches and tags).
 - **Transfer:** `git bundle create <file> ^<base_tip>… <new_tip>…`, where the base tips are those present in every allowed base of the transition. Only the new objects cross.
 - **Serving:** smart HTTP through `git http-backend`, at `https://github.com/<owner>/<repo>(.git)` and the GitLab equivalents.
 - **Offline refs:** the refs of every kept root (fallback, rollback target) stay under `refs/agm/kept/`, so `git gc` never prunes them, even after an upstream force-push. `refs/agm/` is hidden from clients with `transfer.hideRefs` (protocol §3.4).
-- **Web viewer:**
-  - built into `agm-serve`, on the same URLs;
-  - shows tree, blob, log, commit and diff, and renders the README;
-  - reads the repo through a long-running `git cat-file --batch`, so it adds no Rust crates;
-  - shows LFS files with their real content, not the pointer.
+- **Browsing:** cgit or gitweb on the same bare repositories, on the same URLs (decision 26). `agm` builds no viewer of its own.
 - **`raw.githubusercontent.com`:** answered from the git objects. LFS pointer files are served as pointers, as upstream does.
 
 ### 8.2 Release assets and archives
@@ -591,7 +587,7 @@ keep_catchups      = false    # protocol §4.0
 | transport archives | `zip` with only pure-Rust deflate (about 20 crates); `tar` for reading and writing (about 5); `infer` for magic-byte detection | ZIP is the default; entries are stored or deflated at level 1, decided per entry; the list of already-compressed types stays ours |
 | CLI | `clap` (derive) + `clap_complete` | `--help` everywhere, and shell completions (bash, zsh, fish, PowerShell) from `agm completions <shell>` |
 | ISO images | external `xorriso`, optional | only for `agm iso`; volumes are laid out for ISO 9660 + Joliet anyway (protocol §5.8) |
-| Git | system `git` binary | transfer (bundles), serving (`http-backend`) and viewer (`cat-file --batch`) |
+| Git | system `git` binary | transfer (bundles) and serving (`http-backend`); cgit or gitweb for browsing |
 | Git LFS | own batch-API client and server | no `git-lfs` binary needed on the mirror |
 | store database | `redb` | pure Rust, 3 crates in total, transactional, single file; readers never block the writer, so serving continues during import. Small blobs and all metadata (§3.1). SQLite was ruled out: `rusqlite` bundles C code (15 crates). |
 
@@ -610,7 +606,7 @@ crates/
   agm-import/     staging, settling, holes, applying transitions, activation, GC, verify
   agm-sign/       OpenPGP signing and co-signing (rPGP), trust store, groups and quorum policy
   agm-pki/        offline CA, leaf issuing, client trust-setup generation
-  agm-serve/      HTTPS server, SNI certificates, tree lookup, overlays, git http + viewer, logs
+  agm-serve/      HTTPS server, SNI certificates, tree lookup, overlays, git http, logs
   agm-plan/       deterministic planner, closure, budget, reports
   agm-src-http/   generic URL source, fetch index
   agm-src-cargo/
@@ -627,7 +623,7 @@ The crates are not published (`publish = false`), and no license has been chosen
 
 ### 11.3 Phases
 
-[`docs/review-plan.md`](docs/review-plan.md) reviews the phases below after phase 1 and proposes a new order (not decided).
+[`docs/review-plan.md`](docs/review-plan.md) reviewed the phases after phase 1; its order was adopted as decision 23.
 
 Each phase ends with its tests passing and the docs matching the code. Checks are investigations whose result may change the plan. They run at the start of the phase that needs them, and their outcome is written into this document.
 
@@ -693,7 +689,7 @@ Written ahead of their phases: the parsers of `agm-src-cargo`, `-pypi`, `-apt`, 
   - `volume.json` with strict parsing, transition ids (`tid`);
   - carry transitions: a transition bigger than one volume is split (protocol §5.3);
   - readable logical names for exFAT, NTFS and ISO (protocol §5.2, §5.8);
-  - state-line and repair-line codecs with check characters (used from phase 2).
+  - state-line and repair-line codecs with check characters (used from phase 6).
 - **`agm-archive`:**
   - ZIP writer with per-entry compression (magic-byte detection, sampling, deflate level 1, rewind to stored); `archive = "tar"` and `layout = "tree"` as options;
   - reader for intact, edited, extracted or repacked ZIP/tar and plain directories, with read limits and the path-safety rules.
@@ -744,40 +740,80 @@ Written ahead of their phases: the parsers of `agm-src-cargo`, `-pypi`, `-apt`, 
 - bootstrap directory on the first medium (`agm bootstrap`), and `agm self-update` from the `agm` repository (protocol §9.4);
 - **Tests:** concatenated signatures checked with `sqv --signatures 2`; a replayed trust statement is skipped; a site that missed a key rotation catches up from a later volume; a loosening policy waits for confirmation; files arriving shuffled and duplicated settle correctly; ISO round trip when `xorriso` is available; bootstrap of a fresh offline store.
 
-#### Phase 2: planner, cargo and feedback mode
+#### Order after phase 1 (decision 23)
 
-- deterministic planner (§6): popularity from the crates.io db-dump, version policies, closure (§7.3), budget, sticky selection, `drop`, `plan --dry-run` and `--explain`;
+Phase 1 hardened trust and transport before any real ecosystem crossed the gap. From here on, each phase brings real content to a real client first ([`docs/review-plan.md`](docs/review-plan.md)). Every phase ends with:
+
+- **a real-client test:** the ecosystem's own client (`cargo`, `apt-get`, `rustup`, `uv`, `pip`, `git`) resolves and downloads against the mirror;
+- **determinism:** its sources rebuild byte-identically from their raw inputs in `tests/determinism.rs`, as the split sign host will (protocol §9.5);
+- **a real upstream fixture:** the parser written ahead of its phase is run on a current upstream sample first, and the sample is kept as a test fixture;
+- **a read of this document against the code**, so the docs match.
+
+#### Before phase 2
+
+Tasks R21–R24 (`docs/tasks.md`): the serve node cache and benchmark, a store format version, and the interop tools in CI.
+
+**Check C5, scale:** a synthetic store with a million small blobs and 100 GB of large ones. Time import, export (the carried-set walk, R13), GC, `verify` and serving. Record the result here; anything that does not scale becomes a task before phase 2b.
+
+#### Phase 2a: cargo, explicit
+
+- the cargo source from explicit lists, pins and lockfiles (no popularity yet); closure (§7.3); `drop`;
 - `.agm-names` for crates.io; filtered sparse index as an overlay; `agm verify` closure check;
-- feedback mode: state lines → catch-up transitions, repair lines (`A`, `R`), `report.json` with strict online parsing, wishlist filling, `status --review`, `status --scan` (Cargo.lock, `rust-toolchain.toml`), recovery with `status --have`, `keep_catchups`, `redact` patterns (protocol §11.2).
+- **static serving** (`agm static`, the equivalence test against `agm serve`, the nginx example, `wishlist --from-log`), with the cargo index as its first large consumer; `agm site run` with view swaps, `/.agm/health`, `/.agm/metrics` and `Cache-Control` (proposal §5, §6, §8);
+- **test:** `cargo fetch` of a lockfile against the mirror.
+
+#### Phase 2b: apt, full mode
+
+**Check C4, first:** rPGP with `default-features = false, features = ["pqc"]` verifies RSA signatures: Debian and Ubuntu `InRelease` and rustup's `.asc`. Test against the real archive keyrings. If not, enable the needed rPGP feature, or verify those with `sqv`, and update §11.1.
+
+- Debian then Ubuntu, full suites, multi-host dist sets; `InRelease` checked on the fetch host; grace period; `agm holes --affected`;
+- the scale test of a real suite (C5 on real data);
+- **test:** `apt-get update` and `apt-get install` against the mirror, unprivileged through apt's `Dir` options.
+
+#### Phase 2c: planner
+
+- deterministic planner (§6): popularity from the crates.io db-dump, version policies, budget, sticky selection, `plan --dry-run` and `--explain`.
 
 #### Phase 3: toolchains
 
 **Check C3, before `agm-src-uv`:** does uv embed its Python download metadata in the binary, or fetch it at run time? Read uv's source for the mirrored versions and run `uv python install` against the offline mirror with network logging. If it fetches, mirror that URL in the `uv` repository and update §9.3.
 
-- `github-release`, then `rustup` (manifests, profiles, `holes --affected` for toolchains), then `uv` with Python builds.
+- `github-release`, then `rustup` (manifests, `.asc` checked on the fetch host, profiles, `holes --affected` for toolchains), then `uv` with Python builds;
+- **tests:** `rustup toolchain install`, `uv python install`.
 
 #### Phase 4: PyPI
 
-- simple and JSON API pages, PEP 658 metadata, target matrix, extras, sdist build requirements, `.agm-names`, filtered overlays, `status --scan` for requirements and `uv.lock`.
+- simple and JSON API pages, PEP 658 metadata, target matrix, extras, sdist build requirements, `.agm-names`, filtered overlays;
+- **tests:** `pip install` and `uv sync` against the mirror.
 
-#### Phase 5: apt
+#### Phase 5: git
 
-- Debian then Ubuntu, multi-host dist sets; full mode, then subset mode; grace period; `agm holes --affected`; pinned old versions in an extra repository signed offline.
+- repository groups, bundles, kept refs (`refs/agm/kept/`), hidden refs, smart HTTP through `git http-backend`, browsing through cgit or gitweb (§8.1), `raw.githubusercontent.com`, then LFS (batch API client and server, `media.githubusercontent.com`);
+- dumb HTTP and `bundle-uri` for static serving (proposal §5.3);
+- **tests:** `git clone` and `git lfs pull`.
 
-#### Phase 6: git
+#### Phase 6: feedback mode
 
-- repository groups, bundles, kept refs (`refs/agm/kept/`), hidden refs, smart HTTP through `git http-backend`, web viewer, `raw.githubusercontent.com`, then LFS (batch API client and server, `media.githubusercontent.com`).
+- state lines → catch-up transitions, repair lines (`A`, `R`), `report.json` with strict online parsing, wishlist filling, `status --review`, `status --scan` (Cargo.lock, `rust-toolchain.toml`, requirements, `uv.lock`), recovery with `status --have`, `keep_catchups`, `redact` patterns (protocol §11.2).
 
-#### Phase 7: hardening and transport
-
-**Check C4, before the sign host:** rPGP with `default-features = false, features = ["pqc"]` verifies RSA signatures: Debian and Ubuntu `InRelease` and rustup's `.asc`. Test against the real archive keyrings. If not, enable the needed rPGP feature, or verify those with `sqv`, and update §11.1.
+#### Phase 7: hardening
 
 - split fetch and sign hosts with rebuild-and-check (protocol §9.5), candidate directories, independent fetches;
-- data diode: `agm send --diode` with carousel repetition;
-- built-in DNS responder (`agm serve --dns`);
-- re-signed filtered apt indexes;
+- apt subset mode; pinned old apt versions in an extra repository signed offline (§9.1);
 - pass-through for huge one-off items, streamed from upstream to the medium without storing (§3.5);
 - more ecosystems.
+
+#### When a deployment asks (decisions 24 and 26)
+
+Built when a deployment needs them, not before:
+
+- the issuing CA in own and provided modes, `agm ca export`, the port-80 CA endpoint (proposal §7);
+- role builds: one binary with a Cargo feature per role (decision 25, proposal §11);
+- `replica/1` from site to server, `--listen-plain` and `--trusted-proxy` (proposal §6, §8);
+- `agm cosign --signature FILE` for signatures made elsewhere (an HSM);
+- the store's large blobs on object storage (proposal §9);
+- the built-in DNS responder (`agm serve --dns`), a data-diode sender (`agm send --diode` with carousel repetition), re-signed filtered apt indexes;
+- the `dir` source, `agm ca split`.
 
 ## 12. Decisions
 
@@ -786,9 +822,9 @@ Decided 2026-12-08:
 1. **Filtered indexes for cargo and PyPI:** yes (§7.2).
 2. **apt index:** upstream unchanged. Full-suite mirroring (`mode = "full"`) is recommended for Debian and Ubuntu, and subset mode stays available (§7.3).
 3. **Dependency defaults:** all optional Cargo dependencies; all PyPI extras except a deny-list (§7.3).
-4. **Git implementation:** system `git` for transfer, serving and the viewer. gix was ruled out: it has no server side, no bundle support and no delta compression (gitoxide `crate-status.md`, checked 2026-12).
+4. **Git implementation:** system `git` for transfer and serving; cgit or gitweb for browsing (decision 26). gix was ruled out: it has no server side, no bundle support and no delta compression (gitoxide `crate-status.md`, checked 2026-12).
 5. **Git history:** full history.
-6. **DNS:** both a built-in responder and generated configs for external DNS servers (§5.2).
+6. **DNS:** generated configs for external DNS servers (§5.2); the built-in responder when a deployment asks for it (decision 26).
 7. **Holes from scanners in transit:** payload travels one entry per blob in standard ZIP/tar transport archives, which may be altered, extracted or repacked on the way. Removed files make snapshots partial, not unusable, and apt keeps its upstream index (§3.3).
 8. **Online keeps no site state, not even combinations:** state is per repository. Each repository has a linear, shared history of snapshots; volumes carry per-repository transitions valid for any site; subscriptions are chosen offline (§3.3). Reports, repairs and recovery lists are used for one plan, then deleted. Holes are offline knowledge, reported only to ask for repairs (§3.3).
 9. **State returned to the online side:** usually nothing. Sites subscribe to feedback-free channels (weekly or monthly releases of all repositories, with overlap and periodic seeds). A site that is behind sends per-repository state lines on paper (`crates-top5000 41-QK`). Have lists, per repository, are for recovery only (§3.3).
@@ -809,15 +845,24 @@ Decided 2026-12-11:
 
 22. **Lean core, open seams** (§1): `agm` does what only it can do, and leaves every other job open to a tool that does it better, through documented formats and interfaces. Unknown deployment parameters become options with simple defaults. Full static serving is supported, so any web server, object store or CDN can serve the mirror ([`docs/proposal-roles.md`](docs/proposal-roles.md)).
 
+Decided 2026-12-11, after the plan review ([`docs/review-plan.md`](docs/review-plan.md)):
+
+23. **Order after phase 1:** real content to a real client first. cargo from explicit lists (2a), apt in full mode (2b), then the planner (2c), toolchains, PyPI, git, feedback mode, hardening. Each phase ends with a real-client test, determinism of its sources, a real upstream fixture and a read of DESIGN against the code (§11.3).
+24. **Serving seams follow deployments:** the issuing CA modes, role builds and the site-to-server replica are built when a deployment needs them, not before phase 2. Static serving and `site run` come with phase 2a.
+25. **Role separation through Cargo features** of one binary (`--no-default-features --features serve`), not separate binaries: one source tree, one CI, one bootstrap layout, with the same guarantee of what each build links.
+26. **On request, under decision 22:** the built-in DNS responder, a data-diode sender and re-signed filtered apt indexes. Protocol §5.7 stays the interface for diode products. cgit or gitweb replace `agm`'s own git viewer.
+27. **Defects first:** a store format version (R23) and the interop tools in CI (R24) are done before phase 2.
+
 ## 13. Open questions
 
-No design decision is open. Four checks remain, each scheduled in a phase (§11.3) with a fallback if it fails:
+No design decision is open. Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1 and C2 are done:
 
 | Check | Question | Phase |
 |---|---|---|
 | C1 | rPGP security status and the `ml-dsa` advisory | 1a, before `agm-sign` |
 | C2 | concatenated multi-signer signatures with rPGP and `sqv --signatures N` | 1b, first |
 | C3 | uv's Python download metadata: embedded or fetched at run time | 3, before `agm-src-uv` |
-| C4 | rPGP without default features verifies RSA (`InRelease`, rustup `.asc`) | 7, before the sign host |
+| C4 | rPGP without default features verifies RSA (`InRelease`, rustup `.asc`) | 2b, first |
+| C5 | the store at scale: a million small blobs and 100 GB of large ones | before phase 2 |
 
 One follow-up is recorded from C1: rPGP 0.22's crypto stack carries four advisories with no fixed release. They are ignored with reasons in `deny.toml` and analysed in §4; re-run C1 when rPGP 0.23 appears, and treat a cryptography fix in `ml-dsa` or `curve25519-dalek` as a reason to patch the dependency tree even without a new rPGP release.

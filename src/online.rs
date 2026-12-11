@@ -86,11 +86,11 @@ struct HttpFields {
 /// The phase that brings each source kind (DESIGN §11.3).
 fn phase_of(kind: &str) -> Option<&'static str> {
     Some(match kind {
-        "cargo" => "phase 2",
+        "cargo" => "phase 2a",
         "rustup" | "uv" | "github-release" => "phase 3",
         "pypi" => "phase 4",
-        "apt" => "phase 5",
-        "git" => "phase 6",
+        "apt" => "phase 2b",
+        "git" => "phase 5",
         _ => return None,
     })
 }

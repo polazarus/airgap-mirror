@@ -1,6 +1,6 @@
 # Review of the whole plan, in retrospect
 
-*Status: review of 2026-12-11, written after phase 1 and decision 22. Nothing here is decided. It covers DESIGN §11.3 (the phases), §12 (the decisions) and the plan of [`proposal-roles.md`](proposal-roles.md) §12.*
+*Status: review of 2026-12-11, written after phase 1 and decision 22. All five points of §5 were accepted the same day, as DESIGN decisions 23–27; the order of §4 is now DESIGN §11.3. It covers DESIGN §11.3 (the phases), §12 (the decisions) and the plan of [`proposal-roles.md`](proposal-roles.md) §12.*
 
 ## 1. Where the project stands
 

@@ -587,11 +587,11 @@ seed    = "yearly"
 
 Volumes can travel over a **hardware data diode**: a one-way network link with no acknowledgement. Volumes are plain directories of files, so any diode file-transfer tool can carry them. This profile adds the rules for a link that can lose files and never answers.
 
-**Sender (`agm send --diode <tool command>`):**
+**Sender** (the diode tool, following these rules; an `agm send --diode` that applies them is built only on request, DESIGN decision 26):
 - **File size:** archives are cut at `archive_size` (default 1 GiB; set it lower if the diode tool needs smaller files).
 - **Names:** every file keeps its path relative to the medium, `agm-<bundle>-v<k>/…`, so files of different volumes never collide.
 - **Order:** for each volume, send `volume.json` and `volume.json.sig` first, then the `meta/` archives, then the `payload/` archives in planner priority order.
-- **Repetition (carousel):** there is no retransmission on request. Each volume is sent `repeat` times (default 2), and the passes are spread over the channel's cadence. The link's bandwidth must therefore cover `repeat × release size` per cadence period; `agm send` refuses a schedule that can't.
+- **Repetition (carousel):** there is no retransmission on request. Each volume is sent `repeat` times (2 recommended), and the passes are spread over the channel's cadence. The link's bandwidth must therefore cover `repeat × release size` per cadence period.
 - **Forward error correction** is left to the diode tool, if it has one.
 
 **Receiver (`agm import --watch <landing dir>`):**
@@ -968,7 +968,7 @@ candidate-<id>/
   - Its hash in the missing set → `410 Gone`.
   - Otherwise the server streams the blob from the main or local store.
   - No leaf anywhere → `404`, logged to the wishlist.
-- **Handlers before lookup:** git smart HTTP, the LFS batch API and the git web viewer are matched by URL pattern first.
+- **Handlers before lookup:** git smart HTTP, the LFS batch API and the git browsing URLs (handed to cgit or gitweb) are matched by URL pattern first.
 - **Node cache:** decoded tree nodes are kept in an in-memory LRU cache keyed by hash. Nodes never change, so the cache needs no invalidation.
 
 ## 13. Open points
