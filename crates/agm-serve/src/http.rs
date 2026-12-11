@@ -1,7 +1,7 @@
 //! The HTTP mapping layer: one request in, one response out (DESIGN §5.3,
 //! protocol §10, §12).
 //!
-//! [`respond`] resolves a [`Request`] with [`TreeView::lookup`] and applies
+//! [`respond`] resolves a [`Request`] with [`crate::TreeView::lookup`] and applies
 //! the serving defaults of protocol §12: the content type, the length, byte
 //! ranges, `Last-Modified`, the redirect for a directory URL, `410 Gone`
 //! for a hole, recorded on the blocked log, and `404` recorded on the wishlist. There is no socket and
@@ -11,7 +11,7 @@
 
 use agm_core::store::Hash;
 
-use crate::{Error as ServeError, Response, TreeView};
+use crate::{Error as ServeError, Lookup, Response};
 
 /// The content type of a leaf with neither an attribute nor a known
 /// extension (protocol §12).
@@ -256,7 +256,7 @@ pub trait RequestLog {
 /// that the caller logs it and answers a server error itself; every
 /// protocol outcome is an `Ok` response.
 pub fn respond(
-    view: &TreeView,
+    view: &dyn Lookup,
     request: &Request,
     log: &dyn RequestLog,
 ) -> Result<HttpResponse, Error> {
@@ -440,6 +440,7 @@ fn headers(pairs: Vec<(&str, String)>) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TreeView;
 
     use std::cell::RefCell;
     use std::path::PathBuf;

@@ -320,6 +320,29 @@ impl TreeView {
         Ok(blob.take(len))
     }
 
+    /// The host names the snapshot serves: the entry names of its top tree
+    /// node (protocol §3.2).
+    ///
+    /// # Errors
+    /// Returns an error when the store lacks a node or a node is invalid.
+    pub fn hosts(&self) -> Result<Vec<String>, Error> {
+        let mut hosts = Vec::new();
+        let mut stack = vec![self.root.tree];
+        while let Some(node) = stack.pop() {
+            let blob = self.store.get(&node)?.ok_or(Error::MissingTree(node))?;
+            match Node::decode(&blob)? {
+                Node::Directory(entries) => {
+                    hosts.extend(entries.into_iter().map(|entry| entry.name));
+                }
+                Node::Bucket { children, .. } => {
+                    stack.extend(children.into_iter().map(|child| child.hash));
+                }
+            }
+        }
+        hosts.sort();
+        Ok(hosts)
+    }
+
     /// The entry `name` of the tree node `node`, if it has one.
     fn find(&self, node: Hash, name: &str) -> Result<Option<Entry>, Error> {
         let blob = self.store.get(&node)?.ok_or(Error::MissingTree(node))?;
@@ -501,6 +524,98 @@ fn redirect_location(path: &str) -> String {
     location.push_str(path);
     location.push('/');
     location
+}
+
+/// What answers requests: one snapshot ([`TreeView`]) or a whole site
+/// ([`SiteView`]).
+pub trait Lookup: Send + Sync {
+    /// The answer for `host` and `path`, as [`TreeView::lookup`] gives it.
+    ///
+    /// # Errors
+    /// As [`TreeView::lookup`].
+    fn lookup(&self, host: &str, path: &str) -> Result<Response, Error>;
+
+    /// The bytes `offset..offset + len` of the blob `hash`, as
+    /// [`TreeView::open_range`] gives them.
+    ///
+    /// # Errors
+    /// As [`TreeView::open_range`].
+    fn open_range(
+        &self,
+        hash: Hash,
+        offset: u64,
+        len: u64,
+    ) -> Result<std::io::Take<BlobReader>, Error>;
+}
+
+impl Lookup for TreeView {
+    fn lookup(&self, host: &str, path: &str) -> Result<Response, Error> {
+        TreeView::lookup(self, host, path)
+    }
+
+    fn open_range(
+        &self,
+        hash: Hash,
+        offset: u64,
+        len: u64,
+    ) -> Result<std::io::Take<BlobReader>, Error> {
+        TreeView::open_range(self, hash, offset, len)
+    }
+}
+
+/// The live snapshots of every served repository, one store behind them
+/// (DESIGN §11.3, "The phase 1a commands").
+///
+/// A request goes to each view in order, and the first answer other than
+/// [`Response::NotFound`] wins, so repositories can share a host.
+pub struct SiteView {
+    views: Vec<TreeView>,
+}
+
+impl SiteView {
+    /// A site of `views`, asked in this order. All of them must read the
+    /// same store.
+    #[must_use]
+    pub fn new(views: Vec<TreeView>) -> Self {
+        Self { views }
+    }
+
+    /// Every host any view serves, sorted and unique.
+    ///
+    /// # Errors
+    /// As [`TreeView::hosts`].
+    pub fn hosts(&self) -> Result<Vec<String>, Error> {
+        let mut hosts = BTreeSet::new();
+        for view in &self.views {
+            hosts.extend(view.hosts()?);
+        }
+        Ok(hosts.into_iter().collect())
+    }
+}
+
+impl Lookup for SiteView {
+    fn lookup(&self, host: &str, path: &str) -> Result<Response, Error> {
+        for view in &self.views {
+            match view.lookup(host, path)? {
+                Response::NotFound => {}
+                answer => return Ok(answer),
+            }
+        }
+        Ok(Response::NotFound)
+    }
+
+    fn open_range(
+        &self,
+        hash: Hash,
+        offset: u64,
+        len: u64,
+    ) -> Result<std::io::Take<BlobReader>, Error> {
+        // Every view reads the same store, so the first one opens any blob.
+        match self.views.first() {
+            Some(view) => view.open_range(hash, offset, len),
+            None => Err(Error::MissingBlob(hash)),
+        }
+    }
 }
 
 #[cfg(test)]

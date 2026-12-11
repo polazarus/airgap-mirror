@@ -13,7 +13,7 @@
 //! Each dependency here has one job, and they are the ones of DESIGN §11.1:
 //! `tokio` accepts the sockets, `tokio-rustls` handshakes over them, `rustls`
 //! with the `ring` provider runs the handshake and asks [`CertResolver`] for
-//! the leaf, `rustls-pemfile` reads the PEM `agm-pki` returns, `hyper` speaks
+//! the leaf, `rustls-pki-types` reads the PEM `agm-pki` returns, `hyper` speaks
 //! HTTP/1.1, `hyper-util` adapts a tokio stream to hyper, and
 //! `http-body` with `bytes` streams the body of a leaf in chunks.
 //! Only HTTP/1.1 is offered in ALPN, since HTTP/2 is a later step of §11.3.
@@ -42,7 +42,8 @@ use hyper::{
     Method as HyperMethod, Request as HyperRequest, Response as HyperResponse, StatusCode,
 };
 use hyper_util::rt::TokioIo;
-use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use tokio::net::{TcpListener, TcpStream};
@@ -50,7 +51,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
 use crate::http::{self, Body, HttpResponse, Method, Request, RequestLog};
-use crate::{Error as ServeError, TreeView};
+use crate::{Error as ServeError, Lookup};
 
 /// The protocol [`serve`] speaks, and the only one it advertises in ALPN.
 const ALPN_HTTP11: &str = "http/1.1";
@@ -171,28 +172,23 @@ impl ResolvesServerCert for CertResolver {
 /// The chain is the leaf alone: a client that trusts the CA already has the
 /// root, so sending it again would only lengthen the handshake.
 fn certified_key(leaf: &agm_pki::Leaf) -> Result<Arc<CertifiedKey>, rustls::Error> {
-    let mut certificate_pem = leaf.certificate_pem.as_bytes();
-    let certificates: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut certificate_pem)
-        .collect::<Result<_, _>>()
-        .map_err(|e| rustls::Error::General(format!("the leaf certificate is not PEM: {e}")))?;
+    let certificates: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_slice_iter(leaf.certificate_pem.as_bytes())
+            .collect::<Result<_, _>>()
+            .map_err(|e| rustls::Error::General(format!("the leaf certificate is not PEM: {e}")))?;
     if certificates.is_empty() {
         return Err(rustls::Error::General(
             "the leaf has no certificate".to_string(),
         ));
     }
-    let mut key_pem = leaf.key_pem.as_bytes();
-    let Some(key) = rustls_pemfile::private_key(&mut key_pem)
-        .map_err(|e| rustls::Error::General(format!("the leaf key is not PEM: {e}")))?
-    else {
-        return Err(rustls::Error::General(
-            "the leaf has no private key".to_string(),
-        ));
-    };
+    let key = PrivateKeyDer::from_pem_slice(leaf.key_pem.as_bytes())
+        .map_err(|e| rustls::Error::General(format!("the leaf has no PEM private key: {e}")))?;
     let signing = rustls::crypto::ring::sign::any_supported_type(&key)?;
     Ok(Arc::new(CertifiedKey::new(certificates, signing)))
 }
 
-/// The crypto provider of DESIGN §11.1: `ring`, which needs no C toolchain.
+/// The crypto provider of DESIGN §11.1: `ring`, the one C exception
+/// (decision 21).
 ///
 /// It is passed to every builder explicitly, so that nothing here depends on,
 /// or installs, the process-wide default provider.
@@ -227,7 +223,7 @@ fn tls_config(resolver: Arc<CertResolver>) -> Result<rustls::ServerConfig, Error
 /// `resolver` for the leaf of the client's SNI name (DESIGN §5.1), and then
 /// speaks HTTP/1.1 through `hyper`. Every request goes to
 /// [`crate::http::respond`] and is answered from the store: the body of a
-/// leaf is read through [`TreeView::open_range`] and streamed.
+/// leaf is read through [`crate::TreeView::open_range`] and streamed.
 /// A request the view cannot answer at all is reported on stderr and answered
 /// `500`.
 ///
@@ -247,7 +243,7 @@ fn tls_config(resolver: Arc<CertResolver>) -> Result<rustls::ServerConfig, Error
 pub async fn serve(
     listener: TcpListener,
     resolver: Arc<CertResolver>,
-    view: Arc<TreeView>,
+    view: Arc<dyn Lookup>,
     log: Arc<dyn RequestLog + Send + Sync>,
 ) -> Result<(), Error> {
     let acceptor = TlsAcceptor::from(Arc::new(tls_config(resolver)?));
@@ -263,7 +259,7 @@ pub async fn serve(
                     // carries no `Host` header, and it is only readable while
                     // the connection is open.
                     let sni = tls.get_ref().1.server_name().map(str::to_string);
-                    if let Err(e) = connection(tls, sni, &view, log.as_ref()).await {
+                    if let Err(e) = connection(tls, sni, view.as_ref(), log.as_ref()).await {
                         eprintln!("agm-serve: the connection with {peer} failed: {e}");
                     }
                 }
@@ -280,7 +276,7 @@ pub async fn serve(
 async fn connection(
     stream: TlsStream<TcpStream>,
     sni: Option<String>,
-    view: &TreeView,
+    view: &dyn Lookup,
     log: &(dyn RequestLog + Send + Sync),
 ) -> Result<(), hyper::Error> {
     let service = service_fn(move |request: HyperRequest<Incoming>| {
@@ -302,7 +298,7 @@ async fn connection(
 fn handle(
     request: &HyperRequest<Incoming>,
     sni: Option<&str>,
-    view: &TreeView,
+    view: &dyn Lookup,
     log: &dyn RequestLog,
 ) -> HyperResponse<ServeBody> {
     let request = match http_request(request, sni) {
@@ -386,7 +382,7 @@ fn strip_port(host: &str) -> &str {
 /// # Errors
 /// Returns [`ServeError`] when the store cannot open the range: every blob
 /// a lookup names must be present, so the caller answers `500`.
-fn body(view: &TreeView, body: &Body) -> Result<ServeBody, ServeError> {
+fn body(view: &dyn Lookup, body: &Body) -> Result<ServeBody, ServeError> {
     match body {
         Body::Empty | Body::Redirect(_) => Ok(ServeBody::empty()),
         Body::Text(text) => Ok(ServeBody::full(Bytes::from_static(text.as_bytes()))),
@@ -545,6 +541,7 @@ fn report_failure(request: &Request, error: &dyn fmt::Display) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TreeView;
 
     use std::collections::BTreeSet;
     use std::net::SocketAddr;
@@ -740,7 +737,7 @@ mod tests {
     fn root_store(ca: &Ca) -> rustls::RootCertStore {
         let pem = ca.certificate_pem();
         let mut roots = rustls::RootCertStore::empty();
-        for certificate in rustls_pemfile::certs(&mut pem.as_bytes()) {
+        for certificate in CertificateDer::pem_slice_iter(pem.as_bytes()) {
             roots.add(certificate.unwrap()).unwrap();
         }
         roots

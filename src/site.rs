@@ -1,0 +1,224 @@
+//! `agm init` and `agm serve` (DESIGN §5, §11.3, "The phase 1a commands").
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use agm_core::store::{Hash, Store};
+use agm_import::ImportStore;
+use agm_import::import::STORE_DIR;
+use agm_serve::http::RequestLog;
+use agm_serve::server::CertResolver;
+use agm_serve::{SiteView, TreeView};
+use agm_sign::TrustStore;
+
+/// The CA directory below the store.
+pub(crate) const CA_DIR: &str = "ca";
+
+/// The request logs directory below the store.
+pub(crate) const LOGS_DIR: &str = "logs";
+
+/// How long the CA is valid, in days: ten years.
+const CA_DAYS: u32 = 3650;
+
+/// How long a leaf certificate is valid, in days (DESIGN §5.1).
+const LEAF_DAYS: u32 = 397;
+
+/// Create the store, the trust store and the local CA (protocol §9.4).
+/// Returns the paths written.
+///
+/// # Errors
+/// Returns the message for stderr when the store already has a CA, or a
+/// file cannot be written.
+pub(crate) fn init(store_dir: &Path, label: &str) -> Result<Vec<PathBuf>, String> {
+    if label.is_empty() || label.chars().any(char::is_control) {
+        return Err("--site needs a printable label".to_string());
+    }
+    let ca_dir = store_dir.join(CA_DIR);
+    let ca_pem = ca_dir.join("ca.pem");
+    if ca_pem.exists() {
+        return Err(format!(
+            "{} already has a CA; the store is initialised",
+            store_dir.display()
+        ));
+    }
+    ImportStore::open(store_dir).map_err(|error| error.to_string())?;
+    if !store_dir.join(crate::TRUST_FILE).exists() {
+        crate::save_trust(store_dir, &TrustStore::new())?;
+    }
+    let ca = agm_pki::Ca::generate(&format!("agm {label} CA"), CA_DAYS, None)
+        .map_err(|error| format!("generating the CA: {error}"))?;
+    fs::create_dir_all(&ca_dir)
+        .map_err(|error| format!("creating {}: {error}", ca_dir.display()))?;
+    let key = ca_dir.join("ca.key");
+    write_private(&key, ca.key_pem().as_bytes())?;
+    crate::write_atomic(&ca_pem, ca.certificate_pem().as_bytes())
+        .map_err(|error| format!("writing {}: {error}", ca_pem.display()))?;
+    let setup = ca_dir.join("trust-setup.sh");
+    crate::write_atomic(&setup, ca.trust_setup().as_bytes())
+        .map_err(|error| format!("writing {}: {error}", setup.display()))?;
+    Ok(vec![ca_pem, key, setup])
+}
+
+/// Write `bytes` to a new file only its owner can read.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|error| format!("creating {}: {error}", path.display()))?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|error| format!("writing {}: {error}", path.display()))
+}
+
+/// The site to serve: the live root of every subscribed repository, with
+/// its holes, in repository order, and the CA that signs the leaves.
+///
+/// # Errors
+/// Returns the message for stderr when the store has no CA, no live root,
+/// or cannot be read.
+pub(crate) fn open_site(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec<String>), String> {
+    let ca_dir = store_dir.join(CA_DIR);
+    let read = |name: &str| {
+        let path = ca_dir.join(name);
+        fs::read_to_string(&path)
+            .map_err(|error| format!("reading {}: {error}; run `agm init`", path.display()))
+    };
+    let ca = agm_pki::Ca::from_pem(&read("ca.pem")?, &read("ca.key")?)
+        .map_err(|error| format!("the CA: {error}"))?;
+    // The state documents are read first: the store's database can be open
+    // only once, and the views need it shared.
+    let mut live = Vec::new();
+    {
+        let import = ImportStore::open(store_dir).map_err(|error| error.to_string())?;
+        for repository in import.repositories().map_err(|error| error.to_string())? {
+            let Some(state) = import
+                .state(&repository)
+                .map_err(|error| error.to_string())?
+            else {
+                continue;
+            };
+            if let Some(root) = state.live {
+                live.push((
+                    repository,
+                    root,
+                    state.missing.into_iter().collect::<BTreeSet<Hash>>(),
+                ));
+            }
+        }
+    }
+    if live.is_empty() {
+        return Err("no repository has a live snapshot; import a volume first".to_string());
+    }
+    let store =
+        Arc::new(Store::open(&store_dir.join(STORE_DIR)).map_err(|error| error.to_string())?);
+    let mut views = Vec::new();
+    let mut names = Vec::new();
+    for (repository, root, missing) in live {
+        let view = TreeView::open(Arc::clone(&store), root)
+            .map_err(|error| format!("{repository}: {error}"))?
+            .with_holes(&missing);
+        views.push(view);
+        names.push(repository);
+    }
+    Ok((
+        SiteView::new(views),
+        CertResolver::new(ca, LEAF_DAYS),
+        names,
+    ))
+}
+
+/// The two request logs as files, one line per request (protocol §7.1.1,
+/// §10).
+pub(crate) struct FileLog {
+    /// The hosts the site mirrors: only their misses go to the wishlist.
+    hosts: BTreeSet<String>,
+    /// `logs/wishlist.log`.
+    wishlist: Mutex<fs::File>,
+    /// `logs/blocked.log`.
+    blocked: Mutex<fs::File>,
+}
+
+impl FileLog {
+    /// Open, for appending, the logs below `store_dir`.
+    ///
+    /// # Errors
+    /// Returns the message for stderr when a file cannot be opened.
+    pub(crate) fn open(store_dir: &Path, hosts: Vec<String>) -> Result<Self, String> {
+        let dir = store_dir.join(LOGS_DIR);
+        fs::create_dir_all(&dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
+        let open = |name: &str| {
+            let path = dir.join(name);
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .map(Mutex::new)
+                .map_err(|error| format!("opening {}: {error}", path.display()))
+        };
+        Ok(Self {
+            hosts: hosts.into_iter().collect(),
+            wishlist: open("wishlist.log")?,
+            blocked: open("blocked.log")?,
+        })
+    }
+
+    fn append(file: &Mutex<fs::File>, line: &str) {
+        // A poisoned lock still holds a usable file; a failed write is
+        // reported, and the request is answered anyway.
+        let mut file = file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(error) = writeln!(file, "{line}") {
+            eprintln!("agm: writing a request log: {error}");
+        }
+    }
+}
+
+impl RequestLog for FileLog {
+    fn wish(&self, host: &str, path: &str) {
+        // Only a miss on a mirrored host is recorded (protocol §10); the
+        // path is printable, because the lookup decoded it.
+        if self.hosts.contains(host) && !path.chars().any(char::is_control) {
+            Self::append(&self.wishlist, &format!("https://{host}{path}"));
+        }
+    }
+
+    fn blocked(&self, host: &str, path: &str, hash: &Hash) {
+        if !path.chars().any(char::is_control) {
+            Self::append(&self.blocked, &format!("https://{host}{path} {hash}"));
+        }
+    }
+}
+
+/// Serve the site in `store_dir` on `listen` until the listener fails.
+///
+/// # Errors
+/// Returns the message for stderr when the site cannot be opened, the
+/// address cannot be bound, or the server stops.
+pub(crate) fn serve(store_dir: &Path, listen: std::net::SocketAddr) -> Result<(), String> {
+    let (site, resolver, names) = open_site(store_dir)?;
+    let log = FileLog::open(store_dir, site.hosts().map_err(|error| error.to_string())?)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("starting the runtime: {error}"))?;
+    runtime.block_on(async move {
+        let listener = tokio::net::TcpListener::bind(listen)
+            .await
+            .map_err(|error| format!("listening on {listen}: {error}"))?;
+        let bound = listener.local_addr().map_err(|error| error.to_string())?;
+        eprintln!("agm: serving {} on {bound}", names.join(", "));
+        agm_serve::server::serve(listener, Arc::new(resolver), Arc::new(site), Arc::new(log))
+            .await
+            .map_err(|error| error.to_string())
+    })
+}

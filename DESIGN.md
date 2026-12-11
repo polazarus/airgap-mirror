@@ -576,6 +576,8 @@ keep_catchups      = false    # protocol §4.0
 | Need | Choice | Note |
 |---|---|---|
 | async runtime, HTTP client and server | `tokio`, `hyper`, `hyper-util` | one stack for both sides |
+| HTTP client roots | `rustls-native-certs` | the online host's own trust store, so an operator's proxy CA works; `webpki-roots` would freeze the roots into the binary |
+| configuration | `serde` (derive) and `toml` | `agm.toml` (§10), with unknown fields refused |
 | TLS and certificates | `rustls` with the `ring` provider; `ring` also backs `rcgen` and `x509-parser` | **the one C exception:** `ring` compiles vendored C and assembly (BoringSSL-derived) with `cc`. It needs a C compiler at build time, but no system library and no cmake (unlike `aws-lc-rs`). Kept for maturity over the pure-Rust providers (`rustls-graviola`, `rustls-rustcrypto`), checked 2026-12-11. |
 | certificates | `rcgen` | |
 | hashing | `sha2` | |
@@ -629,7 +631,7 @@ Each phase ends with its tests passing and the docs matching the code. Checks ar
 
 Goal: one machine with an online store and two offline stores, exchanging channel releases end to end.
 
-**Status (2026-12-11).** Libraries are mostly done; the end-to-end loop is not, because five commands are stubs. Open work is tracked in `docs/tasks.md`.
+**Status (2026-12-11).** The end-to-end loop runs for the `http` kind: `sync`, `plan`, `export`, `sign`, `import` and `serve`, tested with two sites, a skipped release and a seed (`src/e2e.rs`). Open work is tracked in `docs/tasks.md`.
 
 | Item | Status |
 |---|---|
@@ -637,15 +639,41 @@ Goal: one machine with an online store and two offline stores, exchanging channe
 | `agm-core`: store, CJSON, roots, trees, histories, bundle ids, `volume.json`, `tid`, carry transitions, names, state and repair lines | done |
 | `agm-archive`: writer with per-entry compression, bounded reader, resume | done |
 | export: volume writer, carried set (protocol §5.1), read-back, `agm copy` | done |
-| export: channel releases and seeds (cadence, overlap), `agm export` | **not started**; the command is a stub |
-| `agm-import`: staging, holes, transitions, activation, GC, `verify`, `backup`, signature check | done, streaming; `--drop-pending` not on the CLI |
-| `agm-sign`: single signer, trust store, policy | done; the age bound (`max_age`) is a TODO |
-| online side: `agm-src-http` fetch index and download logic, snapshot building | partial: no HTTP client (streaming `Fetcher` API ready); online GC, `metadata_retention` and `verify --online` not started |
+| export: channel releases and seeds (overlap), `agm export` | done for one volume per export; splitting across volumes and `--media` not wired; payload blobs read whole (R15) |
+| `agm-import`: staging, holes, transitions, activation, GC, `verify`, `backup`, signature check | done, streaming; site histories may skip numbers (protocol §5.6); `--drop-pending` not on the CLI |
+| `agm-sign`: single signer, trust store, policy, age bound | done |
+| online side: `agm-src-http` fetch index and download logic, snapshot building | done for `http`: HTTPS client, `sync`, `plan`; downloads do not resume yet (R16); online GC, `metadata_retention` and `verify --online` not started |
 | `agm-pki`: CA, leaves, client trust setup | done |
-| `agm-serve`: lookups, overlays, filtered paths, `410`, TLS server | done as a library, bodies streamed; `agm serve`, the blocked log and DNS snippets not started |
-| CLI | `sync`, `plan`, `export`, `init`, `serve` are stubs (R5) |
+| `agm-serve`: lookups, overlays, filtered paths, `410`, TLS server | done, `agm serve` with the wishlist and blocked logs, bodies streamed; HTTP/2, hosts and DNS snippets not started |
+| CLI | every phase 1a command is wired |
 
 Written ahead of their phases: the parsers of `agm-src-cargo`, `-pypi`, `-apt`, `-git`, `-rustup`, `-uv` and `-ghrel`. They fetch nothing yet.
+
+**The phase 1a commands** (task R5). What each one does with only the `http` kind:
+
+- **Online directory** (`--online <dir>`, default `./agm-online`):
+
+  ```
+  agm.toml                  configuration (§10)
+  store/                    the blob store (§3.1): blobs, histories
+  fetch-index/<repo>.json   one fetch index per repository (protocol §3.3)
+  releases/<channel>.json   the channel's release list (protocol §5.6)
+  tmp/                      downloads in progress (§3.5)
+  ```
+
+  The signing key is not in it: `agm sign --key` names it, so it can live on another host (protocol §9.5).
+- **Configuration:** strict, like every document. Phase 1a accepts `[repository.<id>]` with `kind = "http"` and `urls`, `[channel.<c>]` with `cadence`, `overlap` and `seed`, and `[history]` (parsed, enforced with online GC). Any other `kind` is refused as not supported yet, with the phase that brings it.
+- **`agm sync`:** for each `http` repository, a conditional `GET` of every URL with the fetch index's validators. A `200` streams to `tmp/`, hashed on the fly, then into the store; the index entry is replaced. A `304` keeps the entry. Only `https://` URLs are accepted, because the offline side serves HTTPS only. A failed URL is reported, the others continue, and the run fails at the end.
+- **`agm plan [--reference-time T]`:** for each repository, builds the snapshot of its fetch index: one leaf per URL at `host/path` (a trailing `/` is the directory's `.`). `created` is `T` (default: now, to the second); `upstream_point` is the hash of the fetch index. A snapshot with the same tree as the latest one is not recorded; otherwise it is pushed onto the history with `seq + 1`. Selection for the other kinds comes with their phases.
+- **`agm export --channel <c> | --seed --to <dir> [--reference-time T]`:**
+  - **release:** `R_n` is the latest snapshot of every repository. Each repository whose snapshot differs from `R_{n-1}` gets one transition: `bases` are its distinct snapshots in `R_{n-1} … R_{n-overlap}` (`null` if it is in none of them), and `keep` is the result and the newest base. `R_n` is appended to the release list only after the volume is written and read back.
+  - **seed:** one transition per repository with `bases = [null]` and `keep = [result]`; the release list is not touched.
+  - Payload files come from `carried_files` (protocol §5.1). The volume still needs `agm sign`.
+  - Cadence is the operator's schedule (a timer runs `agm export`): the command does not check the calendar.
+  - One volume per export for now; splitting across volumes (`agm-core` `carry`) and `--media` come next.
+- **`agm init --site <label> [--store <dir>]`:** creates the store, an empty trust store, and the local CA (§5.1) under `ca/` (`ca.pem`, `ca.key` mode 0600, `trust-setup.sh` from `agm-pki`). The label names the CA and stays local. It refuses a store that already has a CA.
+- **`agm serve [--store <dir>] [--listen <addr>]`:** serves the live root of every subscribed repository, with its holes, through one TLS listener (default `0.0.0.0:443`). Hosts are looked up repository by repository in name order, and the first answer other than `404` wins. Requests are logged to `logs/wishlist.log` (`404`, mirrored hosts only, protocol §10) and `logs/blocked.log` (`410`, with the hash), one line each.
+- **HTTP client** (online): `hyper`'s HTTP/1.1 client connection over `tokio-rustls`, the same stack as the server, with the system's root certificates through `rustls-native-certs` (2 more crates, pure Rust: `openssl-probe` only looks for certificate files). Redirects are followed up to 10 times, to `https://` only. Connect and read timeouts are 30 s. Proxies are not supported yet.
 
 **Check C1, before `agm-sign`:** rPGP's security status. Read its `docs/SECURITY_STATUS.md` (it mentions an audit by Radically Open Security), and run `cargo deny check advisories` on the workspace, in particular for the `ml-dsa` advisory rPGP once ignored. Record the result in §4. If it is not acceptable, re-evaluate `sequoia-openpgp` (§11.1).
 

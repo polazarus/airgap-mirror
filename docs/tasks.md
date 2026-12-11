@@ -1,6 +1,6 @@
 # Tasks: review of 2026-12-11
 
-Status: **open** (R1, R2, R6, R7, R8 done). This review covers `e65f02b..6c6bad0`. The build, clippy pedantic, fmt, 508 tests and `cargo deny` all pass; the issues below are what the tests don't cover. Tick a task in the change that does it.
+Status: **open**: R1–R14 done; R15–R17 found while doing R5. This review covers `e65f02b..6c6bad0`. The build, clippy pedantic, fmt, 508 tests and `cargo deny` all pass; the issues below are what the tests don't cover. Tick a task in the change that does it.
 
 - [x] **R1. Import verifies signatures** (protocol §6.1 check 2, §9.2).
   - *Problem:* `agm import` never reads `volume.json.sig` or the trust store. `src/import.rs`'s roundtrip test imports an unsigned volume into a store with no trust store, and it goes live.
@@ -34,10 +34,11 @@ Status: **open** (R1, R2, R6, R7, R8 done). This review covers `e65f02b..6c6bad0
   - *Done when:* the existing tests pass on the streaming API.
   - *Done 2026-12-11:* `Fetcher::get` returns a body reader; `fetch` and `fetch_resumable` copy it into a caller's `Write` sink while hashing (the prefix is hashed from a reader, not held). Fixed on the way: a `200` to a ranged request was appended to the prefix; it is now `FetchError::RangeIgnored`. Storing into the store without a known hash is left to the `sync` wiring (R5).
 
-- [ ] **R5. Wire the phase 1a loop** (DESIGN §11.3).
+- [x] **R5. Wire the phase 1a loop** (DESIGN §11.3).
   - *Problem:* `sync`, `plan`, `export`, `init` and `serve` print "not implemented yet"; `agm-src-http` has no real `Fetcher`.
   - *Fix:* implement them in that order of usefulness for an end-to-end test: `init`, `export`, `serve`, then an HTTP `Fetcher` (hyper client on the rustls stack already in the tree) for `sync`, and `plan` for `http` repositories.
   - *Done when:* the phase 1a end-to-end test runs through the binary's own commands.
+  - *Done 2026-12-11:* designed in DESIGN §11.3 ("The phase 1a commands"), then built: `src/online.rs` (strict `agm.toml`, online directory, release lists), `src/client.rs` (hyper + tokio-rustls client, system roots via `rustls-native-certs`, `--ca-file`, `--connect-to`), `src/online_cmds.rs` (`sync`, `plan`, `export`), `src/site.rs` (`init`, `serve`), and `agm_serve::{Lookup, SiteView}`. `src/e2e.rs` runs weekly releases with overlap 2 into two sites, one of which skips a release, then a seed into a third, then serves and fetches back over HTTPS. Fixed on the way: a site's history refused a skipped sequence number, so a skipped release or a seed could not apply (protocol §5.6); `rustls-pemfile` (now unmaintained, RUSTSEC-2025-0134) gave way to `rustls-pki-types`' PEM parser.
 
 - [x] **R6. Advisory reasons** (`deny.toml`, DESIGN §4).
   - *Problem:* the RSA ignores say "RSA is unused", but check C4 (phase 7) will verify RSA signatures.
@@ -58,7 +59,14 @@ Status: **open** (R1, R2, R6, R7, R8 done). This review covers `e65f02b..6c6bad0
 - [x] **R11. Signature age bound** (protocol §9.2). `verify_volume_signature` has a TODO: reject a signature created more than `max_age` (90 days) before the newest accepted volume. Record the newest accepted signature time in the store, and add `signature-too-old`.
   - *Done 2026-12-11:* `Verification::created` and `agm_sign::check_age` (`MAX_AGE`); import refuses with `signature-too-old` and advances `<store>/newest-signature` (RFC 3339) after a successful import.
 - [x] **R14. Times use `jiff`** (asked 2026-12-11). `agm-core`'s RFC 3339 check, `agm-pki`'s validity window and formatter, and the age bound use `jiff`; two hand-rolled civil-date algorithms are gone. `time` stays only for `rcgen`.
-- [ ] **R12. The blocked log** (protocol §7.1.1). Requests answered `410` should go to a separate blocked log, as `404`s go to the wishlist. Nothing records them yet.
+- [x] **R12. The blocked log** (protocol §7.1.1). Requests answered `410` should go to a separate blocked log, as `404`s go to the wishlist. Nothing records them yet.
   - *Library done 2026-12-11:* `agm_serve::http::Wishlist` is now `RequestLog`, with `wish` (404) and `blocked` (410, with the hole's hash); `respond` calls both. The log files themselves come with `agm serve` (R5).
+  - *Done 2026-12-11:* `agm serve` appends to `logs/wishlist.log` (mirrored hosts only) and `logs/blocked.log` (with the hash).
 - [x] **R13. Base reachability at scale.** `present_in_bases` walks each base root in full. For crates.io-sized trees, cache the reachable set per root (it never changes: roots are immutable), or walk result and bases together by path and compare node hashes, falling back to the full set only where paths differ.
   - *Measured 2026-12-11, no change:* on 150,000 files in the sparse-index layout (release build), the base walk takes 125 ms and walk plus carried files 250 ms, small next to writing a volume. The path co-walk would carry a superset (moved blobs) and a per-root cache would cost about 5 MB per root, so the exact set stays. Re-measure with the ignored test `scale_of_the_base_subtraction`.
+
+## Found while doing R5
+
+- [ ] **R15. Export streams payload blobs.** `agm-export` reads each payload blob whole through `BlobSource::blob` (`write.rs`, the archive and tree-layout writers), one at a time; a multi-GB toolchain or LFS file costs that much memory. Give `BlobSource` a reader (as `Store::open_blob`) and stream entries into the archive writer.
+- [ ] **R16. Downloads resume** (DESIGN §3.5). `agm sync` restarts an interrupted download from zero. Keep the partial file in `tmp/` per URL and retry with `fetch_resumable` and `range_from`; on `RangeIgnored`, start over.
+- [ ] **R17. Multi-volume exports and `--media`** (protocol §5.3, §5.8). `agm export` writes one volume however large; wire `agm_core::carry::split_across_volumes` and the media profiles.

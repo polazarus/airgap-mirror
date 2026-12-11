@@ -14,8 +14,14 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
 mod backup;
+mod client;
 mod copy;
+#[cfg(test)]
+mod e2e;
 mod import;
+mod online;
+mod online_cmds;
+mod site;
 #[cfg(test)]
 mod test_signing;
 
@@ -61,24 +67,44 @@ struct OnlineCommands {
 #[derive(Subcommand)]
 enum OnlineSubcommands {
     /// Fetch upstream sources into the online store.
-    Sync,
-    /// Select a snapshot and write a plan.
+    Sync {
+        /// Online directory that holds agm.toml.
+        #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
+        online: PathBuf,
+        /// Extra PEM root certificates to trust, for example a proxy's.
+        #[arg(long, value_name = "PATH")]
+        ca_file: Option<PathBuf>,
+        /// Connect to this address for every host, keeping the TLS name and
+        /// Host header of the URL (for tests and unusual networks).
+        #[arg(long, value_name = "ADDR")]
+        connect_to: Option<std::net::SocketAddr>,
+    },
+    /// Build each repository's snapshot from what was fetched.
     Plan {
-        /// Reference time.
-        #[arg(long)]
+        /// Reference time, RFC 3339 UTC; now when absent.
+        #[arg(long, value_name = "TIME")]
         reference_time: Option<String>,
+        /// Online directory that holds agm.toml.
+        #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
+        online: PathBuf,
     },
     /// Export a channel release or seed to a transfer medium.
     Export {
         /// Channel to export, for example weekly.
-        #[arg(long, conflicts_with = "seed")]
+        #[arg(long, conflicts_with = "seed", required_unless_present = "seed")]
         channel: Option<String>,
         /// Export a seed instead of a channel release.
         #[arg(long, conflicts_with = "channel")]
         seed: bool,
         /// Destination medium or directory.
-        #[arg(long)]
-        to: Option<String>,
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
+        /// Reference time, RFC 3339 UTC; now when absent.
+        #[arg(long, value_name = "TIME")]
+        reference_time: Option<String>,
+        /// Online directory that holds agm.toml.
+        #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
+        online: PathBuf,
     },
     /// Sign an exported volume.
     Sign {
@@ -105,8 +131,15 @@ struct OfflineCommands {
 /// Offline subcommands.
 #[derive(Subcommand)]
 enum OfflineSubcommands {
-    /// Create a new offline store.
-    Init,
+    /// Create a new offline store, its trust store and its local CA.
+    Init {
+        /// Local label for the site; it names the CA and never leaves.
+        #[arg(long, value_name = "LABEL")]
+        site: String,
+        /// Offline store directory.
+        #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
+        store: PathBuf,
+    },
     /// Manage trust anchors and policies.
     #[command(subcommand)]
     Trust(TrustCommands),
@@ -196,7 +229,14 @@ enum OfflineSubcommands {
         to: PathBuf,
     },
     /// Serve the offline store over HTTPS.
-    Serve,
+    Serve {
+        /// Offline store directory.
+        #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
+        store: PathBuf,
+        /// Address and port to listen on.
+        #[arg(long, value_name = "ADDR", default_value = "0.0.0.0:443")]
+        listen: std::net::SocketAddr,
+    },
 }
 
 /// Trust subcommands.
@@ -295,16 +335,48 @@ fn run(cli: &Cli) -> ExitCode {
 
 fn run_online(commands: &OnlineSubcommands) -> ExitCode {
     match commands {
-        OnlineSubcommands::Sync => todo_command("sync"),
-        OnlineSubcommands::Plan { .. } => todo_command("plan"),
-        OnlineSubcommands::Export { .. } => todo_command("export"),
+        OnlineSubcommands::Sync {
+            online,
+            ca_file,
+            connect_to,
+        } => run_sync(online, ca_file.as_deref(), *connect_to),
+        OnlineSubcommands::Plan {
+            reference_time,
+            online,
+        } => run_plan(online, reference_time.as_deref()),
+        OnlineSubcommands::Export {
+            channel,
+            seed: _,
+            to,
+            reference_time,
+            online,
+        } => {
+            let kind = match channel {
+                Some(name) => online_cmds::ExportKind::Channel(name.clone()),
+                None => online_cmds::ExportKind::Seed,
+            };
+            run_export(online, &kind, to, reference_time.as_deref())
+        }
         OnlineSubcommands::Sign { volume, key, at } => run_sign(volume, key, at),
     }
 }
 
 fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
     match commands {
-        OfflineSubcommands::Init => todo_command("init"),
+        OfflineSubcommands::Init { site, store } => match site::init(store, site) {
+            Ok(paths) => {
+                for path in paths {
+                    writeln!(io::stdout(), "wrote {}", path.display()).ok();
+                }
+                writeln!(
+                    io::stdout(),
+                    "next: `agm trust add` the signer's certificate, and install ca.pem on clients"
+                )
+                .ok();
+                ExitCode::SUCCESS
+            }
+            Err(error) => fail(&error),
+        },
         OfflineSubcommands::Trust(trust) => run_trust(trust),
         OfflineSubcommands::Subscribe { repository, store } => run_subscribe(repository, store),
         OfflineSubcommands::Unsubscribe { repository, store } => run_unsubscribe(repository, store),
@@ -325,7 +397,10 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
         OfflineSubcommands::Gc { store } => run_gc(store),
         OfflineSubcommands::Verify { store } => run_verify(store),
         OfflineSubcommands::Backup { store, to } => run_backup(store, to),
-        OfflineSubcommands::Serve => todo_command("serve"),
+        OfflineSubcommands::Serve { store, listen } => match site::serve(store, *listen) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(&error),
+        },
     }
 }
 
@@ -805,6 +880,99 @@ fn print_completions(shell: Shell) -> ExitCode {
     }
 }
 
+/// The reference time of a run: `given`, checked, or now to the second.
+fn reference_time(given: Option<&str>) -> Result<String, String> {
+    match given {
+        Some(text) if is_rfc3339_utc(text) => Ok(text.to_string()),
+        Some(text) => Err(format!(
+            "--reference-time {text:?} is not RFC 3339 UTC (YYYY-MM-DDTHH:MM:SSZ)"
+        )),
+        None => jiff::Timestamp::from_second(jiff::Timestamp::now().as_second())
+            .map(|now| now.to_string())
+            .map_err(|error| error.to_string()),
+    }
+}
+
+fn run_sync(
+    dir: &Path,
+    ca_file: Option<&Path>,
+    connect_to: Option<std::net::SocketAddr>,
+) -> ExitCode {
+    let result = online::Online::open(dir).and_then(|online| {
+        let mut fetcher = client::HttpFetcher::new(ca_file, connect_to)?;
+        online_cmds::sync(&online, &mut fetcher)
+    });
+    match result {
+        Ok(report) => {
+            for failure in &report.failed {
+                writeln!(io::stderr(), "agm: {failure}").ok();
+            }
+            writeln!(
+                io::stdout(),
+                "fetched {}, unchanged {}, failed {}",
+                report.fetched,
+                report.unchanged,
+                report.failed.len()
+            )
+            .ok();
+            if report.failed.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => fail(&error),
+    }
+}
+
+fn run_plan(dir: &Path, given: Option<&str>) -> ExitCode {
+    let result = reference_time(given).and_then(|time| {
+        online::Online::open(dir).and_then(|online| online_cmds::plan(&online, &time))
+    });
+    match result {
+        Ok(lines) => {
+            for line in lines {
+                writeln!(io::stdout(), "{line}").ok();
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(&error),
+    }
+}
+
+fn run_export(
+    dir: &Path,
+    kind: &online_cmds::ExportKind,
+    to: &Path,
+    given: Option<&str>,
+) -> ExitCode {
+    let result = reference_time(given).and_then(|time| {
+        online::Online::open(dir).and_then(|online| online_cmds::export(&online, kind, to, &time))
+    });
+    match result {
+        Ok(built) => {
+            for transition in &built.manifest.transitions {
+                writeln!(
+                    io::stdout(),
+                    "{} #{}: {} files",
+                    transition.repository,
+                    transition.result.seq,
+                    transition.files.len()
+                )
+                .ok();
+            }
+            writeln!(
+                io::stdout(),
+                "wrote {}; sign it with `agm sign`",
+                built.path.display()
+            )
+            .ok();
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(&error),
+    }
+}
+
 fn todo_command(name: &str) -> ExitCode {
     writeln!(io::stderr(), "not implemented yet: {name}").ok();
     ExitCode::FAILURE
@@ -871,6 +1039,7 @@ mod tests {
                     online: OnlineCommands {
                         command: Some(OnlineSubcommands::Plan {
                             reference_time: Some(reference_time),
+                            ..
                         }),
                     },
                     ..
@@ -897,11 +1066,12 @@ mod tests {
                         command: Some(OnlineSubcommands::Export {
                             channel: Some(channel),
                             seed: false,
-                            to: Some(to),
+                            to,
+                            ..
                         }),
                     },
                     ..
-                }) if channel == "weekly" && to == "/media/x"
+                }) if channel == "weekly" && to == Path::new("/media/x")
             ),
             "`agm export --channel weekly --to /media/x` should parse"
         );
