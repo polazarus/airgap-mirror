@@ -1,6 +1,6 @@
 # Proposal: one binary per role, two CA modes, one server
 
-*Status: proposed 2026-12-11, revised the same day with the operator's answers (§8). Not decided. It would change DESIGN §2 ("One binary, `agm`, is used on both sides") and §5.1–§5.3.*
+*Status: proposed 2026-12-11, revised the same day with the operator's answers (§8) and a capacity estimate (§9). Not decided. It would change DESIGN §2 ("One binary, `agm`, is used on both sides") and §5.1–§5.3.*
 
 ## 1. The question
 
@@ -12,7 +12,7 @@
 | **Sign** | no internet (split layout, protocol §9.5) | `keygen`, `sign`, `cosign`, `statement sign`, `bootstrap`; later, rebuilding a release from raw inputs |
 | **Media station** | where media enter, beside the scanner | `copy`, `join`, `iso`; checking a volume |
 | **Site** | offline | `init`, `trust`, `import` (`--watch`), `status`, `holes`, `activate`, `gc`, `verify`, `backup` |
-| **Server** | offline, near the clients; **one per site** | `serve` |
+| **Server** | offline, near the clients; one per site, a second for availability (§9) | `serve` |
 
 Two deployment shapes are expected:
 
@@ -154,21 +154,64 @@ objects/<hh>/<hex>  blobs, by hash
 
 | Step | What | Size | When |
 |---|---|---|---|
+| 0 | Benchmark `agm serve`: requests a second for small index files, MB/s for large blobs, handshakes a second; and the decoded-node cache DESIGN §5.3 promises | small | first: §9 rests on estimates |
 | 1 | `agm site run`, with the served view swapped after imports; `serve` re-reading live roots | small | before phase 2: the small shape needs it today |
 | 2 | Issuing CA and chain in `serve`; leaf validity capped at the issuer's; own mode's `/.agm/` HTTP endpoint and fingerprint check; provided mode's `agm ca request`/`install`, with the name-constraint checks; expiry and new-domain warnings | medium | before phase 2: phase 2 adds crates.io and its index domains, which provided mode must cover |
 | 3 | Role crates and binaries, `agm check`, per-binary dependency assertions in CI, role-aware `bootstrap` and `self-update` | medium | before phase 2: phase 2 adds the planner and the cargo adapter, which `agm-site` and `agm-serve` must not link, and moving them later costs more |
-| 4 | `replica/1`: `publish` and `replicate` | medium | only once a larger deployment puts the server on its own machine |
+| 4 | `replica/1`: `publish` and `replicate`, applied by any number of servers; `--print-dns` with several addresses | medium | needed by the larger shape (§8); after phase 2 at the latest |
 | later | Own mode's `agm ca split` and `export-root` | small | on request |
 
-## 8. Decisions and open questions
+## 8. Decisions
 
-**Decided by the operator (2026-12-11):**
-- One server per site.
-- Small systems: everything on one offline machine, no organisation root CA; the server provides `agm`'s own CA to clients.
-- Larger systems: the server is given an intermediate CA.
+From the operator, 2026-12-11:
 
-**Still open:**
-1. In larger systems, is the server a different machine from the site (import) host? If never, step 4 is dropped.
-2. In provided mode, does the PKI sign a request (`agm ca request`, the key stays on the server), or does it hand over a key (`agm ca install --key`)? Both are planned; the first is recommended.
-3. Will the organisation PKI issue a name-constrained intermediate, and accept re-issuing it when new domains are mirrored? If it only issues unconstrained intermediates, `agm` still refuses to issue outside the served domains, but the guarantee then rests on the server alone.
-4. Is the media station a separate machine? If not, `agm check` is a convenience rather than a need.
+- **Larger systems put the server on its own machine,** to separate roles and access. The replica of §6 is therefore needed for them (step 4 of §7 is no longer optional).
+- **Small systems:** everything on one offline machine, no organisation root CA; the server provides `agm`'s own CA to clients.
+- **Provided mode accepts both:** a request signed by the PKI (`agm ca request`, the key stays on the server, recommended) and a key handed over (`agm ca install --key`).
+- **Name constraints:** both are accepted. A constrained intermediate is checked against the served domains; an unconstrained one is accepted with a warning, and `agm` still issues only for served domains.
+- **The media station** may be a separate machine or the site itself; `agm check` serves the first case.
+- **Servers:** one per site was the first answer; §9 asks whether performance calls for more.
+
+## 9. Capacity: one server for 1,000 developers?
+
+*Estimates, not measurements: no load generator is installed on the development machine, and `agm serve` has not been benchmarked. Step 0 of §7 measures it.*
+
+### 9.1 Load
+
+Assumptions for 1,000 developers with continuous integration, during 10 working hours:
+
+| Source of load | Requests | Bytes |
+|---|---|---|
+| Developers, warm caches: index lookups, a few new packages, `apt update` | small | small |
+| A Rust release every 6 weeks: half the developers update within the hour, about 150 MB each | — | 75 GB in an hour, about 21 MB/s |
+| CI, the dominant load: 5,000 jobs a day with cold caches, each about 300 index requests and 300 MB of crates, wheels, packages and toolchains | 1.5 million a day | 1.5 TB a day |
+
+That averages about 42 requests and 42 MB a second, with peaks about five times higher: **about 200 requests a second and about 210 MB/s (1.7 Gbit/s).**
+
+### 9.2 What one server does
+
+- **Bytes:** TLS through rustls, AES-GCM with AES-NI, runs at about 1–3 GB/s per core. The peak takes about one core, so **the network link is the limit.** A 1 Gbit/s port saturates at about 110 MB/s, below the peak; a 10 Gbit/s port has about 5× headroom.
+- **Requests:** 200 a second is far below what hyper and rustls handle; even without the node cache, the work per request is microseconds.
+  - DESIGN §5.3 promises cached tree nodes and binary searches, but the code reads and decodes each node from redb and scans it linearly. That is a gap to fix (`docs/tasks.md`), not a reason for more servers.
+- **Handshakes:** ECDSA P-256 leaves; thousands of handshakes a second per core. HTTP/2 and keep-alive make handshakes rare per request.
+- **Disk:** the hot set (indexes, popular packages, the current toolchain) fits in RAM. NVMe serves the rest; a spinning disk would be the bottleneck under CI's cold reads.
+- **git (phase 6) is the exception:** a clone makes the server build a pack, which costs seconds to minutes of CPU for a large repository. A hundred CI jobs cloning at once would saturate a server. The remedies are git's own: reachability bitmaps, shallow or partial clones in CI, and `bundle-uri`, where pre-built bundles are served as plain blobs, which `agm` already stores (`git/<hh>/<h12>-<repo>.bundle`).
+
+**Sizing for 1,000 developers:** 8–16 cores, 32–64 GB of RAM, NVMe, 10 Gbit/s. This should carry the load with several times headroom, provided CI keeps its caches where it can.
+
+### 9.3 So: more servers for performance? No. For availability, yes.
+
+- **Performance:** one server is enough, if the network and disk are sized as above. Only git at CI scale, in phase 6, may need more, and git's bitmaps, shallow clones and bundles come first.
+- **Availability:** one server is a single point of failure for every build. An hour's outage costs 1,000 developer-hours, and updating the server stops everyone. That is the reason for a second server, and it is cheap in this design:
+  - **Servers are stateless replicas** (§6). Any number can apply the same `replica.json`; a second server costs a machine and nothing else.
+  - **What stays per server:** the issuing key (one intermediate per server in provided mode; in own mode the root issues for both), the cache of leaves, and the 404 logs. The site collects the logs into the wishlist.
+  - **Failover:** a shared address moved by VRRP (keepalived) for active/standby, or DNS listing both addresses for active/active. `agm serve --print-dns` would accept several `--address` values.
+- **Locality:** several buildings or sites behind slow links want a server each. That is the same replica mechanism, one target per location.
+
+**Recommendation:** design the server as a stateless replica that can run more than once, and deploy one server, plus a standby where outages are costly. Add servers for locality or for git-heavy CI, not for package traffic.
+
+## 10. Open questions
+
+1. Is the cost of an outage high enough to warrant the standby from the start?
+2. Is CI configured to keep caches? Without them, CI is nearly all the traffic, and the link sizing above depends on it.
+3. How large are the git repositories to mirror, and does CI clone them in full? This decides whether phase 6 needs more than one server.

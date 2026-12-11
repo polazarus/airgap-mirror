@@ -94,6 +94,11 @@ Status: **open**: R1–R17, R19 and R20 done, R18 open; R15–R17 found while do
 - [x] **R20. Import finds files as protocol §6.1 says.** The importer read only the archives `volume.json` lists, and matched entries by their exact path. So a `layout = "tree"` volume imported nothing, and neither did an archive a scanner extracted below the volume or repacked under another name, although §6.1 and §5.5 promise all three work.
   - *Done 2026-12-11:* import walks every file under the volume directory. A file whose last three path segments are a listed payload path or a `meta/<hh>/<h12>-…` path is a candidate as it is; any other ZIP or tar, recognised by content (`Source::sniff`), is read entry by entry under the same rule. Each candidate is bounded by its own listed size, or `max_blob`. A tree-layout volume had no `max_blob` to bound structural reads, so it now lists one `meta` entry naming the `meta` directory (protocol §5.3). Logical paths ending in `/` are refused. Tests: a tree-layout volume, and one whose payload archive was extracted and whose meta archive was renamed, both import whole.
 
+## Found while sizing the server (docs/proposal-roles.md §9)
+
+- [ ] **R21. Cache decoded tree nodes in `agm-serve`** (DESIGN §5.3). DESIGN promises hot nodes cached in memory and a walk of a few binary searches. `TreeView::find` reads each node from redb, decodes it whole, and scans its entries linearly on every request. Nodes are immutable and named by hash, so a bounded cache of decoded nodes needs no invalidation; directories are sorted, so the lookup can be a binary search.
+- [ ] **R22. Benchmark `agm serve`**: requests a second for small files, MB/s for large blobs, TLS handshakes a second, with and without R21, on a known machine. The capacity estimate of `docs/proposal-roles.md` §9 rests on it.
+
 # Plan: finish phase 1 (asked 2026-12-11)
 
 What DESIGN §11.3 lists for phases 1a and 1b and the code does not do yet. One commit per item, with its tests and its docs; each is ticked here when done.
