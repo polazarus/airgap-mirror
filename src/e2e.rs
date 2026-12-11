@@ -373,6 +373,15 @@ fn a_release_split_across_volumes_applies_in_any_order() {
 /// Serve what `site` imported over HTTPS, fetch both files back, and check
 /// that a miss lands on the wishlist.
 fn serve_and_fetch(site_b: &Path) {
+    // The names a resolver must point at the mirror (DESIGN §5.2).
+    let (hosts, skipped) = crate::site::dns(
+        site_b,
+        agm_serve::dns::DnsFormat::Hosts,
+        "10.0.0.5".parse().unwrap(),
+    )
+    .unwrap();
+    assert!(hosts.ends_with(&format!("10.0.0.5\t{HOST}\n")), "{hosts}");
+    assert_eq!(skipped, Vec::<String>::new());
     let (view, resolver, names) = crate::site::open_site(site_b).unwrap();
     assert_eq!(names, vec!["misc".to_string()]);
     let log = crate::site::FileLog::open(site_b, view.hosts().unwrap()).unwrap();

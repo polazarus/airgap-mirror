@@ -16,7 +16,10 @@
 //! the leaf, `rustls-pki-types` reads the PEM `agm-pki` returns, `hyper` speaks
 //! HTTP/1.1, `hyper-util` adapts a tokio stream to hyper, and
 //! `http-body` with `bytes` streams the body of a leaf in chunks.
-//! Only HTTP/1.1 is offered in ALPN, since HTTP/2 is a later step of §11.3.
+//! ALPN offers `h2` first and `http/1.1`: a client that negotiates `h2`
+//! is served HTTP/2, which helps cargo's sparse protocol and its many small
+//! requests (DESIGN §5.3); any other client is served HTTP/1.1. Over HTTP/2
+//! the host is the `:authority` of the request.
 //!
 //! The server owns no runtime and reads no clock: the caller owns the runtime
 //! that polls [`serve`], so one binary can serve from the same runtime as the
@@ -41,7 +44,7 @@ use hyper::service::service_fn;
 use hyper::{
     Method as HyperMethod, Request as HyperRequest, Response as HyperResponse, StatusCode,
 };
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
@@ -53,7 +56,10 @@ use tokio_rustls::server::TlsStream;
 use crate::http::{self, Body, HttpResponse, Method, Request, RequestLog};
 use crate::{Error as ServeError, Lookup};
 
-/// The protocol [`serve`] speaks, and the only one it advertises in ALPN.
+/// HTTP/2 in ALPN, the protocol [`serve`] prefers.
+const ALPN_H2: &str = "h2";
+
+/// HTTP/1.1 in ALPN, and the protocol of a client that offers no ALPN.
 const ALPN_HTTP11: &str = "http/1.1";
 
 /// Why [`serve`] stopped.
@@ -213,7 +219,7 @@ fn tls_config(resolver: Arc<CertResolver>) -> Result<rustls::ServerConfig, Error
         .map_err(Error::Tls)?
         .with_no_client_auth()
         .with_cert_resolver(resolver);
-    config.alpn_protocols = vec![ALPN_HTTP11.as_bytes().to_vec()];
+    config.alpn_protocols = vec![ALPN_H2.as_bytes().to_vec(), ALPN_HTTP11.as_bytes().to_vec()];
     Ok(config)
 }
 
@@ -259,7 +265,7 @@ pub async fn serve(
                     // carries no `Host` header, and it is only readable while
                     // the connection is open.
                     let sni = tls.get_ref().1.server_name().map(str::to_string);
-                    if let Err(e) = connection(tls, sni, view.as_ref(), log.as_ref()).await {
+                    if let Err(e) = connection(tls, sni, view, log).await {
                         eprintln!("agm-serve: the connection with {peer} failed: {e}");
                     }
                 }
@@ -269,25 +275,41 @@ pub async fn serve(
     }
 }
 
-/// Serve one handshaken connection until it closes.
+/// Serve one handshaken connection until it closes, in HTTP/2 when the
+/// client negotiated `h2` and in HTTP/1.1 otherwise.
 ///
-/// The wishlist is `Sync` as well, so that the connection, and the reference
-/// it holds, can travel in a task of its own.
+/// HTTP/2 runs each stream as a task of its own, so the view and the
+/// wishlist are shared, not borrowed.
 async fn connection(
     stream: TlsStream<TcpStream>,
     sni: Option<String>,
-    view: &dyn Lookup,
-    log: &(dyn RequestLog + Send + Sync),
+    view: Arc<dyn Lookup>,
+    log: Arc<dyn RequestLog + Send + Sync>,
 ) -> Result<(), hyper::Error> {
+    let h2 = stream.get_ref().1.alpn_protocol() == Some(ALPN_H2.as_bytes());
     let service = service_fn(move |request: HyperRequest<Incoming>| {
-        let view = view;
-        let log = log;
+        let view = Arc::clone(&view);
+        let log = Arc::clone(&log);
         let sni = sni.clone();
-        async move { Ok::<_, Infallible>(handle(&request, sni.as_deref(), view, log)) }
+        async move {
+            Ok::<_, Infallible>(handle(
+                &request,
+                sni.as_deref(),
+                view.as_ref(),
+                log.as_ref(),
+            ))
+        }
     });
-    hyper::server::conn::http1::Builder::new()
-        .serve_connection(TokioIo::new(stream), service)
-        .await
+    let io = TokioIo::new(stream);
+    if h2 {
+        hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+            .serve_connection(io, service)
+            .await
+    } else {
+        hyper::server::conn::http1::Builder::new()
+            .serve_connection(io, service)
+            .await
+    }
 }
 
 /// Answer one HTTP request with the response of [`crate::http::respond`], or
@@ -323,8 +345,8 @@ fn handle(
 
 /// The [`Request`] one HTTP request names.
 ///
-/// The host is the `Host` header without its port, and the SNI name of the
-/// connection when there is no such header: a request that names no host
+/// The host is the `Host` header without its port, else the authority of
+/// the URI (HTTP/2's `:authority`), else the SNI name of the connection: a request that names no host
 /// answers `400` from the lookup. The path is the URI path alone, since a
 /// query is no part of a tree path (protocol §3.2).
 ///
@@ -340,9 +362,10 @@ fn http_request(
         HyperMethod::HEAD => Method::Head,
         _ => Method::Other,
     };
+    // HTTP/2 names the host in `:authority`, which hyper keeps in the URI.
     let host = match header_value(request, &hyper::header::HOST) {
         Some(host) => strip_port(host),
-        None => sni.unwrap_or_default(),
+        None => request.uri().host().or(sni).unwrap_or_default(),
     };
     let range = match header_value(request, &hyper::header::RANGE) {
         Some(value) => http::parse_range(value).map_err(|_| StatusCode::BAD_REQUEST)?,
@@ -897,5 +920,67 @@ mod tests {
             vec![(HOST_A.to_string(), "/docs/absent.html".to_string())]
         );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_client_that_negotiates_h2_is_served_http2() {
+        let fixture = Fixture::new("serve-h2");
+        let ca = ca();
+        let mut config = rustls::ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(root_store(&ca))
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(serve(
+            listener,
+            Arc::new(CertResolver::new(ca, 30)),
+            Arc::new(fixture.holed()),
+            Arc::new(Wishes::default()) as Arc<dyn RequestLog + Send + Sync>,
+        ));
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let tls = TlsConnector::from(Arc::new(config))
+            .connect(ServerName::try_from(HOST_A).unwrap().to_owned(), stream)
+            .await
+            .unwrap();
+        assert_eq!(tls.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
+        let (mut sender, conn) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+                .await
+                .unwrap();
+        tokio::spawn(conn);
+        // Several requests on the one connection, as cargo makes them.
+        for (path, status, body) in [
+            (PAGE_PATH, 200, PAGE),
+            ("/", 200, BODY_A),
+            (HOLE_PATH, 410, http::BLOCKED.as_bytes()),
+        ] {
+            let request = HyperRequest::get(format!("https://{HOST_A}{path}"))
+                .body(http_body_empty())
+                .unwrap();
+            let response = sender.send_request(request).await.unwrap();
+            assert_eq!(response.version(), hyper::Version::HTTP_2);
+            assert_eq!(response.status().as_u16(), status, "{path}");
+            let mut incoming = response.into_body();
+            let mut received = Vec::new();
+            while let Some(frame) = std::future::poll_fn(|cx| {
+                hyper::body::Body::poll_frame(Pin::new(&mut incoming), cx)
+            })
+            .await
+            {
+                if let Ok(data) = frame.unwrap().into_data() {
+                    received.extend_from_slice(&data);
+                }
+            }
+            assert_eq!(received, body, "{path}");
+        }
+        server.abort();
+    }
+
+    /// An empty request body.
+    fn http_body_empty() -> ServeBody {
+        ServeBody::empty()
     }
 }

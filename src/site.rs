@@ -199,6 +199,21 @@ impl RequestLog for FileLog {
     }
 }
 
+/// The names the site in `store_dir` serves, as `format` configuration
+/// pointing them at `address` (DESIGN §5.2), and the names left out.
+///
+/// # Errors
+/// Returns the message for stderr when the site cannot be opened.
+pub(crate) fn dns(
+    store_dir: &Path,
+    format: agm_serve::dns::DnsFormat,
+    address: std::net::IpAddr,
+) -> Result<(String, Vec<String>), String> {
+    let (site, _, _) = open_site(store_dir)?;
+    let hosts = site.hosts().map_err(|error| error.to_string())?;
+    Ok(agm_serve::dns::snippet(format, &hosts, address))
+}
+
 /// Serve the site in `store_dir` on `listen` until the listener fails.
 ///
 /// # Errors

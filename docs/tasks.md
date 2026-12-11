@@ -106,7 +106,8 @@ What DESIGN §11.3 lists for phases 1a and 1b and the code does not do yet. One 
   - *Done:* `src/online_gc.rs`; retired snapshots go to `retired.json`; the snapshots of the last `overlap` releases stay as bases; `[history]` values are checked when the configuration is read. `agm_export::structure` walks a root without its leaves.
 - [x] **P3. `agm verify --online`** (DESIGN §3.5, scrub). Re-hash every blob of the online store; re-fetch a corrupted one while its URL still serves the same hash.
   - *Done:* `src/online_verify.rs`; it also reports blobs a kept snapshot reaches that are missing, and re-fetches those the same way.
-- [ ] **P4. Serving: HTTP/2, hosts and DNS snippets** (DESIGN §5). HTTP/2 through ALPN beside HTTP/1.1; `agm serve --print hosts|dnsmasq|unbound --address <ip>` prints the names the site serves in each form.
+- [x] **P4. Serving: HTTP/2, hosts and DNS snippets** (DESIGN §5). HTTP/2 through ALPN beside HTTP/1.1; `agm serve --print hosts|dnsmasq|unbound --address <ip>` prints the names the site serves in each form.
+  - *Done:* ALPN offers `h2` then `http/1.1`; over HTTP/2 the host is the `:authority`. The flag is `--print-dns`, with BIND as a fourth form (`agm_serve::dns`). The built-in responder (`agm serve --dns`) stays out of phase 1, as §11.3 lists only the snippets.
 - [ ] **P5. The phase 1a tests still missing** (DESIGN §11.3):
   - golden files for every JSON format and the tree-node encoding against the spec;
   - determinism: same inputs and reference time give byte-identical roots, bundle ids and `volume.json`;

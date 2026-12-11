@@ -13,6 +13,7 @@
 //! trees, the git handlers, HTTP/2 and the log files behind
 //! [`http::RequestLog`] are later steps of §11.3.
 
+pub mod dns;
 pub mod http;
 pub mod server;
 

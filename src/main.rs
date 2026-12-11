@@ -263,6 +263,13 @@ enum OfflineSubcommands {
         /// Address and port to listen on.
         #[arg(long, value_name = "ADDR", default_value = "0.0.0.0:443")]
         listen: std::net::SocketAddr,
+        /// Print the names this site serves for an existing DNS server,
+        /// as hosts, dnsmasq, unbound or bind, and do not serve.
+        #[arg(long, value_name = "FORMAT", requires = "address")]
+        print_dns: Option<agm_serve::dns::DnsFormat>,
+        /// With --print-dns: the address clients reach the mirror at.
+        #[arg(long, value_name = "IP", requires = "print_dns")]
+        address: Option<std::net::IpAddr>,
     },
 }
 
@@ -448,7 +455,21 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
         } => run_online_verify(online, ca_file.as_deref(), *connect_to),
         OfflineSubcommands::Verify { store, .. } => run_verify(store),
         OfflineSubcommands::Backup { store, to } => run_backup(store, to),
-        OfflineSubcommands::Serve { store, listen } => match site::serve(store, *listen) {
+        OfflineSubcommands::Serve {
+            store,
+            print_dns: Some(format),
+            address: Some(address),
+            ..
+        } => match site::dns(store, *format, *address) {
+            Ok((text, skipped)) => {
+                for name in skipped {
+                    write_stderr(&format!("skipped {name:?}: not a DNS host name"));
+                }
+                finish(write_stdout(text.trim_end()))
+            }
+            Err(message) => fail(&message),
+        },
+        OfflineSubcommands::Serve { store, listen, .. } => match site::serve(store, *listen) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(&error),
         },

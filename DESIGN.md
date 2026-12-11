@@ -244,7 +244,7 @@ The online side uses the same sha256-named blob store as the offline side.
 Both modes are supported, chosen per site:
 
 - **Built in:** `agm serve --dns` runs a small authoritative DNS responder. It answers mirrored domains with the mirror's address and refuses everything else.
-- **External:** `agm` emits a hosts file and dnsmasq/unbound/BIND snippets for an existing DNS server.
+- **External:** `agm serve --print-dns <hosts|dnsmasq|unbound|bind> --address <ip>` emits a hosts file and dnsmasq/unbound/BIND snippets for an existing DNS server. Only names that are DNS host names are written, so a tree entry can never inject resolver configuration.
 
 The usual setup is one Linux mirror host serving a LAN, but nothing assumes a single host. The served tree is plain files plus one binary.
 
@@ -645,7 +645,7 @@ Goal: one machine with an online store and two offline stores, exchanging channe
 | `agm-sign`: single signer, trust store, policy, age bound | done |
 | online side: `agm-src-http` fetch index and download logic, snapshot building | done for `http`: HTTPS client, `sync` with resumed downloads, `plan`; `agm gc --online` applies `[history]` retention (release bases pinned) and keeps retired snapshots' structure for `metadata_retention`; `agm verify --online` re-hashes every blob, walks the kept snapshots and fetches damaged blobs again where a fetch index still names them |
 | `agm-pki`: CA, leaves, client trust setup | done |
-| `agm-serve`: lookups, overlays, filtered paths, `410`, TLS server | done, `agm serve` with the wishlist and blocked logs, bodies streamed; HTTP/2, hosts and DNS snippets not started |
+| `agm-serve`: lookups, overlays, filtered paths, `410`, TLS server | done, `agm serve` with the wishlist and blocked logs, bodies streamed; HTTP/2 negotiated by ALPN (`h2`, else HTTP/1.1); `agm serve --print-dns hosts|dnsmasq|unbound|bind --address <ip>` |
 | CLI | every phase 1a command is wired |
 
 Written ahead of their phases: the parsers of `agm-src-cargo`, `-pypi`, `-apt`, `-git`, `-rustup`, `-uv` and `-ghrel`. They fetch nothing yet.
