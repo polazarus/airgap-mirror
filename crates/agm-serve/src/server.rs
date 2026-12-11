@@ -255,6 +255,13 @@ pub async fn serve(
     let acceptor = TlsAcceptor::from(Arc::new(tls_config(resolver)?));
     loop {
         let (stream, peer) = listener.accept().await.map_err(Error::Accept)?;
+        // A response is written in more than one segment (headers, then
+        // body frames); with Nagle's algorithm the last one waits for the
+        // client's delayed ACK, about 40 ms on Linux, on every request of a
+        // keep-alive connection (found by the benchmark, R22).
+        if let Err(e) = stream.set_nodelay(true) {
+            eprintln!("agm-serve: TCP_NODELAY on the connection with {peer}: {e}");
+        }
         let acceptor = acceptor.clone();
         let view = Arc::clone(&view);
         let log = Arc::clone(&log);

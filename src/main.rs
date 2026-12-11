@@ -14,6 +14,8 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
 mod backup;
+#[cfg(test)]
+mod bench;
 mod bootstrap;
 mod client;
 mod copy;

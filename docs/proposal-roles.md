@@ -218,11 +218,12 @@ objects/<hh>/<hex>  the blobs the server lacks
 
 ## 10. Capacity
 
-*Estimates, not measurements: `agm serve` has not been benchmarked (task R22).*
+*The load is an estimate; the server's side was measured on 2026-12-11 (task R22, below).*
 
 - **Load:** about 1,000 developers with CI and cold caches. That is roughly 1.5 TB and 1.5 million requests a day, peaking around 200 requests and 210 MB/s (1.7 Gbit/s).
 - **One server carries it** with 8–16 cores, 32–64 GB of RAM, NVMe and 10 Gbit/s; the link is the limit, not the CPU. The same holds for nginx over the static tree.
 - **The exception is git at CI scale (phase 5):** packing a large repository costs seconds to minutes of CPU. Shallow clones, bitmaps and `bundle-uri` come first.
+- **Measured (R22):** `agm serve`'s own stack on 2 of 4 Haswell cores (the client on the other 2, over localhost, data in the page cache), 50,000 small files and a 256 MiB blob: **37,000 small-file requests a second** (11,000 without the node cache), **1.8 GB/s** (14 Gbit/s) for the large blob over 4 connections, and **1,200 TLS handshakes a second**. That is about 180 times the estimated request peak and 8 times its bandwidth, on two cores. Disk reads and a real network are not in these figures.
 - **A second server is for availability, not speed.** An outage stops every build. Servers are stateless replicas (§8), so a second one costs a machine.
 
 ## 11. Role binaries
