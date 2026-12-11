@@ -11,7 +11,7 @@ use std::fmt;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use redb::{
     Database, ReadOnlyTable, ReadableDatabase, ReadableTable, ReadableTableMetadata,
@@ -28,6 +28,23 @@ use sha2::{Digest, Sha256};
 /// times the data (they then cost 2.5 times their own size), so a blob
 /// that does not fit in a page is a file.
 pub const DEFAULT_INLINE_MAX: usize = 3 * 1024;
+
+/// The default `redb` page cache of one open store: 64 MiB.
+///
+/// `redb`'s own default is 1 GiB per database, and a site holds two (the
+/// store and staging). Check C5 measured 736 MiB at the peak of a
+/// 100,000-file import with the 1 GiB default and 366 MiB with 64 MiB, at
+/// the same speed (DESIGN §11.3).
+pub const DEFAULT_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+/// The cache [`StoreOptions::default`] gives, set once from `--db-cache`.
+static CACHE_BYTES: AtomicUsize = AtomicUsize::new(DEFAULT_CACHE_BYTES);
+
+/// Set the page cache of every store opened from now on with the default
+/// options (`agm --db-cache`).
+pub fn set_default_cache_bytes(bytes: usize) {
+    CACHE_BYTES.store(bytes, Ordering::Relaxed);
+}
 
 /// The database file, in the store root.
 pub const DB_FILE: &str = "store.redb";
@@ -302,12 +319,15 @@ impl From<redb::Error> for Error {
 pub struct StoreOptions {
     /// Blobs below this size are stored in the database.
     pub inline_max: usize,
+    /// The database's page cache, in bytes.
+    pub cache_bytes: usize,
 }
 
 impl Default for StoreOptions {
     fn default() -> Self {
         Self {
             inline_max: DEFAULT_INLINE_MAX,
+            cache_bytes: CACHE_BYTES.load(Ordering::Relaxed),
         }
     }
 }
@@ -355,7 +375,10 @@ impl Store {
         fs::create_dir_all(root)?;
         fs::create_dir_all(root.join(OBJECTS_DIR))?;
         remove_stale_tmp_files(root)?;
-        let db = Database::create(root.join(DB_FILE)).map_err(redb_err)?;
+        let db = Database::builder()
+            .set_cache_size(options.cache_bytes)
+            .create(root.join(DB_FILE))
+            .map_err(redb_err)?;
         ensure_tables(&db)?;
         let inline_max = options.inline_max;
         Ok(Self {
@@ -1208,7 +1231,14 @@ mod tests {
     #[test]
     fn a_reader_sees_both_kinds_of_blob_as_of_its_start() {
         let root = temp_root("reader");
-        let store = Store::open_with(&root, &StoreOptions { inline_max: 16 }).expect("open");
+        let store = Store::open_with(
+            &root,
+            &StoreOptions {
+                inline_max: 16,
+                ..StoreOptions::default()
+            },
+        )
+        .expect("open");
         let small = b"small".to_vec();
         let large = vec![9u8; 100];
         let small_hash = store.insert(&Hash::of(&small), &small).expect("small");
@@ -1240,7 +1270,14 @@ mod tests {
     #[test]
     fn size_reads_neither_kind_of_blob() {
         let root = temp_root("size");
-        let store = Store::open_with(&root, &StoreOptions { inline_max: 16 }).expect("open");
+        let store = Store::open_with(
+            &root,
+            &StoreOptions {
+                inline_max: 16,
+                ..StoreOptions::default()
+            },
+        )
+        .expect("open");
         let small = b"small".to_vec();
         let large = vec![7u8; 100];
         let small_hash = store.insert(&Hash::of(&small), &small).expect("small");
@@ -1385,7 +1422,14 @@ mod tests {
         let (root, hash, bytes) = {
             let root = temp_root("inline_max_opt");
             // A store with a small inline_max stores a 10-byte blob as a file.
-            let store = Store::open_with(&root, &StoreOptions { inline_max: 8 }).unwrap();
+            let store = Store::open_with(
+                &root,
+                &StoreOptions {
+                    inline_max: 8,
+                    ..StoreOptions::default()
+                },
+            )
+            .unwrap();
             let bytes = b"0123456789".to_vec();
             let hash = Hash::of(&bytes);
             store.insert(&hash, &bytes).unwrap();

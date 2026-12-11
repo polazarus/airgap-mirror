@@ -57,6 +57,11 @@ const NEWEST_SIGNATURE_FILE: &str = "newest-signature";
 #[derive(Parser)]
 #[command(name = "agm", version, about, long_about = None)]
 struct Cli {
+    /// The database page cache of each open store, in MiB (a site holds
+    /// two: its store and staging). More speeds up imports and walks of
+    /// stores larger than the cache.
+    #[arg(long, global = true, value_name = "MIB", default_value_t = 64)]
+    db_cache: usize,
     #[command(flatten)]
     online: OnlineCommands,
     #[command(flatten)]
@@ -519,6 +524,7 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: &Cli) -> ExitCode {
+    agm_core::store::set_default_cache_bytes(cli.db_cache.saturating_mul(1024 * 1024));
     if let Some(online) = &cli.online.command {
         return run_online(online);
     }
