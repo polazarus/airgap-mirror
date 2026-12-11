@@ -66,10 +66,9 @@ pub fn read_back(volume: &BuiltVolume) -> Result<ReadBack, Error> {
                 let Some(&(expected, size)) = pending.get(&entry_path) else {
                     return Ok(());
                 };
-                let mut bytes = Vec::new();
-                entry.read_to_end(&mut bytes)?;
+                let (actual, length) = Hash::of_reader(&mut *entry)?;
                 pending.remove(&entry_path);
-                if entry_matches(entry.oversize(), &bytes, expected, size) {
+                if !entry.oversize() && length == size && actual == expected {
                     checked += 1;
                 } else {
                     bad.push(entry_path);
@@ -106,11 +105,4 @@ fn sources(volume: &BuiltVolume, payload_limit: u64) -> Vec<(PathBuf, u64)> {
         ));
     }
     out
-}
-
-/// Whether the bytes read are the ones the manifest lists (protocol §5.8).
-fn entry_matches(oversize: bool, bytes: &[u8], expected: Hash, size: u64) -> bool {
-    !oversize
-        && u64::try_from(bytes.len()).is_ok_and(|length| length == size)
-        && Hash::of(bytes) == expected
 }

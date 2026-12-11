@@ -715,12 +715,17 @@ fn root_over(source: &mut Memory, seq: u64, tree: Hash) -> Hash {
     source.put(root.to_cjson().unwrap().as_bytes())
 }
 
+/// The size of a blob `source` holds.
+fn size_of(source: &Memory, hash: &Hash) -> u64 {
+    source.blobs[hash].len() as u64
+}
+
 /// A snapshot whose host directory holds `leaves` and, when given, the
 /// subdirectory `stable`.
 fn snapshot(source: &mut Memory, seq: u64, stable: Option<Hash>, leaves: &[(&str, Hash)]) -> Hash {
     let mut entries: Vec<Entry> = leaves
         .iter()
-        .map(|(name, hash)| Entry::file(*name, *hash, 1))
+        .map(|(name, hash)| Entry::file(*name, *hash, size_of(source, hash)))
         .collect();
     if let Some(stable) = stable {
         entries.push(Entry::tree("stable", stable, 1));
@@ -737,7 +742,14 @@ fn an_unchanged_subtree_is_not_carried() {
     let old = source.put(b"old crate");
     let new = source.put(b"new crate");
     let kept = source.put(b"stable crate");
-    let stable = dir(&mut source, vec![Entry::file("kept-1.0.0.crate", kept, 1)]);
+    let stable = dir(
+        &mut source,
+        vec![Entry::file(
+            "kept-1.0.0.crate",
+            kept,
+            b"stable crate".len() as u64,
+        )],
+    );
     let base = snapshot(&mut source, 1, Some(stable), &[("old-1.0.0.crate", old)]);
     let result = snapshot(&mut source, 2, Some(stable), &[("new-1.0.0.crate", new)]);
     let bases = [Some(Base { seq: 1, root: base })];
@@ -906,6 +918,121 @@ fn scale_of_the_base_subtraction() {
         "base reaches {} blobs; walk {walked:?}; walk + carried {total:?}; carried {} files",
         present.len(),
         carried.len()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A source that serves payload files only through
+/// [`BlobSource::open`], and can serve other bytes than it claims.
+struct Streamed {
+    inner: Memory,
+    /// The payload hashes `blob` refuses.
+    payload: BTreeSet<Hash>,
+    /// Replacement bytes `open` serves for a hash.
+    altered: BTreeMap<Hash, Vec<u8>>,
+}
+
+impl BlobSource for Streamed {
+    fn blob(&self, hash: &Hash) -> Result<Option<Vec<u8>>, Error> {
+        assert!(!self.payload.contains(hash), "payload {hash} read whole");
+        self.inner.blob(hash)
+    }
+
+    fn open(&self, hash: &Hash) -> Result<Option<crate::Opened<'_>>, Error> {
+        let bytes = self
+            .altered
+            .get(hash)
+            .or_else(|| self.inner.blobs.get(hash));
+        Ok(bytes.map(|bytes| {
+            let reader: Box<dyn crate::BlobRead> = Box::new(std::io::Cursor::new(bytes.as_slice()));
+            (reader, u64::try_from(bytes.len()).unwrap())
+        }))
+    }
+
+    fn blobs(&self) -> Result<Vec<Hash>, Error> {
+        self.inner.blobs()
+    }
+}
+
+/// A fixture whose payload files are served only as readers: one
+/// compressible file larger than the compression sample, one that is not.
+fn streamed_fixture() -> (Streamed, VolumePlan, Vec<String>) {
+    let text = "Package: serde\nVersion: 1.0.210\n".repeat(8_000);
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let noise: Vec<u8> = (0..200_000)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect();
+    let case = fixture(&[("big.txt", text.as_bytes()), ("noise.bin", &noise)]);
+    let payload = case.plan.transitions[0]
+        .files
+        .iter()
+        .map(|file| file.sha256)
+        .collect();
+    let source = Streamed {
+        inner: case.source,
+        payload,
+        altered: BTreeMap::new(),
+    };
+    (source, case.plan, case.payload)
+}
+
+#[test]
+fn payload_files_stream_from_the_source() {
+    for layout in [Layout::Archives, Layout::Tree] {
+        let (source, plan, payload) = streamed_fixture();
+        let dir = temp_dir(&format!("streamed-{layout:?}"));
+        let options = WriteOptions {
+            layout,
+            ..WriteOptions::default()
+        };
+        let built = write_volume(&plan, &source, &dir, &options).unwrap();
+        let read = read_back(&built).unwrap();
+        assert_eq!(read.checked, payload.len(), "{layout:?}");
+        assert!(read.missing.is_empty() && read.bad.is_empty(), "{read:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_source_serving_other_bytes_fails_the_export() {
+    for layout in [Layout::Archives, Layout::Tree] {
+        let (mut source, plan, _) = streamed_fixture();
+        let file = &plan.transitions[0].files[0];
+        let mut other = source.inner.blobs[&file.sha256].clone();
+        other[100] ^= 1;
+        source.altered.insert(file.sha256, other.clone());
+        let dir = temp_dir(&format!("altered-{layout:?}"));
+        let options = WriteOptions {
+            layout,
+            ..WriteOptions::default()
+        };
+        let error = write_volume(&plan, &source, &dir, &options).unwrap_err();
+        assert!(
+            matches!(error, Error::HashMismatch { expected, actual }
+                if expected == file.sha256 && actual == Hash::of(&other)),
+            "{layout:?}: {error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_source_holding_another_size_fails_the_export() {
+    let (mut source, plan, _) = streamed_fixture();
+    let file = &plan.transitions[0].files[0];
+    let short = source.inner.blobs[&file.sha256][..1000].to_vec();
+    source.altered.insert(file.sha256, short);
+    let dir = temp_dir("short-source");
+    let error = write_volume(&plan, &source, &dir, &WriteOptions::default()).unwrap_err();
+    assert!(
+        matches!(error, Error::SizeMismatch { hash, listed, actual: 1000 }
+            if hash == file.sha256 && listed == file.size),
+        "{error}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,6 +1,6 @@
 # Tasks: review of 2026-12-11
 
-Status: **open**: R1–R14 done; R15–R17 found while doing R5. This review covers `e65f02b..6c6bad0`. The build, clippy pedantic, fmt, 508 tests and `cargo deny` all pass; the issues below are what the tests don't cover. Tick a task in the change that does it.
+Status: **open**: R1–R15 done; R15–R17 found while doing R5. This review covers `e65f02b..6c6bad0`. The build, clippy pedantic, fmt, 508 tests and `cargo deny` all pass; the issues below are what the tests don't cover. Tick a task in the change that does it.
 
 - [x] **R1. Import verifies signatures** (protocol §6.1 check 2, §9.2).
   - *Problem:* `agm import` never reads `volume.json.sig` or the trust store. `src/import.rs`'s roundtrip test imports an unsigned volume into a store with no trust store, and it goes live.
@@ -67,6 +67,17 @@ Status: **open**: R1–R14 done; R15–R17 found while doing R5. This review cov
 
 ## Found while doing R5
 
-- [ ] **R15. Export streams payload blobs.** `agm-export` reads each payload blob whole through `BlobSource::blob` (`write.rs`, the archive and tree-layout writers), one at a time; a multi-GB toolchain or LFS file costs that much memory. Give `BlobSource` a reader (as `Store::open_blob`) and stream entries into the archive writer.
+- [x] **R15. Export streams payload blobs.** `agm-export` reads each payload blob whole through `BlobSource::blob` (`write.rs`, the archive and tree-layout writers), one at a time; a multi-GB toolchain or LFS file costs that much memory. Give `BlobSource` a reader (as `Store::open_blob`) and stream entries into the archive writer.
+  - *Done 2026-12-11:* `BlobSource::open` returns a seekable reader and its size (the store's `open_blob`; in memory by default). `ArchiveWriter::add_reader` streams an entry and returns the SHA-256 of what it wrote; the §5.4 choice reads the sample, then, when rule 3 needs the whole entry, deflates the rest into a byte counter and rewinds (protocol §5.4 note updated). ZIP64 is set per entry of 4 GiB or more. The tree layout and `read_back` stream too. Fixed on the way: a payload listed with the wrong size went into `volume.json` unchecked; it is now `Error::SizeMismatch`.
 - [ ] **R16. Downloads resume** (DESIGN §3.5). `agm sync` restarts an interrupted download from zero. Keep the partial file in `tmp/` per URL and retry with `fetch_resumable` and `range_from`; on `RangeIgnored`, start over.
 - [ ] **R17. Multi-volume exports and `--media`** (protocol §5.3, §5.8). `agm export` writes one volume however large; wire `agm_core::carry::split_across_volumes` and the media profiles.
+
+## Asked while doing R15
+
+- [ ] **R18. Large payload files travel outside the archives** (protocol §5.2, §5.5, §5.8; asked 2026-12-11).
+  - *Problem:* archives are split only between entries, so one payload file over 4 GiB (a toolchain, an LFS object) makes an archive over 4 GiB, against the §5.8 rule that every file stays under 4 GiB for ISO 9660, and nothing checks the rule. A scanner also sees large files only inside an archive.
+  - *Design:* a payload file of `loose_above` bytes or more (default: `max_archive_bytes`, 1 GiB) is written as a plain file at its logical path `files/<hh>/<h12>-<name>`, beside the archives, so a scanner sees it whole under its readable name. Little else changes: the importer already matches plain files by logical-path suffix (§6), `read_back` already reads plain files, and `volume.json` already lists the file in `files`; `archives` lists only the archives.
+  - *Only for ISO:* a file of 4 GiB or more is cut into parts of fixed size, `…-<name>.part001`, `.part002`, …, beside each other; the part size and count follow from the listed size, so nothing new is signed, and the joined file is checked against the listed `sha256`. A part is opaque to a scanner, so the receiving side joins parts before scanning (an `agm join <volume dir>` step, or the importer joins in staging); a missing part makes the file a hole. exFAT and NTFS have no 4 GiB limit, so files are never cut there.
+  - *Check:* export refuses a volume whose files break §5.8 for its media profile, instead of writing it.
+  - *Done when:* protocol §5.2, §5.5 and §5.8 say this; a test with a small `loose_above` writes a plain file beside the archives, imports it, and turns it into a hole when a scanner removes it; a test with a small part size cuts, joins and imports a file.
+

@@ -82,6 +82,16 @@ pub enum Error {
     Store(store::Error),
     /// `volume.json` is invalid (protocol §5.3).
     Volume(volume::Error),
+    /// The source holds a payload blob of another size than the plan
+    /// lists, so the manifest would be wrong (protocol §5.3).
+    SizeMismatch {
+        /// The blob.
+        hash: Hash,
+        /// The size the plan lists.
+        listed: u64,
+        /// The size the source holds.
+        actual: u64,
+    },
     /// A file or directory operation failed.
     Io(io::Error),
 }
@@ -120,6 +130,14 @@ impl fmt::Display for Error {
             Error::Tree { hash, source } => write!(f, "invalid tree node {hash}: {source}"),
             Error::Store(e) => write!(f, "store error: {e}"),
             Error::Volume(e) => write!(f, "invalid volume document: {e}"),
+            Error::SizeMismatch {
+                hash,
+                listed,
+                actual,
+            } => write!(
+                f,
+                "blob {hash} is listed with {listed} bytes but holds {actual}"
+            ),
             Error::Io(e) => write!(f, "I/O error: {e}"),
         }
     }

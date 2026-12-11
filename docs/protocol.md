@@ -515,7 +515,7 @@ Compression is decided **per entry**, so that already-compressed blobs cost no C
 3. **Otherwise, sample:** compress the first 64 KiB with deflate at **level 1**.
    - If the sample doesn't shrink below 90 %, the entry is stored.
    - Otherwise the whole entry is deflated at level 1.
-   - If the result is still not smaller than the input, the exporter rewinds and stores the entry instead. Output is a seekable file, so this costs nothing extra.
+   - If the result is still not smaller than the input, the entry is stored instead. The exporter streams entries and never holds one whole, so for an entry larger than the sample it deflates the entry once just to measure it, then reads it again to write it. This costs CPU, not memory.
 
 Notes:
 - **Speed:** level 1 is chosen for throughput. Export is normally limited by the transfer disk, not the CPU, and most bytes take path 1 at no CPU cost at all.

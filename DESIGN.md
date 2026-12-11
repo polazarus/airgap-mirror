@@ -639,7 +639,7 @@ Goal: one machine with an online store and two offline stores, exchanging channe
 | `agm-core`: store, CJSON, roots, trees, histories, bundle ids, `volume.json`, `tid`, carry transitions, names, state and repair lines | done |
 | `agm-archive`: writer with per-entry compression, bounded reader, resume | done |
 | export: volume writer, carried set (protocol §5.1), read-back, `agm copy` | done |
-| export: channel releases and seeds (overlap), `agm export` | done for one volume per export; splitting across volumes and `--media` not wired; payload blobs read whole (R15) |
+| export: channel releases and seeds (overlap), `agm export` | done for one volume per export, streaming; splitting across volumes and `--media` not wired |
 | `agm-import`: staging, holes, transitions, activation, GC, `verify`, `backup`, signature check | done, streaming; site histories may skip numbers (protocol §5.6); `--drop-pending` not on the CLI |
 | `agm-sign`: single signer, trust store, policy, age bound | done |
 | online side: `agm-src-http` fetch index and download logic, snapshot building | done for `http`: HTTPS client, `sync`, `plan`; downloads do not resume yet (R16); online GC, `metadata_retention` and `verify --online` not started |

@@ -14,9 +14,10 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read as _;
 use std::io::{self, Write as _};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use agm_archive::options::{ArchiveFormat, Layout};
 use agm_archive::resume::{self, Expected};
@@ -28,7 +29,7 @@ use agm_core::tree::{EntryKind, Node};
 use agm_core::volume::{self, File, FileKind, MetaArchive, Totals, Volume, is_bundle_id};
 
 use crate::error::Error;
-use crate::source::BlobSource;
+use crate::source::{BlobRead, BlobSource};
 use crate::{BuiltVolume, VolumePlan, WriteOptions};
 
 /// The manifest's file name inside a volume (protocol §5.2).
@@ -111,8 +112,8 @@ fn sorted_transitions(plan: &VolumePlan) -> Vec<agm_core::volume::Transition> {
 /// Returns an error for a plan that cannot make a valid volume, for a
 /// structural blob the plan declares that no kept root reaches, for two
 /// files that want one logical path, for a blob the source does not hold,
-/// for bytes that do not match the `sha256` the plan lists, and for a file
-/// or directory that cannot be written.
+/// for bytes that do not match the `sha256` or the size the plan lists,
+/// and for a file or directory that cannot be written.
 pub fn write_volume(
     plan: &VolumePlan,
     source: &dyn BlobSource,
@@ -526,17 +527,11 @@ fn write_payload_archives(
         let mut writer =
             ArchiveWriter::create(dir.join(&batch.path), options.archive).map_err(Error::Io)?;
         for file in entries {
-            let bytes = source
-                .blob(&file.sha256)?
-                .ok_or(Error::MissingBlob(file.sha256))?;
-            let actual = Hash::of(&bytes);
-            if actual != file.sha256 {
-                return Err(Error::HashMismatch {
-                    expected: file.sha256,
-                    actual,
-                });
-            }
-            writer.add(&file.path, &bytes).map_err(Error::Io)?;
+            let mut reader = open_payload(source, file)?;
+            let written = writer
+                .add_reader(&file.path, file.size, &mut reader)
+                .map_err(Error::Io)?;
+            check_hash(file, Hash::from_bytes(written))?;
         }
         writer.finish().map_err(Error::Io)?;
     }
@@ -576,17 +571,13 @@ fn write_tree(
     source: &dyn BlobSource,
 ) -> Result<(), Error> {
     for file in files {
-        let bytes = source
-            .blob(&file.sha256)?
-            .ok_or(Error::MissingBlob(file.sha256))?;
-        let actual = Hash::of(&bytes);
-        if actual != file.sha256 {
-            return Err(Error::HashMismatch {
-                expected: file.sha256,
-                actual,
-            });
-        }
-        write_plain(dir, &file.path, &bytes)?;
+        let reader = open_payload(source, file)?;
+        let path = plain_path(dir, &file.path)?;
+        let (actual, _) = Hash::of_reader(Copy {
+            reader: reader.take(file.size),
+            sink: fs::File::create(&path)?,
+        })?;
+        check_hash(file, actual)?;
     }
     for blob in blobs {
         write_plain(dir, &blob.path, &blob.bytes)?;
@@ -597,12 +588,63 @@ fn write_tree(
 /// Write `bytes` at `logical` below `dir`, creating the directories it
 /// needs.
 fn write_plain(dir: &Path, logical: &str, bytes: &[u8]) -> Result<(), Error> {
+    fs::write(plain_path(dir, logical)?, bytes)?;
+    Ok(())
+}
+
+/// The path of `logical` below `dir`, with its directories created.
+fn plain_path(dir: &Path, logical: &str) -> Result<PathBuf, Error> {
     let path = dir.join(logical);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(&path, bytes)?;
-    Ok(())
+    Ok(path)
+}
+
+/// Open the blob of a payload file, checking that the source's size is
+/// the one the plan lists.
+fn open_payload<'a>(
+    source: &'a dyn BlobSource,
+    file: &File,
+) -> Result<Box<dyn BlobRead + 'a>, Error> {
+    let (reader, len) = source
+        .open(&file.sha256)?
+        .ok_or(Error::MissingBlob(file.sha256))?;
+    if len != file.size {
+        return Err(Error::SizeMismatch {
+            hash: file.sha256,
+            listed: file.size,
+            actual: len,
+        });
+    }
+    Ok(reader)
+}
+
+/// Fail unless the bytes written hash to the file's listed `sha256`.
+fn check_hash(file: &File, actual: Hash) -> Result<(), Error> {
+    if actual == file.sha256 {
+        Ok(())
+    } else {
+        Err(Error::HashMismatch {
+            expected: file.sha256,
+            actual,
+        })
+    }
+}
+
+/// A reader that writes everything it yields to `sink`, so one pass
+/// both hashes and copies.
+struct Copy<R, W> {
+    reader: R,
+    sink: W,
+}
+
+impl<R: io::Read, W: io::Write> io::Read for Copy<R, W> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.reader.read(buf)?;
+        self.sink.write_all(&buf[..n])?;
+        Ok(n)
+    }
 }
 
 /// The entries a payload archive should hold, for the resume check
