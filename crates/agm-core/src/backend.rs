@@ -3,8 +3,9 @@
 //! [`crate::store`] keeps the store's behaviour: which blobs are inline,
 //! how a history is split into records, the format version and its
 //! migrations. This module is the seam under it, and the only place in the
-//! crate where the engine is named. A second engine (R34) implements these
-//! traits and nothing else.
+//! crate where the engine is named. R34 measured a second engine (fjall)
+//! against redb through these traits and kept redb (DESIGN §12, decision
+//! 28); the traits stay for the next one, a pack-file backend.
 //!
 //! The traits are deliberately semantic rather than a generic key-value
 //! table: a blob, a history document, a transition record and the format
@@ -22,25 +23,99 @@
 //! - **batches:** writes are staged and visible only when committed, and a
 //!   batch can read what it has staged (a transition is checked against the
 //!   snapshots written in the same transaction);
-//! - **space statistics** ([`crate::store::Space`]).
+//! - **space statistics** ([`crate::store::Space`]),
+//! - **the backend's name**, recorded in a marker file in the store root so
+//!   that a store of another engine is refused rather than misread.
 
 use crate::store::{Error, Hash, Space};
 
 pub(crate) mod redb;
 
-/// Open the database a store keeps its inline blobs and metadata in.
+/// The name of the backend this build uses.
+pub(crate) const NAME: &str = "redb";
+
+/// The marker file, in the store root, that records which backend wrote the
+/// store.
+///
+/// The two engines lay their files out differently and cannot read each
+/// other's, so a store of the other backend is refused with a clear message
+/// rather than opened and misread, as a newer format is ([`crate::store::
+/// Error::DifferentBackend`]).
+pub(crate) const MARKER: &str = "backend";
+
+/// Open the database a store keeps its inline blobs and metadata in,
+/// refusing one written by the other backend.
 ///
 /// # Errors
-/// Returns an error if the database cannot be opened.
-pub(crate) fn open(path: &std::path::Path, cache_bytes: usize) -> Result<Box<dyn Backend>, Error> {
-    Ok(Box::new(redb::open(path, cache_bytes)?))
+/// Returns an error if the database cannot be opened, or if `root` holds a
+/// store of the other backend.
+pub(crate) fn open(root: &std::path::Path, cache_bytes: usize) -> Result<Box<dyn Backend>, Error> {
+    let marker = root.join(MARKER);
+    let found = std::fs::read_to_string(&marker)
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        // A store made before backends were recorded is redb's, which its
+        // file on disk tells: never adopt it as another backend's and
+        // leave its blobs behind.
+        .or_else(|| {
+            root.join(crate::store::DB_FILE)
+                .is_file()
+                .then(|| "redb".to_string())
+        });
+    if let Some(found) = &found
+        && found != NAME
+    {
+        return Err(Error::DifferentBackend {
+            found: found.clone(),
+            used: NAME,
+        });
+    }
+    let backend: Box<dyn Backend> = Box::new(self::redb::open(root, cache_bytes)?);
+    if found.is_none() {
+        std::fs::write(&marker, format!("{NAME}\n"))?;
+    }
+    Ok(backend)
+}
+
+/// The format a store at `root` records, for the store's own tests.
+#[cfg(test)]
+pub(crate) fn test_format(root: &std::path::Path) -> Option<u64> {
+    let backend = open(root, 0).ok()?;
+    let mut batch = backend.write().ok()?;
+    batch.prepare().ok()?;
+    batch.format().ok()?
+}
+
+/// Record a format in the store at `root`, for the store's own tests.
+#[cfg(test)]
+pub(crate) fn test_set_format(root: &std::path::Path, format: Option<u64>) {
+    let backend = open(root, 0).expect("open the store");
+    let mut batch = backend.write().expect("begin a batch");
+    batch.prepare().expect("prepare the batch");
+    batch.set_format(format).expect("set the format");
+    batch.commit().expect("commit the format");
+}
+
+/// Write a history the way format 1 did: one document holding its
+/// snapshots and every transition record, for the store's own tests.
+#[cfg(test)]
+pub(crate) fn test_put_format_1_history(root: &std::path::Path, repository: &str, document: &[u8]) {
+    let backend = open(root, 0).expect("open the store");
+    let mut batch = backend.write().expect("begin a batch");
+    batch.prepare().expect("prepare the batch");
+    batch
+        .put_history_document(repository, document)
+        .expect("write the document");
+    batch.set_format(Some(1)).expect("set the format");
+    batch.commit().expect("commit the document");
 }
 
 /// An in-memory database, for tests: the same code paths, no fsync per
-/// commit.
+/// commit. The tests that need the store on disk open one in a directory.
 #[cfg(test)]
 pub(crate) fn open_in_memory() -> Result<Box<dyn Backend>, Error> {
-    Ok(Box::new(redb::open_in_memory()?))
+    Ok(Box::new(self::redb::open_in_memory()?))
 }
 
 /// The database a store keeps its inline blobs and metadata in.
@@ -125,8 +200,9 @@ pub(crate) trait Batch {
     /// The store format this database records, if it records one.
     fn format(&mut self) -> Result<Option<u64>, Error>;
 
-    /// Record the store format.
-    fn set_format(&mut self, format: u64) -> Result<(), Error>;
+    /// Record the store format, or forget it with `None` (only a test
+    /// needs that).
+    fn set_format(&mut self, format: Option<u64>) -> Result<(), Error>;
 
     /// Persist everything staged, atomically.
     ///

@@ -71,11 +71,12 @@ pub(crate) struct Redb {
     db: Database,
 }
 
-/// Open the database at `path`, with a page cache of `cache_bytes`.
-pub(crate) fn open(path: &Path, cache_bytes: usize) -> Result<Redb, Error> {
+/// Open the database in `root`, `store.redb`, with a page cache of
+/// `cache_bytes`.
+pub(crate) fn open(root: &Path, cache_bytes: usize) -> Result<Redb, Error> {
     let db = Database::builder()
         .set_cache_size(cache_bytes)
-        .create(path)
+        .create(root.join(crate::store::DB_FILE))
         .map_err(err)?;
     Ok(Redb { db })
 }
@@ -335,9 +336,16 @@ impl Batch for Writers {
             .map(|value| value.value()))
     }
 
-    fn set_format(&mut self, format: u64) -> Result<(), Error> {
+    fn set_format(&mut self, format: Option<u64>) -> Result<(), Error> {
         let mut table = self.txn.open_table(META_TABLE).map_err(err)?;
-        table.insert(FORMAT_KEY, format).map_err(err)?;
+        match format {
+            Some(format) => {
+                table.insert(FORMAT_KEY, format).map_err(err)?;
+            }
+            None => {
+                table.remove(FORMAT_KEY).map_err(err)?;
+            }
+        }
         Ok(())
     }
 
@@ -353,49 +361,6 @@ where
 {
     let e: redb::Error = e.into();
     Error::Backend(Box::new(e))
-}
-
-#[cfg(test)]
-pub(crate) fn format_of(path: &Path) -> Option<u64> {
-    let db = Database::open(path).unwrap();
-    let txn = db.begin_read().unwrap();
-    let meta = txn.open_table(META_TABLE).ok()?;
-    meta.get(FORMAT_KEY).unwrap().map(|value| value.value())
-}
-
-#[cfg(test)]
-pub(crate) fn set_format(path: &Path, format: Option<u64>) {
-    let db = Database::open(path).unwrap();
-    let txn = db.begin_write().unwrap();
-    match format {
-        Some(format) => {
-            txn.open_table(META_TABLE)
-                .unwrap()
-                .insert(FORMAT_KEY, format)
-                .unwrap();
-        }
-        None => {
-            txn.delete_table(META_TABLE).unwrap();
-        }
-    }
-    txn.commit().unwrap();
-}
-
-/// Write a history document the way a format 1 store did: one value per
-/// repository, holding its snapshots and every transition record.
-#[cfg(test)]
-pub(crate) fn put_format_1_history(path: &Path, repository: &str, document: &[u8]) {
-    let db = Database::open(path).unwrap();
-    let txn = db.begin_write().unwrap();
-    txn.open_table(HISTORIES_TABLE)
-        .unwrap()
-        .insert(repository, document.to_vec())
-        .unwrap();
-    txn.open_table(META_TABLE)
-        .unwrap()
-        .insert(FORMAT_KEY, 1u64)
-        .unwrap();
-    txn.commit().unwrap();
 }
 
 #[cfg(test)]

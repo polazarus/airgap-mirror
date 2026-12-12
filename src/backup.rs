@@ -60,6 +60,16 @@ impl Report {
 /// copied, when the copy cannot be opened, or when verification of the copy
 /// finds problems.
 pub(crate) fn run(store_dir: &Path, to_dir: &Path) -> Result<Report, Vec<String>> {
+    // A store of another backend is not one file that commits atomically,
+    // so it cannot be copied live (R34).
+    let backend = store_backend(store_dir);
+    if backend != "redb" {
+        return Err(vec![format!(
+            "this store uses the {backend} backend, whose live copy is not implemented: it \
+             needs a snapshot or paused writes. Stop agm and copy {} instead",
+            store_dir.join(STORE_DIR).display()
+        )]);
+    }
     let redb = store_dir.join(STORE_DIR).join(DB_FILE);
     if !redb.is_file() {
         return Err(vec![format!(
@@ -88,6 +98,18 @@ pub(crate) fn run(store_dir: &Path, to_dir: &Path) -> Result<Report, Vec<String>
 
 /// Refuse a destination that is not an absent or empty directory, before
 /// anything is written.
+/// The backend that wrote the store in `store_dir`, from its marker file.
+///
+/// A store made before backends were recorded is redb's.
+fn store_backend(store_dir: &Path) -> String {
+    std::fs::read_to_string(
+        store_dir
+            .join(STORE_DIR)
+            .join(agm_core::store::BACKEND_MARKER),
+    )
+    .map_or_else(|_| "redb".to_string(), |text| text.trim().to_string())
+}
+
 fn check_destination(to_dir: &Path) -> Result<(), Vec<String>> {
     match fs::symlink_metadata(to_dir) {
         Ok(metadata) => {

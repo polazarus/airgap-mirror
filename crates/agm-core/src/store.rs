@@ -47,6 +47,10 @@ pub fn set_default_cache_bytes(bytes: usize) {
 /// The database file, in the store root.
 pub const DB_FILE: &str = "store.redb";
 
+/// The marker file, in the store root, naming the backend that wrote the
+/// store.
+pub const BACKEND_MARKER: &str = crate::backend::MARKER;
+
 /// The directory that holds the large blobs.
 pub const OBJECTS_DIR: &str = "objects";
 
@@ -207,6 +211,14 @@ pub enum Error {
         /// The repository id.
         repository: String,
     },
+    /// The store was written by another backend, whose files this build
+    /// cannot read.
+    DifferentBackend {
+        /// The backend the store records.
+        found: String,
+        /// The backend this build uses.
+        used: &'static str,
+    },
     /// The store was written by a newer `agm`, in a format this build
     /// does not know.
     UnsupportedFormat {
@@ -237,6 +249,11 @@ impl fmt::Display for Error {
             Error::NoHistory { repository } => {
                 write!(f, "{repository}: no history to record a transition in")
             }
+            Error::DifferentBackend { found, used } => write!(
+                f,
+                "this store was written with the {found} backend and this agm uses {used}; \
+                 use an agm built with {found}"
+            ),
             Error::UnsupportedFormat { found, supported } => write!(
                 f,
                 "store format {found} is newer than this agm reads (format {supported}); \
@@ -254,6 +271,7 @@ impl std::error::Error for Error {
             Error::HashMismatch { .. }
             | Error::InvalidHash { .. }
             | Error::SizeMismatch { .. }
+            | Error::DifferentBackend { .. }
             | Error::NoHistory { .. }
             | Error::UnsupportedFormat { .. } => None,
         }
@@ -327,7 +345,7 @@ impl Store {
         fs::create_dir_all(root)?;
         fs::create_dir_all(root.join(OBJECTS_DIR))?;
         remove_stale_tmp_files(root)?;
-        let backend = crate::backend::open(&root.join(DB_FILE), options.cache_bytes)?;
+        let backend = crate::backend::open(root, options.cache_bytes)?;
         check_format(backend.as_ref())?;
         Ok(Self {
             backend,
@@ -1142,7 +1160,7 @@ fn check_format(backend: &dyn Backend) -> Result<(), Error> {
         });
     }
     migrate(&mut *batch, found)?;
-    batch.set_format(FORMAT_VERSION)?;
+    batch.set_format(Some(FORMAT_VERSION))?;
     batch.commit()
 }
 
@@ -1239,11 +1257,11 @@ mod tests {
     }
 
     fn format_of(root: &Path) -> Option<u64> {
-        crate::backend::redb::format_of(&root.join(DB_FILE))
+        crate::backend::test_format(root)
     }
 
     fn set_format(root: &Path, format: Option<u64>) {
-        crate::backend::redb::set_format(&root.join(DB_FILE), format);
+        crate::backend::test_set_format(root, format);
     }
 
     #[test]
@@ -1379,11 +1397,7 @@ mod tests {
         // document.
         let document = history.to_cjson().unwrap();
         drop(Store::open(&root).unwrap());
-        crate::backend::redb::put_format_1_history(
-            &root.join(DB_FILE),
-            "crates-top5000",
-            document.as_bytes(),
-        );
+        crate::backend::test_put_format_1_history(&root, "crates-top5000", document.as_bytes());
         let store = Store::open(&root).unwrap();
         let migrated = store.history("crates-top5000").unwrap().unwrap();
         assert_eq!(migrated, history);
@@ -1392,6 +1406,26 @@ mod tests {
         assert_eq!(migrated.to_cjson().unwrap(), document);
         drop(store);
         assert_eq!(format_of(&root), Some(FORMAT_VERSION));
+    }
+
+    #[test]
+    fn a_store_of_another_backend_is_refused() {
+        // R34 removed the other engine; the marker stays, so a store written
+        // by one is refused rather than misread.
+        let root = temp_root("other-backend");
+        drop(Store::open(&root).unwrap());
+        std::fs::write(root.join(BACKEND_MARKER), b"fjall\n").unwrap();
+        let Err(error) = Store::open(&root) else {
+            panic!("a store of another backend opened");
+        };
+        assert!(
+            matches!(error, Error::DifferentBackend { ref found, used: "redb" } if found == "fjall"),
+            "{error}"
+        );
+        assert!(
+            error.to_string().contains("use an agm built with fjall"),
+            "{error}"
+        );
     }
 
     #[test]

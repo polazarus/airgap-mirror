@@ -878,7 +878,13 @@ mod tests {
         {
             let store = ImportStore::open(&root).expect("open");
             assert!(root.join("store").is_dir());
-            assert!(root.join("store").join("store.redb").is_file());
+            // Where the database itself lives is the backend's business: a
+            // file for redb, a directory for fjall.
+            assert!(
+                root.join("store")
+                    .join(agm_core::store::BACKEND_MARKER)
+                    .is_file()
+            );
             assert!(root.join("staging").join("blobs").is_dir());
             assert!(root.join("state").is_dir());
             assert_eq!(

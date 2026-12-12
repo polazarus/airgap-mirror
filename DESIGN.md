@@ -50,7 +50,7 @@ How to run it for a given security level (one-way, paper feedback, reviewed repo
   - **large blobs** stay plain files, `objects/<hh>/<hex>`, streamed to clients and written by temp file, hash check and rename.
 - **Metadata** is in the same database: repository state, kept roots, the missing set `M`, live pointers, staging state, histories (each with its snapshots and one entry per exported transition) and the fetch index online.
 - **Cache:** each open database has a page cache of 64 MiB by default, set with `agm --db-cache <MiB>`; redb's own default is 1 GiB per database (R29).
-- **Backend seam:** the database sits behind an internal trait, `agm-core::backend`: blobs, the history document and its per-transition records, the format number, a write batch with commit, a read snapshot and space statistics. `store.rs` keeps every rule of the store and the only place the engine is named is its `redb` implementation, so a second engine need not imitate redb's tables (R33).
+- **Backend seam:** the database sits behind an internal trait, `agm-core::backend`: blobs, the history document and its per-transition records, the format number, a write batch with commit, a read snapshot and space statistics. `store.rs` keeps every rule of the store and the only place the engine is named is its `redb` implementation, so a second engine need not imitate redb's tables (R33). The store root records its backend in a `backend` marker file, so a store of another engine is refused with a clear message instead of being misread, as a newer format is.
 - **Staging** on the offline side is a second store of the same kind, `staging/blobs/`: small blobs wait in memory and are written in batches of up to 8 MiB, one transaction each, and a volume counts as staged only after its blobs are written.
   - Applying a transition (protocol §6.3) commits blobs, `M`, kept roots, state and the live pointer **in one transaction**, so a crash can't leave them inconsistent.
   - Thousands of small blobs share one commit and one `fsync`.
@@ -760,7 +760,7 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 
 #### Before phase 2
 
-*Status (2026-12-12): done, apart from R31 and R34 (`docs/tasks.md`). R34 comes before phase 2b; R31 needs a machine with the disk, and comes before a site mirrors a full apt suite.* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
+*Status (2026-12-12): done, apart from R31 (`docs/tasks.md`), which needs a machine with the disk and comes before a site mirrors a full apt suite.* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
 
 **Check C5, scale:** a synthetic store with a million small blobs and 100 GB of large ones. Time import, export (the carried-set walk, R13), GC, `verify` and serving. Record the result here; anything that does not scale becomes a task before phase 2b.
 
@@ -784,7 +784,7 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
   | site on disk (store and staging) | 186 MiB | 346 MiB | 1,600 MiB |
   | lookup, warm | 2.0 µs | 2.8 µs | 3.3 µs |
 
-  With registry-like sizes (the default: 130 B to 40 KB, about 690 MB of index files for 100,000), the 100,000-file run takes 44 s to export, 61 s to import and 14 s to verify. Heap peaks were about 1.3–1.4 KB per file in export and import; R32 removed the copies that remained. R34 measures fjall against redb behind a backend trait (R33), and R31 runs the full size.
+  With registry-like sizes (the default: 130 B to 40 KB, about 690 MB of index files for 100,000), the 100,000-file run takes 44 s to export, 61 s to import and 14 s to verify. Heap peaks were about 1.3–1.4 KB per file in export and import; R32 removed the copies that remained. R34 measured fjall against redb behind a backend trait (R33) and kept redb, and R31 runs the full size.
 
   *R32 (2026-12-12), the file list held once,* measured with a counting `#[global_allocator]` in the scale binary, 100,000 registry-like files (`AGM_SCALE_VERSIONS=300`, `AGM_SCALE_LARGE=0`), before and after on this machine:
 
@@ -798,6 +798,21 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
   | online GC | 3.7 s | 2.3 s |
 
   The export peak fell by 67 MiB: `plan_volumes` and `write_volume` now take their transitions by value, so the plan's copy becomes the volume's instead of a second one, and a volume builds its manifest first and derives every later step (the payload index, the structural walk, the archives) from it instead of holding a map beside the plan and the manifest. The import peak fell by 8 MiB: its expected files are keyed by hash now, not by logical path. A history no longer sits in one `redb` value either: an export appends one entry per transition record and `agm plan`, `agm verify --online` and online GC read only the snapshots, which is where `plan` (1.6 s to 0.9 s) and online GC (3.7 s to 2.3 s) stopped loading every file list of a repository (store format 2, §3.1). The other steps do the same work; their times varied between the two runs with the machine's load, and site verify's 15.7 s against 5.7 s is that variance, not a change. What remains at the peaks is redb's page cache (64 MiB per open store) and the volume's own data.
+
+  *R34 (2026-12-12), fjall against redb behind the backend trait (R33),* on this machine, `scale_check` and `bench_serve` with each engine, no large files, one run each:
+
+  | Step | redb, 100k registry-like | fjall, 100k registry-like | redb, 300k tiny | fjall, 300k tiny |
+  |---|---|---|---|---|
+  | online store on disk | 728 MiB | 657 MiB | 197 MiB | 125 MiB |
+  | export, full release | 23.6 s, peak 228 MiB | 22.2 s, peak 192 MiB | 18.0 s, peak 521 MiB | 16.8 s, peak 476 MiB |
+  | import, full release | 59.4 s, peak 336 MiB | 37.0 s, peak 368 MiB | 19.6 s, peak 502 MiB | 21.1 s, peak 699 MiB |
+  | site on disk (store and staging) | 1,288 MiB | 1,248 MiB | 229 MiB | 117 MiB |
+  | site verify | 18.4 s | 18.8 s | 2.8 s | 2.2 s |
+  | plan | 0.7 s | 0.8 s | 2.5 s | 2.4 s |
+  | online GC | 2.0 s | 1.8 s | 3.8 s | 4.5 s |
+  | lookup, warm | 2.3 µs | 3.1 µs | 2.7 µs | 2.8 µs |
+
+  `bench_serve` with 100,000 small files and 256 MiB of large ones, 4 cores, 15 s of load: redb served 28,738 small files a second with the node cache and 9,730 without, 1,765 MB/s of large blobs and 1,125 handshakes a second; fjall 34,220 and 10,380, 1,702 MB/s and 1,174. **redb stays** (decision 28, §12). The measurements were taken with the store 93 % full: both engines wrote the same data, and the difference matters less than the run-to-run variation seen earlier (the same redb import took 41.9 s in the R32 run and 59.4 s here). The fjall backend, its features and its dependency were removed after the decision; the trait stays.
 
 #### Phase 2a: cargo, explicit
 
@@ -931,4 +946,8 @@ No design decision is open, apart from the licence (§11.2) and the store engine
 
 One follow-up is recorded from C1: rPGP 0.22's crypto stack carries four advisories with no fixed release. They are ignored with reasons in `deny.toml` and analysed in §4; re-run C1 when rPGP 0.23 appears, and treat a cryptography fix in `ml-dsa` or `curve25519-dalek` as a reason to patch the dependency tree even without a new rPGP release.
 
-**The store engine.** redb is kept for now: its page cliff is avoided by the 3 KiB inline limit, and what remains of C5's costs is `agm`'s own (R32 removed the last copies; §11.3). Two of its limits may matter later: copy-on-write pages rewritten up to the root on every change, and one process per database, so a separate `agm serve` cannot read while `agm import` writes (proposal §3). The engine is behind a trait now (§3.1, R33), and R34 measures fjall, a pure-Rust log-structured store that keeps large values apart, against it. LMDB and SQLite would allow readers in other processes, but bring C code, against decision 21. If R31 or serving from a separate process needs more, the fit for immutable, content-addressed blobs is append-only pack files with a sorted index, with a small database for the metadata.
+**The store engine.** redb is kept: its page cliff is avoided by the 3 KiB inline limit, and what remains of C5's costs is `agm`'s own (R32 removed the last copies; §11.3). Two of its limits may matter later: copy-on-write pages rewritten up to the root on every change, and one process per database, so a separate `agm serve` cannot read while `agm import` writes (proposal §3). R34 measured fjall behind the trait the engine now sits behind (§3.1, R33) and kept redb (decision 28). LMDB and SQLite would allow readers in other processes, but bring C code, against decision 21. If R31 or serving from a separate process needs more, the fit for immutable, content-addressed blobs is append-only pack files with a sorted index, with a small database for the metadata.
+
+Decided 2026-12-12:
+
+28. **The store engine stays redb.** R34 measured fjall against redb behind the backend trait (R33). fjall's wins are real but narrow (a 1.6× faster bulk import at 100,000 registry-sized files, 1.2× at serving with the node cache, and 10–35 % less disk), and they cost what the online host cannot plan for: a fjall store is a directory of LSM-trees that compact in the background, so its disk use and latency are less predictable, and `agm backup` — which copies `store.redb` live because one file commits atomically — would need a snapshot or paused writes that is not implemented. redb's worst case in the matrix is 1.6× fjall's, its peak memory is the more predictable of the two (502 MiB against 699 MiB on the tiny-file import), and its warm lookups are faster (2.3–2.7 µs against 2.8–3.1 µs). The backend trait stays as the seam for a pack-file backend if R31 or serving from a separate process ever needs one. Figures in §11.3.
