@@ -319,6 +319,18 @@ fn a_release_split_across_volumes_applies_in_any_order() {
         300_000,
     );
     assert_eq!(week1.len(), 2, "{week1:?}");
+    // The history records a split transition whole: its files are the
+    // release's, not the pieces that travel (check C5).
+    let history = online.store.history("misc").unwrap().unwrap();
+    assert_eq!(history.transitions.len(), 1);
+    let recorded = &history.transitions[0];
+    for name in ["-a.txt", "-one.bin", "-two.bin"] {
+        assert!(
+            recorded.files.iter().any(|file| file.path.ends_with(name)),
+            "{name}: {:?}",
+            recorded.files
+        );
+    }
     // Release 2 changes `a.txt` only, and fits in one volume.
     let week2 = release(
         2,

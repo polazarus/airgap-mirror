@@ -55,6 +55,69 @@ pub struct History {
     pub transitions: Vec<TransitionRecord>,
 }
 
+/// One transition record, borrowed: what a store writes without copying
+/// its file list (check C5).
+#[derive(Clone, Copy, Debug)]
+pub struct RecordRef<'a> {
+    /// The snapshots it applied to; `None` is "from nothing".
+    pub bases: &'a [Option<crate::volume::Base>],
+    /// The snapshot it produced.
+    pub result: crate::volume::Base,
+    /// The kept roots afterwards.
+    pub keep: &'a [Hash],
+    /// The transition id (protocol §4.2.2).
+    pub tid: &'a str,
+    /// Its payload files, in index order.
+    pub files: &'a [crate::volume::File],
+}
+
+impl RecordRef<'_> {
+    /// The record as a tree, with an empty `files` list: the serialiser
+    /// writes the files one at a time (check C5).
+    pub(crate) fn value(&self) -> Value {
+        let mut object = Map::new();
+        object.insert(
+            "bases".to_string(),
+            Value::Array(
+                self.bases
+                    .iter()
+                    .map(|base| match base {
+                        Some(base) => base.to_value(),
+                        None => Value::Null,
+                    })
+                    .collect(),
+            ),
+        );
+        object.insert("result".to_string(), self.result.to_value());
+        object.insert(
+            "keep".to_string(),
+            Value::Array(
+                self.keep
+                    .iter()
+                    .map(|hash| Value::String(hash.to_hex()))
+                    .collect(),
+            ),
+        );
+        object.insert("tid".to_string(), Value::String(self.tid.to_string()));
+        object.insert("files".to_string(), Value::Array(Vec::new()));
+        Value::Object(object)
+    }
+
+    /// The record as CJSON, files included.
+    ///
+    /// # Errors
+    /// Returns an error if it cannot be encoded.
+    pub fn to_cjson(&self) -> Result<String, Error> {
+        Ok(cjson::to_cjson_with(&self.value(), &mut |path, out| {
+            if !matches!(path, [cjson::Step::Key(key)] if key == "files") {
+                return Ok(false);
+            }
+            crate::volume::write_files(self.files, out)?;
+            Ok(true)
+        })?)
+    }
+}
+
 /// A history error.
 #[derive(Debug)]
 pub enum Error {
@@ -176,37 +239,7 @@ impl History {
             Value::Array(
                 self.transitions
                     .iter()
-                    .map(|transition| {
-                        let mut object = Map::new();
-                        object.insert(
-                            "bases".to_string(),
-                            Value::Array(
-                                transition
-                                    .bases
-                                    .iter()
-                                    .map(|base| match base {
-                                        Some(base) => base.to_value(),
-                                        None => Value::Null,
-                                    })
-                                    .collect(),
-                            ),
-                        );
-                        object.insert("result".to_string(), transition.result.to_value());
-                        object.insert(
-                            "keep".to_string(),
-                            Value::Array(
-                                transition
-                                    .keep
-                                    .iter()
-                                    .map(|hash| Value::String(hash.to_hex()))
-                                    .collect(),
-                            ),
-                        );
-                        object.insert("tid".to_string(), Value::String(transition.tid.clone()));
-                        // Written one at a time below (check C5).
-                        object.insert("files".to_string(), Value::Array(Vec::new()));
-                        Value::Object(object)
-                    })
+                    .map(|record: &TransitionRecord| record.as_ref().value())
                     .collect(),
             ),
         );
@@ -310,34 +343,51 @@ impl History {
             previous = snapshot.seq;
         }
         for (i, record) in self.transitions.iter().enumerate() {
-            let path = format!("transitions[{i}]");
-            // The rules of a volume transition apply here too: sorted bases,
-            // a null base only alone, bases older than the result, a keep
-            // that holds the result and the newest base, valid files.
-            record
-                .as_transition(&self.repository)
-                .validate(&path)
-                .map_err(Error::from)?;
-            if !crate::crockford::is_valid(&record.tid, 8) {
-                return Err(invalid(&format!("{path}.tid"), &record.tid));
-            }
-            // On top of that, the history must know every snapshot named.
-            if self.snapshot_of(record.result.seq).map(|s| s.root) != Some(record.result.root) {
+            self.validate_record(record.as_ref(), &format!("transitions[{i}]"))?;
+        }
+        Ok(())
+    }
+
+    /// Validate one transition record against this history's snapshots.
+    ///
+    /// A record is stored on its own (protocol §4.0), so the store checks
+    /// it this way before it is written.
+    ///
+    /// # Errors
+    /// Returns an error for a record that is not a valid transition, a bad
+    /// `tid`, or a snapshot it names that this history does not hold.
+    pub fn validate_record(&self, record: RecordRef<'_>, path: &str) -> Result<(), Error> {
+        // The rules of a volume transition apply here too: sorted bases,
+        // a null base only alone, bases older than the result, a keep
+        // that holds the result and the newest base, valid files.
+        crate::volume::validate_transition(
+            record.bases,
+            record.result,
+            record.keep,
+            &[],
+            record.files,
+            path,
+        )
+        .map_err(Error::from)?;
+        if !crate::crockford::is_valid(record.tid, 8) {
+            return Err(invalid(&format!("{path}.tid"), record.tid));
+        }
+        // On top of that, the history must know every snapshot named.
+        if self.snapshot_of(record.result.seq).map(|s| s.root) != Some(record.result.root) {
+            return Err(invalid(
+                &format!("{path}.result"),
+                format!(
+                    "snapshot {} with that root is not in the history",
+                    record.result.seq
+                ),
+            ));
+        }
+        for base in record.bases.iter().flatten() {
+            if self.snapshot_of(base.seq).map(|s| s.root) != Some(base.root) {
                 return Err(invalid(
-                    &format!("{path}.result"),
-                    format!(
-                        "snapshot {} with that root is not in the history",
-                        record.result.seq
-                    ),
+                    &format!("{path}.bases"),
+                    format!("snapshot {} with that root is not in the history", base.seq),
                 ));
-            }
-            for base in record.bases.iter().flatten() {
-                if self.snapshot_of(base.seq).map(|s| s.root) != Some(base.root) {
-                    return Err(invalid(
-                        &format!("{path}.bases"),
-                        format!("snapshot {} with that root is not in the history", base.seq),
-                    ));
-                }
             }
         }
         Ok(())
@@ -405,6 +455,50 @@ impl Snapshot {
 }
 
 impl TransitionRecord {
+    /// The record as CJSON, files included: the object a history's
+    /// `transitions` array holds, the way the store writes one entry per
+    /// transition (protocol §4.0).
+    ///
+    /// # Errors
+    /// Returns an error if the record is invalid or cannot be encoded.
+    pub fn to_cjson(&self) -> Result<String, Error> {
+        self.as_ref().to_cjson()
+    }
+
+    /// The record borrowed, for writing it without copying its files.
+    #[must_use]
+    pub fn as_ref(&self) -> RecordRef<'_> {
+        RecordRef {
+            bases: &self.bases,
+            result: self.result,
+            keep: &self.keep,
+            tid: &self.tid,
+            files: &self.files,
+        }
+    }
+
+    /// Parse a record stored on its own, files included.
+    ///
+    /// # Errors
+    /// Returns an error for unknown or missing fields, wrong types and
+    /// values the protocol does not allow.
+    pub fn from_cjson(text: &str) -> Result<Self, Error> {
+        let mut sink = crate::volume::FileSink::default();
+        let value = match cjson::from_cjson_with(text, &mut sink) {
+            Ok(value) => value,
+            Err(cjson::Error::Rejected) => {
+                return Err(match sink.error {
+                    Some(error) => error.into(),
+                    None => field("files", "a file was rejected"),
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut record = Self::from_value(&value, "transition")?;
+        record.files = sink.files.remove(&0).unwrap_or_default();
+        Ok(record)
+    }
+
     /// The result of the matching transition in `volume`'s form.
     #[must_use]
     pub fn as_transition(&self, repository: &str) -> Transition {
@@ -685,5 +779,14 @@ mod tests {
         let text = history.to_cjson().unwrap();
         assert!(!text.contains("A: "));
         assert!(!text.contains(&Request::Retry.as_char().to_string()));
+    }
+
+    #[test]
+    fn a_record_roundtrips_on_its_own() {
+        let history = sample();
+        let record = &history.transitions[0];
+        let text = record.to_cjson().unwrap();
+        let back = TransitionRecord::from_cjson(&text).unwrap();
+        assert_eq!(&back, record, "{text}");
     }
 }

@@ -2839,8 +2839,8 @@ mod tests {
             structural: BTreeSet::from([root_hash, tree, index]),
             trust: Vec::new(),
         };
-        let built =
-            write_volume(&plan, &source, dir, &WriteOptions::default()).expect("write the volume");
+        let built = write_volume(plan.clone(), &source, dir, &WriteOptions::default())
+            .expect("write the volume");
         crate::test_signing::sign(&built.path);
         VolumeFixture {
             built,

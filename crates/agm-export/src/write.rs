@@ -81,16 +81,14 @@ struct ArchiveBatch {
     range: Range<usize>,
 }
 
-/// The plan's transitions in a fixed order (DESIGN §11.3: the same
-/// export must give byte-identical output whatever order the caller used).
-fn sorted_transitions(plan: &VolumePlan) -> Vec<agm_core::volume::Transition> {
-    let mut transitions = plan.transitions.clone();
+/// Sort the plan's transitions in place (DESIGN §11.3: the same export
+/// must give byte-identical output whatever order the caller used).
+fn sort_transitions(transitions: &mut [agm_core::volume::Transition]) {
     transitions.sort_by(|left, right| {
         left.repository
             .cmp(&right.repository)
             .then_with(|| left.result.seq.cmp(&right.result.seq))
     });
-    transitions
 }
 
 /// Write one volume into `dir` and return its directory and manifest.
@@ -117,25 +115,48 @@ fn sorted_transitions(plan: &VolumePlan) -> Vec<agm_core::volume::Transition> {
 /// for bytes that do not match the `sha256` or the size the plan lists,
 /// and for a file or directory that cannot be written.
 pub fn write_volume(
-    plan: &VolumePlan,
+    plan: VolumePlan,
     source: &dyn BlobSource,
     dir: &Path,
     options: &WriteOptions,
 ) -> Result<BuiltVolume, Error> {
-    check_plan(plan)?;
-    let payload = payload_entries(plan)?;
+    check_plan(&plan)?;
+    // The plan's transitions move into the manifest, and every later step
+    // reads them from there: the file list is held once (check C5).
+    let VolumePlan {
+        bundle,
+        volume,
+        volumes,
+        created,
+        mut transitions,
+        structural: declared,
+        trust,
+    } = plan;
+    sort_transitions(&mut transitions);
+    let mut manifest = Volume {
+        bundle,
+        volume,
+        volumes,
+        created,
+        transitions,
+        meta: Vec::new(),
+        archives: Vec::new(),
+        trust,
+        totals: Totals { blobs: 0, bytes: 0 },
+    };
+    let payload = payload_entries(&manifest.transitions)?;
     let listed: BTreeSet<Hash> = payload.values().map(|file| file.sha256).collect();
-    let structural = structural_entries(plan, source, &listed)?;
+    let structural = structural_entries(&manifest.transitions, &declared, source, &listed)?;
     check_size(&payload, &structural, options)?;
 
-    let files: Vec<&File> = payload.values().collect();
+    let files: Vec<&File> = payload.values().copied().collect();
     let blobs: Vec<&Structural> = structural.values().collect();
     // Large payload files travel beside the archives (protocol §5.5).
     let (archived, loose): (Vec<&File>, Vec<&File>) = match options.layout {
         Layout::Archives => files
             .iter()
             .partition(|file| options.loose_above == 0 || file.size < options.loose_above),
-        Layout::Tree => (Vec::new(), files.clone()),
+        Layout::Tree => (Vec::new(), files),
     };
     let payload_batches = match options.layout {
         Layout::Archives => {
@@ -151,33 +172,25 @@ pub fn write_volume(
         ),
         Layout::Tree => Vec::new(),
     };
-    let manifest = Volume {
-        bundle: plan.bundle.clone(),
-        volume: plan.volume,
-        volumes: plan.volumes,
-        created: plan.created.clone(),
-        transitions: sorted_transitions(plan),
-        meta: match options.layout {
-            Layout::Archives => meta_archives(&meta_batches, &blobs),
-            // The plain structural files still need their read limits
-            // (protocol §5.3): one entry for the `meta` directory.
-            Layout::Tree => meta_archives(
-                &[ArchiveBatch {
-                    path: META_DIR.to_string(),
-                    range: 0..blobs.len(),
-                }],
-                &blobs,
-            ),
-        },
-        archives: payload_batches
-            .iter()
-            .map(|batch| batch.path.clone())
-            .collect(),
-        trust: plan.trust.clone(),
-        totals: Totals {
-            blobs: count(payload.len()),
-            bytes: total(payload.values().map(|file| file.size)),
-        },
+    manifest.meta = match options.layout {
+        Layout::Archives => meta_archives(&meta_batches, &blobs),
+        // The plain structural files still need their read limits
+        // (protocol §5.3): one entry for the `meta` directory.
+        Layout::Tree => meta_archives(
+            &[ArchiveBatch {
+                path: META_DIR.to_string(),
+                range: 0..blobs.len(),
+            }],
+            &blobs,
+        ),
+    };
+    manifest.archives = payload_batches
+        .iter()
+        .map(|batch| batch.path.clone())
+        .collect();
+    manifest.totals = Totals {
+        blobs: count(payload.len()),
+        bytes: total(payload.values().map(|file| file.size)),
     };
     // The manifest is what the importer trusts, so it is complete and
     // valid before anything is created (protocol §5.3).
@@ -186,7 +199,7 @@ pub fn write_volume(
         crate::media::check(&manifest, options, media)?;
     }
 
-    let path = dir.join(volume_dir_name(plan));
+    let path = dir.join(volume_dir_name(&manifest.bundle, manifest.volume));
     fs::create_dir_all(&path)?;
     match options.layout {
         // A volume whose archives are all complete only needs its manifest
@@ -241,8 +254,8 @@ fn check_plan(plan: &VolumePlan) -> Result<(), Error> {
 }
 
 /// The volume directory's name: `agm-<bundle>-v<k>` (protocol §5.2).
-fn volume_dir_name(plan: &VolumePlan) -> String {
-    format!("agm-{}-v{}", plan.bundle, plan.volume)
+fn volume_dir_name(bundle: &str, volume: u32) -> String {
+    format!("agm-{bundle}-v{volume}")
 }
 
 /// The payload files of every transition, keyed by logical path and sorted
@@ -253,17 +266,17 @@ fn volume_dir_name(plan: &VolumePlan) -> String {
 /// refused rather than dropping one of them. Every payload path has to
 /// start with `files/<hh>/<h12>` for its own `sha256`, so the importer can
 /// match it by name (protocol §5.2).
-fn payload_entries(plan: &VolumePlan) -> Result<BTreeMap<String, File>, Error> {
-    let mut by_path: BTreeMap<String, File> = BTreeMap::new();
-    for transition in &plan.transitions {
+fn payload_entries(transitions: &[Transition]) -> Result<BTreeMap<&str, &File>, Error> {
+    let mut by_path: BTreeMap<&str, &File> = BTreeMap::new();
+    for transition in transitions {
         for file in &transition.files {
             if file.path.is_empty() {
                 return Err(Error::UnnamedFile(file.sha256));
             }
-            match by_path.entry(file.path.clone()) {
+            match by_path.entry(file.path.as_str()) {
                 Entry::Vacant(slot) => {
                     check_file_path(file)?;
-                    slot.insert(file.clone());
+                    slot.insert(file);
                 }
                 Entry::Occupied(slot) => {
                     if slot.get().sha256 != file.sha256 {
@@ -301,12 +314,13 @@ fn check_file_path(file: &File) -> Result<(), Error> {
 /// reaches is not carried, and a node every base reaches is not descended
 /// into (protocol §5.1).
 fn structural_entries(
-    plan: &VolumePlan,
+    transitions: &[Transition],
+    declared: &BTreeSet<Hash>,
     source: &dyn BlobSource,
     payload: &BTreeSet<Hash>,
 ) -> Result<BTreeMap<Hash, Structural>, Error> {
-    let mut set = StructuralSet::new(source, payload, &plan.structural);
-    for transition in &plan.transitions {
+    let mut set = StructuralSet::new(source, payload, declared);
+    for transition in transitions {
         let present = crate::carried::present_in_bases(source, &transition.bases)?;
         let mut roots = transition.keep.clone();
         roots.sort_unstable();
@@ -506,7 +520,7 @@ fn tree_path(hash: &Hash) -> String {
 /// Reject a volume that would exceed `max_volume_bytes`, where 0 means no
 /// limit (protocol §5.3).
 fn check_size(
-    payload: &BTreeMap<String, File>,
+    payload: &BTreeMap<&str, &File>,
     structural: &BTreeMap<Hash, Structural>,
     options: &WriteOptions,
 ) -> Result<(), Error> {

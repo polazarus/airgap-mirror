@@ -437,20 +437,30 @@ pub(crate) struct FileSink {
 
 impl cjson::ItemSink for FileSink {
     fn takes(&self, path: &[cjson::Step]) -> bool {
-        matches!(
-            path,
-            [cjson::Step::Key(transitions), cjson::Step::Index(_), cjson::Step::Key(files)]
-                if transitions == "transitions" && files == "files"
-        )
+        match path {
+            [
+                cjson::Step::Key(transitions),
+                cjson::Step::Index(_),
+                cjson::Step::Key(files),
+            ] => transitions == "transitions" && files == "files",
+            // A record stored on its own (protocol §4.0) has its `files`
+            // at the top level.
+            [cjson::Step::Key(files)] => files == "files",
+            _ => false,
+        }
     }
 
     fn item(&mut self, path: &[cjson::Step], value: Value) -> bool {
-        let [_, cjson::Step::Index(i), _, cjson::Step::Index(j)] = path else {
-            return true;
+        let (index, where_) = match path {
+            [_, cjson::Step::Index(i), _, cjson::Step::Index(j)] => {
+                (*i, format!("transitions[{i}].files[{j}]"))
+            }
+            [_, cjson::Step::Index(j)] => (0, format!("files[{j}]")),
+            _ => return true,
         };
-        match File::from_value(&value, &format!("transitions[{i}].files[{j}]")) {
+        match File::from_value(&value, &where_) {
             Ok(file) => {
-                self.files.entry(*i).or_default().push(file);
+                self.files.entry(index).or_default().push(file);
                 true
             }
             Err(error) => {
@@ -613,70 +623,14 @@ impl Transition {
     /// not alone, a `keep` that is empty, repeated or missing the result,
     /// and files whose kind does not match their fields.
     pub fn validate(&self, path: &str) -> Result<(), Error> {
-        if self.bases.iter().any(Option::is_none) && self.bases.len() != 1 {
-            return Err(field(
-                &format!("{path}.bases"),
-                "a null base may only appear alone",
-            ));
-        }
-        let mut previous = 0u64;
-        for base in self.bases.iter().flatten() {
-            if base.seq <= previous {
-                return Err(field(
-                    &format!("{path}.bases"),
-                    "bases must be sorted by seq and unique",
-                ));
-            }
-            previous = base.seq;
-        }
-        if self.result.seq == 0 {
-            return Err(invalid(&format!("{path}.result.seq"), 0));
-        }
-        if self.is_carry() {
-            // A carry changes nothing and depends on nothing (§5.3).
-            if !self.needs.is_empty() {
-                return Err(field(
-                    &format!("{path}.needs"),
-                    "a carry transition needs nothing",
-                ));
-            }
-        } else {
-            for base in self.bases.iter().flatten() {
-                if base.seq >= self.result.seq {
-                    return Err(field(
-                        &format!("{path}.bases"),
-                        "a base must be older than the result, except in a carry transition",
-                    ));
-                }
-            }
-        }
-        if self.keep.is_empty() {
-            return Err(field(&format!("{path}.keep"), "must not be empty"));
-        }
-        if !self.keep.contains(&self.result.root) {
-            return Err(field(
-                &format!("{path}.keep"),
-                "must contain the result root",
-            ));
-        }
-        // Protocol §5.3: `keep` must still contain the newest allowed base
-        // root, so a site at that base has a fallback.
-        if let Some(newest) = self.bases.iter().flatten().next_back()
-            && !self.keep.contains(&newest.root)
-        {
-            return Err(field(
-                &format!("{path}.keep"),
-                "must contain the newest base root",
-            ));
-        }
-        let unique: std::collections::BTreeSet<&Hash> = self.keep.iter().collect();
-        if unique.len() != self.keep.len() {
-            return Err(field(&format!("{path}.keep"), "roots must be unique"));
-        }
-        for (i, file) in self.files.iter().enumerate() {
-            file.validate(&format!("{path}.files[{i}]"))?;
-        }
-        Ok(())
+        validate_transition(
+            &self.bases,
+            self.result,
+            &self.keep,
+            &self.needs,
+            &self.files,
+            path,
+        )
     }
 
     /// The transition id of the object as it stands, without validation
@@ -703,6 +657,87 @@ impl Transition {
         })?;
         Ok(crate::volume::tid_of(text.as_bytes()))
     }
+}
+
+/// Validate a transition from its parts, without building one: the history
+/// records transitions that carry no repository of their own.
+///
+/// # Errors
+/// Returns an error for unsorted or repeated bases, a null base that is not
+/// alone, a `keep` that is empty, repeated or missing the result, and files
+/// whose kind does not match their fields.
+pub(crate) fn validate_transition(
+    bases: &[Option<Base>],
+    result: Base,
+    keep: &[Hash],
+    needs: &[Need],
+    files: &[File],
+    path: &str,
+) -> Result<(), Error> {
+    if bases.iter().any(Option::is_none) && bases.len() != 1 {
+        return Err(field(
+            &format!("{path}.bases"),
+            "a null base may only appear alone",
+        ));
+    }
+    let mut previous = 0u64;
+    for base in bases.iter().flatten() {
+        if base.seq <= previous {
+            return Err(field(
+                &format!("{path}.bases"),
+                "bases must be sorted by seq and unique",
+            ));
+        }
+        previous = base.seq;
+    }
+    if result.seq == 0 {
+        return Err(invalid(&format!("{path}.result.seq"), 0));
+    }
+    if bases == [Some(result)] {
+        // A carry changes nothing and depends on nothing (§5.3).
+        if !needs.is_empty() {
+            return Err(field(
+                &format!("{path}.needs"),
+                "a carry transition needs nothing",
+            ));
+        }
+    } else {
+        for base in bases.iter().flatten() {
+            if base.seq >= result.seq {
+                return Err(field(
+                    &format!("{path}.bases"),
+                    "a base must be older than the result, except in a carry transition",
+                ));
+            }
+        }
+    }
+    if keep.is_empty() {
+        return Err(field(&format!("{path}.keep"), "must not be empty"));
+    }
+    if !keep.contains(&result.root) {
+        return Err(field(
+            &format!("{path}.keep"),
+            "must contain the result root",
+        ));
+    }
+    // Protocol §5.3: `keep` must still contain the newest allowed base
+    // root, so a site at that base has a fallback.
+    if let Some(newest) = bases.iter().flatten().next_back()
+        && !keep.contains(&newest.root)
+    {
+        return Err(field(
+            &format!("{path}.keep"),
+            "must contain the newest base root",
+        ));
+    }
+    let unique: std::collections::BTreeSet<&Hash> = keep.iter().collect();
+    if unique.len() != keep.len() {
+        return Err(field(&format!("{path}.keep"), "roots must be unique"));
+    }
+    for (i, file) in files.iter().enumerate() {
+        file.validate(&format!("{path}.files[{i}]"))?;
+    }
+    Ok(())
 }
 
 /// The transition id of a CJSON document: the first 40 bits of its hash,

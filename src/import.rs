@@ -297,18 +297,22 @@ pub(crate) fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<R
     Ok(report)
 }
 
-/// The payload files of the volume by logical path, with the hash and the
-/// size they must have (protocol §5.3).
+/// The payload files of the volume by hash, with the size they must have
+/// (protocol §5.3).
+///
+/// The hash is the key and the path is not kept: a candidate names its blob
+/// by the `files/<hh>/<h12>` prefix of its path, which is the protocol's
+/// fallback match (§6.1), so no path of the volume is held (check C5).
 ///
 /// A git bundle is left out: importing one is a verify and a fetch, which
 /// this command does not do yet, so a bundle stays a hole
 /// (protocol §6.3 step 1).
-fn payload_files(volume: &Volume) -> BTreeMap<String, (Hash, u64)> {
+fn payload_files(volume: &Volume) -> BTreeMap<Hash, u64> {
     let mut files = BTreeMap::new();
     for transition in &volume.transitions {
         for file in &transition.files {
             if file.kind == FileKind::Blob {
-                files.insert(file.path.clone(), (file.sha256, file.size));
+                files.insert(file.sha256, file.size);
             }
         }
     }
@@ -339,7 +343,7 @@ fn scan_volume(
     volume_dir: &Path,
     volume: &Volume,
     store: &ImportStore,
-    expected: &BTreeMap<String, (Hash, u64)>,
+    expected: &BTreeMap<Hash, u64>,
     collected: &mut Collected,
 ) -> Result<(), String> {
     let meta_limit = volume
@@ -351,7 +355,7 @@ fn scan_volume(
         .saturating_add(1);
     let payload_limit = expected
         .values()
-        .map(|&(_, size)| size)
+        .copied()
         .max()
         .unwrap_or_default()
         .saturating_add(1);
@@ -485,10 +489,39 @@ fn logical_suffix(path: &str) -> &str {
     &path[cut + 1..]
 }
 
+/// The first 60 bits of the hash a payload logical path names, from its
+/// `files/<hh>/<h12>` prefix (protocol §5.2).
+///
+/// The hex digits must be lowercase, as [`Hash::from_hex`] requires.
+fn payload_prefix(path: &str) -> Option<[u8; 7]> {
+    let rest = path.strip_prefix("files/")?;
+    let (hh, tail) = rest.split_once('/')?;
+    if hh.len() != 2 || tail.len() < 12 {
+        return None;
+    }
+    let mut hex = [0u8; 14];
+    hex[..2].copy_from_slice(hh.as_bytes());
+    hex[2..].copy_from_slice(&tail.as_bytes()[..12]);
+    let mut out = [0u8; 7];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = (digit(hex[i * 2])? << 4) | digit(hex[i * 2 + 1])?;
+    }
+    Some(out)
+}
+
+/// One lowercase hex digit.
+fn digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
 /// What a candidate file or archive entry is checked against.
 struct Candidate<'a> {
     store: &'a ImportStore,
-    expected: &'a BTreeMap<String, (Hash, u64)>,
+    expected: &'a BTreeMap<Hash, u64>,
     meta_limit: u64,
     collected: &'a mut Collected,
 }
@@ -497,7 +530,27 @@ impl Candidate<'_> {
     /// Whether a plain file at `path` is a candidate as it is.
     fn wanted(&self, path: &str) -> bool {
         let logical = logical_suffix(path);
-        self.expected.contains_key(logical) || structural_prefix(logical).is_some()
+        self.payload(logical).is_some() || structural_prefix(logical).is_some()
+    }
+
+    /// The listed blob a logical path names, with its size: the first 60
+    /// bits of the path's `<hh><h12>` prefix are the first 60 bits of its
+    /// hash, so they select a contiguous range of the expected files
+    /// (protocol §5.2, §6.1).
+    ///
+    /// Two listed blobs that share a 60-bit prefix are not told apart here;
+    /// the entry then fails its hash check and stays a hole, which is what
+    /// a misnamed file gets anyway.
+    fn payload(&self, logical: &str) -> Option<(Hash, u64)> {
+        let prefix = payload_prefix(logical)?;
+        let mut low = [0u8; 32];
+        low[..7].copy_from_slice(&prefix);
+        let mut high = [0xffu8; 32];
+        high[..7].copy_from_slice(&prefix);
+        self.expected
+            .range(Hash::from_bytes(low)..=Hash::from_bytes(high))
+            .next()
+            .map(|(&hash, &size)| (hash, size))
     }
 
     /// Offer one candidate: stage it when its bytes are what its path
@@ -506,7 +559,7 @@ impl Candidate<'_> {
     /// a hole (protocol §6.1).
     fn offer(&mut self, path: &str, reader: &mut dyn Read) -> std::io::Result<()> {
         let logical = logical_suffix(path);
-        if let Some(&(hash, size)) = self.expected.get(logical) {
+        if let Some((hash, size)) = self.payload(logical) {
             if self.collected.payload.contains(&hash) {
                 return Ok(());
             }
@@ -1062,8 +1115,8 @@ mod tests {
             structural: BTreeSet::from([root, tree_hash, index]),
             trust: Vec::new(),
         };
-        let built =
-            write_volume(&plan, &store, &dir.join("media"), options).expect("write the volume");
+        let built = write_volume(plan.clone(), &store, &dir.join("media"), options)
+            .expect("write the volume");
         crate::test_signing::sign(&built.path);
         (built, root, payload)
     }

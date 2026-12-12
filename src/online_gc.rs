@@ -169,7 +169,7 @@ fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, String> {
     {
         let Some(history) = online
             .store
-            .history(&id)
+            .snapshots(&id)
             .map_err(|error| error.to_string())?
         else {
             continue;

@@ -650,7 +650,7 @@ All of these MUST pass, otherwise the volume is rejected:
 - every ZIP or tar archive (recognised by content, whatever its name), as streams of entries;
 - every plain file.
 
-A candidate matches a `files` element of any transition when the candidate's path **ends with** the element's logical path (`files/<hh>/<h12>-<name>` or `git/<hh>/<h12>-<repo>.bundle`). A candidate under `meta/<hh>/<h12>-…` is a structural blob if the SHA-256 of its content starts with `<hh><h12>`. Whether it is needed is decided by reachability from the signed roots. That covers extraction into any subdirectory and repacking under a different root. Match failures fall back to the `<h12>` prefix of the file name. Every match is then confirmed by size and SHA-256.
+A candidate matches a `files` element of any transition when the candidate's path **ends with** the element's logical path (`files/<hh>/<h12>-<name>` or `git/<hh>/<h12>-<repo>.bundle`), or when its `files/<hh>/<h12>` prefix names that element's hash. A candidate under `meta/<hh>/<h12>-…` is a structural blob if the SHA-256 of its content starts with `<hh><h12>`. Whether it is needed is decided by reachability from the signed roots. That covers extraction into any subdirectory and repacking under a different root. Every match is then confirmed by size and SHA-256.
 
 **Payload files never cause rejection:**
 - Each element of `files` with no matching candidate is a hole: `payload-missing`.

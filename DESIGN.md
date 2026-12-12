@@ -48,7 +48,7 @@ How to run it for a given security level (one-way, paper feedback, reviewed repo
   - **small blobs** (under `inline_max`, default 3 KiB) live in a **`redb` database**, `store.redb`. They are mostly roots, small index files and ref lists: millions of tiny files that would each cost an inode, a 4 KiB block, and an `fsync` and rename on write;
   - the limit is below one redb page: a value that does not fit in a 4 KiB page costs about 2.5 times its size in the file, and makes the small values inserted beside it cost 10 times theirs (measured for R25);
   - **large blobs** stay plain files, `objects/<hh>/<hex>`, streamed to clients and written by temp file, hash check and rename.
-- **Metadata** is in the same database: repository state, kept roots, the missing set `M`, live pointers, staging state, histories and the fetch index online.
+- **Metadata** is in the same database: repository state, kept roots, the missing set `M`, live pointers, staging state, histories (each with its snapshots and one entry per exported transition) and the fetch index online.
 - **Cache:** each open database has a page cache of 64 MiB by default, set with `agm --db-cache <MiB>`; redb's own default is 1 GiB per database (R29).
 - **Staging** on the offline side is a second store of the same kind, `staging/blobs/`: small blobs wait in memory and are written in batches of up to 8 MiB, one transaction each, and a volume counts as staged only after its blobs are written.
   - Applying a transition (protocol §6.3) commits blobs, `M`, kept roots, state and the live pointer **in one transaction**, so a crash can't leave them inconsistent.
@@ -56,7 +56,7 @@ How to run it for a given security level (one-way, paper feedback, reviewed repo
   - GC marks reachable hashes in a table and deletes the rest, rather than walking millions of directory entries.
 - **Cost:** the store can't be checked with `ls` and `sha256sum`, only with `agm verify`. Backups must copy `store.redb` consistently, with `agm backup` or with `agm` stopped.
 - The layout is local only. Nothing that crosses the gap changes: blobs keep their SHA-256 identity.
-- **Format version:** the database records its format (`meta` table, format 1). A newer `agm` migrates an older store when it opens it, in the same transaction; an older `agm` refuses a newer store rather than misread it. A deployed site cannot rebuild its store from upstream, so every format change comes with its migration.
+- **Format version:** the database records its format (`meta` table, format 2). A newer `agm` migrates an older store when it opens it, in the same transaction; an older `agm` refuses a newer store rather than misread it. A deployed site cannot rebuild its store from upstream, so every format change comes with its migration.
 - SHA-256 is the hash Debian, crates.io and PyPI already publish, so every blob can be checked against upstream metadata, and duplicates are stored once.
 
 ### 3.2 Snapshots
@@ -104,7 +104,8 @@ What one snapshot covers, per source type (a repository has one source type):
 **Why per repository:** the online side is internet-exposed, so it must not hold an inventory of the air-gapped sites. **Even the combination of repositories a site follows identifies it**, so whole-site states, even anonymous ones, are ruled out.
 
 - **History:** each repository has a **linear history** online: snapshot `#1`, `#2`, …, shared by every site. Nothing links repositories to each other or to a site.
-  - It is one CJSON document per repository (`agm-core`): the snapshots with their root and reference time, and every release and seed transition with its bases, result, `keep`, `tid` and `files` (protocol §4.0).
+  - It is a CJSON document per repository (`agm-core`) holding the snapshots with their root and reference time, and one CJSON entry per transition record for every release and seed transition: its bases, result, `keep`, `tid` and `files` (protocol §4.0).
+  - The records are stored one per key, not as one value per repository: an export appends the transition it wrote instead of rewriting the whole history, and a reader that only wants the snapshots does not load every file list (R32, check C5). The key sorts them by result sequence number, then `tid`: two transitions that produce the same snapshot (a release and a catch-up) come back in `tid` order, not in the order they were written, and nothing depends on that order.
   - It is stored in the same `redb` transaction as the blobs of the applied transition, so a crash can't separate the two.
 - **Transitions:** a volume carries **transitions**, each moving one repository to snapshot `#b` from one or several allowed bases `#a`. A transition holds every blob that at least one allowed base lacks, plus the roots to keep (retention is decided online). Any site at an allowed base can apply it, so one set of disks serves every site.
 - **Subscriptions:** each site chooses offline which repositories it imports. Its name exists only offline.
@@ -758,7 +759,7 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 
 #### Before phase 2
 
-*Status (2026-12-12): done, apart from R31–R34 (`docs/tasks.md`). R32–R34 come before phase 2b; R31 needs a machine with the disk, and comes before a site mirrors a full apt suite.* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
+*Status (2026-12-12): done, apart from R31, R33 and R34 (`docs/tasks.md`). R33–R34 come before phase 2b; R31 needs a machine with the disk, and comes before a site mirrors a full apt suite.* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
 
 **Check C5, scale:** a synthetic store with a million small blobs and 100 GB of large ones. Time import, export (the carried-set walk, R13), GC, `verify` and serving. Record the result here; anything that does not scale becomes a task before phase 2b.
 
@@ -782,7 +783,20 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
   | site on disk (store and staging) | 186 MiB | 346 MiB | 1,600 MiB |
   | lookup, warm | 2.0 µs | 2.8 µs | 3.3 µs |
 
-  With registry-like sizes (the default: 130 B to 40 KB, about 690 MB of index files for 100,000), the 100,000-file run takes 44 s to export, 61 s to import and 14 s to verify. Heap peaks are about 1.3–1.4 KB per file in export and import; R32 removes the copies that remain. R34 measures fjall against redb behind a backend trait (R33), and R31 runs the full size.
+  With registry-like sizes (the default: 130 B to 40 KB, about 690 MB of index files for 100,000), the 100,000-file run takes 44 s to export, 61 s to import and 14 s to verify. Heap peaks were about 1.3–1.4 KB per file in export and import; R32 removed the copies that remained. R34 measures fjall against redb behind a backend trait (R33), and R31 runs the full size.
+
+  *R32 (2026-12-12), the file list held once,* measured with a counting `#[global_allocator]` in the scale binary, 100,000 registry-like files (`AGM_SCALE_VERSIONS=300`, `AGM_SCALE_LARGE=0`), before and after on this machine:
+
+  | Step | Before R32 | After R32 |
+  |---|---|---|
+  | export, full release | 21.8 s, heap peak 215 MiB | 22.1 s, heap peak 148 MiB |
+  | import, full release | 44.0 s, heap peak 274 MiB | 41.9 s, heap peak 266 MiB |
+  | export, 1 % release | 2.6 s | 1.0 s |
+  | plan | 1.6 s | 0.9 s |
+  | site verify | 15.7 s | 5.7 s |
+  | online GC | 3.7 s | 2.3 s |
+
+  The export peak fell by 67 MiB: `plan_volumes` and `write_volume` now take their transitions by value, so the plan's copy becomes the volume's instead of a second one, and a volume builds its manifest first and derives every later step (the payload index, the structural walk, the archives) from it instead of holding a map beside the plan and the manifest. The import peak fell by 8 MiB: its expected files are keyed by hash now, not by logical path. A history no longer sits in one `redb` value either: an export appends one entry per transition record and `agm plan`, `agm verify --online` and online GC read only the snapshots, which is where `plan` (1.6 s to 0.9 s) and online GC (3.7 s to 2.3 s) stopped loading every file list of a repository (store format 2, §3.1). The other steps do the same work; their times varied between the two runs with the machine's load, and site verify's 15.7 s against 5.7 s is that variance, not a change. What remains at the peaks is redb's page cache (64 MiB per open store) and the volume's own data.
 
 #### Phase 2a: cargo, explicit
 
@@ -916,4 +930,4 @@ No design decision is open, apart from the licence (§11.2) and the store engine
 
 One follow-up is recorded from C1: rPGP 0.22's crypto stack carries four advisories with no fixed release. They are ignored with reasons in `deny.toml` and analysed in §4; re-run C1 when rPGP 0.23 appears, and treat a cryptography fix in `ml-dsa` or `curve25519-dalek` as a reason to patch the dependency tree even without a new rPGP release.
 
-**The store engine.** redb is kept for now: its page cliff is avoided by the 3 KiB inline limit, and what remains of C5's costs is `agm`'s own (R32). Two of its limits may matter later: copy-on-write pages rewritten up to the root on every change, and one process per database, so a separate `agm serve` cannot read while `agm import` writes (proposal §3). R33 puts the engine behind a trait and R34 measures fjall, a pure-Rust log-structured store that keeps large values apart. LMDB and SQLite would allow readers in other processes, but bring C code, against decision 21. If R31 or serving from a separate process needs more, the fit for immutable, content-addressed blobs is append-only pack files with a sorted index, with a small database for the metadata.
+**The store engine.** redb is kept for now: its page cliff is avoided by the 3 KiB inline limit, and what remains of C5's costs is `agm`'s own (R32 removed the last copies; §11.3). Two of its limits may matter later: copy-on-write pages rewritten up to the root on every change, and one process per database, so a separate `agm serve` cannot read while `agm import` writes (proposal §3). R33 puts the engine behind a trait and R34 measures fjall, a pure-Rust log-structured store that keeps large values apart. LMDB and SQLite would allow readers in other processes, but bring C code, against decision 21. If R31 or serving from a separate process needs more, the fit for immutable, content-addressed blobs is append-only pack files with a sorted index, with a small database for the metadata.

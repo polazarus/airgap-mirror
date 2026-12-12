@@ -304,9 +304,9 @@ fn volume_is_byte_identical_across_runs() {
         vec![transition],
     );
 
-    let first = write_volume(&plan, &store, &first_dir, &WriteOptions::default())
+    let first = write_volume(plan.clone(), &store, &first_dir, &WriteOptions::default())
         .expect("write the first volume");
-    let second = write_volume(&plan, &store, &second_dir, &WriteOptions::default())
+    let second = write_volume(plan.clone(), &store, &second_dir, &WriteOptions::default())
         .expect("write the second volume");
 
     assert_eq!(
@@ -457,10 +457,20 @@ fn volume_json_is_identical_whatever_the_order_of_the_transitions() {
         volume::bundle_id(REFERENCE_TIME, &[cargo.clone(), git.clone()]).expect("the bundle id");
     let forward = volume_plan(bundle.clone(), vec![cargo.clone(), git.clone()]);
     let backward = volume_plan(bundle, vec![git, cargo]);
-    let first = write_volume(&forward, &store, &first_dir, &WriteOptions::default())
-        .expect("write the first volume");
-    let second = write_volume(&backward, &store, &second_dir, &WriteOptions::default())
-        .expect("write the second volume");
+    let first = write_volume(
+        forward.clone(),
+        &store,
+        &first_dir,
+        &WriteOptions::default(),
+    )
+    .expect("write the first volume");
+    let second = write_volume(
+        backward.clone(),
+        &store,
+        &second_dir,
+        &WriteOptions::default(),
+    )
+    .expect("write the second volume");
 
     // Everything the order cannot affect is identical first, so a failure
     // below can only be the transition array.

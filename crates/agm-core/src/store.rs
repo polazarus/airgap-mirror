@@ -208,8 +208,19 @@ impl redb::Key for Hash {
 const BLOBS_TABLE: TableDefinition<Hash, Vec<u8>> = TableDefinition::new("blobs");
 
 /// Repository histories, keyed by repository id, as CJSON bytes
-/// (protocol §4.0).
+/// (protocol §4.0). The value holds the repository's snapshots, with an
+/// empty `transitions` array: each transition record is a value of its own
+/// in [`TRANSITIONS_TABLE`].
 const HISTORIES_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("histories");
+
+/// Exported transition records, one entry each, keyed by
+/// `<repository>\0<result seq:020>\0<tid>`, as CJSON bytes
+/// (protocol §4.0).
+///
+/// One entry per record is what keeps an export from rewriting an entire
+/// history, and keeps a reader that only wants the snapshots from loading
+/// every file list of it (check C5).
+const TRANSITIONS_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("transitions");
 
 /// Store-wide records: the format version under [`FORMAT_KEY`].
 const META_TABLE: TableDefinition<&str, u64> = TableDefinition::new("meta");
@@ -223,8 +234,12 @@ const FORMAT_KEY: &str = "format";
 /// newer format fails with [`Error::UnsupportedFormat`]; a store with an
 /// older one is brought up to date by [`migrate`] before anything else
 /// reads it. A store made before formats were recorded has the format 1
-/// layout and gets the record on its next open.
-pub const FORMAT_VERSION: u64 = 1;
+/// layout and is brought up to date on its next open.
+///
+/// - **2:** each transition record of a history is a value of its own
+///   ([`TRANSITIONS_TABLE`]); format 1 held the whole history in one value
+///   per repository.
+pub const FORMAT_VERSION: u64 = 2;
 
 /// The error type of the store.
 #[derive(Debug)]
@@ -253,6 +268,11 @@ pub enum Error {
     Io(std::io::Error),
     /// A redb error.
     Redb(redb::Error),
+    /// A transition record was staged for a repository with no history.
+    NoHistory {
+        /// The repository id.
+        repository: String,
+    },
     /// The store was written by a newer `agm`, in a format this build
     /// does not know.
     UnsupportedFormat {
@@ -280,6 +300,9 @@ impl fmt::Display for Error {
             }
             Error::Io(e) => write!(f, "io error: {e}"),
             Error::Redb(e) => write!(f, "redb error: {e}"),
+            Error::NoHistory { repository } => {
+                write!(f, "{repository}: no history to record a transition in")
+            }
             Error::UnsupportedFormat { found, supported } => write!(
                 f,
                 "store format {found} is newer than this agm reads (format {supported}); \
@@ -297,6 +320,7 @@ impl std::error::Error for Error {
             Error::HashMismatch { .. }
             | Error::InvalidHash { .. }
             | Error::SizeMismatch { .. }
+            | Error::NoHistory { .. }
             | Error::UnsupportedFormat { .. } => None,
         }
     }
@@ -696,21 +720,71 @@ impl Store {
 
     /// The stored history of `repository`, parsed (protocol §4.0).
     ///
+    /// This reads every transition record too, file lists included. Use
+    /// [`Store::snapshots`] for the snapshot list alone.
+    ///
     /// # Errors
-    /// Returns an error if the store cannot be read or the document does
+    /// Returns an error if the store cannot be read or a document does
     /// not parse.
     pub fn history(&self, repository: &str) -> Result<Option<crate::history::History>, Error> {
         let txn = self.db.begin_read().map_err(redb_err)?;
-        let table = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
-        let Some(guard) = table.get(repository).map_err(redb_err)? else {
+        let Some(mut history) = read_history_document(&txn, repository)? else {
             return Ok(None);
         };
-        let bytes = guard.value();
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
-        Ok(Some(
-            crate::history::History::from_cjson(text).map_err(|e| history_err(&e))?,
-        ))
+        let prefix = record_prefix(repository);
+        {
+            let table = txn.open_table(TRANSITIONS_TABLE).map_err(redb_err)?;
+            let range = table.range(prefix.as_str()..).map_err(redb_err)?;
+            for item in range {
+                let (key, value) = item.map_err(redb_err)?;
+                if !key.value().starts_with(prefix.as_str()) {
+                    break;
+                }
+                let value = value.value();
+                let text = text_of(&value)?;
+                history.transitions.push(
+                    crate::history::TransitionRecord::from_cjson(text)
+                        .map_err(|e| history_err(&e))?,
+                );
+            }
+        }
+        history.validate().map_err(|e| history_err(&e))?;
+        Ok(Some(history))
+    }
+
+    /// The snapshots of `repository`, with no transition records: what
+    /// `agm plan`, `agm verify --online` and an import need, without
+    /// loading every file list of the history (check C5).
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be read or the document does
+    /// not parse.
+    pub fn snapshots(&self, repository: &str) -> Result<Option<crate::history::History>, Error> {
+        let txn = self.db.begin_read().map_err(redb_err)?;
+        read_history_document(&txn, repository)
+    }
+
+    /// Whether `repository`'s history holds a record with the transition
+    /// id `tid` (protocol §4.2.2).
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be read.
+    pub fn has_transition(&self, repository: &str, tid: &str) -> Result<bool, Error> {
+        let txn = self.db.begin_read().map_err(redb_err)?;
+        let prefix = record_prefix(repository);
+        let table = txn.open_table(TRANSITIONS_TABLE).map_err(redb_err)?;
+        let range = table.range(prefix.as_str()..).map_err(redb_err)?;
+        for item in range {
+            let (key, _) = item.map_err(redb_err)?;
+            let key = key.value();
+            if !key.starts_with(prefix.as_str()) {
+                break;
+            }
+            if key.rsplit('\u{0}').next() == Some(tid) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The ids of the repositories that have a stored history, sorted.
@@ -1076,17 +1150,123 @@ impl WriteTxn<'_> {
         Ok(())
     }
 
-    /// Stage a repository history (protocol §4.0). The document is
-    /// validated and encoded as CJSON first.
+    /// Stage a repository history (protocol §4.0): its snapshots and every
+    /// transition record it holds. Records the history does not hold are
+    /// removed, so the stored history is exactly the given one.
+    ///
+    /// Use [`WriteTxn::put_snapshots`] and [`WriteTxn::put_transition`] to
+    /// add a snapshot or a record without rewriting the rest.
     ///
     /// # Errors
     /// Returns an error if the history is invalid or cannot be staged.
     pub fn put_history(&mut self, history: &crate::history::History) -> Result<(), Error> {
-        let text = history.to_cjson().map_err(|e| history_err(&e))?;
+        history.validate().map_err(|e| history_err(&e))?;
+        {
+            let snapshots = crate::history::History {
+                repository: history.repository.clone(),
+                snapshots: history.snapshots.clone(),
+                transitions: Vec::new(),
+            };
+            let document = snapshots.to_cjson().map_err(|e| history_err(&e))?;
+            let mut table = self.txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
+            table
+                .insert(history.repository.as_str(), document.into_bytes())
+                .map_err(redb_err)?;
+        }
+        self.delete_records(&history.repository)?;
+        for record in &history.transitions {
+            self.insert_record(&history.repository, record.as_ref())?;
+        }
+        Ok(())
+    }
+
+    /// Stage the snapshots of a history, leaving its stored transition
+    /// records as they are (protocol §4.0): what `agm plan` does when it
+    /// adds a snapshot.
+    ///
+    /// # Errors
+    /// Returns an error if the snapshots are invalid or cannot be staged.
+    pub fn put_snapshots(&mut self, history: &crate::history::History) -> Result<(), Error> {
+        let snapshots = crate::history::History {
+            repository: history.repository.clone(),
+            snapshots: history.snapshots.clone(),
+            transitions: Vec::new(),
+        };
+        let document = snapshots.to_cjson().map_err(|e| history_err(&e))?;
         let mut table = self.txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
         table
-            .insert(history.repository.as_str(), text.into_bytes())
+            .insert(history.repository.as_str(), document.into_bytes())
             .map_err(redb_err)?;
+        Ok(())
+    }
+
+    /// Stage one transition record of `repository` (protocol §4.0),
+    /// checked against the snapshots the history holds.
+    ///
+    /// # Errors
+    /// Returns an error if the repository has no history, the record names
+    /// a snapshot it does not hold, or it cannot be staged.
+    pub fn put_transition(
+        &mut self,
+        repository: &str,
+        record: crate::history::RecordRef<'_>,
+    ) -> Result<(), Error> {
+        let snapshots = {
+            let txn = &self.txn;
+            let table = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
+            let Some(guard) = table.get(repository).map_err(redb_err)? else {
+                return Err(Error::NoHistory {
+                    repository: repository.to_string(),
+                });
+            };
+            let value = guard.value();
+            let text = text_of(&value)?;
+            crate::history::History::from_cjson(text).map_err(|e| history_err(&e))?
+        };
+        snapshots
+            .validate_record(record, "transition")
+            .map_err(|e| history_err(&e))?;
+        self.insert_record(repository, record)
+    }
+
+    /// Stage one record, without checking it against a history.
+    fn insert_record(
+        &mut self,
+        repository: &str,
+        record: crate::history::RecordRef<'_>,
+    ) -> Result<(), Error> {
+        let key = record_key(repository, record.result.seq, record.tid);
+        let value = record.to_cjson().map_err(|e| history_err(&e))?;
+        let mut table = self.txn.open_table(TRANSITIONS_TABLE).map_err(redb_err)?;
+        table
+            .insert(key.as_str(), value.into_bytes())
+            .map_err(redb_err)?;
+        Ok(())
+    }
+
+    /// Stage the removal of every transition record of `repository`.
+    fn delete_records(&mut self, repository: &str) -> Result<(), Error> {
+        let prefix = record_prefix(repository);
+        let mut keys: Vec<String> = Vec::new();
+        {
+            let table = self.txn.open_table(TRANSITIONS_TABLE).map_err(redb_err)?;
+            let range = table.range(prefix.as_str()..).map_err(redb_err)?;
+            for item in range {
+                let (key, _) = item.map_err(redb_err)?;
+                let key = key.value();
+                if !key.starts_with(prefix.as_str()) {
+                    break;
+                }
+                keys.push(key.to_string());
+            }
+        }
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let mut table = self.txn.open_table(TRANSITIONS_TABLE).map_err(redb_err)?;
+        for key in keys {
+            table.remove(key.as_str()).map_err(redb_err)?;
+        }
         Ok(())
     }
 
@@ -1141,21 +1321,27 @@ fn remove_stale_tmp_files(root: &Path) -> Result<(), Error> {
 /// brought fully up to date.
 fn ensure_tables(db: &Database) -> Result<(), Error> {
     let txn = db.begin_write().map_err(redb_err)?;
+    // Create every table, so an empty store has the current layout.
     {
         let _blobs = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
         let _histories = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
-        let mut meta = txn.open_table(META_TABLE).map_err(redb_err)?;
-        let found = meta
-            .get(FORMAT_KEY)
+        let _records = txn.open_table(TRANSITIONS_TABLE).map_err(redb_err)?;
+    }
+    let found = {
+        let meta = txn.open_table(META_TABLE).map_err(redb_err)?;
+        meta.get(FORMAT_KEY)
             .map_err(redb_err)?
-            .map_or(1, |v| v.value());
-        if found > FORMAT_VERSION {
-            return Err(Error::UnsupportedFormat {
-                found,
-                supported: FORMAT_VERSION,
-            });
-        }
-        migrate(&txn, found)?;
+            .map_or(1, |v| v.value())
+    };
+    if found > FORMAT_VERSION {
+        return Err(Error::UnsupportedFormat {
+            found,
+            supported: FORMAT_VERSION,
+        });
+    }
+    migrate(&txn, found)?;
+    {
+        let mut meta = txn.open_table(META_TABLE).map_err(redb_err)?;
         meta.insert(FORMAT_KEY, FORMAT_VERSION).map_err(redb_err)?;
     }
     txn.commit().map_err(redb_err)?;
@@ -1164,14 +1350,87 @@ fn ensure_tables(db: &Database) -> Result<(), Error> {
 
 /// Bring a store from format `from` up to [`FORMAT_VERSION`], inside the
 /// opening transaction. Each format change adds one step here, from the
-/// oldest; format 1 is the first, so there is nothing to do yet.
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "the place where migrations will run"
-)]
-fn migrate(_txn: &redb::WriteTransaction, from: u64) -> Result<(), Error> {
+/// oldest; format 1 is the first.
+fn migrate(txn: &redb::WriteTransaction, from: u64) -> Result<(), Error> {
     debug_assert!(from <= FORMAT_VERSION);
+    if from < 2 {
+        records_one_by_one(txn)?;
+    }
     Ok(())
+}
+
+/// Format 2 stores each transition record as a value of its own, keyed by
+/// the repository and the result sequence number, with the repository's
+/// document holding only its snapshots (DESIGN §3.1).
+fn records_one_by_one(txn: &redb::WriteTransaction) -> Result<(), Error> {
+    let mut documents: Vec<(String, Vec<u8>)> = Vec::new();
+    {
+        let table = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
+        let iter = table.iter().map_err(redb_err)?;
+        for item in iter {
+            let (key, value) = item.map_err(redb_err)?;
+            documents.push((key.value().to_string(), value.value()));
+        }
+    }
+    let mut histories = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
+    let mut records = txn.open_table(TRANSITIONS_TABLE).map_err(redb_err)?;
+    for (repository, bytes) in documents {
+        let text = text_of(&bytes)?;
+        let history = crate::history::History::from_cjson(text).map_err(|e| history_err(&e))?;
+        let snapshots = crate::history::History {
+            repository: history.repository.clone(),
+            snapshots: history.snapshots,
+            transitions: Vec::new(),
+        };
+        let document = snapshots.to_cjson().map_err(|e| history_err(&e))?;
+        for record in &history.transitions {
+            let key = record_key(&repository, record.result.seq, &record.tid);
+            let value = record.to_cjson().map_err(|e| history_err(&e))?;
+            records
+                .insert(key.as_str(), value.into_bytes())
+                .map_err(redb_err)?;
+        }
+        histories
+            .insert(repository.as_str(), document.into_bytes())
+            .map_err(redb_err)?;
+    }
+    Ok(())
+}
+
+/// The key prefix of a repository's transition records.
+fn record_prefix(repository: &str) -> String {
+    format!("{repository}\u{0}")
+}
+
+/// The key of one transition record: the repository, the result sequence
+/// number padded so keys sort oldest first, and the `tid`. Several
+/// transitions can produce the same snapshot (protocol §4.2.2), so the
+/// `tid` is part of the key.
+fn record_key(repository: &str, seq: u64, tid: &str) -> String {
+    format!("{repository}\u{0}{seq:020}\u{0}{tid}")
+}
+
+/// A stored value as text, or the corruption report for one that is not
+/// UTF-8.
+fn text_of(bytes: &[u8]) -> Result<&str, Error> {
+    std::str::from_utf8(bytes)
+        .map_err(|e| Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+}
+
+/// The repository's document: its snapshots, with no transition records.
+fn read_history_document(
+    txn: &redb::ReadTransaction,
+    repository: &str,
+) -> Result<Option<crate::history::History>, Error> {
+    let table = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
+    let Some(guard) = table.get(repository).map_err(redb_err)? else {
+        return Ok(None);
+    };
+    let value = guard.value();
+    let text = text_of(&value)?;
+    Ok(Some(
+        crate::history::History::from_cjson(text).map_err(|e| history_err(&e))?,
+    ))
 }
 
 /// Wrap a history error as an I/O error: the store only ever reads
@@ -1307,7 +1566,7 @@ mod tests {
     }
 
     #[test]
-    fn a_store_from_before_formats_gets_format_1() {
+    fn a_store_from_before_formats_gets_the_current_format() {
         let root = temp_root("format-old");
         let bytes = b"kept across the upgrade";
         let hash = Hash::of(bytes);
@@ -1320,7 +1579,68 @@ mod tests {
         let store = Store::open(&root).unwrap();
         assert_eq!(store.get(&hash).unwrap(), Some(bytes.to_vec()));
         drop(store);
-        assert_eq!(format_of(&root), Some(1));
+        assert_eq!(format_of(&root), Some(FORMAT_VERSION));
+    }
+
+    #[test]
+    fn a_format_1_history_is_split_into_records() {
+        use crate::history::{History, Snapshot, TransitionRecord};
+        use crate::volume::{Base, File, FileKind};
+        let root = temp_root("format-1-records");
+        let one = Hash::of(b"one");
+        let two = Hash::of(b"two");
+        let mut history = History::new("crates-top5000");
+        for (seq, hash) in [(1, one), (2, two)] {
+            history
+                .push_snapshot(Snapshot {
+                    seq,
+                    root: hash,
+                    created: "2026-01-01T00:00:00Z".to_string(),
+                })
+                .unwrap();
+        }
+        let mut record = TransitionRecord {
+            bases: vec![Some(Base { seq: 1, root: one })],
+            result: Base { seq: 2, root: two },
+            keep: vec![one, two],
+            tid: String::new(),
+            files: vec![File {
+                kind: FileKind::Blob,
+                path: format!("files/{}/{}", &two.to_hex()[..2], &two.to_hex()[2..14]),
+                sha256: two,
+                size: 7,
+                repo: None,
+                prerequisites: vec![],
+                tips: vec![],
+            }],
+        };
+        record.tid = record.as_transition("crates-top5000").raw_tid();
+        history.push_transition(record).unwrap();
+        // Format 1 kept one value per repository, holding the whole
+        // document.
+        let document = history.to_cjson().unwrap();
+        drop(Store::open(&root).unwrap());
+        {
+            let db = Database::open(root.join(DB_FILE)).unwrap();
+            let txn = db.begin_write().unwrap();
+            txn.open_table(HISTORIES_TABLE)
+                .unwrap()
+                .insert("crates-top5000", document.clone().into_bytes())
+                .unwrap();
+            txn.open_table(META_TABLE)
+                .unwrap()
+                .insert(FORMAT_KEY, 1u64)
+                .unwrap();
+            txn.commit().unwrap();
+        }
+        let store = Store::open(&root).unwrap();
+        let migrated = store.history("crates-top5000").unwrap().unwrap();
+        assert_eq!(migrated, history);
+        // The document reassembles byte for byte: splitting it changed
+        // where the records live, not what a history is.
+        assert_eq!(migrated.to_cjson().unwrap(), document);
+        drop(store);
+        assert_eq!(format_of(&root), Some(FORMAT_VERSION));
     }
 
     #[test]
@@ -1670,6 +1990,115 @@ mod tests {
         use redb::Value;
         // 32-byte keys instead of 64-byte hex strings (S6).
         assert_eq!(<Hash as Value>::fixed_width(), Some(32));
+    }
+
+    /// A repository with two snapshots and one whole transition record.
+    fn history_with_a_record() -> crate::history::History {
+        use crate::history::{History, Snapshot, TransitionRecord};
+        use crate::volume::{Base, File, FileKind};
+        let one = Hash::of(b"one");
+        let two = Hash::of(b"two");
+        let mut history = History::new("crates-top5000");
+        for (seq, root) in [(1, one), (2, two)] {
+            history
+                .push_snapshot(Snapshot {
+                    seq,
+                    root,
+                    created: "2026-12-08T19:47:50Z".to_string(),
+                })
+                .unwrap();
+        }
+        let hex = two.to_hex();
+        let mut record = TransitionRecord {
+            bases: vec![Some(Base { seq: 1, root: one })],
+            result: Base { seq: 2, root: two },
+            keep: vec![one, two],
+            tid: String::new(),
+            files: vec![File {
+                kind: FileKind::Blob,
+                path: format!("files/{}/{}", &hex[..2], &hex[2..14]),
+                sha256: two,
+                size: 4,
+                repo: None,
+                prerequisites: vec![],
+                tips: vec![],
+            }],
+        };
+        record.tid = record.as_transition("crates-top5000").raw_tid();
+        history.push_transition(record).unwrap();
+        history
+    }
+
+    #[test]
+    fn a_record_and_the_snapshots_live_apart() {
+        use crate::history::Snapshot;
+        let root = temp_root("records_apart");
+        let store = Store::open(&root).unwrap();
+        let mut history = history_with_a_record();
+        {
+            let mut txn = store.begin_write().unwrap();
+            txn.put_history(&history).unwrap();
+            txn.commit().unwrap();
+        }
+        // The snapshots alone are what a reader that does not need the
+        // file lists reads.
+        let snapshots = store.snapshots("crates-top5000").unwrap().unwrap();
+        assert_eq!(snapshots.snapshots, history.snapshots);
+        assert_eq!(snapshots.transitions, Vec::new());
+        // Adding a snapshot leaves the stored record alone.
+        history
+            .push_snapshot(Snapshot {
+                seq: 3,
+                root: Hash::of(b"three"),
+                created: "2026-12-09T19:47:50Z".to_string(),
+            })
+            .unwrap();
+        {
+            let mut txn = store.begin_write().unwrap();
+            txn.put_snapshots(&history).unwrap();
+            txn.commit().unwrap();
+        }
+        let stored = store.history("crates-top5000").unwrap().unwrap();
+        assert_eq!(stored.snapshots, history.snapshots);
+        assert_eq!(stored.transitions, history.transitions);
+        assert!(
+            store
+                .has_transition("crates-top5000", &history.transitions[0].tid)
+                .unwrap()
+        );
+        assert!(!store.has_transition("crates-top5000", "00000000").unwrap());
+    }
+
+    #[test]
+    fn a_record_must_name_a_snapshot_the_history_holds() {
+        let root = temp_root("records_checked");
+        let store = Store::open(&root).unwrap();
+        let history = history_with_a_record();
+        {
+            let mut txn = store.begin_write().unwrap();
+            txn.put_history(&history).unwrap();
+            txn.commit().unwrap();
+        }
+        // A record for a repository with no history is refused.
+        let record = &history.transitions[0];
+        let mut txn = store.begin_write().unwrap();
+        let error = txn.put_transition("git-rust", record.as_ref()).unwrap_err();
+        assert!(matches!(error, Error::NoHistory { .. }), "{error}");
+        // So is a valid record whose result snapshot the history does not
+        // hold.
+        let four = Hash::of(b"four");
+        let mut other = record.clone();
+        other.bases = vec![Some(record.result)];
+        other.result = crate::volume::Base { seq: 4, root: four };
+        other.keep = vec![record.result.root, four];
+        other.tid = other.as_transition("crates-top5000").raw_tid();
+        let error = txn
+            .put_transition("crates-top5000", other.as_ref())
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("is not in the history"),
+            "{error}"
+        );
     }
 
     #[test]

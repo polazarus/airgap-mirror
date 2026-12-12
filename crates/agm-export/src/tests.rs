@@ -200,7 +200,13 @@ fn entries(path: &Path, max_entry_bytes: u64) -> Vec<(String, Vec<u8>)> {
 fn writes_the_volume_layout_of_protocol_5_2() {
     let case = fixture(&[("serde-1.0.210.crate", b"crate bytes")]);
     let dir = temp_dir("layout");
-    let built = write_volume(&case.plan, &case.source, &dir, &WriteOptions::default()).unwrap();
+    let built = write_volume(
+        case.plan.clone(),
+        &case.source,
+        &dir,
+        &WriteOptions::default(),
+    )
+    .unwrap();
 
     // The volume is one directory, `dir/agm-<bundle>-v<k>/`.
     assert_eq!(built.path, dir.join(format!("agm-{BUNDLE}-v1")));
@@ -273,7 +279,13 @@ fn writes_the_volume_layout_of_protocol_5_2() {
     // The same plan and the same blobs give the same bytes: nothing here
     // reads a clock.
     let again = temp_dir("layout-again");
-    let second = write_volume(&case.plan, &case.source, &again, &WriteOptions::default()).unwrap();
+    let second = write_volume(
+        case.plan.clone(),
+        &case.source,
+        &again,
+        &WriteOptions::default(),
+    )
+    .unwrap();
     for file in ["volume.json", "payload/0001.zip", "meta/0001.zip"] {
         assert_eq!(
             std::fs::read(built.path.join(file)).unwrap(),
@@ -292,7 +304,13 @@ fn a_missing_payload_blob_is_an_error() {
     let hash = case.plan.transitions[0].files[0].sha256;
     case.source.remove(&hash);
     let dir = temp_dir("missing-payload");
-    let err = write_volume(&case.plan, &case.source, &dir, &WriteOptions::default()).unwrap_err();
+    let err = write_volume(
+        case.plan.clone(),
+        &case.source,
+        &dir,
+        &WriteOptions::default(),
+    )
+    .unwrap_err();
     assert!(
         matches!(err, Error::MissingBlob(missing) if missing == hash),
         "{err}"
@@ -306,7 +324,13 @@ fn a_missing_structural_blob_is_an_error() {
     let root = case.plan.transitions[0].keep[0];
     case.source.remove(&root);
     let dir = temp_dir("missing-structural");
-    let err = write_volume(&case.plan, &case.source, &dir, &WriteOptions::default()).unwrap_err();
+    let err = write_volume(
+        case.plan.clone(),
+        &case.source,
+        &dir,
+        &WriteOptions::default(),
+    )
+    .unwrap_err();
     assert!(
         matches!(err, Error::MissingBlob(missing) if missing == root),
         "{err}"
@@ -326,7 +350,7 @@ fn payload_archives_are_split_by_max_archive_bytes() {
         max_archive_bytes: 13,
         ..WriteOptions::default()
     };
-    let built = write_volume(&case.plan, &case.source, &dir, &options).unwrap();
+    let built = write_volume(case.plan.clone(), &case.source, &dir, &options).unwrap();
     assert_eq!(
         built.manifest.archives,
         vec![
@@ -345,7 +369,13 @@ fn payload_archives_are_split_by_max_archive_bytes() {
 
     // The default limit keeps a small volume in one archive.
     let one = temp_dir("split-one");
-    let built = write_volume(&case.plan, &case.source, &one, &WriteOptions::default()).unwrap();
+    let built = write_volume(
+        case.plan.clone(),
+        &case.source,
+        &one,
+        &WriteOptions::default(),
+    )
+    .unwrap();
     assert_eq!(built.manifest.archives.len(), 1);
     assert_eq!(
         entries(&built.path.join("payload/0001.zip"), 1 << 30).len(),
@@ -358,7 +388,7 @@ fn payload_archives_are_split_by_max_archive_bytes() {
         archive: ArchiveFormat::Tar,
         ..WriteOptions::default()
     };
-    let built = write_volume(&case.plan, &case.source, &tar, &options).unwrap();
+    let built = write_volume(case.plan.clone(), &case.source, &tar, &options).unwrap();
     assert_eq!(
         built.manifest.archives,
         vec!["payload/0001.tar".to_string()]
@@ -377,7 +407,13 @@ fn payload_archives_are_split_by_max_archive_bytes() {
 fn read_back_reports_files_that_are_missing_or_altered() {
     let case = fixture(&[("serde-1.0.210.crate", b"crate bytes")]);
     let dir = temp_dir("read-back");
-    let built = write_volume(&case.plan, &case.source, &dir, &WriteOptions::default()).unwrap();
+    let built = write_volume(
+        case.plan.clone(),
+        &case.source,
+        &dir,
+        &WriteOptions::default(),
+    )
+    .unwrap();
     let archive = built.path.join("payload/0001.zip");
 
     // An archive without the file: its logical path is missing.
@@ -446,7 +482,7 @@ fn a_payload_blob_a_base_supplies_is_not_structural() {
         trust: Vec::new(),
     };
     let a_dir = temp_dir("shared-base-a");
-    write_volume(&a_plan, &source, &a_dir, &WriteOptions::default()).unwrap();
+    write_volume(a_plan.clone(), &source, &a_dir, &WriteOptions::default()).unwrap();
 
     // B starts from A and keeps A as its fallback. It reaches the shared
     // payload again, but every allowed base already has it, so this volume
@@ -487,7 +523,7 @@ fn a_payload_blob_a_base_supplies_is_not_structural() {
         trust: Vec::new(),
     };
     let b_dir = temp_dir("shared-base-b");
-    let built = write_volume(&b_plan, &source, &b_dir, &WriteOptions::default()).unwrap();
+    let built = write_volume(b_plan.clone(), &source, &b_dir, &WriteOptions::default()).unwrap();
 
     // Only B's new payload is carried, and the blob A supplies never lands
     // in meta.
@@ -518,7 +554,13 @@ fn a_payload_blob_a_base_supplies_is_not_structural() {
 fn a_second_run_resumes_and_skips_complete_archives() {
     let case = fixture(&[("serde-1.0.210.crate", b"crate bytes")]);
     let dir = temp_dir("resume");
-    let built = write_volume(&case.plan, &case.source, &dir, &WriteOptions::default()).unwrap();
+    let built = write_volume(
+        case.plan.clone(),
+        &case.source,
+        &dir,
+        &WriteOptions::default(),
+    )
+    .unwrap();
     let archive = built.path.join("payload/0001.zip");
 
     // An archive that holds the entry it should plus an unlisted one still
@@ -530,7 +572,13 @@ fn a_second_run_resumes_and_skips_complete_archives() {
         .unwrap();
     writer.finish().unwrap();
     let marked = std::fs::read(&archive).unwrap();
-    let second = write_volume(&case.plan, &case.source, &dir, &WriteOptions::default()).unwrap();
+    let second = write_volume(
+        case.plan.clone(),
+        &case.source,
+        &dir,
+        &WriteOptions::default(),
+    )
+    .unwrap();
     assert_eq!(second.manifest, built.manifest);
     assert_eq!(
         std::fs::read(&archive).unwrap(),
@@ -540,7 +588,13 @@ fn a_second_run_resumes_and_skips_complete_archives() {
 
     // A missing archive is written again, and read back verified.
     std::fs::remove_file(&archive).unwrap();
-    write_volume(&case.plan, &case.source, &dir, &WriteOptions::default()).unwrap();
+    write_volume(
+        case.plan.clone(),
+        &case.source,
+        &dir,
+        &WriteOptions::default(),
+    )
+    .unwrap();
     let read = read_back(&second).unwrap();
     assert_eq!(read.checked, 1);
     assert!(read.missing.is_empty(), "{:?}", read.missing);
@@ -557,7 +611,7 @@ fn tree_layout_writes_plain_files_at_their_logical_paths() {
         layout: Layout::Tree,
         ..WriteOptions::default()
     };
-    let built = write_volume(&case.plan, &case.source, &dir, &options).unwrap();
+    let built = write_volume(case.plan.clone(), &case.source, &dir, &options).unwrap();
 
     // No archives are written or listed; every entry is a plain file.
     assert!(
@@ -598,7 +652,7 @@ fn payload_paths_are_checked() {
     let mut other = plan.transitions[0].files[0].clone();
     other.sha256 = Hash::of(b"other bytes");
     plan.transitions[0].files.push(other);
-    let err = write_volume(&plan, &case.source, &dir, &options).unwrap_err();
+    let err = write_volume(plan.clone(), &case.source, &dir, &options).unwrap_err();
     assert!(
         matches!(err, Error::DuplicatePath(ref path) if *path == case.payload[0]),
         "{err}"
@@ -607,7 +661,7 @@ fn payload_paths_are_checked() {
     // A path that does not carry the file's own hash.
     let mut plan = case.plan.clone();
     plan.transitions[0].files[0].path = "files/00/000000000000-a.crate".to_string();
-    let err = write_volume(&plan, &case.source, &dir, &options).unwrap_err();
+    let err = write_volume(plan.clone(), &case.source, &dir, &options).unwrap_err();
     assert!(matches!(err, Error::PathMismatch { .. }), "{err}");
     assert!(!dir.exists(), "an invalid path reached the file system");
 
@@ -624,7 +678,7 @@ fn invalid_plans_are_rejected() {
     // anything is created.
     let mut plan = case.plan.clone();
     plan.bundle = "../escape".to_string();
-    let err = write_volume(&plan, &case.source, &dir, &options).unwrap_err();
+    let err = write_volume(plan.clone(), &case.source, &dir, &options).unwrap_err();
     assert!(matches!(err, Error::Volume(_)), "{err}");
     assert!(
         !dir.exists(),
@@ -633,24 +687,24 @@ fn invalid_plans_are_rejected() {
 
     let mut plan = case.plan.clone();
     plan.volume = 0;
-    let err = write_volume(&plan, &case.source, &dir, &options).unwrap_err();
+    let err = write_volume(plan.clone(), &case.source, &dir, &options).unwrap_err();
     assert!(matches!(err, Error::BadVolumeNumber { .. }), "{err}");
 
     let mut plan = case.plan.clone();
     plan.volume = 2;
     plan.volumes = 1;
-    let err = write_volume(&plan, &case.source, &dir, &options).unwrap_err();
+    let err = write_volume(plan.clone(), &case.source, &dir, &options).unwrap_err();
     assert!(matches!(err, Error::BadVolumeNumber { .. }), "{err}");
 
     let mut plan = case.plan.clone();
     plan.created = "08.12.2026".to_string();
-    let err = write_volume(&plan, &case.source, &dir, &options).unwrap_err();
+    let err = write_volume(plan.clone(), &case.source, &dir, &options).unwrap_err();
     assert!(matches!(err, Error::Volume(_)), "{err}");
 
     let mut plan = case.plan.clone();
     let hash = plan.transitions[0].files[0].sha256;
     plan.transitions[0].files[0].path = String::new();
-    let err = write_volume(&plan, &case.source, &dir, &options).unwrap_err();
+    let err = write_volume(plan.clone(), &case.source, &dir, &options).unwrap_err();
     assert!(
         matches!(err, Error::UnnamedFile(unnamed) if unnamed == hash),
         "{err}"
@@ -660,7 +714,7 @@ fn invalid_plans_are_rejected() {
     // without anything authenticating it.
     let mut plan = case.plan.clone();
     plan.structural.insert(Hash::of(b"orphan"));
-    let err = write_volume(&plan, &case.source, &dir, &options).unwrap_err();
+    let err = write_volume(plan.clone(), &case.source, &dir, &options).unwrap_err();
     assert!(matches!(err, Error::ExtraBlob(_)), "{err}");
     assert!(!dir.exists(), "the extra blob reached the file system");
 
@@ -668,7 +722,7 @@ fn invalid_plans_are_rejected() {
     // directory exists (protocol §5.3).
     let mut plan = case.plan.clone();
     plan.transitions[0].result.root = Hash::of(b"another root");
-    let err = write_volume(&plan, &case.source, &dir, &options).unwrap_err();
+    let err = write_volume(plan.clone(), &case.source, &dir, &options).unwrap_err();
     assert!(matches!(err, Error::Volume(_)), "{err}");
     assert!(
         !dir.exists(),
@@ -681,7 +735,7 @@ fn invalid_plans_are_rejected() {
         max_volume_bytes: 4,
         ..WriteOptions::default()
     };
-    let err = write_volume(&case.plan, &case.source, &dir, &options).unwrap_err();
+    let err = write_volume(case.plan.clone(), &case.source, &dir, &options).unwrap_err();
     assert!(matches!(err, Error::VolumeTooBig { .. }), "{err}");
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -796,7 +850,7 @@ fn an_unchanged_subtree_is_not_carried() {
         trust: Vec::new(),
     };
     let out = temp_dir("unchanged-subtree");
-    let built = write_volume(&plan, &source, &out, &WriteOptions::default()).unwrap();
+    let built = write_volume(plan.clone(), &source, &out, &WriteOptions::default()).unwrap();
     let meta = entries(&built.path.join("meta/0001.zip"), 1 << 30);
     assert_eq!(meta.len(), 3, "{meta:?}");
     let stable_hex = stable.to_hex();
@@ -997,7 +1051,7 @@ fn payload_files_stream_from_the_source() {
             layout,
             ..WriteOptions::default()
         };
-        let built = write_volume(&plan, &source, &dir, &options).unwrap();
+        let built = write_volume(plan.clone(), &source, &dir, &options).unwrap();
         let read = read_back(&built).unwrap();
         assert_eq!(read.checked, payload.len(), "{layout:?}");
         assert!(read.missing.is_empty() && read.bad.is_empty(), "{read:?}");
@@ -1018,7 +1072,7 @@ fn a_source_serving_other_bytes_fails_the_export() {
             layout,
             ..WriteOptions::default()
         };
-        let error = write_volume(&plan, &source, &dir, &options).unwrap_err();
+        let error = write_volume(plan.clone(), &source, &dir, &options).unwrap_err();
         assert!(
             matches!(error, Error::HashMismatch { expected, actual }
                 if expected == file.sha256 && actual == Hash::of(&other)),
@@ -1035,7 +1089,7 @@ fn a_source_holding_another_size_fails_the_export() {
     let short = source.inner.blobs[&file.sha256][..1000].to_vec();
     source.altered.insert(file.sha256, short);
     let dir = temp_dir("short-source");
-    let error = write_volume(&plan, &source, &dir, &WriteOptions::default()).unwrap_err();
+    let error = write_volume(plan.clone(), &source, &dir, &WriteOptions::default()).unwrap_err();
     assert!(
         matches!(error, Error::SizeMismatch { hash, listed, actual: 1000 }
             if hash == file.sha256 && listed == file.size),
@@ -1052,7 +1106,7 @@ fn an_export_that_fits_is_one_volume() {
             &case.source,
             BUNDLE,
             CREATED,
-            &case.plan.transitions,
+            case.plan.transitions.clone(),
             &case.plan.structural,
             capacity,
         )
@@ -1081,7 +1135,7 @@ fn a_transition_bigger_than_a_volume_becomes_carries() {
         &case.source,
         BUNDLE,
         CREATED,
-        &case.plan.transitions,
+        case.plan.transitions.clone(),
         &case.plan.structural,
         capacity,
     )
@@ -1110,7 +1164,7 @@ fn a_transition_bigger_than_a_volume_becomes_carries() {
         ..WriteOptions::default()
     };
     for plan in &plans {
-        let built = write_volume(plan, &case.source, &dir, &options).unwrap();
+        let built = write_volume(plan.clone(), &case.source, &dir, &options).unwrap();
         let read = read_back(&built).unwrap();
         assert!(read.missing.is_empty() && read.bad.is_empty(), "{read:?}");
     }
@@ -1124,7 +1178,7 @@ fn a_file_bigger_than_a_volume_cannot_be_split() {
         &case.source,
         BUNDLE,
         CREATED,
-        &case.plan.transitions,
+        case.plan.transitions.clone(),
         &case.plan.structural,
         900,
     )
@@ -1140,7 +1194,7 @@ fn a_file_bigger_than_a_volume_cannot_be_split() {
         &case.source,
         BUNDLE,
         CREATED,
-        &case.plan.transitions,
+        case.plan.transitions.clone(),
         &case.plan.structural,
         10,
     )
@@ -1160,7 +1214,7 @@ fn large_payload_files_travel_beside_the_archives() {
         loose_above: 1000,
         ..WriteOptions::default()
     };
-    let built = write_volume(&case.plan, &case.source, &dir, &options).unwrap();
+    let built = write_volume(case.plan.clone(), &case.source, &dir, &options).unwrap();
     // The big file is a plain file at its logical path, and no archive
     // holds it; the small one stays in the payload archive.
     assert_eq!(std::fs::read(built.path.join(big)).unwrap(), [2u8; 5000]);
@@ -1176,7 +1230,7 @@ fn large_payload_files_travel_beside_the_archives() {
     // rewrites it.
     std::fs::write(built.path.join(big), [9u8; 5000]).unwrap();
     assert_eq!(read_back(&built).unwrap().bad, std::slice::from_ref(big));
-    write_volume(&case.plan, &case.source, &dir, &options).unwrap();
+    write_volume(case.plan.clone(), &case.source, &dir, &options).unwrap();
     assert_eq!(std::fs::read(built.path.join(big)).unwrap(), [2u8; 5000]);
     assert_eq!(read_back(&built).unwrap().checked, 2);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1200,7 +1254,7 @@ fn on_iso_a_large_file_is_cut_into_parts_and_read_back_whole() {
     // Small, so the test cuts: parts of 2048 bytes from 4096 bytes on.
     options.part_from = 4096;
     options.part_size = 2048;
-    let built = write_volume(&case.plan, &case.source, &dir, &options).unwrap();
+    let built = write_volume(case.plan.clone(), &case.source, &dir, &options).unwrap();
     assert!(!built.path.join(big).exists(), "no whole copy on ISO");
     let part = |index| built.path.join(part_path(big, index));
     let sizes: Vec<u64> = (1..=3)
@@ -1213,7 +1267,7 @@ fn on_iso_a_large_file_is_cut_into_parts_and_read_back_whole() {
     // A damaged part is found; a second run rewrites the parts.
     std::fs::write(part(2), [0u8; 2048]).unwrap();
     assert_eq!(read_back(&built).unwrap().bad, std::slice::from_ref(big));
-    write_volume(&case.plan, &case.source, &dir, &options).unwrap();
+    write_volume(case.plan.clone(), &case.source, &dir, &options).unwrap();
     assert_eq!(read_back(&built).unwrap().checked, 2);
     // A missing last part makes it bad too: the joined file is short.
     std::fs::remove_file(part(3)).unwrap();
@@ -1232,7 +1286,7 @@ fn an_iso_volume_whose_archives_could_reach_4_gib_is_refused() {
         ..WriteOptions::default()
     };
     Media::Iso { capacity: 1 << 30 }.apply(&mut options);
-    let error = write_volume(&case.plan, &case.source, &dir, &options).unwrap_err();
+    let error = write_volume(case.plan.clone(), &case.source, &dir, &options).unwrap_err();
     assert!(matches!(error, Error::Media { .. }), "{error}");
     assert!(error.to_string().contains("4 GiB"), "{error}");
     assert!(
@@ -1245,6 +1299,6 @@ fn an_iso_volume_whose_archives_could_reach_4_gib_is_refused() {
         ..WriteOptions::default()
     };
     Media::Exfat.apply(&mut options);
-    write_volume(&case.plan, &case.source, &dir, &options).unwrap();
+    write_volume(case.plan.clone(), &case.source, &dir, &options).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

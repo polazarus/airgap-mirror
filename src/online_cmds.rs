@@ -7,7 +7,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use agm_core::build::{SnapshotFile, SnapshotSpec, build_snapshot};
-use agm_core::history::{History, Snapshot, TransitionRecord};
+use agm_core::history::{History, RecordRef, Snapshot};
 use agm_core::root::{Kind, Root};
 use agm_core::store::Hash;
 use agm_core::volume::{Base, Transition, bundle_id};
@@ -284,7 +284,7 @@ pub(crate) fn plan(online: &Online, reference_time: &str) -> Result<Vec<String>,
         }
         let mut history = online
             .store
-            .history(id)
+            .snapshots(id)
             .map_err(|error| error.to_string())?
             .unwrap_or_else(|| History::new(id.as_str()));
         let latest = history.latest().cloned();
@@ -327,7 +327,7 @@ pub(crate) fn plan(online: &Online, reference_time: &str) -> Result<Vec<String>,
             .store
             .begin_write()
             .map_err(|error| error.to_string())?;
-        txn.put_history(&history)
+        txn.put_snapshots(&history)
             .map_err(|error| error.to_string())?;
         txn.commit().map_err(|error| error.to_string())?;
         lines.push(format!("{id}: #{seq} {root}{skipped}"));
@@ -399,7 +399,7 @@ pub(crate) fn export_to(
     for id in online.config.repositories.keys() {
         let history = online
             .store
-            .history(id)
+            .snapshots(id)
             .map_err(|error| error.to_string())?;
         if let Some(latest) = history.as_ref().and_then(History::latest) {
             current.insert(
@@ -470,7 +470,7 @@ pub(crate) fn export_to(
         &blobs,
         &bundle,
         reference_time,
-        &transitions,
+        transitions,
         &BTreeSet::new(),
         volume_size,
     )
@@ -480,10 +480,11 @@ pub(crate) fn export_to(
     for plan in &mut plans {
         plan.trust.clone_from(&trust);
     }
-    let built = write_volumes(online, &plans, to, volume_size, media)?;
+    let built = write_volumes(online, plans, to, volume_size, media)?;
     // The history records each transition whole: carries are only how it
-    // travels (protocol §5.3).
-    record_transitions(online, &transitions)?;
+    // travels (protocol §5.3). The records are written from the volumes
+    // that were just built, so the file list is never held twice.
+    record_transitions(online, &built)?;
     if let Some(mut list) = releases {
         list.releases.push(Release {
             n: list.releases.len() as u64 + 1,
@@ -547,7 +548,7 @@ fn free_space(path: &Path) -> Result<u64, String> {
 /// each (0: no limit), and read each back (protocol §5.8).
 fn write_volumes(
     online: &Online,
-    plans: &[agm_export::VolumePlan],
+    plans: Vec<agm_export::VolumePlan>,
     to: &Path,
     volume_size: u64,
     media: Option<Media>,
@@ -575,14 +576,14 @@ fn write_volumes(
     let blobs = online.store.reader().map_err(|error| error.to_string())?;
     let mut built = Vec::with_capacity(plans.len());
     for plan in plans {
+        let number = plan.volume;
         let volume = write_volume(plan, &blobs, to, &options)
-            .map_err(|error| format!("writing volume {}: {error}", plan.volume))?;
-        let read = read_back(&volume)
-            .map_err(|error| format!("reading volume {} back: {error}", plan.volume))?;
+            .map_err(|error| format!("writing volume {number}: {error}"))?;
+        let read =
+            read_back(&volume).map_err(|error| format!("reading volume {number} back: {error}"))?;
         if !read.missing.is_empty() || !read.bad.is_empty() {
             return Err(format!(
-                "volume {} reads back with {} files missing and {} bad",
-                plan.volume,
+                "volume {number} reads back with {} files missing and {} bad",
                 read.missing.len(),
                 read.bad.len()
             ));
@@ -621,33 +622,87 @@ fn transition(
 }
 
 /// Record the export's transitions in their histories (protocol §4.0).
-fn record_transitions(online: &Online, transitions: &[Transition]) -> Result<(), String> {
+fn record_transitions(online: &Online, volumes: &[BuiltVolume]) -> Result<(), String> {
+    // The transitions of one repository and one result snapshot travel
+    // together: an export writes one transition per repository, and one too
+    // big for a volume is split into carries, which are only how its files
+    // travel (protocol §5.3). The pieces of each are collected in the order
+    // they were written, carries first.
+    let mut groups: BTreeMap<(String, u64), Vec<&Transition>> = BTreeMap::new();
+    for volume in volumes {
+        for transition in &volume.manifest.transitions {
+            groups
+                .entry((transition.repository.clone(), transition.result.seq))
+                .or_default()
+                .push(transition);
+        }
+    }
     let mut txn = online
         .store
         .begin_write()
         .map_err(|error| error.to_string())?;
-    for transition in transitions {
-        let id = &transition.repository;
-        let mut history = online
-            .store
-            .history(id)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("{id}: no history"))?;
-        let tid = transition.tid().map_err(|error| error.to_string())?;
-        if history.transitions.iter().any(|record| record.tid == tid) {
+    for ((repository, _), pieces) in groups {
+        if pieces.len() == 1 {
+            let transition = pieces[0];
+            let tid = transition.tid().map_err(|error| error.to_string())?;
+            if online
+                .store
+                .has_transition(&repository, &tid)
+                .map_err(|error| error.to_string())?
+            {
+                continue;
+            }
+            txn.put_transition(
+                &repository,
+                RecordRef {
+                    bases: &transition.bases,
+                    result: transition.result,
+                    keep: &transition.keep,
+                    tid: &tid,
+                    files: &transition.files,
+                },
+            )
+            .map_err(|error| format!("{repository}: {error}"))?;
             continue;
         }
-        history
-            .push_transition(TransitionRecord {
-                bases: transition.bases.clone(),
-                result: transition.result,
-                keep: transition.keep.clone(),
-                tid,
-                files: transition.files.clone(),
-            })
-            .map_err(|error| format!("{id}: {error}"))?;
-        txn.put_history(&history)
-            .map_err(|error| error.to_string())?;
+        // A split transition: its files are the carries' in volume order,
+        // then its own, which a main transition has none of.
+        let main = pieces
+            .iter()
+            .find(|transition| !transition.needs.is_empty())
+            .ok_or_else(|| format!("{repository}: a split transition lost its main piece"))?;
+        let mut files = Vec::new();
+        for piece in pieces.iter().filter(|piece| piece.needs.is_empty()) {
+            files.extend(piece.files.iter().cloned());
+        }
+        files.extend(main.files.iter().cloned());
+        let whole = Transition {
+            repository: main.repository.clone(),
+            bases: main.bases.clone(),
+            result: main.result,
+            keep: main.keep.clone(),
+            needs: Vec::new(),
+            files,
+        };
+        let tid = whole.tid().map_err(|error| error.to_string())?;
+        if online
+            .store
+            .has_transition(&repository, &tid)
+            .map_err(|error| error.to_string())?
+        {
+            continue;
+        }
+        txn.put_transition(
+            &repository,
+            RecordRef {
+                bases: &whole.bases,
+                result: whole.result,
+                keep: &whole.keep,
+                tid: &tid,
+                files: &whole.files,
+            },
+        )
+        .map_err(|error| format!("{repository}: {error}"))?;
     }
     txn.commit().map_err(|error| error.to_string())
 }

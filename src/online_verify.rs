@@ -78,7 +78,7 @@ pub(crate) fn verify(online: &Online, fetcher: &mut impl Fetcher) -> Result<Scru
     {
         let Some(history) = online
             .store
-            .history(&id)
+            .snapshots(&id)
             .map_err(|error| error.to_string())?
         else {
             continue;

@@ -25,7 +25,8 @@ use crate::{VolumePlan, carried};
 
 /// The volume plans of one export: `transitions` placed into volumes of
 /// at most `capacity` bytes each, or into one volume when `capacity` is 0
-/// (protocol §5.3).
+/// (protocol §5.3). The transitions are taken by value: they move into the
+/// plans, so the file lists are held once (check C5).
 ///
 /// Every plan shares `bundle` and `created`; `structural` is the set of
 /// leaves the source declares structural, and each plan gets the part its
@@ -39,12 +40,14 @@ pub fn plan_volumes(
     source: &dyn BlobSource,
     bundle: &str,
     created: &str,
-    transitions: &[Transition],
+    transitions: Vec<Transition>,
     structural: &BTreeSet<Hash>,
     capacity: u64,
 ) -> Result<Vec<VolumePlan>, Error> {
+    // The transitions move into the volumes they are placed in, so a plan
+    // never holds a second copy of its file lists (check C5).
     let volumes = if capacity == 0 {
-        vec![transitions.to_vec()]
+        vec![transitions]
     } else {
         let mut packing = Packing {
             capacity,
@@ -87,13 +90,13 @@ impl Packing {
         &mut self,
         source: &dyn BlobSource,
         bundle: &str,
-        transition: &Transition,
+        transition: Transition,
         declared: &BTreeSet<Hash>,
     ) -> Result<(), Error> {
-        let meta = structural_bytes(source, transition, declared)?;
-        let bytes = meta.saturating_add(payload_bytes(transition));
+        let meta = structural_bytes(source, &transition, declared)?;
+        let bytes = meta.saturating_add(payload_bytes(&transition));
         if bytes <= self.capacity {
-            self.add(transition.clone(), bytes);
+            self.add(transition, bytes);
             return Ok(());
         }
         if meta > self.capacity {
@@ -106,10 +109,12 @@ impl Packing {
         // Every carry has the same bases and keep, so one probe sizes the
         // structural blobs each of them brings.
         let probe = Transition {
+            repository: transition.repository.clone(),
             bases: vec![Some(transition.result)],
+            result: transition.result,
+            keep: transition.keep.clone(),
             needs: Vec::new(),
             files: Vec::new(),
-            ..transition.clone()
         };
         let carry_meta = structural_bytes(source, &probe, declared)?;
         let room = self.capacity.saturating_sub(carry_meta);
@@ -118,12 +123,14 @@ impl Packing {
             volume: u32::MAX,
             volumes: u32::MAX,
         })?;
-        for carry in split.carries.iter().cloned() {
+        let needs = split.needs(bundle, first).map_err(Error::Carry)?;
+        let carries = split.carries;
+        for carry in carries {
             let bytes = carry_meta.saturating_add(payload_bytes(&carry));
             self.volumes.push((vec![carry], bytes));
         }
-        let mut main = split.main.clone();
-        main.needs = split.needs(bundle, first).map_err(Error::Carry)?;
+        let mut main = split.main;
+        main.needs = needs;
         self.add(main, meta);
         Ok(())
     }

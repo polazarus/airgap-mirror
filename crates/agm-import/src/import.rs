@@ -420,7 +420,10 @@ impl ImportStore {
             missing.remove(hash);
         }
 
-        let mut history = match self.store.history(&transition.repository)? {
+        // Only the snapshots are read and written: a site records no
+        // transition records, and rewriting the whole history on every
+        // apply would grow with the site's age (check C5).
+        let mut history = match self.store.snapshots(&transition.repository)? {
             Some(history) => history,
             None => History::new(&transition.repository),
         };
@@ -578,7 +581,7 @@ impl ImportStore {
             };
             txn.insert_reader(hash, blob.len(), blob)?;
         }
-        txn.put_history(history)?;
+        txn.put_snapshots(history)?;
         Ok(txn)
     }
 }

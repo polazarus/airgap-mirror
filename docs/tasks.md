@@ -2,7 +2,7 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and is ticked in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a (A1–A14) can start now; B1, a written study, can go beside it. R32–R34 come before the rest of phase 2b (B2–B12). R31, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
+**Order.** Phase 2a (A1–A14) can start now; B1, a written study, can go beside it. R33–R34 come before the rest of phase 2b (B2–B12). R31, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
 
 ## Open
 
@@ -10,16 +10,9 @@ The plan's next steps, broken into tasks, and other open work. The phases are pl
 
 Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.3, check C5). Only R31 needs more disk than this machine has.
 
-- [ ] **R32. Hold the file list once.** R30 left these per-file costs, about 170 bytes per file each:
-  - export holds the file list three times: the transitions, the volume plans and the built manifest. Move it, or share it;
-  - import keeps its collected sets and its expected paths; key them by hash only;
-  - `History::validate` clones each record's files to validate them;
-  - a history is one redb value, rewritten whole on every export; store one entry per transition record instead.
-
-  At a million files the peaks would be about 1.3 GB. *Done when* the scale check at 100,000 files shows the export and import peaks down by the copies removed. Measure as R30 did: a counting `#[global_allocator]` in the test binary and heap probes between the steps, added for the measurement and not kept.
 - [ ] **R33. A storage backend trait in `agm-core`.** Only `store.rs` uses redb's API. Put that use behind an internal trait:
   - blobs: get, contains, size, insert, remove, list;
-  - the histories and `meta` tables;
+  - the history document, the transition records and the `meta` tables;
   - a write batch with commit, and a read snapshot (for `StoreReader`);
   - space statistics.
 
@@ -165,7 +158,8 @@ Each line is one commit; `git log` has the details.
 - **R27** GC checks leaves with `contains` and sizes them with `Store::size`; each sweep is one transaction.
 - **R28** walks read through one transaction (`Store::reader`); verify hashes each leaf once, in hash order.
 - **R29** a 64 MiB redb cache per store, set with `agm --db-cache`.
-- **R30** per-file JSON lists are written and parsed piecewise, not as trees (the rest is R32).
+- **R30** per-file JSON lists are written and parsed piecewise, not as trees.
+- **R32** the file list is held once: export moves the transitions into the plans and the manifest, the import keys its expected files by hash, `History::validate` copies nothing, and a history stores one entry per transition record (store format 2); export peak down 67 MiB and import peak 8 MiB at 100,000 files (DESIGN §11.3).
 
 ### Phase 1 (P1–P14)
 
