@@ -573,6 +573,8 @@ metadata_retention = "3y"     # structural blobs, for recovery
 keep_catchups      = false    # protocol §4.0
 ```
 
+**The `cargo` subset of phase 2a.** A `cargo` repository takes `pins`, `hold`, `lockfiles`, `dev_deps`, `drop` and `base_url` while the selection is explicit; `roots`, `budget`, `versions`, `stick` and `exclude` are refused by name as phase 2c (A2). A pin or a hold is written `name@requirement` in Cargo's syntax (`tokio@1.40` is a caret requirement, `serde@=1.0.210` an exact pin), the crates a lockfile names are forced in like pins (A3 reads them, A4 selects), and `drop` names crates, not globs.
+
 ## 11. Implementation
 
 ### 11.1 Dependencies

@@ -185,7 +185,12 @@ fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, String> {
             marked.extend(agm_export::structure(&blobs, snapshot.root).map_err(damaged)?);
         }
     }
-    for repository in online.config.repositories.values() {
+    for repository in online
+        .config
+        .repositories
+        .values()
+        .filter_map(super::online::Repository::http)
+    {
         let index = online.fetch_index(&repository.id)?;
         marked.extend(
             repository

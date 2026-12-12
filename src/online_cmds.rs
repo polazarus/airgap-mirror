@@ -24,11 +24,15 @@ pub(crate) struct SyncReport {
     pub fetched: u64,
     /// URLs the server said were unchanged.
     pub unchanged: u64,
-    /// One message per URL that failed.
+    /// One message per URL that failed, or per repository that could not
+    /// be synced at all (a cargo source, in phase 2a).
     pub failed: Vec<String>,
 }
 
 /// Fetch every URL of every `http` repository (DESIGN §11.3).
+///
+/// A `cargo` repository has no URLs to fetch until A5 gives it an index, so
+/// it is reported as a failure rather than skipped silently.
 ///
 /// # Errors
 /// Returns the message for stderr when a fetch index or the store cannot
@@ -36,8 +40,16 @@ pub(crate) struct SyncReport {
 pub(crate) fn sync(online: &Online, fetcher: &mut impl Fetcher) -> Result<SyncReport, String> {
     let mut report = SyncReport::default();
     for repository in online.config.repositories.values() {
-        let mut index = online.fetch_index(&repository.id)?;
-        for url in &repository.urls {
+        let Some(http) = repository.http() else {
+            // A cargo source is fetched from its index in A5.
+            report.failed.push(format!(
+                "{}: a cargo source is synced in phase 2a (A5); nothing was fetched",
+                repository.id()
+            ));
+            continue;
+        };
+        let mut index = online.fetch_index(&http.id)?;
+        for url in &http.urls {
             match sync_url(online, fetcher, index.get(url), url) {
                 Ok(Some(entry)) => {
                     index.insert(entry);
@@ -47,7 +59,7 @@ pub(crate) fn sync(online: &Online, fetcher: &mut impl Fetcher) -> Result<SyncRe
                 Err(error) => report.failed.push(format!("{url}: {error}")),
             }
         }
-        online.save_fetch_index(&repository.id, &index)?;
+        online.save_fetch_index(&http.id, &index)?;
     }
     Ok(report)
 }
@@ -264,11 +276,19 @@ impl Partial {
 pub(crate) fn plan(online: &Online, reference_time: &str) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     for repository in online.config.repositories.values() {
-        let id = &repository.id;
+        let Some(http) = repository.http() else {
+            // A cargo snapshot is built from its index in A6.
+            lines.push(format!(
+                "{}: a cargo snapshot is planned in phase 2a (A6); nothing was planned",
+                repository.id()
+            ));
+            continue;
+        };
+        let id = &http.id;
         let index = online.fetch_index(id)?;
         let mut files = Vec::new();
         let mut absent = 0;
-        for url in &repository.urls {
+        for url in &http.urls {
             match index.get(url) {
                 Some(entry) => files.push(SnapshotFile {
                     path: served_path(url),
@@ -783,6 +803,35 @@ mod tests {
 
     fn partial_files(online: &Online) -> usize {
         fs::read_dir(online.tmp().join("partial")).unwrap().count()
+    }
+
+    #[test]
+    fn a_cargo_repository_is_reported_not_skipped() {
+        // A2 accepts the configuration; A5 gives it a sync. Until then the
+        // repository is a visible failure, not a silent no-op.
+        let dir = std::env::temp_dir().join(format!("agm-sync-cargo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(crate::online::CONFIG_FILE),
+            "[repository.crates-io]\nkind = \"cargo\"\npins = [\"serde@1\"]\n",
+        )
+        .unwrap();
+        let online = Online::open(&dir).unwrap();
+        let mut fetcher = Scripted {
+            answers: Vec::new(),
+            calls: Vec::new(),
+        };
+        let report = sync(&online, &mut fetcher).unwrap();
+        assert_eq!(report.fetched, 0);
+        assert!(fetcher.calls.is_empty(), "nothing is fetched");
+        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+        assert!(
+            report.failed[0].contains("crates-io") && report.failed[0].contains("A5"),
+            "{:?}",
+            report.failed
+        );
+        let _ = fs::remove_dir_all(&online.dir);
     }
 
     #[test]

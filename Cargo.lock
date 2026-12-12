@@ -215,6 +215,7 @@ dependencies = [
  "agm-plan",
  "agm-serve",
  "agm-sign",
+ "agm-src-cargo",
  "agm-src-http",
  "agm-testutil",
  "bytes",

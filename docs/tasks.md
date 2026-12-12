@@ -19,7 +19,6 @@ Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.
 
 Explicit lists only: pins, holds, lockfiles and drops, with closure. Popularity, budget, version policies and stickiness are phase 2c. The planner already resolves mandatory entries with closure when it is given no roots, and `agm-src-cargo` already parses index files and plans a snapshot's files. Neither has run on real data, and nothing fetches.
 
-- [ ] **A2. Configuration of a `cargo` repository.** Accept, strictly: `kind = "cargo"`, `pins`, `hold`, `lockfiles` (globs, relative to the online directory), `dev_deps`, `drop`, and an optional `base_url` for the `.crate` downloads. Refuse `roots`, `budget`, `versions` and `stick` with a message naming phase 2c. Parse pins and holds into the planner's `Dep` with Cargo's requirement syntax. *Done when* the examples of DESIGN §10 that 2a covers parse, and every refused field has a test.
 - [ ] **A3. Read `Cargo.lock`.** Formats v3 and v4. Keep the packages whose `source` is crates.io (`registry+https://github.com/rust-lang/crates.io-index`, or the sparse form `sparse+https://index.crates.io/`), as exact `(name, version)` entries. Report, don't fail on, git and other-registry sources (git sources are phase 5). *Done when* the A1 lockfiles give the expected entries.
 - [ ] **A4. Registry and closure from index files.** Build the planner's `Registry` from parsed index files, following DESIGN §7.3:
   - normal and build dependencies, every optional one, and dev dependencies only with `dev_deps`;
@@ -168,3 +167,4 @@ Each line is one commit; `git log` has the details.
 ### Phase 2a (A1–A14)
 
 - **A1** real crates.io fixtures under `tests/fixtures/cargo/`: `config.json`, five index files (a yanked version, renamed dependencies, target-specific and optional ones, `features2`/`dep:`, a two- and a three-letter name) and lockfiles of format 3 and 4, with tests over every shape and none reaching the network.
+- **A2** a `cargo` repository in `agm.toml`: `pins` and `hold` parsed as `name@requirement` into the planner's `Dep<Cargo>`, `lockfiles` globs kept below the online directory, `dev_deps`, `drop` and `base_url`; `roots`, `budget`, `versions`, `stick` and `exclude` refused by name as phase 2c, each with a test.

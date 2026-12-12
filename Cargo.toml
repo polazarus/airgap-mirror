@@ -40,10 +40,12 @@ workspace = true
 agm-archive = { path = "crates/agm-archive" }
 agm-core = { path = "crates/agm-core" }
 agm-import = { path = "crates/agm-import" }
+agm-plan = { path = "crates/agm-plan" }
 agm-sign = { path = "crates/agm-sign" }
 agm-export = { path = "crates/agm-export" }
 agm-pki = { path = "crates/agm-pki" }
 agm-serve = { path = "crates/agm-serve" }
+agm-src-cargo = { path = "crates/agm-src-cargo" }
 agm-src-http = { path = "crates/agm-src-http" }
 bytes = "1"
 clap = { version = "4", features = ["derive"] }

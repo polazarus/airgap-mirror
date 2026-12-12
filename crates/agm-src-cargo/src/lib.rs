@@ -355,8 +355,7 @@ pub fn crate_url(name: &str, version: &str, base_url: &str) -> Result<String, Er
     Ok(format!("{base_url}/crates/{name}/{name}-{version}.crate"))
 }
 
-/// The host of `base_url`: the part after `https://` and before the first
-/// `/`.
+/// Check a base URL for the `.crate` downloads, and return its host.
 ///
 /// The host is the first segment of every `.crate` path in the snapshot,
 /// so it has to be a plain lower-case DNS name, one of `[a-z0-9.-]`. A
@@ -364,10 +363,14 @@ pub fn crate_url(name: &str, version: &str, base_url: &str) -> Result<String, Er
 /// path has no place for: its first segment is a host name only (protocol
 /// §3.2, §3.3).
 ///
+/// The configuration checks the `base_url` of a `cargo` repository with
+/// this, so a bad one is refused when the file is read, not when a snapshot
+/// is planned.
+///
 /// # Errors
 /// Returns [`Error::NotAnHttpsUrl`] unless `base_url` starts with
 /// `https://` and names such a host.
-fn base_url_host(base_url: &str) -> Result<&str, Error> {
+pub fn base_url_host(base_url: &str) -> Result<&str, Error> {
     let rest = base_url
         .strip_prefix("https://")
         .ok_or_else(|| Error::NotAnHttpsUrl(base_url.to_string()))?;

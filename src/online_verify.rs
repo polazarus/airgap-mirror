@@ -122,7 +122,12 @@ fn refetch(
     hash: Hash,
 ) -> Result<Result<(), String>, String> {
     let mut tried = Vec::new();
-    for repository in online.config.repositories.values() {
+    for repository in online
+        .config
+        .repositories
+        .values()
+        .filter_map(super::online::Repository::http)
+    {
         let mut index = online.fetch_index(&repository.id)?;
         for url in &repository.urls {
             if index.get(url).is_none_or(|entry| entry.sha256 != hash) {

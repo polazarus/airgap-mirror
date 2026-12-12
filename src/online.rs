@@ -1,11 +1,12 @@
 //! The online directory: its configuration, store, fetch indexes and
 //! channel release lists (DESIGN §11.3, "The phase 1a commands").
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use agm_core::store::{Hash, Store};
+use agm_plan::{Cargo, Dep};
 use agm_src_http::FetchIndex;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +23,71 @@ pub(crate) struct HttpRepository {
     pub id: String,
     /// The URLs to mirror, each `https://`.
     pub urls: Vec<String>,
+}
+
+/// One `[repository.<id>]` of kind `cargo` (DESIGN §7.3, §10; phase 2a).
+///
+/// Phase 2a mirrors an explicit selection: `pins` are forced in with their
+/// closure, `hold` allows exactly one version of a crate, `lockfiles` name
+/// the operator's `Cargo.lock` files, `drop` removes crates at once, and
+/// `dev_deps` decides whether development dependencies are followed.
+/// Popularity, budgets, version policies and stickiness are phase 2c and
+/// are refused by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CargoRepository {
+    /// The repository id.
+    pub id: String,
+    /// The crates forced in with their closure, as `name@requirement`.
+    pub pins: Vec<Dep<Cargo>>,
+    /// The crates of which only the named requirement's version is allowed.
+    pub hold: Vec<Dep<Cargo>>,
+    /// The operator's `Cargo.lock` files, as globs below the online
+    /// directory.
+    pub lockfiles: Vec<String>,
+    /// Whether development dependencies are followed.
+    pub dev_deps: bool,
+    /// The crates removed at once, overriding everything else.
+    pub drop: Vec<String>,
+    /// The base URL of the `.crate` downloads.
+    pub base_url: String,
+}
+
+/// A repository this build can configure, by its source kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Repository {
+    /// An `http` repository: explicit URLs.
+    Http(HttpRepository),
+    /// A `cargo` repository: crates.io, from explicit lists.
+    Cargo(CargoRepository),
+}
+
+impl Repository {
+    /// The repository id.
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Self::Http(repository) => &repository.id,
+            Self::Cargo(repository) => &repository.id,
+        }
+    }
+
+    /// The `http` repository, when this is one.
+    pub(crate) fn http(&self) -> Option<&HttpRepository> {
+        match self {
+            Self::Http(repository) => Some(repository),
+            Self::Cargo(_) => None,
+        }
+    }
+
+    /// The `cargo` repository, when this is one.
+    ///
+    /// A2 only parses the selection; A4's closure and A5's sync read it.
+    #[allow(dead_code, reason = "read by the closure and the sync of phase 2a")]
+    pub(crate) fn cargo(&self) -> Option<&CargoRepository> {
+        match self {
+            Self::Cargo(repository) => Some(repository),
+            Self::Http(_) => None,
+        }
+    }
 }
 
 /// One `[channel.<c>]` (protocol §5.6).
@@ -52,7 +118,7 @@ pub(crate) struct HistoryConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Config {
     /// The repositories, by id.
-    pub repositories: BTreeMap<String, HttpRepository>,
+    pub repositories: BTreeMap<String, Repository>,
     /// The channels, by name.
     pub channels: BTreeMap<String, Channel>,
     /// The history settings, if any.
@@ -81,6 +147,201 @@ struct HttpFields {
     )]
     kind: String,
     urls: Vec<String>,
+}
+
+/// The fields of a `cargo` repository (phase 2a; DESIGN §7.3, §10).
+///
+/// The phase 2c fields are checked for before this is read, so the operator
+/// gets the phase in the message rather than an unknown-field error.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CargoFields {
+    #[allow(
+        dead_code,
+        reason = "read to be refused when unknown, and checked by the caller"
+    )]
+    kind: String,
+    #[serde(default)]
+    pins: Vec<String>,
+    #[serde(default)]
+    hold: Vec<String>,
+    #[serde(default)]
+    lockfiles: Vec<String>,
+    #[serde(default)]
+    dev_deps: Option<bool>,
+    #[serde(default)]
+    drop: Vec<String>,
+    #[serde(default)]
+    base_url: Option<String>,
+}
+
+/// The selection fields phase 2c brings, refused by name (DESIGN §11.3).
+///
+/// `exclude` is one of them: it filters the roots, and phase 2a mirrors
+/// explicit lists, which have no roots to filter.
+const PHASE_2C_FIELDS: [&str; 5] = ["roots", "budget", "versions", "stick", "exclude"];
+
+/// A `cargo` repository from its table (phase 2a; DESIGN §7.3, §10).
+///
+/// The phase 2c selection fields are refused by name first, so the message
+/// names the phase rather than reporting an unknown field.
+fn cargo_repository(id: &str, table: toml::Table) -> Result<CargoRepository, String> {
+    for field in PHASE_2C_FIELDS {
+        if table.contains_key(field) {
+            return Err(format!(
+                "repository {id}: `{field}` comes in phase 2c; phase 2a mirrors explicit lists only \
+                 (pins, hold, lockfiles, dev_deps, drop)"
+            ));
+        }
+    }
+    let fields: CargoFields = toml::Value::Table(table)
+        .try_into()
+        .map_err(|error| format!("repository {id}: {error}"))?;
+    let pins = selection(id, "pins", &fields.pins)?;
+    let hold = selection(id, "hold", &fields.hold)?;
+    for pin in &pins {
+        if hold.iter().any(|held| held.name == pin.name) {
+            return Err(format!(
+                "repository {id}: {:?} is pinned and held; a pin forces one version in, a hold \
+                 allows exactly one, so it cannot be both",
+                pin.name
+            ));
+        }
+    }
+    let lockfiles = fields
+        .lockfiles
+        .iter()
+        .map(|glob| lockfile_glob(id, glob))
+        .collect::<Result<Vec<_>, _>>()?;
+    let dropped = dropped_names(id, &fields.drop)?;
+    let base_url = match fields.base_url {
+        Some(url) => {
+            agm_src_cargo::base_url_host(&url)
+                .map_err(|error| format!("repository {id}: base_url: {error}"))?;
+            url
+        }
+        None => agm_src_cargo::DEFAULT_BASE_URL.to_string(),
+    };
+    Ok(CargoRepository {
+        id: id.to_string(),
+        pins,
+        hold,
+        lockfiles,
+        dev_deps: fields.dev_deps.unwrap_or(false),
+        drop: dropped,
+        base_url,
+    })
+}
+
+/// The `pins` or `hold` of a cargo repository: `name@requirement` entries,
+/// with Cargo's requirement syntax.
+fn selection(id: &str, which: &str, entries: &[String]) -> Result<Vec<Dep<Cargo>>, String> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut selection = Vec::with_capacity(entries.len());
+    for text in entries {
+        let Some((name, req)) = text.split_once('@') else {
+            return Err(format!(
+                "repository {id}: {which} entry {text:?} is not `name@requirement`"
+            ));
+        };
+        if !agm_src_cargo::is_valid_crate_name(name) {
+            return Err(format!(
+                "repository {id}: {which} entry {text:?}: {name:?} is not a crate name"
+            ));
+        }
+        if req.trim().is_empty() {
+            return Err(format!(
+                "repository {id}: {which} entry {text:?} names no requirement"
+            ));
+        }
+        if !seen.insert(name) {
+            return Err(format!("repository {id}: {which} names {name:?} twice"));
+        }
+        let dep = Dep::<Cargo>::parse(name, req).ok_or_else(|| {
+            format!(
+                "repository {id}: {which} entry {text:?}: {req:?} is not a Cargo version requirement"
+            )
+        })?;
+        selection.push(dep);
+    }
+    Ok(selection)
+}
+
+/// A `lockfiles` entry: a glob relative to the online directory.
+///
+/// The operator's lockfiles are files placed in the online directory by
+/// hand (DESIGN §10), so an absolute path or one that leaves the directory
+/// is refused. The syntax is a plain glob: `*`, `?` and `[...]`, with `/`
+/// between segments, which is all the expansion needs.
+fn lockfile_glob(id: &str, glob: &str) -> Result<String, String> {
+    if glob.is_empty() {
+        return Err(format!("repository {id}: a lockfiles entry is empty"));
+    }
+    if glob.starts_with('/') {
+        return Err(format!(
+            "repository {id}: lockfiles entry {glob:?} is absolute; lockfiles are relative to the \
+             online directory"
+        ));
+    }
+    if glob.split('/').any(|component| component == "..") {
+        return Err(format!(
+            "repository {id}: lockfiles entry {glob:?} leaves the online directory"
+        ));
+    }
+    let plain = glob.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'/' | b'*' | b'?' | b'[' | b']' | b'!'
+            )
+    });
+    if !plain {
+        return Err(format!(
+            "repository {id}: lockfiles entry {glob:?} is not a plain glob (*, ?, [...], /)"
+        ));
+    }
+    // A `[...]` set must be closed, so a typo is refused here rather than
+    // matching nothing when the glob is expanded (A5).
+    let mut open = false;
+    for byte in glob.bytes() {
+        match byte {
+            b'[' if open => {
+                return Err(format!(
+                    "repository {id}: lockfiles entry {glob:?} nests a character set"
+                ));
+            }
+            b'[' => open = true,
+            b']' if !open => {
+                return Err(format!(
+                    "repository {id}: lockfiles entry {glob:?} closes a set that never opened"
+                ));
+            }
+            b']' => open = false,
+            _ => {}
+        }
+    }
+    if open {
+        return Err(format!(
+            "repository {id}: lockfiles entry {glob:?} has an unterminated set"
+        ));
+    }
+    Ok(glob.to_string())
+}
+
+/// The `drop` list of a cargo repository: crate names, each once.
+fn dropped_names(id: &str, names: &[String]) -> Result<Vec<String>, String> {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for name in names {
+        if !agm_src_cargo::is_valid_crate_name(name) {
+            return Err(format!(
+                "repository {id}: drop entry {name:?} is not a crate name"
+            ));
+        }
+        if !seen.insert(name) {
+            return Err(format!("repository {id}: drop names {name:?} twice"));
+        }
+    }
+    Ok(names.to_vec())
 }
 
 /// The phase that brings each source kind (DESIGN §11.3).
@@ -114,27 +375,30 @@ impl Config {
                 .and_then(toml::Value::as_str)
                 .ok_or_else(|| format!("repository {id}: `kind` is missing"))?
                 .to_string();
-            if kind != "http" {
-                return Err(match phase_of(&kind) {
-                    Some(phase) => format!(
-                        "repository {id}: kind {kind:?} is not supported yet; it comes in {phase}"
-                    ),
-                    None => format!("repository {id}: unknown kind {kind:?}"),
-                });
-            }
-            let fields: HttpFields = toml::Value::Table(table)
-                .try_into()
-                .map_err(|error| format!("repository {id}: {error}"))?;
-            for url in &fields.urls {
-                check_url(url).map_err(|error| format!("repository {id}: {error}"))?;
-            }
-            repositories.insert(
-                id.clone(),
-                HttpRepository {
-                    id,
-                    urls: fields.urls,
-                },
-            );
+            let repository = match kind.as_str() {
+                "http" => {
+                    let fields: HttpFields = toml::Value::Table(table)
+                        .try_into()
+                        .map_err(|error| format!("repository {id}: {error}"))?;
+                    for url in &fields.urls {
+                        check_url(url).map_err(|error| format!("repository {id}: {error}"))?;
+                    }
+                    Repository::Http(HttpRepository {
+                        id: id.clone(),
+                        urls: fields.urls,
+                    })
+                }
+                "cargo" => Repository::Cargo(cargo_repository(&id, table)?),
+                _ => {
+                    return Err(match phase_of(&kind) {
+                        Some(phase) => format!(
+                            "repository {id}: kind {kind:?} is not supported yet; it comes in {phase}"
+                        ),
+                        None => format!("repository {id}: unknown kind {kind:?}"),
+                    });
+                }
+            };
+            repositories.insert(id, repository);
         }
         for (name, channel) in &file.channel {
             if !agm_core::root::is_repository_id(name) {
@@ -563,11 +827,185 @@ seed    = "quarterly"
 retention = "180d"
 "#;
 
+    /// A cargo repository as phase 2a accepts it (DESIGN §10, without the
+    /// phase 2c selection fields).
+    const CARGO: &str = r#"
+[repository.crates-top5000]
+kind      = "cargo"
+pins      = ["serde@=1.0.210", "tokio@1.40", "rustls@0.23"]
+hold      = ["openssl-sys@=0.9.103"]
+dev_deps  = true
+drop      = ["windows-sys"]
+lockfiles = ["inputs/**/Cargo.lock"]
+base_url  = "https://static.crates.io"
+"#;
+
+    #[test]
+    fn a_cargo_configuration_parses() {
+        use agm_plan::{Cargo, Ecosystem};
+        let config = Config::parse(CARGO).expect("parse");
+        let cargo = config.repositories["crates-top5000"]
+            .cargo()
+            .expect("a cargo repository");
+        assert_eq!(cargo.id, "crates-top5000");
+        let names: Vec<&str> = cargo.pins.iter().map(|pin| pin.name.as_str()).collect();
+        assert_eq!(names, ["serde", "tokio", "rustls"]);
+        // `=1.0.210` is an exact pin; a bare `1.40` is a caret requirement,
+        // so it matches 1.41 too and stops at 2.0 (Cargo's rule).
+        assert_eq!(
+            Cargo::exact_pin(&cargo.pins[0].req),
+            Some(Cargo::parse_version("1.0.210").unwrap())
+        );
+        assert_eq!(Cargo::exact_pin(&cargo.pins[1].req), None);
+        assert!(Cargo::req_matches(
+            &cargo.pins[1].req,
+            &Cargo::parse_version("1.40.5").unwrap()
+        ));
+        assert!(Cargo::req_matches(
+            &cargo.pins[1].req,
+            &Cargo::parse_version("1.41.0").unwrap()
+        ));
+        assert!(!Cargo::req_matches(
+            &cargo.pins[1].req,
+            &Cargo::parse_version("2.0.0").unwrap()
+        ));
+        assert_eq!(cargo.hold.len(), 1);
+        assert_eq!(
+            Cargo::exact_pin(&cargo.hold[0].req),
+            Some(Cargo::parse_version("0.9.103").unwrap())
+        );
+        assert!(cargo.dev_deps);
+        assert_eq!(cargo.drop, ["windows-sys"]);
+        assert_eq!(cargo.lockfiles, ["inputs/**/Cargo.lock"]);
+        assert_eq!(cargo.base_url, "https://static.crates.io");
+    }
+
+    #[test]
+    fn a_cargo_repository_defaults_to_the_static_download_host() {
+        let config = Config::parse("[repository.c]\nkind = \"cargo\"\n").expect("parse");
+        let cargo = config.repositories["c"]
+            .cargo()
+            .expect("a cargo repository");
+        assert!(cargo.pins.is_empty() && cargo.hold.is_empty() && cargo.drop.is_empty());
+        assert!(!cargo.dev_deps, "dev_deps defaults to false");
+        assert_eq!(cargo.base_url, agm_src_cargo::DEFAULT_BASE_URL);
+    }
+
+    #[test]
+    fn every_phase_2c_field_is_refused_by_name() {
+        for (field, value) in [
+            ("roots", "[{ rank = \"recent\", top = 5000 }]"),
+            ("budget", "\"150GiB\""),
+            ("versions", "{ policy = \"cover-recent\" }"),
+            ("stick", "\"26w\""),
+            ("exclude", "[\"windows-*\"]"),
+        ] {
+            let text = format!("[repository.x]\nkind = \"cargo\"\n{field} = {value}\n");
+            let error = Config::parse(&text).expect_err(field);
+            assert!(
+                error.contains(field) && error.contains("phase 2c"),
+                "{field}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pin_is_name_at_requirement() {
+        for (entries, expected) in [
+            ("[\"tokio\"]", "name@requirement"),
+            ("[\"tokio@\"]", "names no requirement"),
+            ("[\"tokio@not a req\"]", "not a Cargo version requirement"),
+            ("[\"bad/name@1.0\"]", "is not a crate name"),
+            ("[\"serde@1\", \"serde@2\"]", "names \"serde\" twice"),
+        ] {
+            let text = format!("[repository.x]\nkind = \"cargo\"\npins = {entries}\n");
+            let error = Config::parse(&text).expect_err(entries);
+            assert!(error.contains(expected), "{entries}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_crate_cannot_be_pinned_and_held() {
+        let text = "[repository.x]\nkind = \"cargo\"\n\
+                    pins = [\"serde@1\"]\nhold = [\"serde@=1.0.210\"]\n";
+        let error = Config::parse(text).expect_err("pinned and held");
+        assert!(error.contains("pinned and held"), "{error}");
+    }
+
+    #[test]
+    fn a_lockfile_glob_stays_below_the_online_directory() {
+        for bad in [
+            "/etc/Cargo.lock",
+            "../Cargo.lock",
+            "inputs/../../Cargo.lock",
+            "a b/Cargo.lock",
+            "inputs/[ab/Cargo.lock",
+            "inputs/ab]/Cargo.lock",
+        ] {
+            let text = format!("[repository.x]\nkind = \"cargo\"\nlockfiles = [{bad:?}]\n");
+            let error = Config::parse(&text).expect_err(bad);
+            assert!(error.contains("lockfiles"), "{bad}: {error}");
+        }
+        for good in [
+            "Cargo.lock",
+            "inputs/**/Cargo.lock",
+            "inputs/[ab]/Cargo.lock",
+        ] {
+            let text = format!("[repository.x]\nkind = \"cargo\"\nlockfiles = [{good:?}]\n");
+            Config::parse(&text).unwrap_or_else(|e| panic!("{good}: {e}"));
+        }
+    }
+
+    #[test]
+    fn a_cargo_base_url_must_be_https_with_a_plain_host() {
+        for bad in [
+            "http://static.crates.io",
+            "https://static.crates.io:8080",
+            "",
+        ] {
+            let text = format!("[repository.x]\nkind = \"cargo\"\nbase_url = {bad:?}\n");
+            let error = Config::parse(&text).expect_err(bad);
+            assert!(error.contains("base_url"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn dev_deps_is_a_bool() {
+        let text = "[repository.x]\nkind = \"cargo\"\ndev_deps = \"yes\"\n";
+        let error = Config::parse(text).expect_err("a string is not a bool");
+        assert!(error.contains("dev_deps"), "{error}");
+    }
+
+    #[test]
+    fn a_drop_entry_is_a_crate_name() {
+        for (entries, expected) in [
+            ("[\"windows-*\"]", "is not a crate name"),
+            ("[\"serde\", \"serde\"]", "names \"serde\" twice"),
+        ] {
+            let text = format!("[repository.x]\nkind = \"cargo\"\ndrop = {entries}\n");
+            let error = Config::parse(&text).expect_err(entries);
+            assert!(error.contains(expected), "{entries}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_http_and_cargo_kinds_stay_apart() {
+        let text = format!(
+            "{CARGO}\n[repository.misc]\nkind = \"http\"\nurls = [\"https://example.org/a\"]\n"
+        );
+        let config = Config::parse(&text).expect("parse");
+        let mut ids: Vec<&str> = config.repositories.keys().map(String::as_str).collect();
+        assert_eq!(ids, ["crates-top5000", "misc"]);
+        ids.clear();
+        assert!(config.repositories["misc"].cargo().is_none());
+        assert!(config.repositories["crates-top5000"].http().is_none());
+    }
+
     #[test]
     fn an_http_configuration_parses() {
         let config = Config::parse(CONFIG).expect("parse");
         assert_eq!(
-            config.repositories["misc"].urls,
+            config.repositories["misc"].http().unwrap().urls,
             vec![
                 "https://example.org/some/file.tar.gz".to_string(),
                 "https://example.org/docs/".to_string()
@@ -594,9 +1032,11 @@ retention = "180d"
 
     #[test]
     fn other_kinds_name_their_phase() {
-        let error = Config::parse("[repository.c]\nkind = \"cargo\"\nbudget = \"1GiB\"\n")
-            .expect_err("cargo is not here yet");
-        assert!(error.contains("phase 2"), "{error}");
+        // cargo parses now (A2); the kinds after it name their phase.
+        let error = Config::parse("[repository.c]\nkind = \"rustup\"\n").expect_err("rustup");
+        assert!(error.contains("phase 3"), "{error}");
+        let error = Config::parse("[repository.c]\nkind = \"apt\"\n").expect_err("apt");
+        assert!(error.contains("phase 2b"), "{error}");
         let error = Config::parse("[repository.c]\nkind = \"ftp\"\n").expect_err("unknown kind");
         assert!(error.contains("unknown kind"), "{error}");
     }
