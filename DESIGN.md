@@ -754,6 +754,8 @@ Phase 1 hardened trust and transport before any real ecosystem crossed the gap. 
 - **a real upstream fixture:** the parser written ahead of its phase is run on a current upstream sample first, and the sample is kept as a test fixture;
 - **a read of this document against the code**, so the docs match.
 
+Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it starts: phase 2a as A1–A14, phase 2b as B1–B8.
+
 #### Before phase 2
 
 *Status (2026-12-12): done, apart from R31–R34 (`docs/tasks.md`), which must be done before phase 2b.* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.

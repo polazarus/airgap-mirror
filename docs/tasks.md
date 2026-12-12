@@ -1,10 +1,12 @@
 # Tasks
 
-Open work that is not a phase of DESIGN §11.3. Each task is done in one commit, with its tests and docs, and ticked in that commit. The phases themselves (2a onwards) are planned in DESIGN §11.3; work that waits for a deployment is listed there under "When a deployment asks".
+The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and is ticked in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
+
+**Order.** Phase 2a (A1–A14) can start now. R32–R34 and R31 must be done before phase 2b (B1–B8). D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
 
 ## Open
 
-### Before phase 2b
+### Before phase 2b: the store at scale
 
 Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.3, check C5).
 
@@ -28,6 +30,81 @@ Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.
   - **Backup:** `agm backup` copies `store.redb` live, which is safe only because redb is one file that commits atomically. Note what fjall would need, a snapshot or paused writes.
   - *Done when* the figures are in DESIGN §11.3 and one backend is chosen as a decision in §12. The other backend's code is then removed; the trait stays, as the seam for a pack-file backend if R31 or serving from a separate process ever needs one.
 - [ ] **R31. Rerun C5 at full size**: a million small files and 100 GB of large ones, on a machine with the disk (this one has 9 GB free). Run it after R32 and R34, with the chosen backend, and record the figures in DESIGN §11.3.
+
+### Phase 2a: cargo, explicit (DESIGN §11.3)
+
+Explicit lists only: pins, holds, lockfiles and drops, with closure. Popularity, budget, version policies and stickiness are phase 2c. The planner already resolves mandatory entries with closure when it is given no roots, and `agm-src-cargo` already parses index files and plans a snapshot's files. Neither has run on real data, and nothing fetches.
+
+- [ ] **A1. Real upstream fixtures first** (end-of-phase criterion). Fetch current samples once, by hand, and keep them under `tests/fixtures/cargo/`:
+  - `config.json`;
+  - the index files of `serde`, `tokio`, `syn`, a crate with a yanked version, one with renamed dependencies (`package`), one with target-specific and optional dependencies, one with features v2 (`features2`, `dep:`), and a one- or two-letter name;
+  - a `Cargo.lock` of format v3 and one of v4.
+
+  Run `parse_index_file` and `plan_snapshot` on them and fix what fails. Record the fetch date and URLs in the fixture directory's README. *Done when* tests over every fixture pass, and no test reaches the network.
+- [ ] **A2. Configuration of a `cargo` repository.** Accept, strictly: `kind = "cargo"`, `pins`, `hold`, `lockfiles` (globs, relative to the online directory), `dev_deps`, `drop`, and an optional `base_url` for the `.crate` downloads. Refuse `roots`, `budget`, `versions` and `stick` with a message naming phase 2c. Parse pins and holds into the planner's `Dep` with Cargo's requirement syntax. *Done when* the examples of DESIGN §10 that 2a covers parse, and every refused field has a test.
+- [ ] **A3. Read `Cargo.lock`.** Formats v3 and v4. Keep the packages whose `source` is crates.io (`registry+https://github.com/rust-lang/crates.io-index`, or the sparse form `sparse+https://index.crates.io/`), as exact `(name, version)` entries. Report, don't fail on, git and other-registry sources (git sources are phase 5). *Done when* the A1 lockfiles give the expected entries.
+- [ ] **A4. Registry and closure from index files.** Build the planner's `Registry` from parsed index files, following DESIGN §7.3:
+  - normal and build dependencies, every optional one, and dev dependencies only with `dev_deps`;
+  - a renamed dependency by its `package` name, and dependencies of every target;
+  - yanked versions known, but chosen only when a pin or a lockfile names them.
+
+  `agm-plan` then gives the closure of the pins, holds and lockfile entries, minus `drop`. *Done when* the closure of a pin on `tokio` from the A1 fixtures is the set expected by hand, a lockfile's yanked version is kept, and a hold allows exactly one version.
+- [ ] **A5. `agm sync` for cargo.** Fetch to a fixed point:
+  1. the index files of the mandatory crates, then of every crate a selected version depends on, until no new crate appears;
+  2. `config.json`;
+  3. the `.crate` file of every selected version, checked against the index `cksum` as it streams.
+
+  Index files use the fetch index's validators (conditional `GET`, resumable like `http`). An index file that fails to parse stops the sync for that repository, naming the file. The selection is saved in the online directory for `plan`. *Done when* a sync against a local HTTPS fixture server, serving the A1 index files and synthetic `.crate` files, fetches exactly the closure, and a second sync makes only conditional requests.
+- [ ] **A6. `agm plan` for cargo: the snapshot.** Build the root and tree from `plan_snapshot`, with `kind = "cargo"`: `index.crates.io/config.json`, the raw index files and `.agm-names` as structural leaves, and the `.crate` files as payload, under `static.crates.io` (protocol §3.3). Also add cargo to `tests/determinism.rs`: the same raw inputs and reference time give the same root (end-of-phase criterion). *Done when* the snapshot of the A5 fixture is the expected tree, and the determinism test passes.
+- [ ] **A7. `.agm-names` from the crates.io database dump.** Stream `static.crates.io/db-dump.tar.gz` and read only the names in `crates.csv`, without keeping the dump. Fetch it no more than once per `names_refresh`, a new repository field accepted by A2's parser (default 7 days). Phase 2c reads the same dump for popularity, so keep the reader separate from the names list. Measure the dump's size and time and note them in DESIGN §9. *Done when* a small fixture dump gives the expected names leaf, and a repository without a dump yet plans with the names of its own index files and says so.
+- [ ] **A8. Overlay trees: the filtered sparse index** (DESIGN §5.3, §7.2; protocol §7.1.1, §7.3).
+  - **Building:** offline, for each crate's raw index file, keep the lines whose `.crate` is present and not in the missing set. Then drop the versions whose dependencies are no longer met, repeating until nothing changes. The kept lines stay byte-identical, in upstream order. Store the results as blobs under an overlay tree in the §3.2 node format.
+  - **Recording:** the live pointer records the root and its overlay root (protocol §7.3). Update the state format and its golden file.
+  - **When:** an overlay is built before the root goes live, at import and on `agm activate`. It is rebuilt when a late copy fills a hole (protocol §5.7).
+
+  *Done when* tests cover a filtered file with one version missing, the knock-on removal of a dependent version, an activation that builds before it switches, and a late copy that brings a version back.
+- [ ] **A9. Serve overlays.** `SiteView` asks each repository's overlay, then its snapshot. Under a filtered path (`is_filtered`: all of `index.crates.io` except `config.json`), only the overlay answers, and a path it lacks is a `404` (protocol §12). *Done when* the raw index is never served in a test that asks for every path of a cargo snapshot.
+- [ ] **A10. `agm verify` checks closure** (DESIGN §7.1). For every version the cargo overlay lists, every dependency (§7.3 rules) is met by a listed version; a failure names the version and the dependency. *Done when* a store built with a broken overlay fails verify, and the A8 tests' stores pass it.
+- [ ] **A11. Real client: `cargo fetch` against the mirror.** End to end, with no network:
+  1. the A5 fixture server is the upstream;
+  2. `sync`, `plan`, `export`, `sign`, `import`;
+  3. `agm serve`;
+  4. `cargo fetch --locked` of a test project, with `http.cainfo` set to the site CA and `http.proxy` pointing at a small CONNECT proxy in the test that sends every host to `agm serve`.
+
+  The synthetic `.crate` files must be real `.tar.gz` packages with a `Cargo.toml`. Skip when `cargo` is absent, and fail instead under `AGM_REQUIRE_INTEROP`. *Done when* the fetch succeeds, and a second project that needs a version the mirror lacks fails at resolution, not at download.
+- [ ] **A12. `agm static`** (proposal §5).
+  - **The tree:** `--to DIR` writes the tree, `pool/`, generations and `current`, the `.agm/` lists, and `.agm-index`, with `--link hardlink|reflink|copy`. Filtered paths hold the overlay only.
+  - **The nginx example:** `agm static web-config --nginx`.
+  - **`agm wishlist --from-log FILE`:** reads common and combined access logs into the wishlist.
+  - **Equivalence test:** for every path of a test site, `agm serve` and the static tree, read through a small file server in the test, give the same status, bytes and content type. nginx itself is used when installed.
+
+  *Done when* the equivalence test passes for the cargo and `http` sites of A11 and `src/e2e.rs`.
+- [ ] **A13. `agm site run`** (proposal §6, §8). One process runs `import --watch` and serving over one open store, and swaps each repository's view after an import, without a restart. This is the single-process answer to redb's lock (DESIGN §13).
+  - `GET /.agm/health`: `200` once a view is loaded, `503` before; with `?ready`, `503` while an update is applied.
+  - `GET /.agm/metrics`: Prometheus text with requests by status, bytes, the live snapshots' age, the update `seq` and the holes.
+  - `Cache-Control` as proposal §6 says: versioned files `immutable`, others `no-cache`, `410` short.
+
+  `agm static` can follow each swap with `--static DIR`. *Done when* a test imports a second release while serving, and the next request sees it.
+- [ ] **A14. Close phase 2a** (end-of-phase criteria). Read DESIGN, the protocol and `docs/modes.md` against the code, and fix what disagrees. Record the phase's status in DESIGN §11.3. Check that A1's fixtures, A6's determinism test and A11's client test all run in CI.
+
+### Phase 2b: apt, full mode (DESIGN §11.3)
+
+Planned in detail when phase 2a closes; the steps are these.
+
+- [ ] **B1. Check C4, first:** rPGP without default features verifies Debian's and Ubuntu's `InRelease`, and rustup's `.asc`, with the real archive keyrings. If not, enable the rPGP feature it needs or verify with `sqv`, and update DESIGN §11.1.
+- [ ] **B2. Real upstream fixtures:** `InRelease`, `Packages.xz` excerpts and `by-hash` paths from Debian and Ubuntu, kept under `tests/fixtures/apt/`, with `agm-src-apt`'s parser run on them.
+- [ ] **B3. `agm sync` for apt in full mode:** dist sets across several hosts; `InRelease` checked against the configured keyring on the fetch host; `Packages` and `by-hash` files; every `pool/` file of the suite, checked against `Packages`.
+- [ ] **B4. Snapshot and serving:** the upstream indexes unchanged, the `by-hash` paths, and the grace period (`pool/` paths also served from the retained roots, DESIGN §3.2, protocol §12). Add apt to the determinism test.
+- [ ] **B5. `agm holes --affected`** (protocol §7.1.1): the removed packages, and every package that needs them through `Pre-Depends`, `Depends`, `Recommends` or a first alternative.
+- [ ] **B6. Real client:** `apt-get update` and `apt-get install`, unprivileged through apt's `Dir` options, against the mirror through the test's CONNECT proxy (A11).
+- [ ] **B7. Scale on a real suite** (C5 on real data): a full Debian main amd64 suite, with the R31 machine. Record the figures in DESIGN §11.3.
+- [ ] **B8. Close phase 2b**, as A14.
+
+### Before the first deployment (DESIGN §11.3)
+
+- [ ] **D1. Operator guide** (`docs/operator.md`): what to run on which machine, in what order, for the small and the larger deployment of proposal §2: setting up the online side and a site, the first seed, regular releases, transport, holes and repairs, backup, and updating `agm`.
+- [ ] **D2. Packaging:** systemd units (a timer for `sync`, `plan` and `export`; a service for `site run` or `serve`), log rotation for the wishlist and blocked logs, and the files' modes and owners. Document them in D1.
+- [ ] **D3. A licence.** *Needs the owner's decision.* Then add the `LICENSE` file, the `license` field of every crate, and its line in `deny.toml`.
 
 ### With the first push
 
