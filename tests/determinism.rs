@@ -1,4 +1,4 @@
-//! Determinism tests (AGENT.md "Determinism"; DESIGN §11.3 phase 1a:
+//! Determinism tests (AGENTS.md "Determinism"; DESIGN §11.3 phase 1a:
 //! "with a fixed reference time, the same inputs give byte-identical roots,
 //! bundle ids and `volume.json`"; protocol §1).
 //!

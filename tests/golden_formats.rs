@@ -1,5 +1,5 @@
 //! Golden tests for every format that crosses the air gap
-//! (AGENT.md "Tests"; DESIGN §11.3 phase 1a: "golden tests for every binary
+//! (AGENTS.md "Tests"; DESIGN §11.3 phase 1a: "golden tests for every binary
 //! and JSON format against the spec").
 //!
 //! Each test names the section of `docs/protocol.md` it pins and compares a
