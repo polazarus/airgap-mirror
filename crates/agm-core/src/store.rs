@@ -1,10 +1,10 @@
 //! Hybrid blob store (protocol §2, DESIGN §3.1).
 //!
 //! A blob is identified by the SHA-256 of its bytes ([`Hash`]). Blobs
-//! under [`DEFAULT_INLINE_MAX`] are stored in the `redb` database;
-//! larger blobs are stored as files under `objects/<hh>/<hex>`, written
-//! to a temporary file, checked against their hash and renamed into
-//! place.
+//! under [`DEFAULT_INLINE_MAX`] are stored in the database, behind the
+//! backend trait of [`crate::backend`]; larger blobs are stored as files
+//! under `objects/<hh>/<hex>`, written to a temporary file, checked against
+//! their hash and renamed into place.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -13,11 +13,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use redb::{
-    Database, ReadOnlyTable, ReadableDatabase, ReadableTable, ReadableTableMetadata,
-    TableDefinition,
-};
 use sha2::{Digest, Sha256};
+
+use crate::backend::{Backend, Batch, Snapshot};
 
 /// Blobs with fewer than this many bytes are stored in the database.
 ///
@@ -164,70 +162,6 @@ impl std::str::FromStr for Hash {
     }
 }
 
-impl redb::Value for Hash {
-    type SelfType<'a>
-        = Hash
-    where
-        Self: 'a;
-    type AsBytes<'a>
-        = [u8; 32]
-    where
-        Self: 'a;
-
-    fn fixed_width() -> Option<usize> {
-        Some(32)
-    }
-
-    fn from_bytes<'a>(data: &'a [u8]) -> Self::SelfType<'a>
-    where
-        Self: 'a,
-    {
-        let mut out = [0u8; 32];
-        out.copy_from_slice(data);
-        Hash(out)
-    }
-
-    fn as_bytes<'a, 'b: 'a>(value: &'a Self::SelfType<'b>) -> Self::AsBytes<'a>
-    where
-        Self: 'b,
-    {
-        value.0
-    }
-
-    fn type_name() -> redb::TypeName {
-        redb::TypeName::new("agm_core::store::Hash")
-    }
-}
-
-impl redb::Key for Hash {
-    fn compare(data1: &[u8], data2: &[u8]) -> std::cmp::Ordering {
-        data1.cmp(data2)
-    }
-}
-
-const BLOBS_TABLE: TableDefinition<Hash, Vec<u8>> = TableDefinition::new("blobs");
-
-/// Repository histories, keyed by repository id, as CJSON bytes
-/// (protocol §4.0). The value holds the repository's snapshots, with an
-/// empty `transitions` array: each transition record is a value of its own
-/// in [`TRANSITIONS_TABLE`].
-const HISTORIES_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("histories");
-
-/// Exported transition records, one entry each, keyed by
-/// `<repository>\0<result seq:020>\0<tid>`, as CJSON bytes
-/// (protocol §4.0).
-///
-/// One entry per record is what keeps an export from rewriting an entire
-/// history, and keeps a reader that only wants the snapshots from loading
-/// every file list of it (check C5).
-const TRANSITIONS_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("transitions");
-
-/// Store-wide records: the format version under [`FORMAT_KEY`].
-const META_TABLE: TableDefinition<&str, u64> = TableDefinition::new("meta");
-
-/// The key of the format version in the `meta` table.
-const FORMAT_KEY: &str = "format";
-
 /// The store format this build writes and reads.
 ///
 /// A store records its format when it is created. Opening a store with a
@@ -266,8 +200,8 @@ pub enum Error {
     },
     /// An I/O error.
     Io(std::io::Error),
-    /// A redb error.
-    Redb(redb::Error),
+    /// The storage backend failed.
+    Backend(Box<dyn std::error::Error + Send + Sync>),
     /// A transition record was staged for a repository with no history.
     NoHistory {
         /// The repository id.
@@ -299,7 +233,7 @@ impl fmt::Display for Error {
                 write!(f, "size mismatch: expected {expected} bytes, got {actual}")
             }
             Error::Io(e) => write!(f, "io error: {e}"),
-            Error::Redb(e) => write!(f, "redb error: {e}"),
+            Error::Backend(e) => write!(f, "storage backend: {e}"),
             Error::NoHistory { repository } => {
                 write!(f, "{repository}: no history to record a transition in")
             }
@@ -316,7 +250,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Error::Io(e) => Some(e),
-            Error::Redb(e) => Some(e),
+            Error::Backend(e) => Some(e.as_ref()),
             Error::HashMismatch { .. }
             | Error::InvalidHash { .. }
             | Error::SizeMismatch { .. }
@@ -329,12 +263,6 @@ impl std::error::Error for Error {
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Error::Io(e)
-    }
-}
-
-impl From<redb::Error> for Error {
-    fn from(e: redb::Error) -> Self {
-        Error::Redb(e)
     }
 }
 
@@ -371,10 +299,10 @@ pub struct Space {
     pub fragmented_bytes: u64,
 }
 
-/// The store: a `redb` database for small blobs and the `objects/` files
-/// for large blobs.
+/// The store: a database for small blobs, behind the backend trait, and
+/// the `objects/` files for large blobs.
 pub struct Store {
-    db: Database,
+    backend: Box<dyn Backend>,
     objects_root: PathBuf,
     inline_max: usize,
 }
@@ -399,16 +327,12 @@ impl Store {
         fs::create_dir_all(root)?;
         fs::create_dir_all(root.join(OBJECTS_DIR))?;
         remove_stale_tmp_files(root)?;
-        let db = Database::builder()
-            .set_cache_size(options.cache_bytes)
-            .create(root.join(DB_FILE))
-            .map_err(redb_err)?;
-        ensure_tables(&db)?;
-        let inline_max = options.inline_max;
+        let backend = crate::backend::open(&root.join(DB_FILE), options.cache_bytes)?;
+        check_format(backend.as_ref())?;
         Ok(Self {
-            db,
+            backend,
             objects_root: root.join(OBJECTS_DIR),
-            inline_max,
+            inline_max: options.inline_max,
         })
     }
 
@@ -416,12 +340,10 @@ impl Store {
     /// per commit.
     #[cfg(test)]
     pub(crate) fn open_in_memory() -> Result<Self, Error> {
-        let db = Database::builder()
-            .create_with_backend(redb::backends::InMemoryBackend::new())
-            .map_err(redb_err)?;
-        ensure_tables(&db)?;
+        let backend = crate::backend::open_in_memory()?;
+        check_format(backend.as_ref())?;
         Ok(Self {
-            db,
+            backend,
             objects_root: std::env::temp_dir().join(format!("agm-mem-{}", tmp_counter())),
             inline_max: usize::MAX,
         })
@@ -433,20 +355,7 @@ impl Store {
     /// # Errors
     /// Returns an error if the database cannot be read.
     pub fn space(&self) -> Result<Space, Error> {
-        let txn = self.db.begin_write().map_err(redb_err)?;
-        let stats = txn.stats().map_err(redb_err)?;
-        let inline_blobs =
-            ReadableTableMetadata::len(&txn.open_table(BLOBS_TABLE).map_err(redb_err)?)
-                .map_err(redb_err)?;
-        txn.abort().map_err(redb_err)?;
-        let page = stats.page_size() as u64;
-        Ok(Space {
-            inline_blobs,
-            allocated_bytes: stats.allocated_pages() * page,
-            stored_bytes: stats.stored_bytes(),
-            metadata_bytes: stats.metadata_bytes(),
-            fragmented_bytes: stats.fragmented_bytes(),
-        })
+        self.backend.space()
     }
 
     /// A reader over one read transaction, for walks that look up many
@@ -457,9 +366,10 @@ impl Store {
     /// # Errors
     /// Returns an error if the database cannot begin a read transaction.
     pub fn reader(&self) -> Result<StoreReader<'_>, Error> {
-        let txn = self.db.begin_read().map_err(redb_err)?;
-        let table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
-        Ok(StoreReader { store: self, table })
+        Ok(StoreReader {
+            store: self,
+            snapshot: self.backend.read()?,
+        })
     }
 
     /// Begin a write transaction (S2).
@@ -472,8 +382,10 @@ impl Store {
     /// # Errors
     /// Returns an error if the database cannot begin a write transaction.
     pub fn begin_write(&self) -> Result<WriteTxn<'_>, Error> {
-        let txn = self.db.begin_write().map_err(redb_err)?;
-        Ok(WriteTxn { txn, store: self })
+        Ok(WriteTxn {
+            batch: self.backend.write()?,
+            store: self,
+        })
     }
 
     /// Insert a blob identified by `hash` and `bytes`.
@@ -690,14 +602,12 @@ impl Store {
     /// # Errors
     /// Returns an error if the store cannot be read.
     pub fn size(&self, hash: &Hash) -> Result<Option<u64>, Error> {
-        {
-            let txn = self.db.begin_read().map_err(redb_err)?;
-            let table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
-            if let Some(guard) = table.get(hash).map_err(redb_err)? {
-                // Inline blobs are below `inline_max`: the copy is small.
-                return Ok(Some(guard.value().len() as u64));
-            }
+        let snapshot = self.backend.read()?;
+        if let Some(bytes) = snapshot.blob(hash)? {
+            // Inline blobs are below `inline_max`: the copy is small.
+            return Ok(Some(bytes.len() as u64));
         }
+        drop(snapshot);
         match fs::metadata(self.object_path(hash)) {
             Ok(metadata) => Ok(Some(metadata.len())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -727,26 +637,15 @@ impl Store {
     /// Returns an error if the store cannot be read or a document does
     /// not parse.
     pub fn history(&self, repository: &str) -> Result<Option<crate::history::History>, Error> {
-        let txn = self.db.begin_read().map_err(redb_err)?;
-        let Some(mut history) = read_history_document(&txn, repository)? else {
+        let snapshot = self.backend.read()?;
+        let Some(mut history) = read_history_document(&*snapshot, repository)? else {
             return Ok(None);
         };
-        let prefix = record_prefix(repository);
-        {
-            let table = txn.open_table(TRANSITIONS_TABLE).map_err(redb_err)?;
-            let range = table.range(prefix.as_str()..).map_err(redb_err)?;
-            for item in range {
-                let (key, value) = item.map_err(redb_err)?;
-                if !key.value().starts_with(prefix.as_str()) {
-                    break;
-                }
-                let value = value.value();
-                let text = text_of(&value)?;
-                history.transitions.push(
-                    crate::history::TransitionRecord::from_cjson(text)
-                        .map_err(|e| history_err(&e))?,
-                );
-            }
+        for text in snapshot.records(repository)? {
+            let text = text_of(&text)?;
+            history.transitions.push(
+                crate::history::TransitionRecord::from_cjson(text).map_err(|e| history_err(&e))?,
+            );
         }
         history.validate().map_err(|e| history_err(&e))?;
         Ok(Some(history))
@@ -760,8 +659,8 @@ impl Store {
     /// Returns an error if the store cannot be read or the document does
     /// not parse.
     pub fn snapshots(&self, repository: &str) -> Result<Option<crate::history::History>, Error> {
-        let txn = self.db.begin_read().map_err(redb_err)?;
-        read_history_document(&txn, repository)
+        let snapshot = self.backend.read()?;
+        read_history_document(&*snapshot, repository)
     }
 
     /// Whether `repository`'s history holds a record with the transition
@@ -770,21 +669,7 @@ impl Store {
     /// # Errors
     /// Returns an error if the store cannot be read.
     pub fn has_transition(&self, repository: &str, tid: &str) -> Result<bool, Error> {
-        let txn = self.db.begin_read().map_err(redb_err)?;
-        let prefix = record_prefix(repository);
-        let table = txn.open_table(TRANSITIONS_TABLE).map_err(redb_err)?;
-        let range = table.range(prefix.as_str()..).map_err(redb_err)?;
-        for item in range {
-            let (key, _) = item.map_err(redb_err)?;
-            let key = key.value();
-            if !key.starts_with(prefix.as_str()) {
-                break;
-            }
-            if key.rsplit('\u{0}').next() == Some(tid) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        self.backend.read()?.has_record(repository, tid)
     }
 
     /// The ids of the repositories that have a stored history, sorted.
@@ -792,15 +677,7 @@ impl Store {
     /// # Errors
     /// Returns an error if the store cannot be read.
     pub fn histories(&self) -> Result<Vec<String>, Error> {
-        let txn = self.db.begin_read().map_err(redb_err)?;
-        let table = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
-        let range = table.iter().map_err(redb_err)?;
-        let mut ids = Vec::new();
-        for item in range {
-            let (key, _value) = item.map_err(redb_err)?;
-            ids.push(key.value().to_string());
-        }
-        Ok(ids)
+        self.backend.read()?.history_ids()
     }
 
     /// The hashes of all blobs in the store, sorted.
@@ -823,23 +700,13 @@ impl Store {
 
     /// Read the blob from the database, if it is stored there.
     fn get_inline(&self, hash: &Hash) -> Result<Option<Vec<u8>>, Error> {
-        let txn = self.db.begin_read().map_err(redb_err)?;
-        let table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
-        let entry = table.get(hash).map_err(redb_err)?;
-        match entry {
-            Some(guard) => Ok(Some(guard.value())),
-            None => Ok(None),
-        }
+        self.backend.read()?.blob(hash)
     }
 
     /// Whether the store contains the blob `hash` inline, without
     /// reading the value (S7).
     fn contains_inline(&self, hash: &Hash) -> Result<bool, Error> {
-        let txn = self.db.begin_read().map_err(redb_err)?;
-        let table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
-        // `get` returns a guard; dropping it without calling `value()`
-        // avoids copying the blob.
-        Ok(table.get(hash).map_err(redb_err)?.is_some())
+        self.backend.read()?.contains_blob(hash)
     }
 
     /// Write `bytes` as a file under `objects/<hh>/<hex>`.
@@ -872,15 +739,7 @@ impl Store {
 
     /// The hashes of the blobs stored in the database.
     fn list_inline(&self) -> Result<Vec<Hash>, Error> {
-        let txn = self.db.begin_read().map_err(redb_err)?;
-        let table = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
-        let range = table.iter().map_err(redb_err)?;
-        let mut hashes = Vec::new();
-        for item in range {
-            let (key, _value) = item.map_err(redb_err)?;
-            hashes.push(key.value());
-        }
-        Ok(hashes)
+        self.backend.read()?.blobs()
     }
 
     /// The hashes of the blobs stored as files under `objects/`.
@@ -916,8 +775,8 @@ impl Store {
 pub struct StoreReader<'a> {
     /// The store, for its files.
     store: &'a Store,
-    /// The blob table, in the reader's transaction.
-    table: ReadOnlyTable<Hash, Vec<u8>>,
+    /// The database's view, as of the reader's start.
+    snapshot: Box<dyn Snapshot + 'a>,
 }
 
 impl StoreReader<'_> {
@@ -927,8 +786,8 @@ impl StoreReader<'_> {
     /// # Errors
     /// Returns an error if the blob cannot be read.
     pub fn get(&self, hash: &Hash) -> Result<Option<Vec<u8>>, Error> {
-        if let Some(guard) = self.table.get(hash).map_err(redb_err)? {
-            return Ok(Some(guard.value()));
+        if let Some(bytes) = self.snapshot.blob(hash)? {
+            return Ok(Some(bytes));
         }
         match fs::read(self.store.object_path(hash)) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -942,7 +801,7 @@ impl StoreReader<'_> {
     /// # Errors
     /// Returns an error if the store cannot be read.
     pub fn contains(&self, hash: &Hash) -> Result<bool, Error> {
-        if self.table.get(hash).map_err(redb_err)?.is_some() {
+        if self.snapshot.contains_blob(hash)? {
             return Ok(true);
         }
         Ok(self.store.object_path(hash).exists())
@@ -954,8 +813,8 @@ impl StoreReader<'_> {
     /// # Errors
     /// Returns an error if the store cannot be read.
     pub fn size(&self, hash: &Hash) -> Result<Option<u64>, Error> {
-        if let Some(guard) = self.table.get(hash).map_err(redb_err)? {
-            return Ok(Some(guard.value().len() as u64));
+        if let Some(bytes) = self.snapshot.blob(hash)? {
+            return Ok(Some(bytes.len() as u64));
         }
         match fs::metadata(self.store.object_path(hash)) {
             Ok(metadata) => Ok(Some(metadata.len())),
@@ -970,8 +829,7 @@ impl StoreReader<'_> {
     /// # Errors
     /// Returns an error if the blob cannot be read or opened.
     pub fn open_blob(&self, hash: &Hash) -> Result<Option<BlobReader>, Error> {
-        if let Some(guard) = self.table.get(hash).map_err(redb_err)? {
-            let bytes = guard.value();
+        if let Some(bytes) = self.snapshot.blob(hash)? {
             let len = bytes.len() as u64;
             return Ok(Some(BlobReader {
                 inner: BlobInner::Inline(std::io::Cursor::new(bytes)),
@@ -996,11 +854,7 @@ impl StoreReader<'_> {
     /// # Errors
     /// Returns an error if the store cannot be read.
     pub fn list(&self) -> Result<Vec<Hash>, Error> {
-        let mut set: BTreeSet<Hash> = BTreeSet::new();
-        for item in self.table.iter().map_err(redb_err)? {
-            let (key, _value) = item.map_err(redb_err)?;
-            set.insert(key.value());
-        }
+        let mut set: BTreeSet<Hash> = self.snapshot.blobs()?.into_iter().collect();
         set.extend(self.store.list_files()?);
         Ok(set.into_iter().collect())
     }
@@ -1064,7 +918,7 @@ impl std::io::Seek for BlobReader {
 /// not visible. Large blobs are written (and synced) when `insert`
 /// is called, before the commit.
 pub struct WriteTxn<'a> {
-    txn: redb::WriteTransaction,
+    batch: Box<dyn Batch + 'a>,
     store: &'a Store,
 }
 
@@ -1089,8 +943,7 @@ impl WriteTxn<'_> {
             });
         }
         if bytes.len() < self.store.inline_max {
-            let mut table = self.txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
-            table.insert(hash, bytes.to_vec()).map_err(redb_err)?;
+            self.batch.insert_blob(hash, bytes)?;
         } else {
             self.store.write_file_bytes(&actual, bytes)?;
         }
@@ -1138,10 +991,7 @@ impl WriteTxn<'_> {
     /// Returns an error if the blob cannot be removed.
     pub fn remove(&mut self, hash: &Hash) -> Result<(), Error> {
         // Remove the entry from the database, if any.
-        {
-            let mut table = self.txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
-            table.remove(hash).map_err(redb_err)?;
-        }
+        self.batch.remove_blob(hash)?;
         // Remove the file, if any.
         let path = self.store.object_path(hash);
         if path.exists() {
@@ -1168,12 +1018,10 @@ impl WriteTxn<'_> {
                 transitions: Vec::new(),
             };
             let document = snapshots.to_cjson().map_err(|e| history_err(&e))?;
-            let mut table = self.txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
-            table
-                .insert(history.repository.as_str(), document.into_bytes())
-                .map_err(redb_err)?;
+            self.batch
+                .put_history_document(&history.repository, document.as_bytes())?;
         }
-        self.delete_records(&history.repository)?;
+        self.batch.delete_records(&history.repository)?;
         for record in &history.transitions {
             self.insert_record(&history.repository, record.as_ref())?;
         }
@@ -1193,11 +1041,8 @@ impl WriteTxn<'_> {
             transitions: Vec::new(),
         };
         let document = snapshots.to_cjson().map_err(|e| history_err(&e))?;
-        let mut table = self.txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
-        table
-            .insert(history.repository.as_str(), document.into_bytes())
-            .map_err(redb_err)?;
-        Ok(())
+        self.batch
+            .put_history_document(&history.repository, document.as_bytes())
     }
 
     /// Stage one transition record of `repository` (protocol §4.0),
@@ -1211,16 +1056,13 @@ impl WriteTxn<'_> {
         repository: &str,
         record: crate::history::RecordRef<'_>,
     ) -> Result<(), Error> {
+        let Some(document) = self.batch.history_document(repository)? else {
+            return Err(Error::NoHistory {
+                repository: repository.to_string(),
+            });
+        };
         let snapshots = {
-            let txn = &self.txn;
-            let table = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
-            let Some(guard) = table.get(repository).map_err(redb_err)? else {
-                return Err(Error::NoHistory {
-                    repository: repository.to_string(),
-                });
-            };
-            let value = guard.value();
-            let text = text_of(&value)?;
+            let text = text_of(&document)?;
             crate::history::History::from_cjson(text).map_err(|e| history_err(&e))?
         };
         snapshots
@@ -1235,39 +1077,9 @@ impl WriteTxn<'_> {
         repository: &str,
         record: crate::history::RecordRef<'_>,
     ) -> Result<(), Error> {
-        let key = record_key(repository, record.result.seq, record.tid);
         let value = record.to_cjson().map_err(|e| history_err(&e))?;
-        let mut table = self.txn.open_table(TRANSITIONS_TABLE).map_err(redb_err)?;
-        table
-            .insert(key.as_str(), value.into_bytes())
-            .map_err(redb_err)?;
-        Ok(())
-    }
-
-    /// Stage the removal of every transition record of `repository`.
-    fn delete_records(&mut self, repository: &str) -> Result<(), Error> {
-        let prefix = record_prefix(repository);
-        let mut keys: Vec<String> = Vec::new();
-        {
-            let table = self.txn.open_table(TRANSITIONS_TABLE).map_err(redb_err)?;
-            let range = table.range(prefix.as_str()..).map_err(redb_err)?;
-            for item in range {
-                let (key, _) = item.map_err(redb_err)?;
-                let key = key.value();
-                if !key.starts_with(prefix.as_str()) {
-                    break;
-                }
-                keys.push(key.to_string());
-            }
-        }
-        if keys.is_empty() {
-            return Ok(());
-        }
-        let mut table = self.txn.open_table(TRANSITIONS_TABLE).map_err(redb_err)?;
-        for key in keys {
-            table.remove(key.as_str()).map_err(redb_err)?;
-        }
-        Ok(())
+        self.batch
+            .put_record(repository, record.result.seq, record.tid, value.as_bytes())
     }
 
     /// Commit the transaction, persisting all staged changes.
@@ -1275,7 +1087,7 @@ impl WriteTxn<'_> {
     /// # Errors
     /// Returns an error if the commit fails.
     pub fn commit(self) -> Result<(), Error> {
-        self.txn.commit().map_err(redb_err)
+        self.batch.commit()
     }
 }
 
@@ -1319,42 +1131,28 @@ fn remove_stale_tmp_files(root: &Path) -> Result<(), Error> {
 /// Create the tables, then check the format version and migrate an older
 /// store, all in one transaction: a store is either left as it was or
 /// brought fully up to date.
-fn ensure_tables(db: &Database) -> Result<(), Error> {
-    let txn = db.begin_write().map_err(redb_err)?;
-    // Create every table, so an empty store has the current layout.
-    {
-        let _blobs = txn.open_table(BLOBS_TABLE).map_err(redb_err)?;
-        let _histories = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
-        let _records = txn.open_table(TRANSITIONS_TABLE).map_err(redb_err)?;
-    }
-    let found = {
-        let meta = txn.open_table(META_TABLE).map_err(redb_err)?;
-        meta.get(FORMAT_KEY)
-            .map_err(redb_err)?
-            .map_or(1, |v| v.value())
-    };
+fn check_format(backend: &dyn Backend) -> Result<(), Error> {
+    let mut batch = backend.write()?;
+    batch.prepare()?;
+    let found = batch.format()?.unwrap_or(1);
     if found > FORMAT_VERSION {
         return Err(Error::UnsupportedFormat {
             found,
             supported: FORMAT_VERSION,
         });
     }
-    migrate(&txn, found)?;
-    {
-        let mut meta = txn.open_table(META_TABLE).map_err(redb_err)?;
-        meta.insert(FORMAT_KEY, FORMAT_VERSION).map_err(redb_err)?;
-    }
-    txn.commit().map_err(redb_err)?;
-    Ok(())
+    migrate(&mut *batch, found)?;
+    batch.set_format(FORMAT_VERSION)?;
+    batch.commit()
 }
 
 /// Bring a store from format `from` up to [`FORMAT_VERSION`], inside the
 /// opening transaction. Each format change adds one step here, from the
 /// oldest; format 1 is the first.
-fn migrate(txn: &redb::WriteTransaction, from: u64) -> Result<(), Error> {
+fn migrate(batch: &mut dyn Batch, from: u64) -> Result<(), Error> {
     debug_assert!(from <= FORMAT_VERSION);
     if from < 2 {
-        records_one_by_one(txn)?;
+        records_one_by_one(batch)?;
     }
     Ok(())
 }
@@ -1362,52 +1160,39 @@ fn migrate(txn: &redb::WriteTransaction, from: u64) -> Result<(), Error> {
 /// Format 2 stores each transition record as a value of its own, keyed by
 /// the repository and the result sequence number, with the repository's
 /// document holding only its snapshots (DESIGN §3.1).
-fn records_one_by_one(txn: &redb::WriteTransaction) -> Result<(), Error> {
-    let mut documents: Vec<(String, Vec<u8>)> = Vec::new();
-    {
-        let table = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
-        let iter = table.iter().map_err(redb_err)?;
-        for item in iter {
-            let (key, value) = item.map_err(redb_err)?;
-            documents.push((key.value().to_string(), value.value()));
-        }
-    }
-    let mut histories = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
-    let mut records = txn.open_table(TRANSITIONS_TABLE).map_err(redb_err)?;
-    for (repository, bytes) in documents {
-        let text = text_of(&bytes)?;
+fn records_one_by_one(batch: &mut dyn Batch) -> Result<(), Error> {
+    let documents: Vec<(String, Vec<u8>)> = batch
+        .history_ids()?
+        .into_iter()
+        .filter_map(|repository| {
+            batch
+                .history_document(&repository)
+                .ok()
+                .flatten()
+                .map(|document| (repository, document))
+        })
+        .collect();
+    for (repository, document) in documents {
+        let text = text_of(&document)?;
         let history = crate::history::History::from_cjson(text).map_err(|e| history_err(&e))?;
         let snapshots = crate::history::History {
-            repository: history.repository.clone(),
+            repository: repository.clone(),
             snapshots: history.snapshots,
             transitions: Vec::new(),
         };
         let document = snapshots.to_cjson().map_err(|e| history_err(&e))?;
         for record in &history.transitions {
-            let key = record_key(&repository, record.result.seq, &record.tid);
             let value = record.to_cjson().map_err(|e| history_err(&e))?;
-            records
-                .insert(key.as_str(), value.into_bytes())
-                .map_err(redb_err)?;
+            batch.put_record(
+                &repository,
+                record.result.seq,
+                &record.tid,
+                value.as_bytes(),
+            )?;
         }
-        histories
-            .insert(repository.as_str(), document.into_bytes())
-            .map_err(redb_err)?;
+        batch.put_history_document(&repository, document.as_bytes())?;
     }
     Ok(())
-}
-
-/// The key prefix of a repository's transition records.
-fn record_prefix(repository: &str) -> String {
-    format!("{repository}\u{0}")
-}
-
-/// The key of one transition record: the repository, the result sequence
-/// number padded so keys sort oldest first, and the `tid`. Several
-/// transitions can produce the same snapshot (protocol §4.2.2), so the
-/// `tid` is part of the key.
-fn record_key(repository: &str, seq: u64, tid: &str) -> String {
-    format!("{repository}\u{0}{seq:020}\u{0}{tid}")
 }
 
 /// A stored value as text, or the corruption report for one that is not
@@ -1419,15 +1204,13 @@ fn text_of(bytes: &[u8]) -> Result<&str, Error> {
 
 /// The repository's document: its snapshots, with no transition records.
 fn read_history_document(
-    txn: &redb::ReadTransaction,
+    snapshot: &dyn Snapshot,
     repository: &str,
 ) -> Result<Option<crate::history::History>, Error> {
-    let table = txn.open_table(HISTORIES_TABLE).map_err(redb_err)?;
-    let Some(guard) = table.get(repository).map_err(redb_err)? else {
+    let Some(document) = snapshot.history_document(repository)? else {
         return Ok(None);
     };
-    let value = guard.value();
-    let text = text_of(&value)?;
+    let text = text_of(&document)?;
     Ok(Some(
         crate::history::History::from_cjson(text).map_err(|e| history_err(&e))?,
     ))
@@ -1440,14 +1223,6 @@ fn history_err(e: &crate::history::Error) -> Error {
         std::io::ErrorKind::InvalidData,
         e.to_string(),
     ))
-}
-
-/// Convert a redb error into the store error type.
-fn redb_err<E>(e: E) -> Error
-where
-    E: Into<redb::Error>,
-{
-    Error::Redb(e.into())
 }
 
 #[cfg(test)]
@@ -1464,27 +1239,11 @@ mod tests {
     }
 
     fn format_of(root: &Path) -> Option<u64> {
-        let db = Database::open(root.join(DB_FILE)).unwrap();
-        let txn = db.begin_read().unwrap();
-        let meta = txn.open_table(META_TABLE).ok()?;
-        meta.get(FORMAT_KEY).unwrap().map(|v| v.value())
+        crate::backend::redb::format_of(&root.join(DB_FILE))
     }
 
     fn set_format(root: &Path, format: Option<u64>) {
-        let db = Database::open(root.join(DB_FILE)).unwrap();
-        let txn = db.begin_write().unwrap();
-        match format {
-            Some(format) => {
-                txn.open_table(META_TABLE)
-                    .unwrap()
-                    .insert(FORMAT_KEY, format)
-                    .unwrap();
-            }
-            None => {
-                txn.delete_table(META_TABLE).unwrap();
-            }
-        }
-        txn.commit().unwrap();
+        crate::backend::redb::set_format(&root.join(DB_FILE), format);
     }
 
     #[test]
@@ -1620,19 +1379,11 @@ mod tests {
         // document.
         let document = history.to_cjson().unwrap();
         drop(Store::open(&root).unwrap());
-        {
-            let db = Database::open(root.join(DB_FILE)).unwrap();
-            let txn = db.begin_write().unwrap();
-            txn.open_table(HISTORIES_TABLE)
-                .unwrap()
-                .insert("crates-top5000", document.clone().into_bytes())
-                .unwrap();
-            txn.open_table(META_TABLE)
-                .unwrap()
-                .insert(FORMAT_KEY, 1u64)
-                .unwrap();
-            txn.commit().unwrap();
-        }
+        crate::backend::redb::put_format_1_history(
+            &root.join(DB_FILE),
+            "crates-top5000",
+            document.as_bytes(),
+        );
         let store = Store::open(&root).unwrap();
         let migrated = store.history("crates-top5000").unwrap().unwrap();
         assert_eq!(migrated, history);
@@ -1983,13 +1734,6 @@ mod tests {
         // Exactly 64 lowercase hex characters is accepted.
         assert!(Hash::from_hex(&"0".repeat(64)).is_ok());
         assert!(Hash::from_hex(&"f".repeat(64)).is_ok());
-    }
-
-    #[test]
-    fn hash_is_a_fixed_width_redb_key() {
-        use redb::Value;
-        // 32-byte keys instead of 64-byte hex strings (S6).
-        assert_eq!(<Hash as Value>::fixed_width(), Some(32));
     }
 
     /// A repository with two snapshots and one whole transition record.

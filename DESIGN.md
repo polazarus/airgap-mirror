@@ -50,6 +50,7 @@ How to run it for a given security level (one-way, paper feedback, reviewed repo
   - **large blobs** stay plain files, `objects/<hh>/<hex>`, streamed to clients and written by temp file, hash check and rename.
 - **Metadata** is in the same database: repository state, kept roots, the missing set `M`, live pointers, staging state, histories (each with its snapshots and one entry per exported transition) and the fetch index online.
 - **Cache:** each open database has a page cache of 64 MiB by default, set with `agm --db-cache <MiB>`; redb's own default is 1 GiB per database (R29).
+- **Backend seam:** the database sits behind an internal trait, `agm-core::backend`: blobs, the history document and its per-transition records, the format number, a write batch with commit, a read snapshot and space statistics. `store.rs` keeps every rule of the store and the only place the engine is named is its `redb` implementation, so a second engine need not imitate redb's tables (R33).
 - **Staging** on the offline side is a second store of the same kind, `staging/blobs/`: small blobs wait in memory and are written in batches of up to 8 MiB, one transaction each, and a volume counts as staged only after its blobs are written.
   - Applying a transition (protocol §6.3) commits blobs, `M`, kept roots, state and the live pointer **in one transaction**, so a crash can't leave them inconsistent.
   - Thousands of small blobs share one commit and one `fsync`.
@@ -759,7 +760,7 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 
 #### Before phase 2
 
-*Status (2026-12-12): done, apart from R31, R33 and R34 (`docs/tasks.md`). R33–R34 come before phase 2b; R31 needs a machine with the disk, and comes before a site mirrors a full apt suite.* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
+*Status (2026-12-12): done, apart from R31 and R34 (`docs/tasks.md`). R34 comes before phase 2b; R31 needs a machine with the disk, and comes before a site mirrors a full apt suite.* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
 
 **Check C5, scale:** a synthetic store with a million small blobs and 100 GB of large ones. Time import, export (the carried-set walk, R13), GC, `verify` and serving. Record the result here; anything that does not scale becomes a task before phase 2b.
 
@@ -930,4 +931,4 @@ No design decision is open, apart from the licence (§11.2) and the store engine
 
 One follow-up is recorded from C1: rPGP 0.22's crypto stack carries four advisories with no fixed release. They are ignored with reasons in `deny.toml` and analysed in §4; re-run C1 when rPGP 0.23 appears, and treat a cryptography fix in `ml-dsa` or `curve25519-dalek` as a reason to patch the dependency tree even without a new rPGP release.
 
-**The store engine.** redb is kept for now: its page cliff is avoided by the 3 KiB inline limit, and what remains of C5's costs is `agm`'s own (R32 removed the last copies; §11.3). Two of its limits may matter later: copy-on-write pages rewritten up to the root on every change, and one process per database, so a separate `agm serve` cannot read while `agm import` writes (proposal §3). R33 puts the engine behind a trait and R34 measures fjall, a pure-Rust log-structured store that keeps large values apart. LMDB and SQLite would allow readers in other processes, but bring C code, against decision 21. If R31 or serving from a separate process needs more, the fit for immutable, content-addressed blobs is append-only pack files with a sorted index, with a small database for the metadata.
+**The store engine.** redb is kept for now: its page cliff is avoided by the 3 KiB inline limit, and what remains of C5's costs is `agm`'s own (R32 removed the last copies; §11.3). Two of its limits may matter later: copy-on-write pages rewritten up to the root on every change, and one process per database, so a separate `agm serve` cannot read while `agm import` writes (proposal §3). The engine is behind a trait now (§3.1, R33), and R34 measures fjall, a pure-Rust log-structured store that keeps large values apart, against it. LMDB and SQLite would allow readers in other processes, but bring C code, against decision 21. If R31 or serving from a separate process needs more, the fit for immutable, content-addressed blobs is append-only pack files with a sorted index, with a small database for the metadata.

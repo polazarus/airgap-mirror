@@ -7,6 +7,8 @@
 //! file names (protocol §5.2, §5.8), git ref lists and have lists
 //! (protocol §3.4, §4.4), and the tier-1 report (protocol §4.3).
 
+mod backend;
+
 pub mod build;
 pub mod carry;
 pub mod cjson;

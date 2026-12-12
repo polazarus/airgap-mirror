@@ -1,0 +1,411 @@
+//! The `redb` backend (R33, DESIGN §3.1).
+//!
+//! `redb` is a pure-Rust embedded store: one file, atomic commits, a page
+//! cache. The store's four tables live here and nowhere else:
+//!
+//! - `blobs`: the inline blobs, keyed by their 32-byte hash;
+//! - `histories`: one document per repository, its snapshots only;
+//! - `transitions`: one entry per transition record, keyed
+//!   `<repository>\0<result seq:020>\0<tid>`, so keys sort oldest first and
+//!   two transitions that produce the same snapshot stay apart;
+//! - `meta`: the format version.
+
+use std::path::Path;
+
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+
+use super::{Backend, Batch, Snapshot};
+use crate::store::{Error, Hash, Space};
+
+const BLOBS_TABLE: TableDefinition<Hash, Vec<u8>> = TableDefinition::new("blobs");
+const HISTORIES_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("histories");
+const TRANSITIONS_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("transitions");
+const META_TABLE: TableDefinition<&str, u64> = TableDefinition::new("meta");
+
+/// The key of the format version in the `meta` table.
+const FORMAT_KEY: &str = "format";
+
+impl redb::Value for Hash {
+    type SelfType<'a>
+        = Hash
+    where
+        Self: 'a;
+    type AsBytes<'a>
+        = [u8; 32]
+    where
+        Self: 'a;
+
+    fn fixed_width() -> Option<usize> {
+        Some(32)
+    }
+
+    fn from_bytes<'a>(data: &'a [u8]) -> Self::SelfType<'a>
+    where
+        Self: 'a,
+    {
+        let mut out = [0u8; 32];
+        out.copy_from_slice(data);
+        Hash::from_bytes(out)
+    }
+
+    fn as_bytes<'a, 'b: 'a>(value: &'a Self::SelfType<'b>) -> Self::AsBytes<'a>
+    where
+        Self: 'b,
+    {
+        *value.as_bytes()
+    }
+
+    fn type_name() -> redb::TypeName {
+        redb::TypeName::new("agm_core::store::Hash")
+    }
+}
+
+impl redb::Key for Hash {
+    fn compare(data1: &[u8], data2: &[u8]) -> std::cmp::Ordering {
+        data1.cmp(data2)
+    }
+}
+
+/// The `redb` database of one store.
+pub(crate) struct Redb {
+    db: Database,
+}
+
+/// Open the database at `path`, with a page cache of `cache_bytes`.
+pub(crate) fn open(path: &Path, cache_bytes: usize) -> Result<Redb, Error> {
+    let db = Database::builder()
+        .set_cache_size(cache_bytes)
+        .create(path)
+        .map_err(err)?;
+    Ok(Redb { db })
+}
+
+/// An in-memory database, for tests: the same code paths, no fsync per
+/// commit.
+#[cfg(test)]
+pub(crate) fn open_in_memory() -> Result<Redb, Error> {
+    let db = Database::builder()
+        .create_with_backend(redb::backends::InMemoryBackend::new())
+        .map_err(err)?;
+    Ok(Redb { db })
+}
+
+/// Create every table in this transaction, so a new store has the current
+/// layout and a read of an empty table works.
+fn create_tables(txn: &redb::WriteTransaction) -> Result<(), Error> {
+    let _blobs = txn.open_table(BLOBS_TABLE).map_err(err)?;
+    let _histories = txn.open_table(HISTORIES_TABLE).map_err(err)?;
+    let _records = txn.open_table(TRANSITIONS_TABLE).map_err(err)?;
+    let _meta = txn.open_table(META_TABLE).map_err(err)?;
+    Ok(())
+}
+
+/// The key prefix of a repository's transition records.
+fn record_prefix(repository: &str) -> String {
+    format!("{repository}\u{0}")
+}
+
+/// The key of one transition record: the repository, the result sequence
+/// number padded so keys sort oldest first, and the `tid` (protocol §4.2.2).
+fn record_key(repository: &str, seq: u64, tid: &str) -> String {
+    format!("{repository}\u{0}{seq:020}\u{0}{tid}")
+}
+
+impl Backend for Redb {
+    fn read(&self) -> Result<Box<dyn Snapshot + '_>, Error> {
+        Ok(Box::new(Readers {
+            txn: self.db.begin_read().map_err(err)?,
+        }))
+    }
+
+    fn write(&self) -> Result<Box<dyn Batch + '_>, Error> {
+        Ok(Box::new(Writers {
+            txn: self.db.begin_write().map_err(err)?,
+        }))
+    }
+
+    fn space(&self) -> Result<Space, Error> {
+        let txn = self.db.begin_write().map_err(err)?;
+        let stats = txn.stats().map_err(err)?;
+        let inline_blobs =
+            ReadableTableMetadata::len(&txn.open_table(BLOBS_TABLE).map_err(err)?).map_err(err)?;
+        txn.abort().map_err(err)?;
+        let page = stats.page_size() as u64;
+        Ok(Space {
+            inline_blobs,
+            allocated_bytes: stats.allocated_pages() * page,
+            stored_bytes: stats.stored_bytes(),
+            metadata_bytes: stats.metadata_bytes(),
+            fragmented_bytes: stats.fragmented_bytes(),
+        })
+    }
+}
+
+/// The reads of one view, over a read transaction or a write one.
+macro_rules! reads {
+    ($type:ty) => {
+        impl $type {
+            fn blob(&self, hash: &Hash) -> Result<Option<Vec<u8>>, Error> {
+                let table = self.txn.open_table(BLOBS_TABLE).map_err(err)?;
+                let entry = table.get(hash).map_err(err)?;
+                Ok(entry.map(|guard| guard.value()))
+            }
+
+            fn contains_blob(&self, hash: &Hash) -> Result<bool, Error> {
+                let table = self.txn.open_table(BLOBS_TABLE).map_err(err)?;
+                // The guard is dropped without copying the blob.
+                Ok(table.get(hash).map_err(err)?.is_some())
+            }
+
+            fn blobs(&self) -> Result<Vec<Hash>, Error> {
+                let table = self.txn.open_table(BLOBS_TABLE).map_err(err)?;
+                let mut hashes = Vec::new();
+                for item in table.iter().map_err(err)? {
+                    let (key, _value) = item.map_err(err)?;
+                    hashes.push(key.value());
+                }
+                Ok(hashes)
+            }
+
+            fn history_document(&self, repository: &str) -> Result<Option<Vec<u8>>, Error> {
+                let table = self.txn.open_table(HISTORIES_TABLE).map_err(err)?;
+                let entry = table.get(repository).map_err(err)?;
+                Ok(entry.map(|guard| guard.value()))
+            }
+
+            fn history_ids(&self) -> Result<Vec<String>, Error> {
+                let table = self.txn.open_table(HISTORIES_TABLE).map_err(err)?;
+                let mut ids = Vec::new();
+                for item in table.iter().map_err(err)? {
+                    let (key, _value) = item.map_err(err)?;
+                    ids.push(key.value().to_string());
+                }
+                Ok(ids)
+            }
+
+            fn records(&self, repository: &str) -> Result<Vec<Vec<u8>>, Error> {
+                let table = self.txn.open_table(TRANSITIONS_TABLE).map_err(err)?;
+                let prefix = record_prefix(repository);
+                let mut records = Vec::new();
+                for item in table.range(prefix.as_str()..).map_err(err)? {
+                    let (key, value) = item.map_err(err)?;
+                    if !key.value().starts_with(prefix.as_str()) {
+                        break;
+                    }
+                    records.push(value.value());
+                }
+                Ok(records)
+            }
+
+            fn has_record(&self, repository: &str, tid: &str) -> Result<bool, Error> {
+                let table = self.txn.open_table(TRANSITIONS_TABLE).map_err(err)?;
+                let prefix = record_prefix(repository);
+                for item in table.range(prefix.as_str()..).map_err(err)? {
+                    let (key, _value) = item.map_err(err)?;
+                    let key = key.value();
+                    if !key.starts_with(prefix.as_str()) {
+                        break;
+                    }
+                    if key.rsplit('\u{0}').next() == Some(tid) {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+        }
+
+        impl Snapshot for $type {
+            fn blob(&self, hash: &Hash) -> Result<Option<Vec<u8>>, Error> {
+                self.blob(hash)
+            }
+
+            fn contains_blob(&self, hash: &Hash) -> Result<bool, Error> {
+                self.contains_blob(hash)
+            }
+
+            fn blobs(&self) -> Result<Vec<Hash>, Error> {
+                self.blobs()
+            }
+
+            fn history_document(&self, repository: &str) -> Result<Option<Vec<u8>>, Error> {
+                self.history_document(repository)
+            }
+
+            fn history_ids(&self) -> Result<Vec<String>, Error> {
+                self.history_ids()
+            }
+
+            fn records(&self, repository: &str) -> Result<Vec<Vec<u8>>, Error> {
+                self.records(repository)
+            }
+
+            fn has_record(&self, repository: &str, tid: &str) -> Result<bool, Error> {
+                self.has_record(repository, tid)
+            }
+        }
+    };
+}
+
+/// A read snapshot: one read transaction.
+struct Readers {
+    txn: redb::ReadTransaction,
+}
+
+/// A batch: one write transaction, which also reads what it stages.
+struct Writers {
+    txn: redb::WriteTransaction,
+}
+
+reads!(Readers);
+reads!(Writers);
+
+impl Batch for Writers {
+    fn insert_blob(&mut self, hash: &Hash, bytes: &[u8]) -> Result<(), Error> {
+        let mut table = self.txn.open_table(BLOBS_TABLE).map_err(err)?;
+        table.insert(hash, bytes.to_vec()).map_err(err)?;
+        Ok(())
+    }
+
+    fn remove_blob(&mut self, hash: &Hash) -> Result<(), Error> {
+        let mut table = self.txn.open_table(BLOBS_TABLE).map_err(err)?;
+        table.remove(hash).map_err(err)?;
+        Ok(())
+    }
+
+    fn put_history_document(&mut self, repository: &str, text: &[u8]) -> Result<(), Error> {
+        let mut table = self.txn.open_table(HISTORIES_TABLE).map_err(err)?;
+        table.insert(repository, text.to_vec()).map_err(err)?;
+        Ok(())
+    }
+
+    fn put_record(
+        &mut self,
+        repository: &str,
+        seq: u64,
+        tid: &str,
+        text: &[u8],
+    ) -> Result<(), Error> {
+        let key = record_key(repository, seq, tid);
+        let mut table = self.txn.open_table(TRANSITIONS_TABLE).map_err(err)?;
+        table.insert(key.as_str(), text.to_vec()).map_err(err)?;
+        Ok(())
+    }
+
+    fn delete_records(&mut self, repository: &str) -> Result<(), Error> {
+        let prefix = record_prefix(repository);
+        let mut keys: Vec<String> = Vec::new();
+        {
+            let table = self.txn.open_table(TRANSITIONS_TABLE).map_err(err)?;
+            for item in table.range(prefix.as_str()..).map_err(err)? {
+                let (key, _value) = item.map_err(err)?;
+                let key = key.value();
+                if !key.starts_with(prefix.as_str()) {
+                    break;
+                }
+                keys.push(key.to_string());
+            }
+        }
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let mut table = self.txn.open_table(TRANSITIONS_TABLE).map_err(err)?;
+        for key in keys {
+            table.remove(key.as_str()).map_err(err)?;
+        }
+        Ok(())
+    }
+
+    fn history_document(&mut self, repository: &str) -> Result<Option<Vec<u8>>, Error> {
+        Writers::history_document(self, repository)
+    }
+
+    fn history_ids(&mut self) -> Result<Vec<String>, Error> {
+        Writers::history_ids(self)
+    }
+
+    fn prepare(&mut self) -> Result<(), Error> {
+        create_tables(&self.txn)
+    }
+
+    fn format(&mut self) -> Result<Option<u64>, Error> {
+        let table = self.txn.open_table(META_TABLE).map_err(err)?;
+        Ok(table
+            .get(FORMAT_KEY)
+            .map_err(err)?
+            .map(|value| value.value()))
+    }
+
+    fn set_format(&mut self, format: u64) -> Result<(), Error> {
+        let mut table = self.txn.open_table(META_TABLE).map_err(err)?;
+        table.insert(FORMAT_KEY, format).map_err(err)?;
+        Ok(())
+    }
+
+    fn commit(self: Box<Self>) -> Result<(), Error> {
+        self.txn.commit().map_err(err)
+    }
+}
+
+/// Wrap a `redb` error as the store's backend error.
+fn err<E>(e: E) -> Error
+where
+    E: Into<redb::Error>,
+{
+    let e: redb::Error = e.into();
+    Error::Backend(Box::new(e))
+}
+
+#[cfg(test)]
+pub(crate) fn format_of(path: &Path) -> Option<u64> {
+    let db = Database::open(path).unwrap();
+    let txn = db.begin_read().unwrap();
+    let meta = txn.open_table(META_TABLE).ok()?;
+    meta.get(FORMAT_KEY).unwrap().map(|value| value.value())
+}
+
+#[cfg(test)]
+pub(crate) fn set_format(path: &Path, format: Option<u64>) {
+    let db = Database::open(path).unwrap();
+    let txn = db.begin_write().unwrap();
+    match format {
+        Some(format) => {
+            txn.open_table(META_TABLE)
+                .unwrap()
+                .insert(FORMAT_KEY, format)
+                .unwrap();
+        }
+        None => {
+            txn.delete_table(META_TABLE).unwrap();
+        }
+    }
+    txn.commit().unwrap();
+}
+
+/// Write a history document the way a format 1 store did: one value per
+/// repository, holding its snapshots and every transition record.
+#[cfg(test)]
+pub(crate) fn put_format_1_history(path: &Path, repository: &str, document: &[u8]) {
+    let db = Database::open(path).unwrap();
+    let txn = db.begin_write().unwrap();
+    txn.open_table(HISTORIES_TABLE)
+        .unwrap()
+        .insert(repository, document.to_vec())
+        .unwrap();
+    txn.open_table(META_TABLE)
+        .unwrap()
+        .insert(FORMAT_KEY, 1u64)
+        .unwrap();
+    txn.commit().unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hash_is_a_fixed_width_key() {
+        use redb::Value;
+        // 32-byte keys instead of 64-byte hex strings (S6).
+        assert_eq!(<Hash as Value>::fixed_width(), Some(32));
+    }
+}

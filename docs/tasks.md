@@ -2,7 +2,7 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and is ticked in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a (A1–A14) can start now; B1, a written study, can go beside it. R33–R34 come before the rest of phase 2b (B2–B12). R31, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
+**Order.** Phase 2a (A1–A14) can start now; B1, a written study, can go beside it. R34 comes before the rest of phase 2b (B2–B12). R31, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
 
 ## Open
 
@@ -10,13 +10,6 @@ The plan's next steps, broken into tasks, and other open work. The phases are pl
 
 Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.3, check C5). Only R31 needs more disk than this machine has.
 
-- [ ] **R33. A storage backend trait in `agm-core`.** Only `store.rs` uses redb's API. Put that use behind an internal trait:
-  - blobs: get, contains, size, insert, remove, list;
-  - the history document, the transition records and the `meta` tables;
-  - a write batch with commit, and a read snapshot (for `StoreReader`);
-  - space statistics.
-
-  `Store`, `WriteTxn` and `StoreReader` keep their public API, and `Error::Redb` becomes a backend error. This is a refactor with no change in behaviour or on disk. *Done when* every test passes unchanged and no redb type appears outside the redb backend.
 - [ ] **R34. Measure fjall against redb.** Spike a fjall backend behind a Cargo feature (redb stays the default).
   - **Selecting the backend:** both may compile together, since features add up. The store records its backend in a marker file, and a store of the other backend is refused with a clear message, as R23 refuses a newer format.
   - **Measuring:** run `scale_check` and the serve benchmark (`bench_serve`) with each backend at 100,000 and 300,000 files, registry-like sizes and tiny ones. Compare time, peak memory and disk.
@@ -160,6 +153,7 @@ Each line is one commit; `git log` has the details.
 - **R29** a 64 MiB redb cache per store, set with `agm --db-cache`.
 - **R30** per-file JSON lists are written and parsed piecewise, not as trees.
 - **R32** the file list is held once: export moves the transitions into the plans and the manifest, the import keys its expected files by hash, `History::validate` copies nothing, and a history stores one entry per transition record (store format 2); export peak down 67 MiB and import peak 8 MiB at 100,000 files (DESIGN §11.3).
+- **R33** the database is behind an internal trait (`agm-core::backend`): blobs, history document and records, format, batches, snapshots and space; only `backend/redb.rs` names redb, and the public store API and the on-disk format are unchanged.
 
 ### Phase 1 (P1–P14)
 
