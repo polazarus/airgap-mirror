@@ -760,7 +760,7 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 
 #### Before phase 2
 
-*Status (2026-12-12): done, apart from R31 (`docs/tasks.md`), which needs a machine with the disk and comes before a site mirrors a full apt suite.* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
+*Status (2026-12-12): done, apart from R31a and R31b (`docs/tasks.md`): the small half runs on this machine, the large half and the real apt suite need a machine with the disk.* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
 
 **Check C5, scale:** a synthetic store with a million small blobs and 100 GB of large ones. Time import, export (the carried-set walk, R13), GC, `verify` and serving. Record the result here; anything that does not scale becomes a task before phase 2b.
 
@@ -798,6 +798,25 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
   | online GC | 3.7 s | 2.3 s |
 
   The export peak fell by 67 MiB: `plan_volumes` and `write_volume` now take their transitions by value, so the plan's copy becomes the volume's instead of a second one, and a volume builds its manifest first and derives every later step (the payload index, the structural walk, the archives) from it instead of holding a map beside the plan and the manifest. The import peak fell by 8 MiB: its expected files are keyed by hash now, not by logical path. A history no longer sits in one `redb` value either: an export appends one entry per transition record and `agm plan`, `agm verify --online` and online GC read only the snapshots, which is where `plan` (1.6 s to 0.9 s) and online GC (3.7 s to 2.3 s) stopped loading every file list of a repository (store format 2, §3.1). The other steps do the same work; their times varied between the two runs with the machine's load, and site verify's 15.7 s against 5.7 s is that variance, not a change. What remains at the peaks is redb's page cache (64 MiB per open store) and the volume's own data.
+
+  *R31a (2026-12-12), C5's small half at a million files,* one run each, 4 cores, 7 GB of RAM, 9–21 GB of free disk; the registry-like run is **one-way** (the online store dropped after the export, the site importing from the volume alone, no second release):
+
+  | Step | 1,000,000 tiny | 1,000,000 registry-like, one-way |
+  |---|---|---|
+  | ingest into the online store | 27.6 s | 247.9 s |
+  | plan | 9.2 s | 8.9 s |
+  | export, full release | 70.7 s, peak 1,583 MiB | 545.2 s, peak 1,586 MiB |
+  | import, full release | 83.2 s, peak 1,455 MiB | 633.9 s, peak 1,387 MiB |
+  | online store on disk | 749 MiB | 7,026 MiB |
+  | volume | 444 MiB | 695 MiB |
+  | site on disk (store + staging) | 598 MiB (326 + 272) | 13,695 MiB (6,875 + 6,820) |
+  | export and import, 1 % release | 9.3 s and 8.7 s | — |
+  | lookup, cold / warm | 181.4 / 175.9 µs | 193.8 / 184.7 µs |
+  | site GC | 14.8 s | 42.8 s |
+  | site verify | 10.4 s | 185.7 s |
+  | online GC | 17.7 s | — |
+
+  Everything but the lookups scales with the file count, though not all linearly: against the 300,000-file tiny run (export 18.0 s, import 19.6 s, GC 2.4 s, verify 2.8 s, warm lookup 2.7 µs) the million-file tiny run is 3.9× for export and 4.2× for import at 3.3× the files, 6.2× for GC and 3.7× for verify; against the 100,000-file registry-like run (export 23.6 s, import 59.4 s, GC 2.0 s, verify 18.4 s) the million-file run is 23× export, 10.7× import, 21× GC and 10.1× verify at ten times the files. **The lookups break:** 175.9 µs warm at a million tiny files against 2.7 µs at 300,000, and 184.7 µs at a million registry-like files against 2.3 µs at 100,000, with the cold pass no worse than the warm one. The tree's nodes and the store no longer fit the 64 MiB node cache (R21) and the 64 MiB `redb` cache (R29), so every lookup and every GC size check goes back to the store; R36 measures it and fixes it. The registry-like run took 35 minutes end to end and peaked at 14.1 GB of disk (site 13.4 GB plus the volume); the same pipeline holding all three copies would need about 21 GB. Both runs were written on a disk 88–95 % full, which flatters none of the times.
 
   *R34 (2026-12-12), fjall against redb behind the backend trait (R33),* on this machine, `scale_check` and `bench_serve` with each engine, no large files, one run each:
 
@@ -942,7 +961,7 @@ No design decision is open, apart from the licence (§11.2) and the store engine
 | C2 | concatenated multi-signer signatures with rPGP and `sqv --signatures N` | 1b, first |
 | C3 | uv's Python download metadata: embedded or fetched at run time | 3, before `agm-src-uv` |
 | C4 | rPGP without default features verifies RSA (`InRelease`, rustup `.asc`) | 2b, after the study (B2) |
-| C5 | the store at scale: a million small blobs and 100 GB of large ones | before phase 2; full size in R31 |
+| C5 | the store at scale: a million small blobs and 100 GB of large ones | before phase 2; full size in R31a (small half) and R31b (large half) |
 
 One follow-up is recorded from C1: rPGP 0.22's crypto stack carries four advisories with no fixed release. They are ignored with reasons in `deny.toml` and analysed in §4; re-run C1 when rPGP 0.23 appears, and treat a cryptography fix in `ml-dsa` or `curve25519-dalek` as a reason to patch the dependency tree even without a new rPGP release.
 

@@ -14,7 +14,11 @@
 //! (default 10, i.e. 1%), its import, lookups, site GC and verify, online
 //! GC. Downloads are skipped: blobs go into the online store and the fetch
 //! index directly, as `agm sync` would leave them. Peak memory is the
-//! process's `VmHWM`, reset before each step; "after" is `VmRSS`. A small file has 1 to `AGM_SCALE_VERSIONS` lines of
+//! process's `VmHWM`, reset before each step; "after" is `VmRSS`. With
+//! `AGM_SCALE_ONE_WAY=1` the online store is dropped after the export and
+//! the site imports from the volume alone, as a deployment flows, so the
+//! data is never held three times at once; the second release and the
+//! online GC are skipped (R31a). A small file has 1 to `AGM_SCALE_VERSIONS` lines of
 //! about 130 bytes (default 300, log-uniform, as in a registry index; 2
 //! gives the tiny files of the first C5 run).
 
@@ -182,6 +186,7 @@ fn scale_check() {
     let large_mib = setting("AGM_SCALE_LARGE_MIB", 8);
     let changed = setting("AGM_SCALE_CHANGED_PERMILLE", 10);
     let versions = setting("AGM_SCALE_VERSIONS", 300);
+    let one_way = setting("AGM_SCALE_ONE_WAY", 0) == 1;
     let dir = agm_testutil::TestDir::new("scale");
     println!(
         "C5: {files} small files, {large_count} x {large_mib} MiB large, {changed}\u{2030} changed"
@@ -203,11 +208,11 @@ fn scale_check() {
         "]\n\n[channel.weekly]\ncadence = \"weekly\"\noverlap = 1\nseed = \"quarterly\"\n",
     );
     fs::write(online_dir.join(CONFIG_FILE), config).unwrap();
-    let online = Online::open(&online_dir).unwrap();
+    let mut online = Some(Online::open(&online_dir).unwrap());
     clock.lap("config with every URL, parsed", "");
 
     ingest(
-        &online,
+        online.as_ref().unwrap(),
         (0..files)
             .map(|n| (urls[n].clone(), small(n, 0, versions)))
             .chain((0..large_count).map(|n| (urls[files + n].clone(), large(n, large_mib)))),
@@ -217,24 +222,35 @@ fn scale_check() {
         &format!("{} MiB online", size_mib(&online_dir)),
     );
 
-    let lines = plan(&online, "2026-12-07T00:00:00Z").unwrap();
+    let lines = plan(online.as_ref().unwrap(), "2026-12-07T00:00:00Z").unwrap();
     clock.lap(
         "plan #1",
         &lines.join("; ")[..24.min(lines.join("; ").len())],
     );
 
-    let first = release(&online, &dir, 1, "2026-12-07T00:00:00Z");
+    let first = release(online.as_ref().unwrap(), &dir, 1, "2026-12-07T00:00:00Z");
     clock.lap(
         "export release #1 (full)",
         &format!("{} MiB volume", size_mib(&first)),
     );
+
+    // One-way, as a deployment flows: the site imports after the online
+    // store is gone, so the data is never held in three places at once
+    // (R31a).
+    if one_way {
+        drop(online.take());
+        fs::remove_dir_all(&online_dir).unwrap();
+        clock.lap("drop the online store (one-way)", "");
+    }
 
     let site = dir.join("site");
     crate::site::init(&site, "scale").unwrap();
     crate::test_signing::trust(&site);
     let report = crate::import::run(&first, &site, true).unwrap();
     assert!(report.ok(), "{:?}", report.notes);
-    println!("  online store: {:?}", online.store.space().unwrap());
+    if let Some(online) = &online {
+        println!("  online store: {:?}", online.store.space().unwrap());
+    }
     println!(
         "  site store:   {:?}",
         ImportStore::open(&site).unwrap().store().space().unwrap()
@@ -256,24 +272,26 @@ fn scale_check() {
     );
     fs::remove_dir_all(&first).unwrap();
 
-    let step = (1000 / changed.max(1)).max(1);
-    ingest(
-        &online,
-        (0..files)
-            .step_by(step)
-            .map(|n| (urls[n].clone(), small(n, 1, versions))),
-    );
-    clock.lap("ingest the changed files", &format!("every {step}th file"));
-    plan(&online, "2026-12-14T00:00:00Z").unwrap();
-    clock.lap("plan #2", "");
-    let second = release(&online, &dir, 2, "2026-12-14T00:00:00Z");
-    clock.lap(
-        "export release #2 (incremental)",
-        &format!("{} MiB volume", size_mib(&second)),
-    );
-    let report = crate::import::run(&second, &site, true).unwrap();
-    assert!(report.ok(), "{:?}", report.notes);
-    clock.lap("import release #2", "");
+    if let Some(online) = &online {
+        let step = (1000 / changed.max(1)).max(1);
+        ingest(
+            online,
+            (0..files)
+                .step_by(step)
+                .map(|n| (urls[n].clone(), small(n, 1, versions))),
+        );
+        clock.lap("ingest the changed files", &format!("every {step}th file"));
+        plan(online, "2026-12-14T00:00:00Z").unwrap();
+        clock.lap("plan #2", "");
+        let second = release(online, &dir, 2, "2026-12-14T00:00:00Z");
+        clock.lap(
+            "export release #2 (incremental)",
+            &format!("{} MiB volume", size_mib(&second)),
+        );
+        let report = crate::import::run(&second, &site, true).unwrap();
+        assert!(report.ok(), "{:?}", report.notes);
+        clock.lap("import release #2", "");
+    }
 
     let store = ImportStore::open(&site).unwrap();
     let live = store.state("big").unwrap().unwrap();
@@ -316,9 +334,11 @@ fn scale_check() {
     );
     drop(store);
 
-    let report = crate::online_gc::gc(&online, "2026-12-15T00:00:00Z".parse().unwrap()).unwrap();
-    clock.lap(
-        "online gc",
-        &format!("{report:?}").chars().take(60).collect::<String>(),
-    );
+    if let Some(online) = &online {
+        let report = crate::online_gc::gc(online, "2026-12-15T00:00:00Z".parse().unwrap()).unwrap();
+        clock.lap(
+            "online gc",
+            &format!("{report:?}").chars().take(60).collect::<String>(),
+        );
+    }
 }
