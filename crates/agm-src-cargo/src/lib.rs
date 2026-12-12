@@ -576,6 +576,180 @@ mod tests {
             .collect()
     }
 
+    // -----------------------------------------------------------------
+    // the real upstream fixtures (A1, tests/fixtures/cargo)
+    // -----------------------------------------------------------------
+
+    /// The real fixture files fetched by hand, from `tests/fixtures/cargo`.
+    fn fixture(name: &str) -> String {
+        let path = format!(
+            "{}/../../tests/fixtures/cargo/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {path}: {e}"))
+    }
+
+    /// The index files of the fixtures, each with the crate it holds.
+    const FIXTURES: [(&str, &str); 5] = [
+        ("serde.json", "serde"),
+        ("tokio.json", "tokio"),
+        ("syn.json", "syn"),
+        ("cc.json", "cc"),
+        ("openssl.json", "openssl"),
+    ];
+
+    #[test]
+    fn the_real_index_files_parse() {
+        for (file, name) in FIXTURES {
+            let text = fixture(file);
+            let entries = parse_index_file(&text).unwrap_or_else(|e| panic!("{file}: {e}"));
+            assert!(!entries.is_empty(), "{file}: no entries");
+            for entry in &entries {
+                assert_eq!(entry.name, name, "{file}: {:?}", entry.version);
+                assert!(
+                    is_valid_version(&entry.version),
+                    "{file}: {:?}",
+                    entry.version
+                );
+            }
+            // Every fixture carries a yanked version, which the plan must
+            // leave out without a pin.
+            assert!(
+                text.contains("\"yanked\":true"),
+                "{file}: no yanked version"
+            );
+        }
+    }
+
+    #[test]
+    fn a_features_v2_line_is_in_the_fixtures_that_have_one() {
+        // cc, syn and tokio carry `features2` with `dep:` entries, which
+        // the planner ignores here and A4 reads.
+        for file in ["cc.json", "syn.json", "tokio.json"] {
+            let text = fixture(file);
+            assert!(text.contains("\"features2\""), "{file}: no features2");
+            assert!(text.contains("\"dep:"), "{file}: no `dep:` feature");
+        }
+        // serde has none: it is the older shape A4 must keep working.
+        assert!(!fixture("serde.json").contains("\"features2\""));
+    }
+
+    #[test]
+    fn a_renamed_dependency_and_target_dependencies_are_in_the_fixture() {
+        // A4 reads `package` and `target`; A1 keeps the file that has them.
+        let text = fixture("openssl.json");
+        assert!(
+            text.contains("\"package\":\"openssl-sys\""),
+            "no renamed dep"
+        );
+        assert!(text.contains("\"target\":"), "no target-specific dep");
+        let entries = parse_index_file(&text).expect("openssl parses");
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.deps.iter().any(|dep| dep.optional)),
+            "no optional dependency"
+        );
+    }
+
+    #[test]
+    fn the_real_index_files_plan_a_snapshot() {
+        for (file, name) in FIXTURES {
+            let entries = parse_index_file(&fixture(file)).expect("parses");
+            let layout = index_path(name).expect("a valid name");
+            let plan = plan_snapshot(&entries, &no_pins(), DEFAULT_BASE_URL).expect("plans");
+            assert_eq!(plan.names, vec![name.to_string()], "{file}");
+            let paths: BTreeSet<&str> = plan.files.iter().map(|f| f.path.as_str()).collect();
+            assert!(
+                paths.contains(format!("index.crates.io/{NAMES_FILE}").as_str()),
+                "{file}: no name list"
+            );
+            assert!(
+                paths.contains(format!("index.crates.io/{CONFIG_FILE}").as_str()),
+                "{file}: no config.json"
+            );
+            assert!(
+                paths.contains(format!("index.crates.io/{layout}").as_str()),
+                "{file}: no index file"
+            );
+            // Every unyanked version is a `.crate` file with its checksum.
+            let crates = plan
+                .files
+                .iter()
+                .filter(|f| f.path.starts_with("static.crates.io/"))
+                .count();
+            let wanted = entries.iter().filter(|entry| !entry.yanked).count();
+            assert_eq!(crates, wanted, "{file}: wrong .crate count");
+            assert!(
+                plan.files
+                    .iter()
+                    .filter(|f| f.path.starts_with("static.crates.io/"))
+                    .all(|f| f.sha256.is_some()),
+                "{file}: a .crate without its checksum"
+            );
+            // No yanked version without a pin.
+            for entry in entries.iter().filter(|entry| entry.yanked) {
+                let path = format!(
+                    "static.crates.io/crates/{}/{}-{}.crate",
+                    entry.name, entry.name, entry.version
+                );
+                assert!(!paths.contains(path.as_str()), "{file}: yanked {path}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_yanked_version_of_the_real_fixture_comes_back_when_pinned() {
+        let entries = parse_index_file(&fixture("serde.json")).expect("parses");
+        let yanked = entries
+            .iter()
+            .find(|entry| entry.yanked)
+            .expect("serde has a yanked version");
+        let path = format!(
+            "static.crates.io/crates/{}/{}-{}.crate",
+            yanked.name, yanked.name, yanked.version
+        );
+        let plain = plan_snapshot(&entries, &no_pins(), DEFAULT_BASE_URL).expect("plans");
+        assert!(plain.files.iter().all(|file| file.path != path));
+        let pinned = plan_snapshot(
+            &entries,
+            &pin(&yanked.name, &yanked.version),
+            DEFAULT_BASE_URL,
+        )
+        .expect("plans");
+        let file = pinned
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap_or_else(|| panic!("pinned yanked {path} is missing"));
+        assert_eq!(file.sha256.as_deref(), Some(yanked.checksum.as_str()));
+    }
+
+    #[test]
+    fn the_config_file_is_a_structural_leaf() {
+        let text = fixture("config.json");
+        let value = cjson::from_cjson(&text).expect("config.json is CJSON");
+        let object = value.as_object().expect("an object");
+        assert!(object.contains_key("dl"), "no download base");
+        assert!(object.contains_key("api"), "no API base");
+    }
+
+    #[test]
+    fn the_real_lockfiles_are_kept_for_cargo_lock() {
+        // A3 reads them; A1 keeps the formats they exercise.
+        for (file, version) in [("Cargo.lock.v3", 3), ("Cargo.lock.v4", 4)] {
+            let text = fixture(file);
+            assert!(
+                text.contains(&format!("version = {version}\n")),
+                "{file}: not format {version}"
+            );
+            assert!(
+                text.contains("source = \"registry+https://github.com/rust-lang/crates.io-index\""),
+                "{file}: no crates.io source"
+            );
+        }
+    }
+
     #[test]
     fn index_path_follows_the_sparse_index_layout() {
         assert_eq!(index_path("a"), Ok("1/a".to_string()));

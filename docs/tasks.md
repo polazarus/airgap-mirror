@@ -19,12 +19,6 @@ Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.
 
 Explicit lists only: pins, holds, lockfiles and drops, with closure. Popularity, budget, version policies and stickiness are phase 2c. The planner already resolves mandatory entries with closure when it is given no roots, and `agm-src-cargo` already parses index files and plans a snapshot's files. Neither has run on real data, and nothing fetches.
 
-- [ ] **A1. Real upstream fixtures first** (end-of-phase criterion). Fetch current samples once, by hand, and keep them under `tests/fixtures/cargo/`:
-  - `config.json`;
-  - the index files of `serde`, `tokio`, `syn`, a crate with a yanked version, one with renamed dependencies (`package`), one with target-specific and optional dependencies, one with features v2 (`features2`, `dep:`), and a one- or two-letter name;
-  - a `Cargo.lock` of format v3 and one of v4.
-
-  Run `parse_index_file` and `plan_snapshot` on them and fix what fails. Record the fetch date and URLs in the fixture directory's README. *Done when* tests over every fixture pass, and no test reaches the network.
 - [ ] **A2. Configuration of a `cargo` repository.** Accept, strictly: `kind = "cargo"`, `pins`, `hold`, `lockfiles` (globs, relative to the online directory), `dev_deps`, `drop`, and an optional `base_url` for the `.crate` downloads. Refuse `roots`, `budget`, `versions` and `stick` with a message naming phase 2c. Parse pins and holds into the planner's `Dep` with Cargo's requirement syntax. *Done when* the examples of DESIGN §10 that 2a covers parse, and every refused field has a test.
 - [ ] **A3. Read `Cargo.lock`.** Formats v3 and v4. Keep the packages whose `source` is crates.io (`registry+https://github.com/rust-lang/crates.io-index`, or the sparse form `sparse+https://index.crates.io/`), as exact `(name, version)` entries. Report, don't fail on, git and other-registry sources (git sources are phase 5). *Done when* the A1 lockfiles give the expected entries.
 - [ ] **A4. Registry and closure from index files.** Build the planner's `Registry` from parsed index files, following DESIGN §7.3:
@@ -32,7 +26,7 @@ Explicit lists only: pins, holds, lockfiles and drops, with closure. Popularity,
   - a renamed dependency by its `package` name, and dependencies of every target;
   - yanked versions known, but chosen only when a pin or a lockfile names them.
 
-  `agm-plan` then gives the closure of the pins, holds and lockfile entries, minus `drop`. *Done when* the closure of a pin on `tokio` from the A1 fixtures is the set expected by hand, a lockfile's yanked version is kept, and a hold allows exactly one version.
+  `agm-plan` then gives the closure of the pins, holds and lockfile entries, minus `drop`. A dependency with no pin is resolved to the newest version that is not yanked: no A1 fixture has a yanked *newest* version, so that rule is tested with a synthetic entry beside them. *Done when* the closure of a pin on `tokio` from the A1 fixtures is the set expected by hand, a lockfile's yanked version is kept, a hold allows exactly one version, and the newest-version-yanked case resolves to the newest one that is not.
 - [ ] **A5. `agm sync` for cargo.** Fetch to a fixed point:
   1. the index files of the mandatory crates, then of every crate a selected version depends on, until no new crate appears;
   2. `config.json`;
@@ -170,3 +164,7 @@ Each line is one commit; `git log` has the details.
 - **P12** media profiles, ISO parts, `agm join`, `agm iso`.
 - **P13** `agm bootstrap` and `agm self-update`.
 - **P14** the phase 1b tests.
+
+### Phase 2a (A1–A14)
+
+- **A1** real crates.io fixtures under `tests/fixtures/cargo/`: `config.json`, five index files (a yanked version, renamed dependencies, target-specific and optional ones, `features2`/`dep:`, a two- and a three-letter name) and lockfiles of format 3 and 4, with tests over every shape and none reaching the network.

@@ -1,0 +1,38 @@
+# crates.io fixtures (A1)
+
+Fetched by hand, once, on 2026-12-12, from the crates.io sparse index and
+from two real `Cargo.lock` files. The tests in `agm-src-cargo` read these
+files and nothing in them reaches the network.
+
+The files are the upstream bytes: newline-delimited JSON for the index
+files, TOML for the lockfiles. Do not edit or reformat them — the point of a
+fixture is that it is what upstream published. To refresh, fetch the same
+URLs again; the tests check the shapes below, not the versions.
+
+| File | URL | What it is here for |
+|---|---|---|
+| `config.json` | <https://index.crates.io/config.json> | the index's own configuration, carried in every snapshot as a structural leaf (protocol §3.3); it must parse as CJSON and name `dl` and `api` |
+| `serde.json` | <https://index.crates.io/se/rd/serde> | the common shape: yanked versions, optional and target-specific dependencies, no `features2` |
+| `tokio.json` | <https://index.crates.io/to/ki/tokio> | `features2` with `dep:` entries |
+| `syn.json` | <https://index.crates.io/3/s/syn> | a three-letter name (`3/s/syn`), `features2` |
+| `cc.json` | <https://index.crates.io/2/cc> | a two-letter name (`2/cc`), `features2` |
+| `openssl.json` | <https://index.crates.io/op/en/openssl> | renamed dependencies (`"package":"openssl-sys"`), target-specific and optional ones |
+| `Cargo.lock.v3` | <https://raw.githubusercontent.com/BurntSushi/ripgrep/13.0.0/Cargo.lock> | lockfile format 3, crates.io sources |
+| `Cargo.lock.v4` | <https://raw.githubusercontent.com/BurntSushi/ripgrep/669cb4c755db20b26c3af3d923c042ae224c7496/Cargo.lock> | lockfile format 4, crates.io sources; pinned to the commit, since `master` moves |
+
+Sizes at the fetch: about 2.1 MiB together (the index files are 76 B to
+870 KiB). Every index file carries at least one yanked version, so that the
+plan's rule "a yanked version only when a pin names it" (DESIGN §7.3) is
+tested against real data rather than a hand-written line.
+
+**What is not here.** No fetched crate has its *newest* version yanked, nor
+every version yanked: those are rare, and hunting one would make the fetch
+depend on the day. A4's resolution rule "fall back to the newest version
+that is not yanked" is therefore tested with a synthetic entry in the same
+shape, beside these real files. `serde.json`'s yanked versions are old ones,
+which is the common case.
+
+A4 builds the registry and the closure from these files (the `package`,
+`target`, `features2` and `dep:` fields); A3 reads the lockfiles; A6 plans
+the snapshot with them; A5 serves them from the test's HTTPS server as the
+upstream.
