@@ -2,13 +2,13 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and is ticked in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a (A1–A14) can start now. R32–R34 and R31 must be done before phase 2b (B1–B8). D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
+**Order.** Phase 2a (A1–A14) can start now; B1, a written study, can go beside it. R32–R34 come before the rest of phase 2b (B2–B12). R31, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
 
 ## Open
 
 ### Before phase 2b: the store at scale
 
-Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.3, check C5).
+Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.3, check C5). Only R31 needs more disk than this machine has.
 
 - [ ] **R32. Hold the file list once.** R30 left these per-file costs, about 170 bytes per file each:
   - export holds the file list three times: the transitions, the volume plans and the built manifest. Move it, or share it;
@@ -29,7 +29,7 @@ Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.
   - **Measuring:** run `scale_check` and the serve benchmark (`bench_serve`) with each backend at 100,000 and 300,000 files, registry-like sizes and tiny ones. Compare time, peak memory and disk.
   - **Backup:** `agm backup` copies `store.redb` live, which is safe only because redb is one file that commits atomically. Note what fjall would need, a snapshot or paused writes.
   - *Done when* the figures are in DESIGN §11.3 and one backend is chosen as a decision in §12. The other backend's code is then removed; the trait stays, as the seam for a pack-file backend if R31 or serving from a separate process ever needs one.
-- [ ] **R31. Rerun C5 at full size**: a million small files and 100 GB of large ones, on a machine with the disk (this one has 9 GB free). Run it after R32 and R34, with the chosen backend, and record the figures in DESIGN §11.3.
+- [ ] **R31. Rerun C5 at full size**: a million small files and 100 GB of large ones, on a machine with the disk (this one has 9 GB free; with a full apt suite stored three times, about 500 GB). Run it after R32 and R34, with the chosen backend, and record the figures in DESIGN §11.3. The same machine runs B11's real full suite.
 
 ### Phase 2a: cargo, explicit (DESIGN §11.3)
 
@@ -87,18 +87,38 @@ Explicit lists only: pins, holds, lockfiles and drops, with closure. Popularity,
   `agm static` can follow each swap with `--static DIR`. *Done when* a test imports a second release while serving, and the next request sees it.
 - [ ] **A14. Close phase 2a** (end-of-phase criteria). Read DESIGN, the protocol and `docs/modes.md` against the code, and fix what disagrees. Record the phase's status in DESIGN §11.3. Check that A1's fixtures, A6's determinism test and A11's client test all run in CI.
 
-### Phase 2b: apt, full mode (DESIGN §11.3)
+### Phase 2b: apt, full and explicit subset (DESIGN §11.3)
 
-Planned in detail when phase 2a closes; the steps are these.
+Two constraints shape this phase. A suite is much more than `Packages` and `pool/`, so it starts with a study, and code follows what it finds. And a full suite does not fit this machine (100–150 GB, stored three times, against 9 GB free), so tests use real metadata with few packages (subset), or a real suite's metadata with tiny payloads (the shrunk suite); the full size waits for a machine with the disk. Planned in detail when B1 is written; the steps are these.
 
-- [ ] **B1. Check C4, first:** rPGP without default features verifies Debian's and Ubuntu's `InRelease`, and rustup's `.asc`, with the real archive keyrings. If not, enable the rPGP feature it needs or verify with `sqv`, and update DESIGN §11.1.
-- [ ] **B2. Real upstream fixtures:** `InRelease`, `Packages.xz` excerpts and `by-hash` paths from Debian and Ubuntu, kept under `tests/fixtures/apt/`, with `agm-src-apt`'s parser run on them.
-- [ ] **B3. `agm sync` for apt in full mode:** dist sets across several hosts; `InRelease` checked against the configured keyring on the fetch host; `Packages` and `by-hash` files; every `pool/` file of the suite, checked against `Packages`.
-- [ ] **B4. Snapshot and serving:** the upstream indexes unchanged, the `by-hash` paths, and the grace period (`pool/` paths also served from the retained roots, DESIGN §3.2, protocol §12). Add apt to the determinism test.
-- [ ] **B5. `agm holes --affected`** (protocol §7.1.1): the removed packages, and every package that needs them through `Pre-Depends`, `Depends`, `Recommends` or a first alternative.
-- [ ] **B6. Real client:** `apt-get update` and `apt-get install`, unprivileged through apt's `Dir` options, against the mirror through the test's CONNECT proxy (A11).
-- [ ] **B7. Scale on a real suite** (C5 on real data): a full Debian main amd64 suite, with the R31 machine. Record the figures in DESIGN §11.3.
-- [ ] **B8. Close phase 2b**, as A14.
+- [ ] **B1. State of the art: the Debian and Ubuntu archives** (`docs/apt.md`). Before any apt code. For a current Debian release with its `-updates`, `-security` and `-backports` suites, and a current Ubuntu LTS with its pockets, and `ports.ubuntu.com`:
+  - **what the archive publishes:** under `dists/`, `InRelease`, `Release` and `Release.gpg`; `Packages` per component and architecture, `binary-all` and `No-Support-for-Architecture-all`; `Sources`; `i18n/Translation-*` and `Description-md5`; `Contents-*`; AppStream (`dep11/Components-*`, icon tarballs); Ubuntu's `cnf/Commands-*`; `by-hash/`; pdiffs (`*.diff/Index`); `debian-installer/` udebs and `installer-*` images; Ubuntu's `signed/`. Each with its compressions, size for one suite, and which `Release` lists;
+  - **what clients fetch:** apt's acquire targets by default and by package (apt-file, appstream, command-not-found), which compression it picks, `by-hash` use, `Acquire::PDiffs`, what happens on a `404` for each kind (fatal or ignored), `Valid-Until` and `Date` checks (`-security` has a `Valid-Until`, so a mirror served after it expires needs `check-valid-until` turned off or a fresh `InRelease`: say how this works offline), phased updates, deb822 `.sources` and `Signed-By`;
+  - **what other mirror tools do:** apt-mirror, debmirror, aptly, reprepro, ftpsync, apt-cacher-ng: what each carries, what each misses, and the issues users report;
+  - **consequences for `agm`:** the index kinds to carry by default and the ones to make optional, the configuration fields, how subset mode treats indexes listing absent packages (Contents, AppStream), and the sizes for budgets. Update protocol §3.3, DESIGN §7.3, §9.1 and §10 to match.
+
+  *Done when* each claim cites its source (apt's code or documentation, the archive itself, a tool's code or issue), and the B3–B12 below are revised from it.
+- [ ] **B2. Check C4:** rPGP without default features verifies Debian's and Ubuntu's `InRelease`, and rustup's `.asc`, with the real archive keyrings. If not, enable the rPGP feature it needs or verify with `sqv`, and update DESIGN §11.1.
+- [ ] **B3. Real upstream fixtures, in two sizes.**
+  - **In the repository:** excerpts of each index kind B1 keeps, with the real `InRelease` they hang from, for Debian and for Ubuntu, small enough for git. The parsers run on them.
+  - **Fetched on demand:** a script downloading one suite's complete metadata (Debian `bookworm` main amd64, and an Ubuntu equivalent) pinned to a date from `snapshot.debian.org` and `snapshot.ubuntu.com`, into a cache outside the repository. Tests needing it skip unless `AGM_APT_FIXTURES` names the cache, and CI sets it.
+
+  Record the dates and sizes in the fixtures' README.
+- [ ] **B4. Configuration and metadata sync.** An `apt` repository: `mode`, `hosts`, `dists`, `components`, `arch`, the index kinds B1 settles on, and `pins` (subset). `agm sync` fetches every index `InRelease` lists for the configured kinds, verifies `InRelease` against the configured keyring on the fetch host, checks each index against it, and fetches the `by-hash` names too. *Done when* the sync of the B3 fixtures, served by the test's HTTPS server, fetches exactly the files B1 says.
+- [ ] **B5. Subset mode from explicit lists** (DESIGN §7.3). The closure of `pins` over `Pre-Depends`, `Depends` and `Recommends`, every alternative and every provider, plus every `Essential: yes` and `Priority: required` package, within one dist set; architecture `all` and multi-arch qualifiers handled. Popcon ranking stays in phase 2c. *Done when* the closure of `curl` on the complete B3 metadata matches what `apt-get install --simulate` installs on an empty system (a subset of the closure, since every alternative is taken), and nothing apt would fetch is left out.
+- [ ] **B6. Full mode:** every `pool/` file the configured indexes list, checked against `Packages` (and `Sources` if kept) as it streams.
+- [ ] **B7. Snapshot and serving.** The snapshot carries the upstream indexes unchanged and their `by-hash` names (the same blobs, so no extra space); `pool/` paths are served from the retained roots within the grace period (DESIGN §3.2, protocol §12). Add apt to `tests/determinism.rs`.
+- [ ] **B8. `agm holes --affected`** (protocol §7.1.1): the removed packages, and every package that needs them through `Pre-Depends`, `Depends`, `Recommends` or a first alternative.
+- [ ] **B9. The shrunk suite.** A test tool that takes a suite's complete real metadata (B3) and makes a full repository with the real package and index count: every `pool/` file replaced by a minimal valid `.deb` with the same package name, version and architecture; `Packages` sizes and hashes rewritten; the other indexes kept, or rewritten where they hold `Packages` hashes; `Release` regenerated and signed with a test key. It is the input of B10's full-mode test and B11.
+- [ ] **B10. Real clients.** With the test's CONNECT proxy (A11), unprivileged through apt's `Dir` options:
+  - subset, on the complete B3 metadata with the real `.deb` files of the closure: `apt-get update` with no warning, then `apt-get install curl`; installing a package left out fails at download, as protocol §7.1.1 says;
+  - full, on the shrunk suite: `apt-get update`, and `apt-get install` of a few packages;
+  - `apt-file update` and `appstreamcli refresh` where installed;
+  - a `-security`-like `InRelease` past its `Valid-Until`, with the behaviour B1 chose.
+
+  Skip what is not installed; fail instead under `AGM_REQUIRE_INTEROP`.
+- [ ] **B11. Scale, at the real package count:** the shrunk Debian suite through sync, plan, export, import, serve, GC and verify on this machine, timed beside C5's figures in DESIGN §11.3. The real full suite goes to R31's machine: there, record its disk and times, and that is the condition for a site mirroring a full suite.
+- [ ] **B12. Close phase 2b**, as A14.
 
 ### Before the first deployment (DESIGN §11.3)
 

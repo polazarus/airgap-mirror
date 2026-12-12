@@ -754,11 +754,11 @@ Phase 1 hardened trust and transport before any real ecosystem crossed the gap. 
 - **a real upstream fixture:** the parser written ahead of its phase is run on a current upstream sample first, and the sample is kept as a test fixture;
 - **a read of this document against the code**, so the docs match.
 
-Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it starts: phase 2a as A1–A14, phase 2b as B1–B8.
+Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it starts: phase 2a as A1–A14, phase 2b as B1–B12.
 
 #### Before phase 2
 
-*Status (2026-12-12): done, apart from R31–R34 (`docs/tasks.md`), which must be done before phase 2b.* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
+*Status (2026-12-12): done, apart from R31–R34 (`docs/tasks.md`). R32–R34 come before phase 2b; R31 needs a machine with the disk, and comes before a site mirrors a full apt suite.* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
 
 **Check C5, scale:** a synthetic store with a million small blobs and 100 GB of large ones. Time import, export (the carried-set walk, R13), GC, `verify` and serving. Record the result here; anything that does not scale becomes a task before phase 2b.
 
@@ -791,13 +791,23 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 - **static serving** (`agm static`, the equivalence test against `agm serve`, the nginx example, `wishlist --from-log`), with the cargo index as its first large consumer; `agm site run` with view swaps, `/.agm/health`, `/.agm/metrics` and `Cache-Control` (proposal §5, §6, §8);
 - **test:** `cargo fetch` of a lockfile against the mirror.
 
-#### Phase 2b: apt, full mode
+#### Phase 2b: apt, full and explicit subset
 
-**Check C4, first:** rPGP with `default-features = false, features = ["pqc"]` verifies RSA signatures: Debian and Ubuntu `InRelease` and rustup's `.asc`. Test against the real archive keyrings. If not, enable the needed rPGP feature, or verify those with `sqv`, and update §11.1.
+**A study of the archives, first.** A Debian or Ubuntu suite is much more than `InRelease`, `Packages` and `pool/`: translations, Contents, AppStream (DEP-11) metadata and icons, Ubuntu's command-not-found indexes, `by-hash`, pdiffs, installer files, `Valid-Until`. What the mirror must carry is whatever clients ask for, and a mirror missing a file clients request breaks `apt update` (other mirror tools have shipped with exactly that gap). So the phase starts with a written study, `docs/apt.md`: what each archive publishes, what apt and its companions (apt-file, AppStream, command-not-found, the installer) fetch, and what other mirror tools carry and miss. Its conclusions update protocol §3.3, §7.3 and §9.1 before any code.
 
-- Debian then Ubuntu, full suites, multi-host dist sets; `InRelease` checked on the fetch host; grace period; `agm holes --affected`;
-- the scale test of a real suite (C5 on real data);
-- **test:** `apt-get update` and `apt-get install` against the mirror, unprivileged through apt's `Dir` options.
+**Check C4:** rPGP with `default-features = false, features = ["pqc"]` verifies RSA signatures: Debian and Ubuntu `InRelease` and rustup's `.asc`. Test against the real archive keyrings. If not, enable the needed rPGP feature, or verify those with `sqv`, and update §11.1.
+
+**Disk.** A full suite (Debian main amd64: 100–150 GB) is stored three times on one test machine (the online store, the volume, the site), and the development machine has 9 GB free. So the phase is tested without a full suite:
+
+- **real metadata, few packages:** subset mode with explicit package lists moves into this phase (popcon ranking stays in 2c). A suite's complete real metadata, pinned at a date through `snapshot.debian.org` and `snapshot.ubuntu.com`, and only the payload of a few packages and their closure;
+- **real package count, tiny payloads:** a *shrunk suite*, made by a test tool from a suite's real metadata, with every `pool/` file replaced by a minimal valid `.deb` and the indexes rewritten and signed with a test key. Full mode runs on it at the real count of packages and index files;
+- **full size:** a real full suite runs on a machine with the disk (with R31), and is a condition of a site mirroring a full suite, not of closing the phase.
+
+The phase:
+
+- Debian then Ubuntu, multi-host dist sets; `InRelease` checked on the fetch host; every index kind the study keeps; grace period; `agm holes --affected`;
+- subset mode from explicit lists: `pins`, with closure over `Pre-Depends`, `Depends` and `Recommends`, every alternative, every provider, and `Essential` and `Priority: required` always;
+- **tests:** `apt-get update` and `apt-get install` against the mirror, unprivileged through apt's `Dir` options, on the subset and the shrunk suite, plus `apt-file` and `appstreamcli` where installed; the shrunk suite's scale.
 
 #### Before the first deployment
 
@@ -836,7 +846,7 @@ Whichever phase first brings content a site wants (2a or 2b):
 #### Phase 7: hardening
 
 - split fetch and sign hosts with rebuild-and-check (protocol §9.5), candidate directories, independent fetches;
-- apt subset mode; pinned old apt versions in an extra repository signed offline (§9.1);
+- apt subset mode ranked by popcon (phase 2c gives the ranking); pinned old apt versions in an extra repository signed offline (§9.1);
 - pass-through for huge one-off items, streamed from upstream to the medium without storing (§3.5);
 - more ecosystems.
 
@@ -886,7 +896,7 @@ Decided 2026-12-11:
 
 Decided 2026-12-11, after the plan review ([`docs/review-plan.md`](docs/review-plan.md)):
 
-23. **Order after phase 1:** real content to a real client first. cargo from explicit lists (2a), apt in full mode (2b), then the planner (2c), toolchains, PyPI, git, feedback mode, hardening. Each phase ends with a real-client test, determinism of its sources, a real upstream fixture and a read of DESIGN against the code (§11.3).
+23. **Order after phase 1:** real content to a real client first. cargo from explicit lists (2a), apt in full mode and from explicit lists, after a study of the archives (2b), then the planner (2c), toolchains, PyPI, git, feedback mode, hardening. Each phase ends with a real-client test, determinism of its sources, a real upstream fixture and a read of DESIGN against the code (§11.3).
 24. **Serving seams follow deployments:** the issuing CA modes, role builds and the site-to-server replica are built when a deployment needs them, not before phase 2. Static serving and `site run` come with phase 2a.
 25. **Role separation through Cargo features** of one binary (`--no-default-features --features serve`), not separate binaries: one source tree, one CI, one bootstrap layout, with the same guarantee of what each build links.
 26. **On request, under decision 22:** the built-in DNS responder, a data-diode sender and re-signed filtered apt indexes. Protocol §5.7 stays the interface for diode products. cgit or gitweb replace `agm`'s own git viewer.
@@ -901,7 +911,7 @@ No design decision is open, apart from the licence (§11.2) and the store engine
 | C1 | rPGP security status and the `ml-dsa` advisory | 1a, before `agm-sign` |
 | C2 | concatenated multi-signer signatures with rPGP and `sqv --signatures N` | 1b, first |
 | C3 | uv's Python download metadata: embedded or fetched at run time | 3, before `agm-src-uv` |
-| C4 | rPGP without default features verifies RSA (`InRelease`, rustup `.asc`) | 2b, first |
+| C4 | rPGP without default features verifies RSA (`InRelease`, rustup `.asc`) | 2b, after the study (B2) |
 | C5 | the store at scale: a million small blobs and 100 GB of large ones | before phase 2; full size in R31 |
 
 One follow-up is recorded from C1: rPGP 0.22's crypto stack carries four advisories with no fixed release. They are ignored with reasons in `deny.toml` and analysed in §4; re-run C1 when rPGP 0.23 appears, and treat a cryptography fix in `ml-dsa` or `curve25519-dalek` as a reason to patch the dependency tree even without a new rPGP release.
