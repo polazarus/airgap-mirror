@@ -1,6 +1,6 @@
 # Proposal: a lean core with open seams
 
-*Status: proposed 2026-12-11, rewritten the same day around the operator's principle (§1). The principle is DESIGN §12 decision 22. After the plan review ([`review-plan.md`](review-plan.md)), decisions 23–26 settle the plan: static serving and `site run` come with phase 2a; the CA modes, role builds (through Cargo features, not separate binaries) and the replica wait for a deployment that needs them; cgit or gitweb replace `agm`'s own git viewer. §11 and §12 below are superseded where they differ (DESIGN §11.3). It would change DESIGN §2 ("One binary, `agm`, is used on both sides"), §5 and §8.*
+*Status: proposed 2026-12-11, rewritten the same day around the operator's principle (§1). The principle is DESIGN §12 decision 22. After the plan review ([`review-plan.md`](review-plan.md)), decisions 23–26 settle the plan: static serving and `site run` come with phase 2a; the CA modes, role builds (through Cargo features, not separate binaries) and the replica wait for a deployment that needs them; cgit or gitweb replace `agm`'s own git viewer. The schedule is DESIGN §11.3; §11 and §12 below are annotated with what became of each step.*
 
 ## 1. The principle
 
@@ -44,7 +44,7 @@ Full static serving is the main application: the served content can be written a
 4. **Serving is not reproducible outside `agm`.**
    - There is no file tree: blobs under 3 KiB, including many index files, are inside the database.
    - There are no cache headers, health endpoint, metrics or plain-HTTP backend for a proxy in front.
-5. **DESIGN §5.3 promises cached tree nodes and binary searches.** `agm-serve` reads and decodes every node from redb per request and scans it linearly (task R21).
+5. **DESIGN §5.3 promised cached tree nodes and binary searches,** while `agm-serve` read and decoded every node from redb per request and scanned it linearly. *Fixed by R21:* `NodeCache` and binary-search lookups.
 
 ## 4. The core and the seams
 
@@ -60,9 +60,9 @@ Full static serving is the main application: the served content can be written a
 | Storage | local disk | *later:* object storage for large blobs (§9) |
 | Serving | `agm serve` | **the static tree (§5)** behind any web server, object store or CDN; any load balancer or proxy in front of `agm serve` (§6) |
 | TLS | own CA, or a provided intermediate (§7) | certificates exported for any TLS terminator; or the PKI issues them directly |
-| DNS | built-in responder | `--print-dns` snippets for any DNS server |
+| DNS | `--print-dns` snippets for any DNS server | a built-in responder only on request (decision 26) |
 | Monitoring | — | `/.agm/health`, Prometheus `/.agm/metrics` (§6) |
-| git browsing | — | **proposed:** cgit or gitweb on the bare repositories, instead of `agm`'s own viewer (DESIGN §8) |
+| git browsing | — | cgit or gitweb on the bare repositories, instead of `agm`'s own viewer (decision 26, DESIGN §8.1) |
 
 ## 5. Full static serving
 
@@ -228,6 +228,8 @@ objects/<hh>/<hex>  the blobs the server lacks
 
 ## 11. Role binaries
 
+*Superseded in form by decision 25: the roles below become Cargo features of one binary (`--no-default-features --features serve`), with the same guarantee of what each build links. They are built when a deployment asks (decision 24). The table still says what each role runs and must not link.*
+
 | Binary | Commands | Must not link |
 |---|---|---|
 | `agm-online` | `sync`, `plan`, `export`, `statement add`, `gc`/`verify --online`, `copy`, `iso` | signing secret keys are never loaded |
@@ -243,17 +245,17 @@ objects/<hh>/<hex>  the blobs the server lacks
 
 ## 12. Plan
 
-| Step | What | Size | When |
+| Step | What | Size | Now (DESIGN §11.3) |
 |---|---|---|---|
-| 1 | R21 (decoded-node cache, binary search) and R22 (benchmark) | small | first |
-| 2 | `agm static`: the tree, the pool, generations, `.agm/` lists, the nginx example, `wishlist --from-log`, the equivalence test | medium | before phase 2: phase 2 adds the cargo overlay, which must be written to the tree from the start |
-| 3 | `agm site run` with view swaps and `--static`; health, metrics and `Cache-Control` | small | before phase 2 |
-| 4 | Issuing CA and chain, own and provided modes, `agm ca export`, the port-80 CA endpoint | medium | before phase 2: crates.io adds domains that a provided intermediate must cover |
-| 5 | Role crates and binaries, dependency assertions in CI | medium | before phase 2: the planner and the cargo adapter must not reach `agm-site` or `agm-serve` |
+| 1 | R21 (decoded-node cache, binary search) and R22 (benchmark) | small | done |
+| 2 | `agm static`: the tree, the pool, generations, `.agm/` lists, the nginx example, `wishlist --from-log`, the equivalence test | medium | phase 2a, with the cargo index as its first large consumer |
+| 3 | `agm site run` with view swaps and `--static`; health, metrics and `Cache-Control` | small | phase 2a |
+| 4 | Issuing CA and chain, own and provided modes, `agm ca export`, the port-80 CA endpoint | medium | when a deployment asks (decision 24) |
+| 5 | Role builds and dependency assertions in CI | medium | when a deployment asks, as Cargo features (decision 25) |
 | 6 | `replica/1`: `publish` and `replicate` (to a store or a static tree); `--listen-plain`, `--trusted-proxy` | medium | when a deployment separates site and server |
 | 7 | `agm cosign --signature FILE` | small | on request (HSM) |
 | 8 | The store's large blobs on object storage | medium | on request |
-| 9 | git: cgit or gitweb instead of `agm`'s own viewer; dumb HTTP and `bundle-uri` | — | with phase 6 (DESIGN §8 to revise) |
+| 9 | git: cgit or gitweb instead of `agm`'s own viewer; dumb HTTP and `bundle-uri` | — | phase 5 |
 | later | `dir` source; `agm ca split` | small | on request |
 
 ## 13. Decisions

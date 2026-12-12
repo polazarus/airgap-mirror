@@ -636,7 +636,7 @@ Each phase ends with its tests passing and the docs matching the code. Checks ar
 
 Goal: one machine with an online store and two offline stores, exchanging channel releases end to end.
 
-**Status (2026-12-11).** The end-to-end loop runs for the `http` kind: `sync`, `plan`, `export`, `sign`, `import` and `serve`, tested with two sites, a skipped release and a seed (`src/e2e.rs`). Open work is tracked in `docs/tasks.md`.
+*Status (2026-12-11): done.* The end-to-end loop runs for the `http` kind: `sync`, `plan`, `export`, `sign`, `import` and `serve`, tested with two sites, a skipped release and a seed (`src/e2e.rs`).
 
 | Item | Status |
 |---|---|
@@ -756,39 +756,31 @@ Phase 1 hardened trust and transport before any real ecosystem crossed the gap. 
 
 #### Before phase 2
 
-Tasks R21–R24 (`docs/tasks.md`): the serve node cache and benchmark, a store format version, and the interop tools in CI.
+*Status (2026-12-12): done, apart from R31–R34 (`docs/tasks.md`), which must be done before phase 2b.* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
 
 **Check C5, scale:** a synthetic store with a million small blobs and 100 GB of large ones. Time import, export (the carried-set walk, R13), GC, `verify` and serving. Record the result here; anything that does not scale becomes a task before phase 2b.
 
-  *Outcome (2026-12-11): does not scale yet; tasks R25–R31.* `src/scale.rs` runs the real pipeline (config, ingest, plan, release, import, a 1% release, lookups, site GC and verify, online GC) as an ignored test. This machine (4 cores, 7 GB of RAM, 9.7 GB of free disk) could not hold a million files or 100 GB, so it ran 20,000, 100,000 and 300,000 small files with up to 64 MiB of large ones. From 100,000 to 300,000 files:
+  *Outcome (2026-12-11): it scales linearly after R25–R30; the full size is still to run (R31).* `src/scale.rs` runs the real pipeline as an ignored test: config, ingest, plan, release, import, a 1% release, lookups, site GC and verify, online GC (`cargo test --release --bin agm scale_check -- --ignored --nocapture`, sized by `AGM_SCALE_*`). This machine (4 cores, 7 GB of RAM, 9 GB of free disk) holds 300,000 small files at most.
 
-  | Step | 100,000 | 300,000 | Growth for 3× |
+  The first run did not scale. From 100,000 to 300,000 files, import grew 5×, site GC 40× and verify 47×, and the site store took 4 times its data. The causes, and what fixed them:
+
+  - redb's page cliff: a value that does not fit in a 4 KiB page costs about 2.5 times its size, and makes small values stored beside it cost 10 to 17 times theirs. The inline limit went from 64 KiB to 3 KiB (R25, §3.1);
+  - one transaction and fsync per structural blob (R25), and a file with two fsyncs per staged blob (R26);
+  - GC read whole blobs to check them (R27); GC and verify opened a read transaction per blob (R28);
+  - redb's cache of 1 GiB per open store (R29), and JSON trees of about 1 KB per listed file (R30).
+
+  Now, with the tiny files of the first run (`AGM_SCALE_VERSIONS=2`):
+
+  | Step | 100,000 files | 300,000 files | First run, 300,000 |
   |---|---|---|---|
-  | export, full release | 6.4 s | 20.8 s | 3.2× |
-  | import, full release | 26 s | 133 s | 5.2× |
-  | site store on disk | 424 MiB | 1,600 MiB | 3.8× (online store: 2×) |
-  | site GC | 1.5 s | 62 s | 40× |
-  | site verify | 2.4 s | 114 s | 47× |
-  | lookup, warm | 2.4 µs | 3.3 µs | fine |
-  | incremental release, export and import | 2.8 s | 11 s | fine |
-  | peak memory (whole process) | 736 MiB | 848 MiB with a 64 MiB redb cache | — |
+  | export, full release | 6.5 s | 18.9 s | 20.8 s |
+  | import, full release | 8.3 s | 22.4 s | 133 s |
+  | site GC | 0.3 s | 1.5 s | 62 s |
+  | site verify | 1.1 s | 2.9 s | 114 s |
+  | site on disk (store and staging) | 186 MiB | 346 MiB | 1,600 MiB |
+  | lookup, warm | 2.0 µs | 2.8 µs | 3.3 µs |
 
-  Causes found: the import commits each structural blob in its own write transaction, which fragments the copy-on-write B-tree (20,000 files: 6.7 MB of data in 62 MB of pages, against 9.8 MB in 14 MB online) and costs an fsync each (R25); every payload blob, however small, passes through its own staging file with two fsyncs, the per-file cost §3.1 chose redb to avoid (R26); GC checks presence with `Store::get`, which reads every blob whole, large ones included (R27); GC and verify open a read transaction per blob over a fragmented store larger than the cache (R28); redb's cache defaults to 1 GiB per open store (R29); export and import hold about 2–3 KB per blob in memory (R30). The full-size run is R31.
-
-  *R25 (2026-12-11) corrected the first cause.* One transaction for the structural blobs saved fsyncs but not space: a full import has few structural blobs (25 at 20,000 files), and the bloat came from `apply`'s one transaction. In redb, a value that does not fit in a 4 KiB page costs about 2.5 times its size in the file, and small values inserted next to such values cost 10 to 17 times theirs. The inline limit went from 64 KiB to 3 KiB. With index files sized like a registry's (130 B to 40 KB, about half above 3 KiB), 20,000 files: site pages 218 MB → 15 MB, online store on disk 280 → 139 MiB, peak memory 469 → 95 MiB.
-
-  *After R25–R28 (2026-12-11),* the same tiny files as the first run (`AGM_SCALE_VERSIONS=2`):
-
-  | Step | C5, 100,000 | now | C5, 300,000 | now |
-  |---|---|---|---|---|
-  | import, full release | 26 s | 8.3 s | 133 s | 22.4 s |
-  | site GC | 1.5 s | 0.3 s | 62 s | 1.5 s |
-  | site verify | 2.4 s | 1.1 s | 114 s | 2.9 s |
-  | site on disk (store and staging) | 424 MiB | 186 MiB | 1,600 MiB | 346 MiB |
-  | export, full release | 6.4 s | 6.5 s | 20.8 s | 18.9 s |
-  | peak memory | 736 MiB | 333 MiB | — | 961 MiB |
-
-  Every step now grows about linearly. R29 then capped each database's cache at 64 MiB, and R30 stopped building JSON trees for per-file lists: at 100,000 files, the peak while writing a volume fell from 231 to 173 MiB of heap, while recording the export from 201 to 156, while applying an import from 282 to 213, and during plan from 170 to 130. With registry-like sizes (the default, about 690 MB of index files for 100,000), the 100,000-file run took 44 s to export, 61 s to import and 14 s to verify, and peaked at 478 MiB.
+  With registry-like sizes (the default: 130 B to 40 KB, about 690 MB of index files for 100,000), the 100,000-file run takes 44 s to export, 61 s to import and 14 s to verify. Heap peaks are about 1.3–1.4 KB per file in export and import; R32 removes the copies that remain. R34 measures fjall against redb behind a backend trait (R33), and R31 runs the full size.
 
 #### Phase 2a: cargo, explicit
 
@@ -804,6 +796,14 @@ Tasks R21–R24 (`docs/tasks.md`): the serve node cache and benchmark, a store f
 - Debian then Ubuntu, full suites, multi-host dist sets; `InRelease` checked on the fetch host; grace period; `agm holes --affected`;
 - the scale test of a real suite (C5 on real data);
 - **test:** `apt-get update` and `apt-get install` against the mirror, unprivileged through apt's `Dir` options.
+
+#### Before the first deployment
+
+Whichever phase first brings content a site wants (2a or 2b):
+
+- an operator guide: what to run on which machine, in what order, for the small and the larger deployment (proposal §2);
+- packaging: systemd units (a timer for `sync` and `export`, a service for `serve` or `site run`) and rotation of the wishlist and blocked logs;
+- a licence (§11.2).
 
 #### Phase 2c: planner
 
@@ -848,7 +848,9 @@ Built when a deployment needs them, not before:
 - `agm cosign --signature FILE` for signatures made elsewhere (an HSM);
 - the store's large blobs on object storage (proposal §9);
 - the built-in DNS responder (`agm serve --dns`), a data-diode sender (`agm send --diode` with carousel repetition), re-signed filtered apt indexes;
-- the `dir` source, `agm ca split`.
+- the `dir` source, `agm ca split`;
+- a media station on Windows: free space is read through `statvfs`, Unix only;
+- a single file bigger than a whole volume, travelling in parts across volumes; it is refused now (protocol §5.3), and would need the parts listed in `volume.json`.
 
 ## 12. Decisions
 
@@ -890,7 +892,7 @@ Decided 2026-12-11, after the plan review ([`docs/review-plan.md`](docs/review-p
 
 ## 13. Open questions
 
-No design decision is open. Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1 and C2 are done:
+No design decision is open, apart from the licence (§11.2) and the store engine (below). Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1, C2 and C5 are done, C5 except its full-size run (R31):
 
 | Check | Question | Phase |
 |---|---|---|
@@ -898,6 +900,8 @@ No design decision is open. Five checks are listed, each scheduled in a phase (�
 | C2 | concatenated multi-signer signatures with rPGP and `sqv --signatures N` | 1b, first |
 | C3 | uv's Python download metadata: embedded or fetched at run time | 3, before `agm-src-uv` |
 | C4 | rPGP without default features verifies RSA (`InRelease`, rustup `.asc`) | 2b, first |
-| C5 | the store at scale: a million small blobs and 100 GB of large ones | before phase 2 |
+| C5 | the store at scale: a million small blobs and 100 GB of large ones | before phase 2; full size in R31 |
 
 One follow-up is recorded from C1: rPGP 0.22's crypto stack carries four advisories with no fixed release. They are ignored with reasons in `deny.toml` and analysed in §4; re-run C1 when rPGP 0.23 appears, and treat a cryptography fix in `ml-dsa` or `curve25519-dalek` as a reason to patch the dependency tree even without a new rPGP release.
+
+**The store engine.** redb is kept for now: its page cliff is avoided by the 3 KiB inline limit, and what remains of C5's costs is `agm`'s own (R32). Two of its limits may matter later: copy-on-write pages rewritten up to the root on every change, and one process per database, so a separate `agm serve` cannot read while `agm import` writes (proposal §3). R33 puts the engine behind a trait and R34 measures fjall, a pure-Rust log-structured store that keeps large values apart. LMDB and SQLite would allow readers in other processes, but bring C code, against decision 21. If R31 or serving from a separate process needs more, the fit for immutable, content-addressed blobs is append-only pack files with a sorted index, with a small database for the metadata.

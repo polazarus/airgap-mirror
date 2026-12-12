@@ -1,6 +1,6 @@
 # Review of the whole plan, in retrospect
 
-*Status: review of 2026-12-11, written after phase 1 and decision 22. All five points of §5 were accepted the same day, as DESIGN decisions 23–27; the order of §4 is now DESIGN §11.3. It covers DESIGN §11.3 (the phases), §12 (the decisions) and the plan of [`proposal-roles.md`](proposal-roles.md) §12.*
+*Status: review of 2026-12-11, written after phase 1 and decision 22; kept as the record of why the plan changed. Its §1 describes the project on that day. Where each finding went: §5 points 1–5 became DESIGN decisions 23–27, and the order of §4 is DESIGN §11.3. F2's scale question is check C5 and tasks R25–R34; F5, F6, F9 and F10 are the end-of-phase criteria of §11.3; F8's format version, CI tools and test hygiene were R23 and R24, and its operator guide, packaging, Windows media station and licence are in §11.3 ("Before the first deployment", "When a deployment asks").*
 
 ## 1. Where the project stands
 
