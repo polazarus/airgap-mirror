@@ -155,6 +155,8 @@ name = "agm-src-cargo"
 version = "0.1.0"
 dependencies = [
  "agm-core",
+ "semver",
+ "toml",
 ]
 
 [[package]]

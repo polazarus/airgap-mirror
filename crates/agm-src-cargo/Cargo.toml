@@ -10,3 +10,8 @@ workspace = true
 
 [dependencies]
 agm-core = { path = "../agm-core" }
+# `Cargo.lock` (A3) is TOML; the same crate reads `agm.toml` (DESIGN §11.1).
+toml = "0.9"
+# Lockfile versions are Cargo versions: the same parser the planner uses
+# (DESIGN §11.1, "version requirements").
+semver = { version = "1", default-features = false }

@@ -39,7 +39,8 @@ pub(crate) struct CargoRepository {
     pub id: String,
     /// The crates forced in with their closure, as `name@requirement`.
     pub pins: Vec<Dep<Cargo>>,
-    /// The crates of which only the named requirement's version is allowed.
+    /// The crates of which only a version matching the requirement is allowed:
+    /// the planner takes the newest such version.
     pub hold: Vec<Dep<Cargo>>,
     /// The operator's `Cargo.lock` files, as globs below the online
     /// directory.

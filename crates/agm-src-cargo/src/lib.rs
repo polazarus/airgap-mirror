@@ -19,6 +19,10 @@ use std::fmt;
 use agm_core::cjson;
 use agm_core::store::Hash;
 
+mod lockfile;
+
+pub use lockfile::{LockedPackage, Lockfile, OtherKind, OtherPackage, parse_lockfile};
+
 /// The host of the crates.io sparse index (protocol §3.3).
 const INDEX_HOST: &str = "index.crates.io";
 
@@ -110,6 +114,20 @@ pub enum Error {
     /// A URL that is not `https` with a plain host name, so it has no
     /// snapshot path.
     NotAnHttpsUrl(String),
+    /// A `Cargo.lock` that is not valid TOML.
+    Toml(String),
+    /// A lockfile field that is unknown, missing or of the wrong type.
+    Lockfile {
+        /// The field's path.
+        path: String,
+        /// What is wrong with it.
+        what: String,
+    },
+    /// A lockfile format this build does not read.
+    LockfileFormat {
+        /// The format the file declares.
+        found: u64,
+    },
 }
 
 impl Error {
@@ -141,6 +159,12 @@ impl fmt::Display for Error {
             Error::InvalidCrateName(name) => write!(f, "invalid crate name {name:?}"),
             Error::InvalidVersion(version) => write!(f, "invalid version {version:?}"),
             Error::NotAnHttpsUrl(url) => write!(f, "not an https URL with a host: {url:?}"),
+            Error::Toml(error) => write!(f, "not a Cargo.lock: {error}"),
+            Error::Lockfile { path, what } => write!(f, "lockfile {path:?}: {what}"),
+            Error::LockfileFormat { found } => write!(
+                f,
+                "lockfile format {found} is not one this agm reads (3 or 4)"
+            ),
         }
     }
 }
@@ -154,7 +178,10 @@ impl std::error::Error for Error {
             | Error::Field { .. }
             | Error::InvalidCrateName(_)
             | Error::InvalidVersion(_)
-            | Error::NotAnHttpsUrl(_) => None,
+            | Error::NotAnHttpsUrl(_)
+            | Error::Toml(_)
+            | Error::Lockfile { .. }
+            | Error::LockfileFormat { .. } => None,
         }
     }
 }
@@ -726,6 +753,90 @@ mod tests {
             .find(|file| file.path == path)
             .unwrap_or_else(|| panic!("pinned yanked {path} is missing"));
         assert_eq!(file.sha256.as_deref(), Some(yanked.checksum.as_str()));
+    }
+
+    #[test]
+    fn the_real_lockfiles_give_the_expected_entries() {
+        // A3: formats 3 and 4, crates.io packages as exact entries, the
+        // workspace's own crates reported and not followed.
+        struct Case {
+            file: &'static str,
+            format: u64,
+            crates: usize,
+            expected: &'static [(&'static str, &'static str)],
+        }
+        let cases = [
+            Case {
+                file: "Cargo.lock.v3",
+                format: 3,
+                crates: 56,
+                expected: &[
+                    ("aho-corasick", "0.7.18"),
+                    ("clap", "2.33.3"),
+                    ("regex", "1.5.4"),
+                    ("serde", "1.0.126"),
+                ],
+            },
+            Case {
+                file: "Cargo.lock.v4",
+                format: 4,
+                crates: 54,
+                expected: &[
+                    ("aho-corasick", "1.1.5"),
+                    ("memchr", "2.8.3"),
+                    ("regex", "1.13.2"),
+                    ("serde", "1.0.229"),
+                ],
+            },
+        ];
+        for Case {
+            file,
+            format,
+            crates,
+            expected,
+        } in cases
+        {
+            let parsed = parse_lockfile(&fixture(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            assert_eq!(parsed.format, format, "{file}");
+            assert_eq!(parsed.crates.len(), crates, "{file}");
+            // ripgrep's lockfiles name ten path crates (its own workspace
+            // members), and no git or other-registry package.
+            assert_eq!(parsed.other.len(), 10, "{file}");
+            assert!(
+                parsed
+                    .other
+                    .iter()
+                    .all(|package| package.kind == OtherKind::Local),
+                "{file}: {:?}",
+                parsed.other
+            );
+            assert!(
+                parsed.other.iter().any(|package| package.name == "ripgrep"),
+                "{file}: the workspace crate is reported"
+            );
+            assert!(
+                !parsed
+                    .crates
+                    .iter()
+                    .any(|package| package.name == "ripgrep"),
+                "{file}: a path crate is not mirrored"
+            );
+            let pairs: BTreeSet<(&str, &str)> = parsed
+                .crates
+                .iter()
+                .map(|package| (package.name.as_str(), package.version.as_str()))
+                .collect();
+            for pair in expected {
+                assert!(pairs.contains(pair), "{file}: {pair:?}");
+            }
+            assert!(
+                parsed
+                    .crates
+                    .iter()
+                    .all(|package| Hash::from_hex(&package.checksum).is_ok()),
+                "{file}: every crates.io entry carries its checksum"
+            );
+        }
     }
 
     #[test]

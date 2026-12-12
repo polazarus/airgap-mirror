@@ -359,6 +359,7 @@ Limit: if two pinned roots genuinely conflict (pip allows one version per packag
 - Dependencies followed: normal and build dependencies, plus **all optional dependencies** (enabled features are unknown).
 - Dev dependencies only if `dev_deps = true`.
 - For each requirement: the newest matching version that isn't yanked, plus any version that a pin or lockfile requires.
+- **Lockfiles:** formats 3 and 4 are read. A package whose `source` is crates.io (`registry+https://github.com/rust-lang/crates.io-index`, or `sparse+https://index.crates.io/`) is an exact `(name, version)` entry; a package from git (phase 5), from another registry or from the workspace itself is reported, not followed, and the lockfile is still accepted (A3).
 - Cargo allows several semver-incompatible versions side by side, so the rule is close to a full guarantee. The exceptions are `links` conflicts and exact `=` pins.
 
 **PyPI**
@@ -573,7 +574,7 @@ metadata_retention = "3y"     # structural blobs, for recovery
 keep_catchups      = false    # protocol §4.0
 ```
 
-**The `cargo` subset of phase 2a.** A `cargo` repository takes `pins`, `hold`, `lockfiles`, `dev_deps`, `drop` and `base_url` while the selection is explicit; `roots`, `budget`, `versions`, `stick` and `exclude` are refused by name as phase 2c (A2). A pin or a hold is written `name@requirement` in Cargo's syntax (`tokio@1.40` is a caret requirement, `serde@=1.0.210` an exact pin), the crates a lockfile names are forced in like pins (A3 reads them, A4 selects), and `drop` names crates, not globs.
+**The `cargo` subset of phase 2a.** A `cargo` repository takes `pins`, `hold`, `lockfiles`, `dev_deps`, `drop` and `base_url` while the selection is explicit; `roots`, `budget`, `versions`, `stick` and `exclude` are refused by name as phase 2c (A2). A pin or a hold is written `name@requirement` in Cargo's syntax: `tokio@1.40` is a caret requirement, `serde@=1.0.210` an exact pin. A `hold` takes any requirement and allows the newest version that matches it, so `hold = ["tokio@1.40"]` allows the 1.4x series where `hold = ["tokio@=1.40.5"]` allows one version. The crates a lockfile names are forced in like pins (A3 reads them, A4 selects), and `drop` names crates, not globs.
 
 ## 11. Implementation
 
