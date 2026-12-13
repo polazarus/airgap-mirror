@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use agm_core::root::Root;
 use agm_core::store::{Hash, StoreReader};
 use agm_core::tree::{EntryKind, Node};
+use agm_src_cargo::{IndexFile, closure_problems};
 
 use crate::error::Error;
 use crate::import::ImportStore;
@@ -43,8 +44,10 @@ pub struct VerifyReport {
     pub blobs: usize,
     /// Problems found, sorted: a kept root that is unreadable, a node that
     /// does not decode or does not hash to its id, a leaf that is neither
-    /// present nor in the missing set, or totals that disagree with the
-    /// root.
+    /// present nor in the missing set, totals that disagree with the
+    /// root, or an overlay that breaks the closure rule (DESIGN §7.1): a
+    /// listed version whose file is not on the site, or a dependency no
+    /// listed version meets.
     pub problems: Vec<String>,
 }
 
@@ -141,6 +144,9 @@ impl ImportStore {
                     ));
                 }
             }
+            if let Some(overlay) = &state.overlay {
+                check_overlay(&blobs, &repository, overlay, &missing, &mut report)?;
+            }
         }
         check_leaves(&blobs, &leaves, &mut report)?;
         report.problems.sort();
@@ -197,6 +203,85 @@ impl ImportStore {
         report.already_missing = absent;
         Ok(marked)
     }
+}
+
+/// Check the overlay `tree` of `repository` (DESIGN §7.1, A10): every node
+/// and file is present, and the index it serves keeps the closure rule:
+/// each listed version's `.crate` file is on the site and not a hole, and
+/// each of its dependencies is met by a listed version
+/// ([`agm_src_cargo::closure_problems`]). Only cargo has overlays yet.
+fn check_overlay(
+    blobs: &StoreReader,
+    repository: &str,
+    tree: &Hash,
+    missing: &BTreeSet<Hash>,
+    report: &mut VerifyReport,
+) -> Result<(), Error> {
+    let mut files = Vec::new();
+    let mut stack = vec![(*tree, String::new())];
+    while let Some((hash, prefix)) = stack.pop() {
+        report.blobs += 1;
+        let Some(bytes) = blobs.get(&hash)? else {
+            report
+                .problems
+                .push(format!("{repository}: overlay node {hash} is missing"));
+            continue;
+        };
+        match Node::decode(&bytes) {
+            Ok(Node::Directory(entries)) => {
+                for entry in entries {
+                    let path = if prefix.is_empty() {
+                        entry.name.clone()
+                    } else {
+                        format!("{prefix}/{}", entry.name)
+                    };
+                    match entry.kind {
+                        EntryKind::Tree => stack.push((entry.hash, path)),
+                        EntryKind::File => {
+                            report.blobs += 1;
+                            match blobs.get(&entry.hash)? {
+                                Some(bytes) => files.push(IndexFile { path, bytes }),
+                                None => report
+                                    .problems
+                                    .push(format!("{repository}: overlay file {path} is missing")),
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Node::Bucket { children, .. }) => {
+                stack.extend(
+                    children
+                        .into_iter()
+                        .map(|child| (child.hash, prefix.clone())),
+                );
+            }
+            Err(error) => report
+                .problems
+                .push(format!("{repository}: overlay node {hash}: {error}")),
+        }
+    }
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    // The check takes a plain predicate; a store error is kept aside and
+    // returned after it.
+    let failed = std::cell::RefCell::new(None);
+    let present = |hash: &Hash| {
+        !missing.contains(hash)
+            && blobs.contains(hash).unwrap_or_else(|error| {
+                failed.borrow_mut().get_or_insert(error);
+                false
+            })
+    };
+    let problems = closure_problems(&files, &present);
+    if let Some(error) = failed.into_inner() {
+        return Err(error.into());
+    }
+    report.problems.extend(
+        problems
+            .into_iter()
+            .map(|problem| format!("{repository}: {problem}")),
+    );
+    Ok(())
 }
 
 /// The root document of `hash`, if it is present and parses.

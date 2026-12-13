@@ -1570,6 +1570,51 @@ fn a_cargo_overlay_lists_what_the_site_can_install(
         b.state("crates-io").unwrap().expect("a state").overlay,
         full
     );
+
+    a_cargo_site_verifies_its_closure(&a, &b, raw_syn, &directory);
+}
+
+/// A10: `agm verify` checks the closure rule on the overlays: sites a and
+/// b keep it, and an overlay that serves syn's raw index file breaks it.
+fn a_cargo_site_verifies_its_closure(
+    a: &ImportStore,
+    b: &ImportStore,
+    raw_syn: Hash,
+    directory: &Path,
+) {
+    // A10: both sites keep the closure rule.
+    for site in [a, b] {
+        assert_eq!(site.verify().unwrap().problems, Vec::<String>::new());
+    }
+    // An overlay that serves syn's raw index file breaks it: versions the
+    // site lacks are listed, and so are dependencies no listed version
+    // meets.
+    let raw = b.store().get(&raw_syn).unwrap().expect("the raw file");
+    let broken = agm_core::build::build_tree(
+        b.store(),
+        &[SnapshotFile {
+            path: "index.crates.io/3/s/syn".to_string(),
+            hash: raw_syn,
+            size: raw.len() as u64,
+        }],
+    )
+    .unwrap();
+    let mut state = b.state("crates-io").unwrap().expect("a state");
+    state.overlay = Some(broken);
+    fs::write(directory.join("crates-io.json"), state.to_cjson().unwrap()).unwrap();
+    let problems = b.verify().unwrap().problems;
+    let has = |needle: &str| problems.iter().any(|problem| problem.contains(needle));
+    assert!(
+        has("is listed but its .crate file is not on the site"),
+        "{problems:?}"
+    );
+    assert!(has("which no listed version meets"), "{problems:?}");
+    assert!(
+        problems
+            .iter()
+            .all(|problem| problem.starts_with("crates-io: ")),
+        "{problems:?}"
+    );
 }
 
 /// A9: every path of the snapshot, served as `agm serve` would. Site a

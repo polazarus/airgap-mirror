@@ -34,19 +34,67 @@ pub struct IndexFile {
     pub bytes: Vec<u8>,
 }
 
-/// One line of an index file, as the filter sees it.
+/// One line of an index file, as the filter and the closure check see it.
 struct Line {
     /// The file it is in, an index into the input.
     file: usize,
     /// Its bytes in that file, the newline included.
     start: usize,
     end: usize,
+    /// `name version`, for reports; empty when the line does not parse.
+    label: String,
     /// The version, when the line parsed.
     version: Option<<Cargo as Ecosystem>::Version>,
-    /// The crates it depends on, lowercased, with their requirements.
-    deps: Vec<(String, <Cargo as Ecosystem>::Req)>,
-    /// Whether the line is still listed.
+    /// The `.crate` file's hash, when the line parsed.
+    checksum: Option<Hash>,
+    /// The crates it depends on, lowercased, with their requirements and
+    /// the requirements as the index spells them.
+    deps: Vec<(String, <Cargo as Ecosystem>::Req, String)>,
+    /// Whether every part of the line parsed.
+    readable: bool,
+    /// Whether the line is (still) listed.
     kept: bool,
+}
+
+/// The lines of `files`, and for each lowercased crate name the indexes
+/// of its lines. Blank lines are skipped.
+fn read_lines(files: &[IndexFile]) -> (Vec<Line>, BTreeMap<String, Vec<usize>>) {
+    let mut lines = Vec::new();
+    let mut by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (file, index) in files.iter().enumerate() {
+        let mut start = 0;
+        for raw in index.bytes.split_inclusive(|byte| *byte == b'\n') {
+            let end = start + raw.len();
+            if let Some((name, line)) = read_line(file, start, end, raw) {
+                by_name
+                    .entry(name.to_lowercase())
+                    .or_default()
+                    .push(lines.len());
+                lines.push(line);
+            }
+            start = end;
+        }
+    }
+    (lines, by_name)
+}
+
+/// Whether a kept line of `by_name[name]` has a version `req` matches.
+fn met(
+    lines: &[Line],
+    by_name: &BTreeMap<String, Vec<usize>>,
+    name: &str,
+    req: &<Cargo as Ecosystem>::Req,
+) -> bool {
+    by_name.get(name).is_some_and(|candidates| {
+        candidates.iter().any(|&candidate| {
+            let candidate = &lines[candidate];
+            candidate.kept
+                && candidate
+                    .version
+                    .as_ref()
+                    .is_some_and(|version| Cargo::req_matches(req, version))
+        })
+    })
 }
 
 /// Filter `files` to the versions whose `.crate` file is in `present`
@@ -63,42 +111,20 @@ struct Line {
 /// Cargo finds no such crate rather than a crate without versions.
 #[must_use]
 pub fn filter_index(files: &[IndexFile], present: &BTreeSet<Hash>) -> Vec<IndexFile> {
-    let mut lines = Vec::new();
-    let mut by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (file, index) in files.iter().enumerate() {
-        let mut start = 0;
-        for raw in index.bytes.split_inclusive(|byte| *byte == b'\n') {
-            let end = start + raw.len();
-            if let Some((name, line)) = read_line(file, start, end, raw, present) {
-                by_name
-                    .entry(name.to_lowercase())
-                    .or_default()
-                    .push(lines.len());
-                lines.push(line);
-            }
-            start = end;
-        }
+    let (mut lines, by_name) = read_lines(files);
+    for line in &mut lines {
+        line.kept = line.readable && line.checksum.is_some_and(|hash| present.contains(&hash));
     }
     // Remove what no kept version can satisfy, until nothing changes.
     loop {
         let mut changed = false;
         for index in 0..lines.len() {
-            if !lines[index].kept {
-                continue;
-            }
-            let met = lines[index].deps.iter().all(|(name, req)| {
-                by_name.get(name).is_some_and(|candidates| {
-                    candidates.iter().any(|&candidate| {
-                        let candidate = &lines[candidate];
-                        candidate.kept
-                            && candidate
-                                .version
-                                .as_ref()
-                                .is_some_and(|version| Cargo::req_matches(req, version))
-                    })
-                })
-            });
-            if !met {
+            if lines[index].kept
+                && !lines[index]
+                    .deps
+                    .iter()
+                    .all(|(name, req, _)| met(&lines, &by_name, name, req))
+            {
                 lines[index].kept = false;
                 changed = true;
             }
@@ -122,60 +148,85 @@ pub fn filter_index(files: &[IndexFile], present: &BTreeSet<Hash>) -> Vec<IndexF
         .collect()
 }
 
-/// Read one raw line: its crate name and the [`Line`] the filter keeps,
-/// or `None` for a blank line. A line that does not parse is returned
-/// unkept, so it is dropped.
-fn read_line(
-    file: usize,
-    start: usize,
-    end: usize,
-    raw: &[u8],
-    present: &BTreeSet<Hash>,
-) -> Option<(String, Line)> {
-    let text = std::str::from_utf8(raw).ok()?;
-    if text.trim().is_empty() {
-        return None;
+/// What breaks the closure rule in a served index (DESIGN §7.1, A10): a
+/// line that does not parse, a listed version whose `.crate` file
+/// `present` does not hold, and a dependency of a listed version that no
+/// listed version meets, with the same rules as [`filter_index`]. Each
+/// problem names the file, or the version and the dependency; the list is
+/// empty for an index [`filter_index`] made.
+#[must_use]
+pub fn closure_problems(files: &[IndexFile], present: &dyn Fn(&Hash) -> bool) -> Vec<String> {
+    let (mut lines, by_name) = read_lines(files);
+    for line in &mut lines {
+        line.kept = line.readable;
     }
-    let unread = Line {
+    let mut problems = Vec::new();
+    for line in &lines {
+        if !line.readable {
+            problems.push(format!(
+                "{}: a line that does not parse (bytes {}..{})",
+                files[line.file].path, line.start, line.end
+            ));
+            continue;
+        }
+        if !line.checksum.is_some_and(|hash| present(&hash)) {
+            problems.push(format!(
+                "{} is listed but its .crate file is not on the site",
+                line.label
+            ));
+        }
+        for (name, req, text) in &line.deps {
+            if !met(&lines, &by_name, name, req) {
+                problems.push(format!(
+                    "{} needs {name} {text}, which no listed version meets",
+                    line.label
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// Read one raw line into a [`Line`], with its crate name; `None` for a
+/// blank line. A line that does not parse is not `readable`.
+fn read_line(file: usize, start: usize, end: usize, raw: &[u8]) -> Option<(String, Line)> {
+    let mut line = Line {
         file,
         start,
         end,
+        label: String::new(),
         version: None,
+        checksum: None,
         deps: Vec::new(),
+        readable: false,
         kept: false,
     };
-    let Ok(mut entries) = parse_index_file(text) else {
-        return Some((String::new(), unread));
+    let Ok(text) = std::str::from_utf8(raw) else {
+        return Some((String::new(), line));
     };
-    if entries.len() != 1 {
-        return Some((String::new(), unread));
+    if text.trim().is_empty() {
+        return None;
     }
-    let entry = entries.remove(0);
-    let version = Cargo::parse_version(&entry.version);
-    let mut deps = Vec::with_capacity(entry.deps.len());
-    let mut readable = version.is_some();
+    let entry = match parse_index_file(text) {
+        Ok(mut entries) if entries.len() == 1 => entries.remove(0),
+        _ => return Some((String::new(), line)),
+    };
+    line.label = format!("{} {}", entry.name, entry.version);
+    line.version = Cargo::parse_version(&entry.version);
+    line.checksum = Hash::from_hex(&entry.checksum).ok();
+    let mut readable = line.version.is_some() && line.checksum.is_some();
     for dep in &entry.deps {
         if dep.kind.as_deref() == Some("dev") {
             continue;
         }
         let name = dep.package.as_deref().unwrap_or(&dep.name).to_lowercase();
         match Cargo::parse_req(&dep.req) {
-            Some(req) => deps.push((name, req)),
+            Some(req) => line.deps.push((name, req, dep.req.clone())),
             None => readable = false,
         }
     }
-    let present = Hash::from_hex(&entry.checksum).is_ok_and(|hash| present.contains(&hash));
-    Some((
-        entry.name,
-        Line {
-            file,
-            start,
-            end,
-            version,
-            deps,
-            kept: readable && present,
-        },
-    ))
+    line.readable = readable;
+    Some((entry.name, line))
 }
 
 #[cfg(test)]
@@ -293,6 +344,42 @@ mod tests {
         let without_f: BTreeSet<Hash> = [crate_hash("c", "1.0.0"), crate_hash("e", "1.0.0")].into();
         let filtered = filter_index(&files, &without_f);
         assert_eq!(filtered, vec![files[0].clone()]);
+    }
+
+    #[test]
+    fn the_closure_check_names_what_breaks_the_rule() {
+        let b1 = line("b", "1.0.0", crate_hash("b", "1.0.0"), &[]);
+        let a = line(
+            "a",
+            "1.1.0",
+            crate_hash("a", "1.1.0"),
+            &[("b", "^2", "normal")],
+        );
+        let bad = (b1.len(), b1.len() + "{not json\n".len());
+        let files = [
+            file("index.crates.io/1/a", &[a]),
+            file("index.crates.io/1/b", &[b1, "{not json\n".to_string()]),
+        ];
+        let present = |hash: &Hash| *hash != crate_hash("b", "1.0.0");
+        assert_eq!(
+            closure_problems(&files, &present),
+            [
+                "a 1.1.0 needs b ^2, which no listed version meets",
+                "b 1.0.0 is listed but its .crate file is not on the site",
+                format!(
+                    "index.crates.io/1/b: a line that does not parse (bytes {}..{})",
+                    bad.0, bad.1
+                )
+                .as_str(),
+            ]
+        );
+        // What the filter makes passes.
+        let all: BTreeSet<Hash> = [crate_hash("a", "1.1.0"), crate_hash("b", "1.0.0")].into();
+        let filtered = filter_index(&files, &all);
+        assert_eq!(
+            closure_problems(&filtered, &|hash: &Hash| all.contains(hash)),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

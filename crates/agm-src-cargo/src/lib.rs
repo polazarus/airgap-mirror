@@ -23,7 +23,7 @@ mod filter;
 mod lockfile;
 mod registry;
 
-pub use filter::{IndexFile, filter_index};
+pub use filter::{IndexFile, closure_problems, filter_index};
 pub use lockfile::{LockedPackage, Lockfile, OtherKind, OtherPackage, parse_lockfile};
 pub use registry::{drop_versions, lockfile_deps, registry};
 
