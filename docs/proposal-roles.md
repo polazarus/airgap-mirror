@@ -249,7 +249,7 @@ objects/<hh>/<hex>  the blobs the server lacks
 |---|---|---|---|
 | 1 | R21 (decoded-node cache, binary search) and R22 (benchmark) | small | done |
 | 2 | `agm static`: the tree, the pool, generations, `.agm/` lists, the nginx example, `wishlist --from-log`, the equivalence test | medium | phase 2a, with the cargo index as its first large consumer |
-| 3 | `agm site run` with view swaps and `--static`; health, metrics and `Cache-Control` | small | phase 2a |
+| 3 | `agm site run` with view swaps and `--static`; health, metrics and `Cache-Control` | small | when a deployment asks (decision 24): until then, stop `agm serve` around an import, or serve the static tree |
 | 4 | Issuing CA and chain, own and provided modes, `agm ca export`, the port-80 CA endpoint | medium | when a deployment asks (decision 24) |
 | 5 | Role builds and dependency assertions in CI | medium | when a deployment asks, as Cargo features (decision 25) |
 | 6 | `replica/1`: `publish` and `replicate` (to a store or a static tree); `--listen-plain`, `--trusted-proxy` | medium | when a deployment separates site and server |

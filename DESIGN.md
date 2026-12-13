@@ -848,7 +848,7 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 
 - the cargo source from explicit lists, pins and lockfiles (no popularity yet); closure (§7.3); `drop`;
 - `.agm-names` for crates.io; filtered sparse index as an overlay; `agm verify` closure check;
-- **static serving** (`agm static`, the equivalence test against `agm serve`, the nginx example, `wishlist --from-log`), with the cargo index as its first large consumer; `agm site run` with view swaps, `/.agm/health`, `/.agm/metrics` and `Cache-Control` (proposal §5, §6, §8);
+- **static serving** (`agm static`, the equivalence test against `agm serve`, the nginx example, `wishlist --from-log`), with the cargo index as its first large consumer (proposal §5);
 - **test:** `cargo fetch` of a lockfile against the mirror.
 
 **`agm plan` of a cargo repository** (A6) reads the selection and hands `plan_snapshot` the selected versions: the files are `index.crates.io/config.json`, one raw index file per crate, the `.agm-names` leaf and the `.crate` file of every selected version under `static.crates.io` (protocol §3.3). Their blobs are the ones the sync fetched, so hashes and sizes come from the fetch index, and a file the sync did not fetch fails the plan instead of leaving a leaf out. The upstream point is the hash of the snapshot's file list (paths and hashes), so it names the exact upstream state mirrored — the selection's own hash would not move when an index file gains a version; the same selection, store and reference time give the same root, which `tests/determinism.rs` checks by planning the A1 fixtures twice. Until a sync has written a selection, `agm plan` says `nothing synced yet; run agm sync`.
@@ -878,7 +878,7 @@ The phase:
 Whichever phase first brings content a site wants (2a or 2b):
 
 - an operator guide: what to run on which machine, in what order, for the small and the larger deployment (proposal §2);
-- packaging: systemd units (a timer for `sync` and `export`, a service for `serve` or `site run`) and rotation of the wishlist and blocked logs;
+- packaging: systemd units (a timer for `sync` and `export`, a service for `serve`, stopped around each import since one process opens the store) and rotation of the wishlist and blocked logs;
 - a licence (§11.2).
 
 #### Phase 2c: planner
@@ -925,6 +925,7 @@ Built when a deployment needs them, not before:
 - the store's large blobs on object storage (proposal §9);
 - the built-in DNS responder (`agm serve --dns`), a data-diode sender (`agm send --diode` with carousel repetition), re-signed filtered apt indexes;
 - the `dir` source, `agm ca split`;
+- `agm site run`: import and serving in one process, swapping the served view after each import, so a site with `agm serve` updates without a restart (proposal §8); `/.agm/health`, `/.agm/metrics` and `Cache-Control` for a load balancer or a caching proxy in front (proposal §6);
 - a media station on Windows: free space is read through `statvfs`, Unix only;
 - a single file bigger than a whole volume, travelling in parts across volumes; it is refused now (protocol §5.3), and would need the parts listed in `volume.json`.
 
@@ -961,7 +962,7 @@ Decided 2026-12-11:
 Decided 2026-12-11, after the plan review ([`docs/review-plan.md`](docs/review-plan.md)):
 
 23. **Order after phase 1:** real content to a real client first. cargo from explicit lists (2a), apt in full mode and from explicit lists, after a study of the archives (2b), then the planner (2c), toolchains, PyPI, git, feedback mode, hardening. Each phase ends with a real-client test, determinism of its sources, a real upstream fixture and a read of DESIGN against the code (§11.3).
-24. **Serving seams follow deployments:** the issuing CA modes, role builds and the site-to-server replica are built when a deployment needs them, not before phase 2. Static serving and `site run` come with phase 2a.
+24. **Serving seams follow deployments:** the issuing CA modes, role builds and the site-to-server replica are built when a deployment needs them, not before phase 2. Static serving comes with phase 2a. `agm site run` waits too (2026-12-13): a site that serves with `agm serve` stops it, imports and starts it again, seconds of downtime per import, and one that cannot afford them serves the static tree.
 25. **Role separation through Cargo features** of one binary (`--no-default-features --features serve`), not separate binaries: one source tree, one CI, one bootstrap layout, with the same guarantee of what each build links.
 26. **On request, under decision 22:** the built-in DNS responder, a data-diode sender and re-signed filtered apt indexes. Protocol §5.7 stays the interface for diode products. cgit or gitweb replace `agm`'s own git viewer.
 27. **Defects first:** a store format version (R23) and the interop tools in CI (R24) are done before phase 2.

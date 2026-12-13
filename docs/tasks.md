@@ -2,7 +2,7 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a continues (A12–A14); B1, a written study, can go beside it. R36 comes before phase 2b. R31b, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
+**Order.** Phase 2a continues (A12, A14; A13 was moved to DESIGN §11.3, "When a deployment asks"); B1, a written study, can go beside it. R36 comes before phase 2b. R31b, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
 
 ## Open
 
@@ -25,12 +25,6 @@ Explicit lists only: pins, holds, lockfiles and drops, with closure. Popularity,
   - **Equivalence test:** for every path of a test site, `agm serve` and the static tree, read through a small file server in the test, give the same status, bytes and content type. nginx itself is used when installed.
 
   *Done when* the equivalence test passes for the cargo and `http` sites of A11 and `src/e2e.rs`.
-- [ ] **A13. `agm site run`** (proposal §6, §8). One process runs `import --watch` and serving over one open store, and swaps each repository's view after an import, without a restart. This is the single-process answer to redb's lock (DESIGN §13).
-  - `GET /.agm/health`: `200` once a view is loaded, `503` before; with `?ready`, `503` while an update is applied.
-  - `GET /.agm/metrics`: Prometheus text with requests by status, bytes, the live snapshots' age, the update `seq` and the holes.
-  - `Cache-Control` as proposal §6 says: versioned files `immutable`, others `no-cache`, `410` short.
-
-  `agm static` can follow each swap with `--static DIR`. *Done when* a test imports a second release while serving, and the next request sees it.
 - [ ] **A14. Close phase 2a** (end-of-phase criteria). Read DESIGN, the protocol and `docs/modes.md` against the code, and fix what disagrees. Record the phase's status in DESIGN §11.3. Check that A1's fixtures, A6's determinism test and A11's client test all run in CI.
 
 ### Phase 2b: apt, full and explicit subset (DESIGN §11.3)
@@ -68,8 +62,8 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 
 ### Before the first deployment (DESIGN §11.3)
 
-- [ ] **D1. Operator guide** (`docs/operator.md`): what to run on which machine, in what order, for the small and the larger deployment of proposal §2: setting up the online side and a site, the first seed, regular releases, transport, holes and repairs, backup, and updating `agm`.
-- [ ] **D2. Packaging:** systemd units (a timer for `sync`, `plan` and `export`; a service for `site run` or `serve`), log rotation for the wishlist and blocked logs, and the files' modes and owners. Document them in D1.
+- [ ] **D1. Operator guide** (`docs/operator.md`): what to run on which machine, in what order, for the small and the larger deployment of proposal §2: setting up the online side and a site, the first seed, regular releases, transport, holes and repairs, backup, and updating `agm`. Importing on a site that serves: stop `agm serve`, import, start it (one process opens the store), or serve the static tree (A12). `agm import` should say so when it finds the store open, instead of redb's "Database already open".
+- [ ] **D2. Packaging:** systemd units (a timer for `sync`, `plan` and `export`; a service for `serve`, stopped around each import, since one process opens the store), log rotation for the wishlist and blocked logs, and the files' modes and owners. Document them in D1.
 - [ ] **D3. A licence.** *Needs the owner's decision.* Then add the `LICENSE` file, the `license` field of every crate, and its line in `deny.toml`.
 
 ### Test hygiene
