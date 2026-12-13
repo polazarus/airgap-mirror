@@ -2,7 +2,7 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a continues (A11–A14); B1, a written study, can go beside it. R36 comes before phase 2b. R31b, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
+**Order.** Phase 2a continues (A12–A14); B1, a written study, can go beside it. R36 comes before phase 2b. R31b, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
 
 ## Open
 
@@ -18,13 +18,6 @@ Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.
 
 Explicit lists only: pins, holds, lockfiles and drops, with closure. Popularity, budget, version policies and stickiness are phase 2c. The planner already resolves mandatory entries with closure when it is given no roots, and `agm-src-cargo` already parses index files and plans a snapshot's files. Neither has run on real data, and nothing fetches.
 
-- [ ] **A11. Real client: `cargo fetch` against the mirror.** End to end, with no network:
-  1. the A5 fixture server is the upstream;
-  2. `sync`, `plan`, `export`, `sign`, `import`;
-  3. `agm serve`;
-  4. `cargo fetch --locked` of a test project, with `http.cainfo` set to the site CA and `http.proxy` pointing at a small CONNECT proxy in the test that sends every host to `agm serve`.
-
-  The synthetic `.crate` files must be real `.tar.gz` packages with a `Cargo.toml`. Skip when `cargo` is absent, and fail instead under `AGM_REQUIRE_INTEROP`. *Done when* the fetch succeeds, and a second project that needs a version the mirror lacks fails at resolution, not at download.
 - [ ] **A12. `agm static`** (proposal §5).
   - **The tree:** `--to DIR` writes the tree, `pool/`, generations and `current`, the `.agm/` lists, and `.agm-index`, with `--link hardlink|reflink|copy`. Filtered paths hold the overlay only.
   - **The nginx example:** `agm static web-config --nginx`.
@@ -158,4 +151,5 @@ Each line is one commit; `git log` has the details.
 - **A8** overlay trees: `agm_src_cargo::filter_index` keeps the index lines whose `.crate` (by `cksum`) is present, then drops versions with an unmet normal or build dependency (optional ones count, dev ones never) until nothing changes; `agm_import::overlay::build` makes the tree; the state records `overlay` (written only when set, so other documents are unchanged), built before a root goes live, on `activate`, and again when the missing set changes; GC keeps it. Tested on the real fixtures end to end: one line per crate, byte-identical; no payload, no file; without `quote`, `syn` goes too; a late copy restores the overlay node for node; `activate` rebuilds it. The overlay is rebuilt whole and the fixed point is quadratic in the worst case: fine at phase 2a sizes, to measure in phase 2c.
 - **A9** overlays are served: `TreeView::with_overlay` answers a filtered path from the overlay tree, and a filtered path it lacks is a `404`; `agm serve` passes each repository's overlay from its state. Tested on every path of the A8 snapshot through the site's own views: the index from the overlay (never the raw file), `config.json` and the crates from the snapshot, `.agm-names` hidden; without payload, no index and the crates `410`.
 - **A10** `agm verify` checks the closure rule on each overlay: `agm_src_cargo::closure_problems` (sharing the filter's line reading) reports a line that does not parse, a listed version whose `.crate` is not on the site or is a hole, and a dependency no listed version meets, naming the version and the requirement. Tested: both A8 sites pass; an overlay serving syn's raw index file fails with both kinds of problem.
+- **A11** the real `cargo` against the mirror, with no network: after sync, plan, export, sign and import, the site's `agm serve` behind a CONNECT proxy in the test, with cargo trusting the site CA. `cargo generate-lockfile` resolves `syn = "3"` through the filtered index to the four mirrored versions and `cargo fetch --locked` downloads them; `syn = "=2.0.19"` and `serde = "1"` fail at resolution. The client is `$CARGO`, skipped without it unless `AGM_REQUIRE_INTEROP`. It found A16.
 - **A16** cargo downloads are served where Cargo asks for them: with the published `config.json` (`"dl": "https://static.crates.io/crates"`, no markers) Cargo requests `crates/<n>/<v>/download`, so `crate_url` builds that URL and the snapshot serves the file there; a volume still names it `<n>-<v>.crate` (protocol §5.2). Found by A11's real client, whose downloads got `404`s from the `<n>-<v>.crate` paths.

@@ -1459,6 +1459,169 @@ fn a_cargo_seed_carries_its_index_as_structural(online: &Online, dir: &Path, roo
     assert_eq!((state.live, state.missing.len()), (Some(root), 4));
 
     a_cargo_overlay_lists_what_the_site_can_install(root, &built[0], &site_a, &site_b);
+    a_real_cargo_resolves_and_fetches_from_the_site(&site_a, dir);
+}
+
+/// A11: the real `cargo` resolves and fetches a project against the site,
+/// with no network: a CONNECT proxy in the test sends every host to the
+/// site's `agm serve`, and cargo trusts the site's CA. A requirement the
+/// mirror cannot meet fails at resolution, not at download.
+fn a_real_cargo_resolves_and_fetches_from_the_site(site: &Path, dir: &Path) {
+    let Some(cargo) = std::env::var_os("CARGO") else {
+        interop_skipped("cargo is not at hand ($CARGO is unset): the cargo client test is skipped");
+        return;
+    };
+    let (view, resolver, _) = crate::site::open_site(site).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let server = listener.local_addr().unwrap();
+    runtime.spawn(agm_serve::server::serve(
+        listener,
+        Arc::new(resolver),
+        Arc::new(view),
+        Arc::new(NoLog),
+    ));
+    let proxy = connect_proxy(server);
+
+    let home = dir.join("cargo-home");
+    fs::create_dir_all(&home).unwrap();
+    let ca = site.join(crate::site::CA_DIR).join("ca.pem");
+    fs::write(
+        home.join("config.toml"),
+        format!(
+            "[http]\nproxy = \"http://{proxy}\"\ncainfo = {:?}\n\n[registries.crates-io]\nprotocol = \"sparse\"\n",
+            ca.display().to_string()
+        ),
+    )
+    .unwrap();
+    let project = |name: &str, dependency: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(path.join("src")).unwrap();
+        fs::write(
+            path.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n{dependency}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(path.join("src/lib.rs"), "").unwrap();
+        path
+    };
+    let run = |project: &Path, args: &[&str]| {
+        std::process::Command::new(&cargo)
+            .args(args)
+            .current_dir(project)
+            .env("CARGO_HOME", &home)
+            .env_remove("CARGO_NET_OFFLINE")
+            .env_remove("CARGO_REGISTRIES_CRATES_IO_PROTOCOL")
+            .env_remove("CARGO_HTTP_PROXY")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("https_proxy")
+            .env_remove("HTTP_PROXY")
+            .env_remove("http_proxy")
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy")
+            .env_remove("RUSTFLAGS")
+            .output()
+            .unwrap()
+    };
+
+    // Resolution through the filtered index, then the downloads, checked
+    // against the index checksums by cargo itself.
+    let good = project("probe", "syn = \"3\"");
+    let output = run(&good, &["generate-lockfile"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lock = fs::read_to_string(good.join("Cargo.lock")).unwrap();
+    for needle in [
+        "name = \"syn\"\nversion = \"3.0.10\"",
+        "name = \"proc-macro2\"\nversion = \"1.0.107\"",
+        "name = \"quote\"\nversion = \"1.0.47\"",
+        "name = \"unicode-ident\"\nversion = \"1.0.27\"",
+    ] {
+        assert!(lock.contains(needle), "{needle}: {lock}");
+    }
+    let output = run(&good, &["fetch", "--locked"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // A version the mirror lacks, and a crate it does not have, fail when
+    // cargo resolves, before any download.
+    for (name, dependency, says) in [
+        ("old-syn", "syn = \"=2.0.19\"", "failed to select a version"),
+        (
+            "serde-user",
+            "serde = \"1\"",
+            "no matching package named `serde`",
+        ),
+    ] {
+        let path = project(name, dependency);
+        let output = run(&path, &["generate-lockfile"]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{name}: {stderr}");
+        assert!(stderr.contains(says), "{name}: {stderr}");
+    }
+    drop(runtime);
+}
+
+/// A CONNECT proxy on a free local port that tunnels every connection to
+/// `to`, whatever host it names, on threads of its own; its address.
+fn connect_proxy(to: SocketAddr) -> SocketAddr {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let Ok(client) = client else { continue };
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(client.try_clone().unwrap());
+                let mut line = String::new();
+                // The request line and the headers, up to the blank line.
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let Ok(upstream) = std::net::TcpStream::connect(to) else {
+                    return;
+                };
+                let mut client_out = client;
+                if client_out
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .is_err()
+                {
+                    return;
+                }
+                let mut upstream_in = upstream.try_clone().unwrap();
+                let mut upstream_out = upstream;
+                let client_in = client_out.try_clone().unwrap();
+                let up = std::thread::spawn(move || {
+                    // Bytes the reader already buffered go first.
+                    let buffered = reader.buffer().to_vec();
+                    let _ = upstream_out.write_all(&buffered);
+                    let _ = std::io::copy(reader.get_mut(), &mut upstream_out);
+                    let _ = upstream_out.shutdown(std::net::Shutdown::Write);
+                });
+                let _ = std::io::copy(&mut upstream_in, &mut client_out);
+                let _ = client_in.shutdown(std::net::Shutdown::Write);
+                let _ = up.join();
+            });
+        }
+    });
+    address
 }
 
 /// A8: the overlay of a cargo root, built at import, lists the versions
