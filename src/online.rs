@@ -526,7 +526,7 @@ impl Online {
             .map_err(|error| format!("reading {}: {error}", path.display()))?;
         let config =
             Config::parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
-        for sub in ["fetch-index", "releases", "tmp"] {
+        for sub in ["fetch-index", "releases", "selection", "tmp"] {
             fs::create_dir_all(dir.join(sub))
                 .map_err(|error| format!("creating {}: {error}", dir.join(sub).display()))?;
         }
@@ -574,6 +574,16 @@ impl Online {
     fn fetch_index_path(&self, repository: &str) -> PathBuf {
         self.dir
             .join("fetch-index")
+            .join(format!("{repository}.json"))
+    }
+
+    /// The path of the selection document of a `cargo` repository (A5).
+    ///
+    /// `agm plan` reads it to plan the snapshot (A6); it is online state,
+    /// not something that crosses the gap.
+    pub(crate) fn selection_path(&self, repository: &str) -> PathBuf {
+        self.dir
+            .join("selection")
             .join(format!("{repository}.json"))
     }
 

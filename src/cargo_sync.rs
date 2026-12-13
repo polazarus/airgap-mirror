@@ -1,0 +1,485 @@
+//! `agm sync` for a `cargo` repository (A5, DESIGN §7.3, §11.3).
+//!
+//! One sync fetches, in this order:
+//!
+//! 1. `config.json` of the sparse index;
+//! 2. the index file of every crate the selection needs, to a fixed point:
+//!    the crates the pins and lockfiles name, then every crate a selected
+//!    version depends on (the same rules the registry follows: every
+//!    target, every optional dependency, dev dependencies only with
+//!    `dev_deps`);
+//! 3. the `.crate` file of every selected version, checked against the
+//!    index `cksum` while it streams.
+//!
+//! Index files and `.crate` files go through the same fetch path as an
+//! `http` repository's URLs (DESIGN §3.5): the fetch index records their
+//! validators, so a second sync asks and gets `304 Not Modified` unless
+//! something changed.
+//!
+//! The selection is written to the online directory (`selection/<id>.json`)
+//! for `agm plan`, which plans the snapshot from it (A6).
+//!
+//! Everything here is a function of the configuration and the operator's
+//! files: the lockfiles are read from the online directory, nothing reads a
+//! clock, and the same inputs give the same selection.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use agm_core::cjson;
+use agm_plan::{Cargo, Dep, Ecosystem, PlanConfig, PlanInput, plan};
+use agm_src_cargo::{
+    CrateEntry, base_url_host, crate_url, drop_versions, index_path, is_valid_crate_name,
+    lockfile_deps, parse_index_file, parse_lockfile, registry,
+};
+use agm_src_http::{FetchIndex, Fetcher};
+
+use crate::online::{CargoRepository, Online};
+use crate::online_cmds::sync_url;
+
+/// The sparse index's host, where the index files and `config.json` live.
+const INDEX_BASE: &str = "https://index.crates.io";
+
+/// The configuration file every crates.io snapshot carries (protocol §3.3).
+const CONFIG_FILE: &str = "config.json";
+
+/// How deep below the online directory a `lockfiles` glob is followed.
+const MAX_DEPTH: usize = 16;
+
+/// How many files one glob may consider.
+const MAX_FILES: usize = 100_000;
+
+/// What one sync of a cargo repository did.
+#[derive(Debug, Default)]
+pub(crate) struct Report {
+    /// Index files fetched.
+    pub index_files: u64,
+    /// Selectors fetched.
+    pub crates: u64,
+    /// URLs the server said were unchanged.
+    pub unchanged: u64,
+    /// Selected versions.
+    pub selected: u64,
+    /// One message per URL or hold that failed.
+    pub failed: Vec<String>,
+}
+
+impl Report {
+    /// The summary line.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        format!(
+            "index files {}, crates {}, unchanged {}, selected {}, failed {}",
+            self.index_files,
+            self.crates,
+            self.unchanged,
+            self.selected,
+            self.failed.len()
+        )
+    }
+}
+
+/// Sync one `cargo` repository: fetch its index files and selected crates.
+///
+/// # Errors
+/// Returns the message for stderr when a lockfile cannot be read or parsed,
+/// when an index file does not parse (naming it), when the closure cannot be
+/// completed, when the selection cannot be saved, or when the fetch index or
+/// the store cannot be read or written.
+pub(crate) fn sync(
+    online: &Online,
+    repository: &CargoRepository,
+    fetcher: &mut impl Fetcher,
+) -> Result<Report, String> {
+    let mut report = Report::default();
+    let mut index = online.fetch_index(&repository.id)?;
+    let mandatory = mandatory(online, repository)?;
+
+    // config.json first: it is part of every snapshot and cheap.
+    fetch(
+        online,
+        fetcher,
+        &mut index,
+        &format!("{INDEX_BASE}/{CONFIG_FILE}"),
+        &mut report,
+    )?;
+
+    // The index files, to a fixed point over the requirements the
+    // selection reaches. `wanted` keeps every (crate, requirement) still to
+    // follow; `entries` holds what was fetched.
+    let mut entries: BTreeMap<String, Vec<CrateEntry>> = BTreeMap::new();
+    let mut done: BTreeSet<String> = BTreeSet::new();
+    let mut wanted: Vec<(String, String)> = mandatory
+        .iter()
+        .map(|dep| (dep.name.clone(), dep.req_text()))
+        .collect();
+    while let Some((name, req)) = wanted.pop() {
+        if !is_valid_crate_name(&name) {
+            report.failed.push(format!("{name:?} is not a crate name"));
+            continue;
+        }
+        if done.insert(name.clone()) {
+            let layout = index_path(&name).map_err(|error| error.to_string())?;
+            let url = format!("{INDEX_BASE}/{layout}");
+            fetch(online, fetcher, &mut index, &url, &mut report)?;
+            let text = stored(online, &index, &url)?;
+            let parsed = parse_index_file(&text).map_err(|error| format!("{url}: {error}"))?;
+            // The dependencies of the version this requirement resolves to,
+            // under the repository's own rules (drop and holds included).
+            let req = Cargo::parse_req(&req)
+                .ok_or_else(|| format!("{name}: {req:?} is not a Cargo requirement"))?;
+            let hold = repository.hold.iter().find(|hold| hold.name == name);
+            if let Some(entry) = resolve(&parsed, &req, hold, &repository.drop) {
+                for dep in &entry.deps {
+                    if dep.kind.as_deref() == Some("dev") && !repository.dev_deps {
+                        continue;
+                    }
+                    let target = dep.package.clone().unwrap_or_else(|| dep.name.clone());
+                    if !done.contains(&target) {
+                        wanted.push((target, dep.req.clone()));
+                    }
+                }
+            } else {
+                report.failed.push(format!(
+                    "{name}: no version matches {}",
+                    Cargo::req_text(&req)
+                ));
+            }
+            entries.insert(name, parsed);
+        }
+    }
+
+    let mut selected = select(
+        online,
+        repository,
+        mandatory,
+        &entries,
+        fetcher,
+        &mut index,
+        &mut report,
+    )?;
+    save_selection(online, &repository.id, &mut selected)?;
+    online.save_fetch_index(&repository.id, &index)?;
+    Ok(report)
+}
+
+/// The closure of the mandatory entries, and one `.crate` file for every
+/// selected version (A4, A5).
+///
+/// The holds restrict the registry and the drop list is expanded to
+/// versions, exactly as the planner's input expects. An incomplete closure
+/// is an error: nothing is saved, so `agm plan` never plans a snapshot that
+/// cannot be applied.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the sync's state, passed as it is"
+)]
+fn select(
+    online: &Online,
+    repository: &CargoRepository,
+    mandatory: Vec<Dep<Cargo>>,
+    entries: &BTreeMap<String, Vec<CrateEntry>>,
+    fetcher: &mut impl Fetcher,
+    index: &mut FetchIndex,
+    report: &mut Report,
+) -> Result<Vec<Selected>, String> {
+    let all: Vec<CrateEntry> = entries.values().flatten().cloned().collect();
+    let mut registry = registry(&all, repository.dev_deps).map_err(|error| error.to_string())?;
+    for hold in &repository.hold {
+        if !registry.restrict_to(hold) {
+            report.failed.push(format!(
+                "hold {} {} matches no version",
+                hold.name,
+                hold.req_text()
+            ));
+        }
+    }
+    let dropped = drop_versions(&registry, &repository.drop);
+    let outcome = plan(&PlanInput {
+        registry,
+        roots: Vec::new(),
+        mandatory,
+        previous: Vec::new(),
+        drop: dropped,
+        config: PlanConfig::default(),
+        reference_time: 0,
+    });
+    if !outcome.unresolved.is_empty() {
+        for unresolved in &outcome.unresolved {
+            report.failed.push(format!("unresolved: {unresolved}"));
+        }
+        return Err(format!(
+            "repository {}: the closure is incomplete; nothing was saved",
+            repository.id
+        ));
+    }
+    for conflict in &outcome.conflicts {
+        report
+            .failed
+            .push(format!("dropped, not selected: {conflict}"));
+    }
+
+    // One `.crate` file per selected version, checked against its cksum.
+    base_url_host(&repository.base_url).map_err(|error| error.to_string())?;
+    let mut selected = Vec::new();
+    for ver in outcome.selected.keys() {
+        report.selected += 1;
+        let version = ver.version_text();
+        let cksum = checksum(entries, &ver.name, &version)?;
+        let url = crate_url(&ver.name, &version, &repository.base_url)
+            .map_err(|error| error.to_string())?;
+        fetch(online, fetcher, index, &url, report)?;
+        let entry = index
+            .get(&url)
+            .ok_or_else(|| format!("{url}: not in the fetch index after its fetch"))?;
+        if entry.sha256.to_hex() != cksum {
+            report
+                .failed
+                .push(format!("{url}: its SHA-256 is not the index cksum {cksum}"));
+            continue;
+        }
+        selected.push(Selected {
+            name: ver.name.clone(),
+            version,
+            cksum,
+        });
+    }
+    Ok(selected)
+}
+
+/// Fetch `url` through the fetch path and count it in the report.
+fn fetch(
+    online: &Online,
+    fetcher: &mut impl Fetcher,
+    index: &mut FetchIndex,
+    url: &str,
+    report: &mut Report,
+) -> Result<(), String> {
+    let previous = index.get(url).cloned();
+    let changed = sync_url(online, fetcher, previous.as_ref(), url)?;
+    match changed {
+        Some(entry) => {
+            index.insert(entry);
+            if url.starts_with("https://index.crates.io/") {
+                report.index_files += 1;
+            } else {
+                report.crates += 1;
+            }
+        }
+        None => report.unchanged += 1,
+    }
+    Ok(())
+}
+
+/// The text of the blob the fetch index holds for `url`.
+fn stored(online: &Online, index: &FetchIndex, url: &str) -> Result<String, String> {
+    let entry = index
+        .get(url)
+        .ok_or_else(|| format!("{url}: not in the fetch index"))?;
+    let bytes = online
+        .store
+        .get(&entry.sha256)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{url}: its blob is not in the store"))?;
+    String::from_utf8(bytes).map_err(|_| format!("{url}: not UTF-8"))
+}
+
+/// The version a requirement resolves to: the newest match that is not
+/// yanked, not dropped, and allowed by the repository's hold, if it has
+/// one.
+///
+/// The sync follows exactly what the planner will select, so it fetches
+/// exactly the closure (A5).
+fn resolve<'a>(
+    entries: &'a [CrateEntry],
+    req: &<Cargo as Ecosystem>::Req,
+    hold: Option<&Dep<Cargo>>,
+    drop: &[String],
+) -> Option<&'a CrateEntry> {
+    entries
+        .iter()
+        .filter(|entry| !entry.yanked)
+        .filter(|entry| !drop.iter().any(|name| name == &entry.name))
+        .filter(|entry| {
+            Cargo::parse_version(&entry.version)
+                .is_some_and(|version| Cargo::req_matches(req, &version))
+        })
+        .filter(|entry| {
+            hold.is_none_or(|hold| {
+                Cargo::parse_version(&entry.version)
+                    .is_some_and(|version| Cargo::req_matches(&hold.req, &version))
+            })
+        })
+        .filter_map(|entry| Cargo::parse_version(&entry.version).map(|version| (version, entry)))
+        .max_by(|left, right| left.0.cmp(&right.0))
+        .map(|(_, entry)| entry)
+}
+
+/// The checksum the index gives `name` at `version`.
+fn checksum(
+    entries: &BTreeMap<String, Vec<CrateEntry>>,
+    name: &str,
+    version: &str,
+) -> Result<String, String> {
+    entries
+        .get(name)
+        .and_then(|versions| versions.iter().find(|entry| entry.version == version))
+        .map(|entry| entry.checksum.clone())
+        .ok_or_else(|| format!("{name} {version}: not in an index file the sync read"))
+}
+
+/// The pins and lockfile entries of a repository (A2, A3).
+fn mandatory(online: &Online, repository: &CargoRepository) -> Result<Vec<Dep<Cargo>>, String> {
+    let mut mandatory = repository.pins.clone();
+    for pattern in &repository.lockfiles {
+        for path in expand(&online.dir, pattern)? {
+            let text = fs::read_to_string(&path)
+                .map_err(|error| format!("reading {}: {error}", path.display()))?;
+            let lockfile =
+                parse_lockfile(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+            mandatory.extend(
+                lockfile_deps(&lockfile).map_err(|error| format!("{}: {error}", path.display()))?,
+            );
+        }
+    }
+    Ok(mandatory)
+}
+
+/// The files below `dir` that `pattern` matches, sorted.
+///
+/// Only the directory before the pattern's first wildcard is walked, so
+/// `inputs/**/Cargo.lock` never looks at the store. The walk is bounded:
+/// [`MAX_DEPTH`] levels and [`MAX_FILES`] files.
+fn expand(dir: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
+    // The directory before the pattern's first wildcard: `inputs` for
+    // `inputs/**/Cargo.lock`, the online directory for `Cargo.lock` or
+    // `*/Cargo.lock`. The walk never enters the store that way.
+    let mut base = dir.to_path_buf();
+    let mut segments = pattern.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        if segment.contains(['*', '?', '[']) || segments.peek().is_none() {
+            break;
+        }
+        base.push(segment);
+    }
+    if !base.is_dir() {
+        // A glob that names no directory matches nothing yet: the operator
+        // may add the lockfiles later.
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    let mut stack = vec![(base, 0usize)];
+    let mut considered = 0usize;
+    while let Some((directory, depth)) = stack.pop() {
+        if depth > MAX_DEPTH {
+            return Err(format!(
+                "{}: a lockfiles glob goes deeper than {MAX_DEPTH} directories",
+                directory.display()
+            ));
+        }
+        let entries = fs::read_dir(&directory)
+            .map_err(|error| format!("reading {}: {error}", directory.display()))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| format!("reading {}: {error}", directory.display()))?;
+            considered += 1;
+            if considered > MAX_FILES {
+                return Err(format!(
+                    "{}: a lockfiles glob considers more than {MAX_FILES} files",
+                    directory.display()
+                ));
+            }
+            let kind = entry
+                .file_type()
+                .map_err(|error| format!("reading {}: {error}", entry.path().display()))?;
+            if kind.is_dir() {
+                stack.push((entry.path(), depth + 1));
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            let relative = entry
+                .path()
+                .strip_prefix(dir)
+                .map_err(|_| "a path outside the online directory".to_string())?
+                .to_string_lossy()
+                .into_owned();
+            if crate::glob::matches(pattern, &relative) {
+                found.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// One selected version, as the selection document lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Selected {
+    /// The crate name.
+    pub name: String,
+    /// The exact version.
+    pub version: String,
+    /// The index `cksum` of its `.crate` file.
+    pub cksum: String,
+}
+
+/// The format tag of a selection document.
+pub(crate) const SELECTION_FORMAT: &str = "cargo-selection/1";
+
+/// Write the selection of `repository` for `agm plan` (A6).
+///
+/// The document is CJSON so it can be compared byte for byte: the
+/// repository, then every selected version sorted by name and version. The
+/// fetch index beside it has the blobs.
+fn save_selection(
+    online: &Online,
+    repository: &str,
+    selected: &mut [Selected],
+) -> Result<(), String> {
+    selected.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.version.cmp(&right.version))
+    });
+    let mut object = serde_json::Map::new();
+    object.insert(
+        "agm".to_string(),
+        serde_json::Value::String(SELECTION_FORMAT.to_string()),
+    );
+    object.insert(
+        "repository".to_string(),
+        serde_json::Value::String(repository.to_string()),
+    );
+    object.insert(
+        "crates".to_string(),
+        serde_json::Value::Array(
+            selected
+                .iter()
+                .map(|selected| {
+                    let mut object = serde_json::Map::new();
+                    object.insert(
+                        "name".to_string(),
+                        serde_json::Value::String(selected.name.clone()),
+                    );
+                    object.insert(
+                        "version".to_string(),
+                        serde_json::Value::String(selected.version.clone()),
+                    );
+                    object.insert(
+                        "cksum".to_string(),
+                        serde_json::Value::String(selected.cksum.clone()),
+                    );
+                    serde_json::Value::Object(object)
+                })
+                .collect(),
+        ),
+    );
+    let text =
+        cjson::to_cjson(&serde_json::Value::Object(object)).map_err(|error| error.to_string())?;
+    let path = online.selection_path(repository);
+    crate::write_atomic(&path, text.as_bytes())
+        .map_err(|error| format!("writing {}: {error}", path.display()))
+}

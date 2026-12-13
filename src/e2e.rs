@@ -42,12 +42,23 @@ impl RequestLog for NoLog {
 
 impl Upstream {
     fn start(dir: &Path, generation: u64, files: &[(&str, Vec<u8>)]) -> Self {
+        let files: Vec<(String, Vec<u8>)> = files
+            .iter()
+            .map(|(name, bytes)| (format!("{HOST}/{name}"), bytes.clone()))
+            .collect();
+        Self::start_paths(dir, generation, &files)
+    }
+
+    /// An upstream serving files at the given snapshot paths, which start
+    /// with the host they are served from: a `cargo` sync asks
+    /// `index.crates.io` and `static.crates.io` (A5).
+    fn start_paths(dir: &Path, generation: u64, files: &[(String, Vec<u8>)]) -> Self {
         let store_dir = dir.join(format!("upstream-{generation}"));
         let store = Arc::new(Store::open(&store_dir).unwrap());
         let files = files
             .iter()
-            .map(|(name, bytes)| SnapshotFile {
-                path: format!("{HOST}/{name}"),
+            .map(|(path, bytes)| SnapshotFile {
+                path: path.clone(),
                 hash: store.insert(&Hash::of(bytes), bytes).unwrap(),
                 size: bytes.len() as u64,
             })
@@ -1227,5 +1238,97 @@ fn a_bundle_landing_shuffled_and_duplicated_settles_whole() {
         deliver(&volume.path, &into(volume), |_| true);
     }
     assert_eq!(next_pass(&landing), Vec::new());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A file of `tests/fixtures/cargo`, as bytes.
+fn cargo_fixture(name: &str) -> Vec<u8> {
+    let path = format!("{}/tests/fixtures/cargo/{name}", env!("CARGO_MANIFEST_DIR"));
+    fs::read(&path).unwrap_or_else(|e| panic!("reading {path}: {e}"))
+}
+
+#[test]
+fn a_cargo_sync_fetches_the_closure_then_only_asks() {
+    // A5 end to end: the A1 index files and the four real `.crate` files of
+    // `syn`'s closure, served over HTTPS, with the real client.
+    let dir = std::env::temp_dir().join(format!("agm-e2e-cargo-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.crates-io]\nkind = \"cargo\"\npins = [\"syn@3\"]\n",
+    )
+    .unwrap();
+    let files: Vec<(String, Vec<u8>)> = vec![
+        (
+            "index.crates.io/config.json".to_string(),
+            cargo_fixture("config.json"),
+        ),
+        (
+            "index.crates.io/3/s/syn".to_string(),
+            cargo_fixture("syn.json"),
+        ),
+        (
+            "index.crates.io/pr/oc/proc-macro2".to_string(),
+            cargo_fixture("proc-macro2.json"),
+        ),
+        (
+            "index.crates.io/qu/ot/quote".to_string(),
+            cargo_fixture("quote.json"),
+        ),
+        (
+            "index.crates.io/un/ic/unicode-ident".to_string(),
+            cargo_fixture("unicode-ident.json"),
+        ),
+        (
+            "static.crates.io/crates/syn/syn-3.0.10.crate".to_string(),
+            cargo_fixture("syn-3.0.10.crate"),
+        ),
+        (
+            "static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate".to_string(),
+            cargo_fixture("proc-macro2-1.0.107.crate"),
+        ),
+        (
+            "static.crates.io/crates/quote/quote-1.0.47.crate".to_string(),
+            cargo_fixture("quote-1.0.47.crate"),
+        ),
+        (
+            "static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate".to_string(),
+            cargo_fixture("unicode-ident-1.0.27.crate"),
+        ),
+    ];
+    let upstream = Upstream::start_paths(&dir, 1, &files);
+    let online = Online::open(&online_dir).unwrap();
+    let repository = online.config.repositories["crates-io"]
+        .cargo()
+        .expect("a cargo repository")
+        .clone();
+    let mut fetcher = upstream.fetcher();
+
+    let report = crate::cargo_sync::sync(&online, &repository, &mut fetcher).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    // config.json and four index files; four crates.
+    assert_eq!(
+        (report.index_files, report.crates, report.selected),
+        (5, 4, 4),
+        "{report:?}"
+    );
+    // The selection document names the four selected versions.
+    let selection = fs::read_to_string(online.selection_path("crates-io")).unwrap();
+    for needle in [
+        "\"name\":\"syn\",\"version\":\"3.0.10\"",
+        "\"name\":\"proc-macro2\",\"version\":\"1.0.107\"",
+        "\"name\":\"quote\",\"version\":\"1.0.47\"",
+        "\"name\":\"unicode-ident\",\"version\":\"1.0.27\"",
+    ] {
+        assert!(selection.contains(needle), "{needle}: {selection}");
+    }
+
+    // A second sync asks with validators and changes nothing.
+    let report = crate::cargo_sync::sync(&online, &repository, &mut fetcher).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!((report.index_files, report.crates), (0, 0), "{report:?}");
+    assert_eq!(report.unchanged, 9, "every URL was a conditional request");
     let _ = fs::remove_dir_all(&dir);
 }

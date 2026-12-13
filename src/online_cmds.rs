@@ -27,6 +27,8 @@ pub(crate) struct SyncReport {
     /// One message per URL that failed, or per repository that could not
     /// be synced at all (a cargo source, in phase 2a).
     pub failed: Vec<String>,
+    /// One line per `cargo` repository, which counts its own steps.
+    pub notes: Vec<String>,
 }
 
 /// Fetch every URL of every `http` repository (DESIGN §11.3).
@@ -41,11 +43,24 @@ pub(crate) fn sync(online: &Online, fetcher: &mut impl Fetcher) -> Result<SyncRe
     let mut report = SyncReport::default();
     for repository in online.config.repositories.values() {
         let Some(http) = repository.http() else {
-            // A cargo source is fetched from its index in A5.
-            report.failed.push(format!(
-                "{}: a cargo source is synced in phase 2a (A5); nothing was fetched",
-                repository.id()
-            ));
+            // A cargo repository fetches its index files and crates (A5).
+            let Some(cargo) = repository.cargo() else {
+                report
+                    .failed
+                    .push(format!("{}: unknown repository kind", repository.id()));
+                continue;
+            };
+            let synced = crate::cargo_sync::sync(online, cargo, fetcher);
+            match synced {
+                Ok(cargo_report) => {
+                    report.fetched += cargo_report.index_files + cargo_report.crates;
+                    report.unchanged += cargo_report.unchanged;
+                    let summary = format!("{}: {}", repository.id(), cargo_report.summary());
+                    report.failed.extend(cargo_report.failed);
+                    report.notes.push(summary);
+                }
+                Err(error) => report.failed.push(error),
+            }
             continue;
         };
         let mut index = online.fetch_index(&http.id)?;
@@ -806,31 +821,37 @@ mod tests {
     }
 
     #[test]
-    fn a_cargo_repository_is_reported_not_skipped() {
-        // A2 accepts the configuration; A5 gives it a sync. Until then the
-        // repository is a visible failure, not a silent no-op.
+    fn a_cargo_repository_with_nothing_selected_syncs_nothing() {
+        // A5 routes a cargo repository through its own sync; with no pins
+        // and no lockfiles there is nothing to fetch, and the selection is
+        // saved empty rather than the repository being skipped.
         let dir = std::env::temp_dir().join(format!("agm-sync-cargo-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             dir.join(crate::online::CONFIG_FILE),
-            "[repository.crates-io]\nkind = \"cargo\"\npins = [\"serde@1\"]\n",
+            "[repository.crates-io]\nkind = \"cargo\"\n",
         )
         .unwrap();
         let online = Online::open(&dir).unwrap();
+        // `config.json` is part of every snapshot, so it is fetched even
+        // with nothing selected.
+        let body = br#"{"dl":"https://static.crates.io/crates","api":"https://crates.io"}"#;
         let mut fetcher = Scripted {
-            answers: Vec::new(),
+            answers: vec![answer(200, Some("\"config\""), None, body)],
             calls: Vec::new(),
         };
         let report = sync(&online, &mut fetcher).unwrap();
-        assert_eq!(report.fetched, 0);
-        assert!(fetcher.calls.is_empty(), "nothing is fetched");
-        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(fetcher.calls.len(), 1, "only config.json is fetched");
+        assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
         assert!(
-            report.failed[0].contains("crates-io") && report.failed[0].contains("A5"),
+            report.notes[0].starts_with("crates-io: "),
             "{:?}",
-            report.failed
+            report.notes
         );
+        let selection = fs::read_to_string(online.selection_path("crates-io")).unwrap();
+        assert!(selection.contains("\"crates\":[]"), "{selection}");
         let _ = fs::remove_dir_all(&online.dir);
     }
 

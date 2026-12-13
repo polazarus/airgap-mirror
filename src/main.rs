@@ -17,10 +17,12 @@ mod backup;
 #[cfg(test)]
 mod bench;
 mod bootstrap;
+mod cargo_sync;
 mod client;
 mod copy;
 #[cfg(test)]
 mod e2e;
+mod glob;
 mod import;
 mod media_cmds;
 mod online;
@@ -1733,6 +1735,9 @@ fn run_sync(
         Ok(report) => {
             for failure in &report.failed {
                 writeln!(io::stderr(), "agm: {failure}").ok();
+            }
+            for note in &report.notes {
+                writeln!(io::stdout(), "{note}").ok();
             }
             writeln!(
                 io::stdout(),

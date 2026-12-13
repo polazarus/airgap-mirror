@@ -20,6 +20,10 @@ URLs again; the tests check the shapes below, not the versions.
 | `proc-macro2.json` | <https://index.crates.io/pr/oc/proc-macro2> | part of `syn`'s closure (A4) |
 | `quote.json` | <https://index.crates.io/qu/ot/quote> | part of `syn`'s closure (A4) |
 | `unicode-ident.json` | <https://index.crates.io/un/ic/unicode-ident> | part of `syn`'s closure (A4) |
+| `syn-3.0.10.crate` | <https://static.crates.io/crates/syn/syn-3.0.10.crate> | the real `.crate` of `syn`'s selected version (A5), so the sync's `cksum` check is against real bytes |
+| `proc-macro2-1.0.107.crate` | <https://static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate> | the same, for `proc-macro2` |
+| `quote-1.0.47.crate` | <https://static.crates.io/crates/quote/quote-1.0.47.crate> | the same, for `quote` |
+| `unicode-ident-1.0.27.crate` | <https://static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate> | the same, for `unicode-ident` |
 | `Cargo.lock.v3` | <https://raw.githubusercontent.com/BurntSushi/ripgrep/13.0.0/Cargo.lock> | lockfile format 3, crates.io sources |
 | `Cargo.lock.v4` | <https://raw.githubusercontent.com/BurntSushi/ripgrep/669cb4c755db20b26c3af3d923c042ae224c7496/Cargo.lock> | lockfile format 4, crates.io sources; pinned to the commit, since `master` moves |
 
@@ -34,6 +38,10 @@ so the closure test needs no network and no other file. `syn` was chosen over
 a larger crate because a real closure is big: following every optional
 dependency (DESIGN §7.3), `tokio` 1.54 alone reaches about a hundred crates,
 11 MB of index files, which is too much for this directory.
+
+The four `.crate` files are cargo packages (binary tarballs), about 450 KB
+together, fetched on 2026-12-13: they serve as the upstream of the A5 test,
+which checks each download against the `cksum` the index files above give.
 
 **What is not here.** No fetched crate has its *newest* version yanked, nor
 every version yanked: those are rare, and hunting one would make the fetch
