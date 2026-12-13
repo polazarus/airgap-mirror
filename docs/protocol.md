@@ -288,7 +288,7 @@ It leaves the air gap only on outbound media, preferably write-once, as the only
     "alternatives": ["<blob hash>"],
     "retry": ["<blob hash>"]
   },
-  "wishlist": [ { "url": "https://static.crates.io/crates/foo/foo-1.2.3.crate", "hits": 3 } ],
+  "wishlist": [ { "url": "https://static.crates.io/crates/foo/1.2.3/download", "hits": 3 } ],
   "scan": {
     "cargo": [["serde", "1.0.210"]],
     "cargo-git": [["https://github.com/o/r", "<commit>"]],
@@ -424,7 +424,7 @@ agm-<bundle-id>-v<k>/
 
 **One readable name per file.** Scanners and file-type policies look at names, so every file, payload or structural, has exactly one name that is readable and has a familiar extension. Logical paths are `files/<hh>/<h12>-<name>` (payload) or `meta/<hh>/<h12>-<name>` (structural), where:
 - `<hh>` is the first 2 hex digits of the blob hash, and `<h12>` the next 12. They keep names unique and let the importer match files; the full hash is always checked on content;
-- `<name>` is the last segment of the blob's first served path, sanitised:
+- `<name>` is the last segment of the blob's first served path, or the name the source type gives a file served under a fixed last segment (`cargo`: `crates/<n>/<v>/download` is named `<n>-<v>.crate`), sanitised:
   - characters outside `[A-Za-z0-9._+-]` become `_`;
   - trailing dots and spaces are removed (NTFS);
   - Windows reserved names (`CON`, `NUL`, `COM1`, …) get a leading `_`;
@@ -923,7 +923,7 @@ candidate-<id>/
 
 | Source | URL pattern | Request |
 |---|---|---|
-| cargo | `static.crates.io/crates/<n>/<n>-<v>.crate`, `index.crates.io/…/<n>` | `crate n = v` / `crate n` |
+| cargo | `static.crates.io/crates/<n>/<v>/download`, `index.crates.io/…/<n>` | `crate n = v` / `crate n` |
 | pypi | `pypi.org/simple/<p>/`, `files.pythonhosted.org/…/<file>` | `project p` / the file's project and version |
 | apt | `…/pool/…/<name>_<ver>_<arch>.deb` | `package name` (in the matching dist set) |
 | rustup | `static.rust-lang.org/dist/<date>/<comp>-<ver>-<target>.tar.xz` | toolchain, component, target |

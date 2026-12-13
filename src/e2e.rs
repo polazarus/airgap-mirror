@@ -1264,19 +1264,19 @@ fn cargo_upstream_files() -> Vec<(String, Vec<u8>)> {
         ("index.crates.io/un/ic/unicode-ident", "unicode-ident.json"),
         ("static.crates.io/db-dump.tar.gz", "db-dump.tar.gz"),
         (
-            "static.crates.io/crates/syn/syn-3.0.10.crate",
+            "static.crates.io/crates/syn/3.0.10/download",
             "syn-3.0.10.crate",
         ),
         (
-            "static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate",
+            "static.crates.io/crates/proc-macro2/1.0.107/download",
             "proc-macro2-1.0.107.crate",
         ),
         (
-            "static.crates.io/crates/quote/quote-1.0.47.crate",
+            "static.crates.io/crates/quote/1.0.47/download",
             "quote-1.0.47.crate",
         ),
         (
-            "static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate",
+            "static.crates.io/crates/unicode-ident/1.0.27/download",
             "unicode-ident-1.0.27.crate",
         ),
     ]
@@ -1293,10 +1293,10 @@ const CARGO_PATHS: [&str; 10] = [
     "index.crates.io/pr/oc/proc-macro2",
     "index.crates.io/qu/ot/quote",
     "index.crates.io/un/ic/unicode-ident",
-    "static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate",
-    "static.crates.io/crates/quote/quote-1.0.47.crate",
-    "static.crates.io/crates/syn/syn-3.0.10.crate",
-    "static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate",
+    "static.crates.io/crates/proc-macro2/1.0.107/download",
+    "static.crates.io/crates/quote/1.0.47/download",
+    "static.crates.io/crates/syn/3.0.10/download",
+    "static.crates.io/crates/unicode-ident/1.0.27/download",
 ];
 
 #[test]
@@ -1642,8 +1642,7 @@ fn a_cargo_site_serves_its_overlay(
     for (path, response) in served(site_b, root) {
         match (index_paths.contains(&path.as_str()), response) {
             (true, Response::NotFound) => {}
-            (false, Response::Gone(_))
-                if Path::new(&path).extension() == Some("crate".as_ref()) => {}
+            (false, Response::Gone(_)) if path.ends_with("/download") => {}
             (false, Response::File { .. }) if path.ends_with("config.json") => {}
             (false, Response::NotFound) if path.ends_with(".agm-names") => {}
             (_, response) => panic!("{path}: {response:?}"),

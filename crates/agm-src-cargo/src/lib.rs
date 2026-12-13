@@ -417,11 +417,14 @@ pub fn index_path(name: &str) -> Result<String, Error> {
     Ok(path)
 }
 
-/// The URL a `.crate` file is fetched from.
+/// The URL a `.crate` file is fetched from, and below which it is served.
 ///
-/// `base_url` is used as given, apart from a trailing `/`, which is
-/// dropped: [`DEFAULT_BASE_URL`] gives
-/// `https://static.crates.io/crates/<name>/<name>-<version>.crate`.
+/// It is the URL Cargo asks for: the published `config.json` has
+/// `"dl": "https://static.crates.io/crates"`, with no `{crate}` marker, so
+/// Cargo appends `/<name>/<version>/download` (Cargo's registry
+/// documentation, "Index format"). `base_url` is used as given, apart
+/// from a trailing `/`, which is dropped: [`DEFAULT_BASE_URL`] gives
+/// `https://static.crates.io/crates/<name>/<version>/download`.
 ///
 /// # Errors
 /// Returns [`Error::InvalidVersion`] when [`is_valid_version`] says no,
@@ -434,7 +437,7 @@ pub fn crate_url(name: &str, version: &str, base_url: &str) -> Result<String, Er
     }
     base_url_host(base_url)?;
     let base_url = base_url.trim_end_matches('/');
-    Ok(format!("{base_url}/crates/{name}/{name}-{version}.crate"))
+    Ok(format!("{base_url}/crates/{name}/{version}/download"))
 }
 
 /// Check a base URL for the `.crate` downloads, and return its host.
@@ -775,8 +778,8 @@ mod tests {
             // No yanked version without a pin.
             for entry in entries.iter().filter(|entry| entry.yanked) {
                 let path = format!(
-                    "static.crates.io/crates/{}/{}-{}.crate",
-                    entry.name, entry.name, entry.version
+                    "static.crates.io/crates/{}/{}/download",
+                    entry.name, entry.version
                 );
                 assert!(!paths.contains(path.as_str()), "{file}: yanked {path}");
             }
@@ -791,8 +794,8 @@ mod tests {
             .find(|entry| entry.yanked)
             .expect("serde has a yanked version");
         let path = format!(
-            "static.crates.io/crates/{}/{}-{}.crate",
-            yanked.name, yanked.name, yanked.version
+            "static.crates.io/crates/{}/{}/download",
+            yanked.name, yanked.version
         );
         let plain = plan_snapshot(&entries, &no_pins(), DEFAULT_BASE_URL).expect("plans");
         assert!(plain.files.iter().all(|file| file.path != path));
@@ -984,11 +987,11 @@ mod tests {
     fn crate_url_uses_the_base_url() {
         assert_eq!(
             crate_url("serde", "1.0.0", DEFAULT_BASE_URL),
-            Ok("https://static.crates.io/crates/serde/serde-1.0.0.crate".to_string())
+            Ok("https://static.crates.io/crates/serde/1.0.0/download".to_string())
         );
         assert_eq!(
             crate_url("serde", "1.0.0", "https://mirror.example/crates/"),
-            Ok("https://mirror.example/crates/crates/serde/serde-1.0.0.crate".to_string())
+            Ok("https://mirror.example/crates/crates/serde/1.0.0/download".to_string())
         );
     }
 
@@ -1202,12 +1205,16 @@ mod tests {
                 "index.crates.io/config.json",
                 "index.crates.io/2/ab",
                 "index.crates.io/se/rd/serde",
-                "static.crates.io/crates/ab/ab-1.0.0.crate",
-                "static.crates.io/crates/serde/serde-1.0.0.crate",
+                "static.crates.io/crates/ab/1.0.0/download",
+                "static.crates.io/crates/serde/1.0.0/download",
             ]
         );
         // The yanked 0.9.0 is in no file, but its crate is in the index.
-        assert!(!paths.iter().any(|path| path.ends_with("serde-0.9.0.crate")));
+        assert!(
+            !paths
+                .iter()
+                .any(|path| path.ends_with("serde/0.9.0/download"))
+        );
         assert_eq!(plan.names, vec!["ab".to_string(), "serde".to_string()]);
     }
 
@@ -1248,9 +1255,7 @@ mod tests {
             .files
             .iter()
             .find(|file| {
-                std::path::Path::new(&file.path)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("crate"))
+                file.path.starts_with("static.crates.io/") && file.path.ends_with("/download")
             })
             .expect("the plan has a crate file");
         assert_eq!(crate_file.sha256, Some(serde.checksum.clone()));
@@ -1273,7 +1278,7 @@ mod tests {
             .collect();
         assert_eq!(
             crate_paths,
-            vec!["mirror.example/crates/crates/serde/serde-1.0.0.crate"]
+            vec!["mirror.example/crates/crates/serde/1.0.0/download"]
         );
     }
 
@@ -1294,9 +1299,7 @@ mod tests {
             .files
             .iter()
             .filter(|file| {
-                std::path::Path::new(&file.path)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("crate"))
+                file.path.starts_with("static.crates.io/") && file.path.ends_with("/download")
             })
             .count();
         assert_eq!(crate_files, 2);
@@ -1333,7 +1336,7 @@ mod tests {
             pinned
                 .files
                 .iter()
-                .any(|file| file.path == "static.crates.io/crates/serde/serde-0.9.0.crate"),
+                .any(|file| file.path == "static.crates.io/crates/serde/0.9.0/download"),
             "a pinned yanked version has no `.crate` file"
         );
         let unpinned = plan_snapshot(std::slice::from_ref(&yanked), &no_pins(), DEFAULT_BASE_URL)
@@ -1342,7 +1345,7 @@ mod tests {
             !unpinned
                 .files
                 .iter()
-                .any(|file| file.path == "static.crates.io/crates/serde/serde-0.9.0.crate"),
+                .any(|file| file.path == "static.crates.io/crates/serde/0.9.0/download"),
             "an unpinned yanked version has a `.crate` file"
         );
         // The pin of another version does not bring the yanked one back.
@@ -1356,7 +1359,7 @@ mod tests {
             !other
                 .files
                 .iter()
-                .any(|file| file.path.ends_with("serde-0.9.0.crate"))
+                .any(|file| file.path.ends_with("serde/0.9.0/download"))
         );
     }
 
@@ -1378,22 +1381,22 @@ mod tests {
     #[test]
     fn url_without_scheme_keeps_the_host_and_path() {
         assert_eq!(
-            url_without_scheme("https://static.crates.io/crates/serde/serde-1.0.0.crate"),
-            Ok("static.crates.io/crates/serde/serde-1.0.0.crate".to_string())
+            url_without_scheme("https://static.crates.io/crates/serde/1.0.0/download"),
+            Ok("static.crates.io/crates/serde/1.0.0/download".to_string())
         );
         assert_eq!(
-            url_without_scheme("https://mirror.example/crates/crates/serde/serde-1.0.0.crate"),
-            Ok("mirror.example/crates/crates/serde/serde-1.0.0.crate".to_string())
+            url_without_scheme("https://mirror.example/crates/crates/serde/1.0.0/download"),
+            Ok("mirror.example/crates/crates/serde/1.0.0/download".to_string())
         );
     }
 
     #[test]
     fn url_without_scheme_rejects_a_url_without_https_and_a_host() {
         for url in [
-            "http://static.crates.io/crates/a/a-1.0.0.crate",
-            "static.crates.io/crates/a/a-1.0.0.crate",
+            "http://static.crates.io/crates/a/1.0.0/download",
+            "static.crates.io/crates/a/1.0.0/download",
             "https://",
-            "https:///crates/a/a-1.0.0.crate",
+            "https:///crates/a/1.0.0/download",
         ] {
             assert!(
                 matches!(url_without_scheme(url), Err(Error::NotAnHttpsUrl(_))),

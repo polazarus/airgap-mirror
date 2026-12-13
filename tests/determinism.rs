@@ -600,19 +600,19 @@ fn cargo_plan_files(names: &[String]) -> Vec<(String, Vec<u8>)> {
         ("index.crates.io/qu/ot/quote", "quote.json"),
         ("index.crates.io/un/ic/unicode-ident", "unicode-ident.json"),
         (
-            "static.crates.io/crates/syn/syn-3.0.10.crate",
+            "static.crates.io/crates/syn/3.0.10/download",
             "syn-3.0.10.crate",
         ),
         (
-            "static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate",
+            "static.crates.io/crates/proc-macro2/1.0.107/download",
             "proc-macro2-1.0.107.crate",
         ),
         (
-            "static.crates.io/crates/quote/quote-1.0.47.crate",
+            "static.crates.io/crates/quote/1.0.47/download",
             "quote-1.0.47.crate",
         ),
         (
-            "static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate",
+            "static.crates.io/crates/unicode-ident/1.0.27/download",
             "unicode-ident-1.0.27.crate",
         ),
     ];
@@ -708,10 +708,10 @@ fn a_cargo_snapshot_is_byte_identical_across_runs() {
             "index.crates.io/pr/oc/proc-macro2",
             "index.crates.io/qu/ot/quote",
             "index.crates.io/un/ic/unicode-ident",
-            "static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate",
-            "static.crates.io/crates/quote/quote-1.0.47.crate",
-            "static.crates.io/crates/syn/syn-3.0.10.crate",
-            "static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate",
+            "static.crates.io/crates/proc-macro2/1.0.107/download",
+            "static.crates.io/crates/quote/1.0.47/download",
+            "static.crates.io/crates/syn/3.0.10/download",
+            "static.crates.io/crates/unicode-ident/1.0.27/download",
         ]
     );
     let _ = fs::remove_dir_all(&dir);

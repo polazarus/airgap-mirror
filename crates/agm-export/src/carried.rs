@@ -162,8 +162,8 @@ pub fn carried_files(
     declared: &BTreeSet<Hash>,
 ) -> Result<Vec<File>, Error> {
     let present = present_in_bases(source, bases)?;
-    // hash -> (served path, size), keeping the smallest path.
-    let mut leaves: BTreeMap<Hash, (String, u64)> = BTreeMap::new();
+    // hash -> (served path, size, source type), keeping the smallest path.
+    let mut leaves: BTreeMap<Hash, (String, u64, Kind)> = BTreeMap::new();
     let mut roots = keep.to_vec();
     roots.sort_unstable();
     roots.dedup();
@@ -172,8 +172,9 @@ pub fn carried_files(
         if present.contains(&root) {
             continue;
         }
-        let tree = read_root(source, root)?.tree;
-        let mut stack = vec![(tree, String::new())];
+        let document = read_root(source, root)?;
+        let kind = document.kind;
+        let mut stack = vec![(document.tree, String::new())];
         while let Some((hash, prefix)) = stack.pop() {
             if present.contains(&hash) || !walked.insert(hash) {
                 continue;
@@ -189,20 +190,22 @@ pub fn carried_files(
                         let path = format!("{prefix}/{name}");
                         leaves
                             .entry(hash)
-                            .and_modify(|(known, _)| {
+                            .and_modify(|(known, _, known_kind)| {
                                 if path < *known {
                                     known.clone_from(&path);
+                                    *known_kind = kind;
                                 }
                             })
-                            .or_insert((path, size));
+                            .or_insert((path, size, kind));
                     }
                 }
             }
         }
     }
     let mut files = Vec::with_capacity(leaves.len());
-    for (hash, (path, size)) in leaves {
-        let name = path.rsplit('/').next().unwrap_or_default();
+    for (hash, (path, size, kind)) in leaves {
+        let name = payload_name(kind, &path);
+        let name = name.as_str();
         let is_text = if name.contains('.') {
             false
         } else {
@@ -221,6 +224,21 @@ pub fn carried_files(
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
+}
+
+/// The readable name of the payload file served at `path` (protocol §5.2):
+/// its last path segment, except where a source type serves files under
+/// a fixed last segment. For `cargo`, Cargo asks for
+/// `crates/<name>/<version>/download`, which is named `<name>-<version>.crate`,
+/// the name crates.io gives the file.
+fn payload_name(kind: Kind, path: &str) -> String {
+    let segments: Vec<&str> = path.split('/').collect();
+    if kind == Kind::Cargo
+        && let [.., "crates", name, version, "download"] = segments.as_slice()
+    {
+        return format!("{name}-{version}.crate");
+    }
+    segments.last().copied().unwrap_or_default().to_string()
 }
 
 /// One child of a tree node, as a walk sees it.
