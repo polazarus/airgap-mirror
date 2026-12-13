@@ -87,6 +87,10 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 - [ ] **D2. Packaging:** systemd units (a timer for `sync`, `plan` and `export`; a service for `site run` or `serve`), log rotation for the wishlist and blocked logs, and the files' modes and owners. Document them in D1.
 - [ ] **D3. A licence.** *Needs the owner's decision.* Then add the `LICENSE` file, the `license` field of every crate, and its line in `deny.toml`.
 
+### Test hygiene
+
+- [ ] **R37. Every test directory through `TestDir`.** R24 added `agm_testutil::TestDir`, which removes its directory even when the test panics, but most tests still build a bare `std::env::temp_dir()` path and remove it on their last line, so every failed run leaves a directory behind (nine had piled up by A15). Move them all: `src/` (`e2e.rs`, `import.rs`, `online_cmds.rs`, `trust_chain.rs`), `agm-core::store`, `agm-export` (`tests.rs`, `parts.rs`) and `agm-serve`. *Done when* `std::env::temp_dir()` appears only in `agm-testutil`, and a test made to panic leaves nothing in the temporary directory.
+
 ### With the first push
 
 - [ ] **R35. Check the CI workflow on GitHub.** `.github/workflows/ci.yml` has never run, because nothing has been pushed. It installs `xorriso` through apt, builds `sqv` 1.6 with `cargo install`, and runs the tests with `AGM_REQUIRE_INTEROP=1`, so a missing tool fails the run. *Done when* the workflow passes on GitHub, with the ISO round trip and the ML-DSA `sqv` checks run, not skipped. Cache the `sqv` build if it dominates the run time.
