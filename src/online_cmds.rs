@@ -12,7 +12,10 @@ use agm_core::root::{Kind, Root};
 use agm_core::store::Hash;
 use agm_core::volume::{Base, Transition, bundle_id};
 use agm_export::media::Media;
-use agm_export::{BuiltVolume, WriteOptions, carried_files, plan_volumes, read_back, write_volume};
+use agm_export::{
+    BuiltVolume, WriteOptions, carried_files, declared_structural, plan_volumes, read_back,
+    write_volume,
+};
 use agm_src_http::{FetchError, FetchSpec, Fetcher, Headers, IndexEntry, fetch_resumable};
 
 use crate::online::{Online, Release, ReleaseSnapshot, Repository, served_path};
@@ -477,28 +480,21 @@ pub(crate) fn export_to(
     media: Option<Media>,
 ) -> Result<Vec<BuiltVolume>, String> {
     let volume_size = media_volume_size(to, volume_size, media)?;
-    let mut current: BTreeMap<String, ReleaseSnapshot> = BTreeMap::new();
-    for id in online.config.repositories.keys() {
-        let history = online
-            .store
-            .snapshots(id)
-            .map_err(|error| error.to_string())?;
-        if let Some(latest) = history.as_ref().and_then(History::latest) {
-            current.insert(
-                id.clone(),
-                ReleaseSnapshot {
-                    seq: latest.seq,
-                    root: latest.root,
-                },
-            );
-        }
-    }
+    let current = latest_snapshots(online)?;
     let mut releases = None;
     let mut transitions = Vec::new();
+    // The leaves the kept roots' sources declare structural (protocol §3.3).
+    let mut declared = BTreeSet::new();
     match kind {
         ExportKind::Seed => {
             for (id, snapshot) in &current {
-                transitions.push(transition(online, id, vec![None], *snapshot)?);
+                transitions.push(transition(
+                    online,
+                    id,
+                    vec![None],
+                    *snapshot,
+                    &mut declared,
+                )?);
             }
         }
         ExportKind::Channel(name) => {
@@ -532,7 +528,7 @@ pub(crate) fn export_to(
                         .map(|(seq, root)| Some(Base { seq, root }))
                         .collect()
                 };
-                transitions.push(transition(online, id, bases, *snapshot)?);
+                transitions.push(transition(online, id, bases, *snapshot, &mut declared)?);
             }
             releases = Some(list);
         }
@@ -553,7 +549,7 @@ pub(crate) fn export_to(
         &bundle,
         reference_time,
         transitions,
-        &BTreeSet::new(),
+        &declared,
         volume_size,
     )
     .map_err(|error| format!("planning the volumes: {error}"))?;
@@ -577,6 +573,27 @@ pub(crate) fn export_to(
         online.save_releases(&list)?;
     }
     Ok(built)
+}
+
+/// The latest snapshot of each configured repository that has one.
+fn latest_snapshots(online: &Online) -> Result<BTreeMap<String, ReleaseSnapshot>, String> {
+    let mut current = BTreeMap::new();
+    for id in online.config.repositories.keys() {
+        let history = online
+            .store
+            .snapshots(id)
+            .map_err(|error| error.to_string())?;
+        if let Some(latest) = history.as_ref().and_then(History::latest) {
+            current.insert(
+                id.clone(),
+                ReleaseSnapshot {
+                    seq: latest.seq,
+                    root: latest.root,
+                },
+            );
+        }
+    }
+    Ok(current)
 }
 
 /// The most bytes per volume: `volume_size` (0: no limit), and no more
@@ -677,19 +694,30 @@ fn write_volumes(
 
 /// The transition of `id` to `snapshot` from `bases`: `keep` is the
 /// result and the newest base (protocol §5.6), and its files are what
-/// some base lacks (protocol §5.1).
+/// some base lacks (protocol §5.1). The leaves its source declares
+/// structural are left out of its files and added to `declared`.
 fn transition(
     online: &Online,
     id: &str,
     bases: Vec<Option<Base>>,
     snapshot: ReleaseSnapshot,
+    declared: &mut BTreeSet<Hash>,
 ) -> Result<Transition, String> {
     let mut keep = vec![snapshot.root];
     if let Some(Some(newest)) = bases.last() {
         keep.push(newest.root);
     }
-    let files = carried_files(&online.store, &keep, &bases, &BTreeSet::new())
+    // This transition's own declared leaves decide its payload; the union
+    // over the export is what the volumes carry as structural.
+    let mut own = BTreeSet::new();
+    for root in &keep {
+        own.extend(
+            declared_structural(&online.store, *root).map_err(|error| format!("{id}: {error}"))?,
+        );
+    }
+    let files = carried_files(&online.store, &keep, &bases, &own)
         .map_err(|error| format!("{id}: {error}"))?;
+    declared.extend(own);
     Ok(Transition {
         repository: id.to_string(),
         bases,

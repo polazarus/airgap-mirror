@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use agm_core::naming::{self, Category};
-use agm_core::root::Root;
+use agm_core::root::{Kind, Root};
 use agm_core::store::Hash;
 use agm_core::tree::{EntryKind, Node};
 use agm_core::volume::{Base, File, FileKind};
@@ -62,6 +62,60 @@ fn walk(source: &dyn BlobSource, root: Hash, leaves: bool) -> Result<BTreeSet<Ha
         }
     }
     Ok(seen)
+}
+
+/// The leaves of `root` that its source declares structural (protocol §2,
+/// §3.3): every `.agm-` leaf (`.agm-names`, `.agm-refs`), and every leaf
+/// below a host [`declares_host`] names for the root's kind. They travel
+/// in `meta/` beside the tree, never as payload, so a scanner removing
+/// payload files makes holes and never breaks the snapshot.
+///
+/// # Errors
+/// Returns an error for a root or tree node the source does not hold or
+/// that does not parse.
+pub fn declared_structural(source: &dyn BlobSource, root: Hash) -> Result<BTreeSet<Hash>, Error> {
+    let root = read_root(source, root)?;
+    let mut declared = BTreeSet::new();
+    // (node, whether every leaf below it is declared)
+    let mut stack = vec![(root.tree, false)];
+    let mut seen = BTreeSet::new();
+    while let Some((hash, all)) = stack.pop() {
+        if !seen.insert((hash, all)) {
+            continue;
+        }
+        let top = hash == root.tree;
+        for child in children(source, hash)? {
+            match child {
+                Child::Bucket(hash) => stack.push((hash, all)),
+                Child::Dir { hash, name } => {
+                    // The top level of a tree is the host names (§3.2); a
+                    // bucket at the top keeps `top` false, but hosts are
+                    // far fewer than a bucket's threshold.
+                    stack.push((hash, all || (top && declares_host(root.kind, &name))));
+                }
+                Child::Leaf { hash, name, .. } => {
+                    if all || name.starts_with(".agm-") {
+                        declared.insert(hash);
+                    }
+                }
+            }
+        }
+    }
+    Ok(declared)
+}
+
+/// Whether every leaf below `host` is a raw upstream index the source
+/// type declares structural (protocol §3.3). For `cargo`, the sparse
+/// index host: `config.json` and the index files. The `.crate` files are
+/// on the download host, which `base_url` may move, so the rule names the
+/// index host rather than the download one. apt brings its own rule
+/// (`dists/` on each host) in phase 2b.
+#[must_use]
+pub fn declares_host(kind: Kind, host: &str) -> bool {
+    match kind {
+        Kind::Cargo => host == "index.crates.io",
+        _ => false,
+    }
 }
 
 /// The blobs every allowed base already reaches: the intersection of

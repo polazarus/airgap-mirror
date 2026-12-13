@@ -1384,12 +1384,78 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
     let lines = crate::online_cmds::plan(&online, "2026-12-09T00:00:00Z").unwrap();
     assert!(lines[0].contains("unchanged at #1"), "{lines:?}");
 
+    a_cargo_seed_carries_its_index_as_structural(&online, &dir, root);
+
     // Eight days later the dump is due again (default `names_refresh`).
     let later: jiff::Timestamp = "2026-12-15T00:00:00Z".parse().unwrap();
     let report = crate::cargo_sync::sync(&online, &repository, later, &mut fetcher).unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(report.names, "the dump is read again after eight days");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A15: a seed of the A6 snapshot carries the index host's leaves as
+/// structural, in `meta/`, and only the `.crate` files as payload; a site
+/// that receives it without its payload still goes live, with holes.
+fn a_cargo_seed_carries_its_index_as_structural(online: &Online, dir: &Path, root: Hash) {
+    let built = export(
+        online,
+        &ExportKind::Seed,
+        &dir.join("seed"),
+        "2026-12-09T00:00:00Z",
+        0,
+    )
+    .unwrap();
+    assert_eq!(built.len(), 1);
+    let manifest = &built[0].manifest;
+    let mut payload: Vec<&str> = manifest.transitions[0]
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    payload.sort_unstable();
+    assert_eq!(payload.len(), 4, "{payload:?}");
+    assert!(
+        payload
+            .iter()
+            .all(|path| Path::new(path).extension() == Some("crate".as_ref())),
+        "{payload:?}"
+    );
+    let index_leaves = CARGO_PATHS
+        .iter()
+        .filter(|path| path.starts_with("index.crates.io/"))
+        .count();
+    let nodes = agm_export::structure(&online.store, root).unwrap().len();
+    let structural: u64 = manifest.meta.iter().map(|archive| archive.blobs).sum();
+    assert_eq!(structural, (nodes + index_leaves) as u64);
+    crate::test_signing::sign(&built[0].path);
+
+    // A site imports it whole, and the snapshot goes live with no hole.
+    let site_a = site(dir, "a");
+    import(&built[0].path, &site_a);
+    let state = ImportStore::open(&site_a)
+        .unwrap()
+        .state("crates-io")
+        .unwrap()
+        .expect("a state");
+    assert_eq!((state.live, state.missing.len()), (Some(root), 0));
+
+    // A scanner removes every payload file: the index still arrives, so
+    // the snapshot goes live with the four crates as holes.
+    let stripped = dir
+        .join("stripped")
+        .join(built[0].path.file_name().unwrap());
+    copy_dir(&built[0].path, &stripped);
+    fs::remove_dir_all(stripped.join("payload")).unwrap();
+    let site_b = site(dir, "b");
+    let report = crate::import::run(&stripped, &site_b, true).unwrap();
+    assert!(report.ok(), "{:?}", report.notes);
+    let state = ImportStore::open(&site_b)
+        .unwrap()
+        .state("crates-io")
+        .unwrap()
+        .expect("a state");
+    assert_eq!((state.live, state.missing.len()), (Some(root), 4));
 }
 
 #[test]

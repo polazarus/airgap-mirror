@@ -187,6 +187,10 @@ count × entry, sorted by name bytes, strictly increasing:
 | `git` | the repo's host | see §3.4 |
 
 - **Public name lists:** `.agm-names` is a structural leaf with every public package name of the registry, one per line, sorted by bytes: every crate name (from the db-dump) for `cargo`, every project name (from the `/simple/` root) for `pypi`. It is used only to filter what leaves the air gap (§10, §11.2), and is never served.
+- **Structural leaves:** besides every `.agm-` leaf, a source declares which raw upstream files are structural (§2). They travel in `meta/` with the tree (§5.2), so a scanner that removes payload files leaves holes, never a snapshot that cannot be read.
+  - `cargo`: every leaf under `index.crates.io` (`config.json` and the index files). The `.crate` files are payload, on whichever host `base_url` names;
+  - `http`: none;
+  - the other source types declare theirs with their phase (apt: `InRelease` and the indexes under `dists/`).
 - **Filtered paths:** a source declares the paths whose served content is derived offline. Only the overlay answers there; the raw upstream file is never served (§12).
   - `cargo`: everything under `index.crates.io` except `config.json`;
   - `pypi`: `pypi.org/simple/` and `pypi.org/pypi/`.
