@@ -21,6 +21,10 @@ use crate::client::HttpFetcher;
 use crate::online::{CONFIG_FILE, Online};
 use crate::online_cmds::{ExportKind, export, plan, sync};
 
+/// The time every sync in these tests runs at (A7's refresh window is
+/// measured against it).
+const SYNC_TIME: &str = "2026-12-07T00:00:00Z";
+
 const HOST: &str = "files.test";
 
 /// The upstream: an `agm-serve` server with its own CA, serving `files`
@@ -185,7 +189,7 @@ fn weekly_releases_reach_two_sites_and_a_seeded_one() {
 
     // Week 1: both sites import release 1.
     let upstream = Upstream::start(&dir, 1, &[("a.txt", b"one".to_vec()), ("big.bin", big(0))]);
-    let report = sync(&online, &mut upstream.fetcher()).unwrap();
+    let report = sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
     assert_eq!(
         (report.fetched, report.failed.len()),
         (2, 0),
@@ -217,7 +221,7 @@ fn weekly_releases_reach_two_sites_and_a_seeded_one() {
 
     // Week 2: only `a.txt` changes; site B misses the release.
     let upstream = Upstream::start(&dir, 2, &[("a.txt", b"two".to_vec()), ("big.bin", big(0))]);
-    sync(&online, &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-14T00:00:00Z").unwrap();
     let week2 = release(&online, &dir, 2, "2026-12-14T00:00:00Z");
@@ -231,7 +235,7 @@ fn weekly_releases_reach_two_sites_and_a_seeded_one() {
         3,
         &[("a.txt", b"three".to_vec()), ("big.bin", big(0))],
     );
-    sync(&online, &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-21T00:00:00Z").unwrap();
     let week3 = release(&online, &dir, 3, "2026-12-21T00:00:00Z");
@@ -297,7 +301,7 @@ fn a_release_split_across_volumes_applies_in_any_order() {
     let weekly = ExportKind::Channel("weekly".to_string());
     let release = |n: u32, files: &[(&str, Vec<u8>)], time: &str, size: u64| {
         let upstream = Upstream::start(&dir, u64::from(n), files);
-        let report = sync(&online, &mut upstream.fetcher()).unwrap();
+        let report = sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         drop(upstream);
         plan(&online, time).unwrap();
@@ -569,7 +573,7 @@ fn holes_late_copies_replays_and_a_resumed_export() {
     .unwrap();
     let online = Online::open(&online_dir).unwrap();
     let upstream = Upstream::start(&dir, 1, &[("a.txt", b"one".to_vec()), ("big.bin", big(0))]);
-    sync(&online, &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-07T00:00:00Z").unwrap();
 
@@ -630,7 +634,7 @@ fn holes_late_copies_replays_and_a_resumed_export() {
     // Release 2; then release 1 again, replayed: it is ignored and the
     // site stays at #2.
     let upstream = Upstream::start(&dir, 2, &[("a.txt", b"two".to_vec()), ("big.bin", big(0))]);
-    sync(&online, &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-14T00:00:00Z").unwrap();
     let week2 = release(&online, &dir, 2, "2026-12-14T00:00:00Z");
@@ -665,7 +669,7 @@ fn release_unsigned(online: &Online, dir: &Path, n: u32, time: &str) -> PathBuf 
 /// A new release of `a.txt` with `body`, planned at `time`.
 fn new_upstream(online: &Online, dir: &Path, generation: u64, body: &[u8], time: &str) {
     let upstream = Upstream::start(dir, generation, &[("a.txt", body.to_vec())]);
-    sync(online, &mut upstream.fetcher()).unwrap();
+    sync(online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
     drop(upstream);
     plan(online, time).unwrap();
 }
@@ -831,7 +835,7 @@ fn a_watched_landing_directory_settles_and_takes_late_files() {
     };
 
     let upstream = Upstream::start(&dir, 1, &[("a.txt", b"one".to_vec()), ("big.bin", big(0))]);
-    sync(&online, &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-07T00:00:00Z").unwrap();
     let week1 = release(&online, &dir, 1, "2026-12-07T00:00:00Z");
@@ -868,7 +872,7 @@ fn a_watched_landing_directory_settles_and_takes_late_files() {
     // Release 2 loses its payload on the way: it settles by the timeout,
     // with holes, and the next pass of the carousel fills them.
     let upstream = Upstream::start(&dir, 2, &[("a.txt", b"two".to_vec()), ("big.bin", big(0))]);
-    sync(&online, &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-14T00:00:00Z").unwrap();
     let week2 = release(&online, &dir, 2, "2026-12-14T00:00:00Z");
@@ -916,7 +920,7 @@ fn an_export_for_a_medium_is_sized_and_checked_for_it() {
     .unwrap();
     let online = Online::open(&online_dir).unwrap();
     let upstream = Upstream::start(&dir, 1, &[("a.txt", b"one".to_vec()), ("big.bin", big(0))]);
-    sync(&online, &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-07T00:00:00Z").unwrap();
     let kind = ExportKind::Channel("weekly".to_string());
@@ -1117,7 +1121,7 @@ fn a_fresh_site_bootstraps_from_the_first_medium_and_updates_agm() {
     let online = Online::open(&online_dir).unwrap();
     let new_agm = b"#!/bin/sh\necho agm 2\n".to_vec();
     let upstream = Upstream::start(&dir, 1, &[(binary.as_str(), new_agm.clone())]);
-    sync(&online, &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-07T00:00:00Z").unwrap();
     let week1 = release(&online, &dir, 1, "2026-12-07T00:00:00Z");
@@ -1161,7 +1165,7 @@ fn a_bundle_landing_shuffled_and_duplicated_settles_whole() {
     .unwrap();
     let online = Online::open(&online_dir).unwrap();
     let upstream = Upstream::start(&dir, 1, &[("a.bin", big(1)), ("b.bin", big(2))]);
-    sync(&online, &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-07T00:00:00Z").unwrap();
     // Two files of 200 kB under a 250 kB limit: the release travels as
@@ -1257,6 +1261,7 @@ fn cargo_upstream_files() -> Vec<(String, Vec<u8>)> {
         ("index.crates.io/pr/oc/proc-macro2", "proc-macro2.json"),
         ("index.crates.io/qu/ot/quote", "quote.json"),
         ("index.crates.io/un/ic/unicode-ident", "unicode-ident.json"),
+        ("static.crates.io/db-dump.tar.gz", "db-dump.tar.gz"),
         (
             "static.crates.io/crates/syn/syn-3.0.10.crate",
             "syn-3.0.10.crate",
@@ -1315,7 +1320,13 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
         .clone();
     let mut fetcher = upstream.fetcher();
 
-    let report = crate::cargo_sync::sync(&online, &repository, &mut fetcher).unwrap();
+    let report = crate::cargo_sync::sync(
+        &online,
+        &repository,
+        SYNC_TIME.parse().unwrap(),
+        &mut fetcher,
+    )
+    .unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     // config.json and four index files; four crates.
     assert_eq!(
@@ -1334,9 +1345,17 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
         assert!(selection.contains(needle), "{needle}: {selection}");
     }
 
-    // A second sync asks with validators and changes nothing.
-    let report = crate::cargo_sync::sync(&online, &repository, &mut fetcher).unwrap();
+    // A second sync asks with validators and changes nothing; the dump is
+    // inside its refresh window, so it is not read again (A7).
+    let report = crate::cargo_sync::sync(
+        &online,
+        &repository,
+        SYNC_TIME.parse().unwrap(),
+        &mut fetcher,
+    )
+    .unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(!report.names, "the names are still fresh");
     assert_eq!((report.index_files, report.crates), (0, 0), "{report:?}");
     assert_eq!(report.unchanged, 9, "every URL was a conditional request");
 
@@ -1344,7 +1363,7 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
     let lines = crate::online_cmds::plan(&online, "2026-12-08T19:47:50Z").unwrap();
     assert_eq!(lines.len(), 1);
     assert!(lines[0].contains("#1 "), "{lines:?}");
-    assert!(lines[0].contains("(4 crates)"), "{lines:?}");
+    assert!(lines[0].contains("names from the db dump"), "{lines:?}");
     let history = online
         .store
         .snapshots("crates-io")
@@ -1354,10 +1373,114 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
     let mut paths = snapshot_paths(&online.store, root);
     paths.sort();
     assert_eq!(paths, CARGO_PATHS);
+    // The name list is the dump's, not the four crates'.
+    let names = index_named(&online, root, "index.crates.io/.agm-names");
+    assert_eq!(
+        std::str::from_utf8(&names).unwrap(),
+        "cc\nserde\nsyn\ntokio\nunicode-ident\n"
+    );
+
     // The same inputs and the same store give the same tree: nothing new.
     let lines = crate::online_cmds::plan(&online, "2026-12-09T00:00:00Z").unwrap();
     assert!(lines[0].contains("unchanged at #1"), "{lines:?}");
+
+    // Eight days later the dump is due again (default `names_refresh`).
+    let later: jiff::Timestamp = "2026-12-15T00:00:00Z".parse().unwrap();
+    let report = crate::cargo_sync::sync(&online, &repository, later, &mut fetcher).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(report.names, "the dump is read again after eight days");
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn without_a_dump_the_names_come_from_the_index_files() {
+    // A7: a missing db dump is not fatal; the plan names the crates the
+    // index files know and says so.
+    let dir = std::env::temp_dir().join(format!("agm-e2e-cargo-nodump-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.crates-io]\nkind = \"cargo\"\npins = [\"syn@3\"]\n",
+    )
+    .unwrap();
+    let files: Vec<(String, Vec<u8>)> = cargo_upstream_files()
+        .into_iter()
+        .filter(|(path, _)| !path.ends_with("db-dump.tar.gz"))
+        .collect();
+    let upstream = Upstream::start_paths(&dir, 1, &files);
+    let online = Online::open(&online_dir).unwrap();
+    let repository = online.config.repositories["crates-io"]
+        .cargo()
+        .expect("a cargo repository")
+        .clone();
+    let mut fetcher = upstream.fetcher();
+    let synced = crate::cargo_sync::sync(
+        &online,
+        &repository,
+        SYNC_TIME.parse().unwrap(),
+        &mut fetcher,
+    )
+    .unwrap();
+    assert!(synced.failed.is_empty(), "{:?}", synced.failed);
+    assert!(!synced.names, "no dump was read");
+    assert!(
+        synced.notes.iter().any(|note| note.contains("index files")),
+        "{:?}",
+        synced.notes
+    );
+    let lines = crate::online_cmds::plan(&online, SYNC_TIME).unwrap();
+    assert!(lines[0].contains("names from the index files"), "{lines:?}");
+    let history = online
+        .store
+        .snapshots("crates-io")
+        .unwrap()
+        .expect("a history");
+    let root = history.latest().expect("a snapshot").root;
+    let names = index_named(&online, root, "index.crates.io/.agm-names");
+    assert_eq!(
+        std::str::from_utf8(&names).unwrap(),
+        "proc-macro2\nquote\nsyn\nunicode-ident\n"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The bytes of the file at snapshot path `path` in the snapshot `root`.
+fn index_named(online: &Online, root: Hash, path: &str) -> Vec<u8> {
+    let mut current = {
+        let bytes = online.store.get(&root).unwrap().expect("the root");
+        let text = std::str::from_utf8(&bytes).expect("CJSON text");
+        Root::from_cjson(text).expect("the root parses").tree
+    };
+    for segment in path.split('/') {
+        let bytes = online.store.get(&current).unwrap().expect("a node");
+        let node = match Node::decode(&bytes).expect("a node decodes") {
+            Node::Directory(entries) => entries
+                .into_iter()
+                .find(|entry| entry.name == segment)
+                .unwrap_or_else(|| panic!("no {segment} in {path}")),
+            Node::Bucket { children, .. } => {
+                // The bucket layout is keyed by name hash; a lookup walks
+                // every child, which is fine for a test-sized tree.
+                let found = children.iter().find_map(|child| {
+                    let bytes = online.store.get(&child.hash).unwrap().expect("a node");
+                    match Node::decode(&bytes).expect("decodes") {
+                        Node::Directory(entries) => {
+                            entries.into_iter().find(|entry| entry.name == segment)
+                        }
+                        Node::Bucket { .. } => None,
+                    }
+                });
+                found.unwrap_or_else(|| panic!("no {segment} in {path}"))
+            }
+        };
+        if segment == path.split('/').next_back().unwrap() {
+            return online.store.get(&node.hash).unwrap().expect("the leaf");
+        }
+        current = node.hash;
+    }
+    unreachable!("the loop returns at the last segment")
 }
 
 /// Every file path of the snapshot `root`, in tree order.

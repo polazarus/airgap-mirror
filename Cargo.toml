@@ -48,6 +48,9 @@ agm-serve = { path = "crates/agm-serve" }
 agm-src-cargo = { path = "crates/agm-src-cargo" }
 agm-src-http = { path = "crates/agm-src-http" }
 bytes = "1"
+# The crates.io db dump is a `.tar.gz` (A7, DESIGN §11.1).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 # The online HTTP client (DESIGN §11.3, "The phase 1a commands"): the same

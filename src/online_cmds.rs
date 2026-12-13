@@ -39,7 +39,11 @@ pub(crate) struct SyncReport {
 /// # Errors
 /// Returns the message for stderr when a fetch index or the store cannot
 /// be read or written. A failed URL is in the report instead.
-pub(crate) fn sync(online: &Online, fetcher: &mut impl Fetcher) -> Result<SyncReport, String> {
+pub(crate) fn sync(
+    online: &Online,
+    now: jiff::Timestamp,
+    fetcher: &mut impl Fetcher,
+) -> Result<SyncReport, String> {
     let mut report = SyncReport::default();
     for repository in online.config.repositories.values() {
         let Some(http) = repository.http() else {
@@ -50,7 +54,7 @@ pub(crate) fn sync(online: &Online, fetcher: &mut impl Fetcher) -> Result<SyncRe
                     .push(format!("{}: unknown repository kind", repository.id()));
                 continue;
             };
-            let synced = crate::cargo_sync::sync(online, cargo, fetcher);
+            let synced = crate::cargo_sync::sync(online, cargo, now, fetcher);
             match synced {
                 Ok(cargo_report) => {
                     report.fetched += cargo_report.index_files + cargo_report.crates;
@@ -58,6 +62,7 @@ pub(crate) fn sync(online: &Online, fetcher: &mut impl Fetcher) -> Result<SyncRe
                     let summary = format!("{}: {}", repository.id(), cargo_report.summary());
                     report.failed.extend(cargo_report.failed);
                     report.notes.push(summary);
+                    report.notes.extend(cargo_report.notes);
                 }
                 Err(error) => report.failed.push(error),
             }
@@ -831,6 +836,11 @@ mod tests {
         }
     }
 
+    /// The fixed time every sync in these tests runs at.
+    fn now() -> jiff::Timestamp {
+        "2026-12-07T00:00:00Z".parse().expect("a time")
+    }
+
     fn answer(status: u16, etag: Option<&str>, range_start: Option<u64>, body: &[u8]) -> Answer {
         let headers = Headers {
             etag: etag.map(ToString::to_string),
@@ -866,7 +876,8 @@ mod tests {
     fn a_cargo_repository_with_nothing_selected_syncs_nothing() {
         // A5 routes a cargo repository through its own sync; with no pins
         // and no lockfiles there is nothing to fetch, and the selection is
-        // saved empty rather than the repository being skipped.
+        // saved empty rather than the repository being skipped. The db
+        // dump is asked for first; its absence is only a note (A7).
         let dir = std::env::temp_dir().join(format!("agm-sync-cargo-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -876,19 +887,27 @@ mod tests {
         )
         .unwrap();
         let online = Online::open(&dir).unwrap();
-        // `config.json` is part of every snapshot, so it is fetched even
-        // with nothing selected.
         let body = br#"{"dl":"https://static.crates.io/crates","api":"https://crates.io"}"#;
         let mut fetcher = Scripted {
-            answers: vec![answer(200, Some("\"config\""), None, body)],
+            answers: vec![
+                answer(404, None, None, b""),
+                answer(200, Some("\"config\""), None, body),
+            ],
             calls: Vec::new(),
         };
-        let report = sync(&online, &mut fetcher).unwrap();
+        let report = sync(&online, now(), &mut fetcher).unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
-        assert_eq!(fetcher.calls.len(), 1, "only config.json is fetched");
-        assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
+        assert_eq!(fetcher.calls.len(), 2, "the dump and config.json");
         assert!(
-            report.notes[0].starts_with("crates-io: "),
+            report
+                .notes
+                .iter()
+                .any(|note| note.starts_with("crates-io: ")),
+            "{:?}",
+            report.notes
+        );
+        assert!(
+            report.notes.iter().any(|note| note.contains("index files")),
             "{:?}",
             report.notes
         );
@@ -910,7 +929,7 @@ mod tests {
             ],
             calls: Vec::new(),
         };
-        let report = sync(&online, &mut fetcher).unwrap();
+        let report = sync(&online, now(), &mut fetcher).unwrap();
         assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
         assert_eq!(
             partial_files(&online),
@@ -918,7 +937,7 @@ mod tests {
             "the bytes and the validator stay"
         );
 
-        let report = sync(&online, &mut fetcher).unwrap();
+        let report = sync(&online, now(), &mut fetcher).unwrap();
         assert_eq!(report.fetched, 1, "{:?}", report.failed);
         let resumed = &fetcher.calls[1];
         assert_eq!(resumed.range_from, 1000);
@@ -944,8 +963,8 @@ mod tests {
             ],
             calls: Vec::new(),
         };
-        sync(&online, &mut fetcher).unwrap();
-        let report = sync(&online, &mut fetcher).unwrap();
+        sync(&online, now(), &mut fetcher).unwrap();
+        let report = sync(&online, now(), &mut fetcher).unwrap();
         assert_eq!(report.fetched, 1, "{:?}", report.failed);
         let offsets: Vec<u64> = fetcher.calls.iter().map(|call| call.range_from).collect();
         assert_eq!(offsets, [0, 1000, 0]);
@@ -965,8 +984,8 @@ mod tests {
             answers: vec![first, answer(200, None, None, &whole)],
             calls: Vec::new(),
         };
-        sync(&online, &mut fetcher).unwrap();
-        let report = sync(&online, &mut fetcher).unwrap();
+        sync(&online, now(), &mut fetcher).unwrap();
+        let report = sync(&online, now(), &mut fetcher).unwrap();
         assert_eq!(report.fetched, 1, "{:?}", report.failed);
         assert_eq!(fetcher.calls[1].range_from, 0);
         assert_eq!(online.store.get(&Hash::of(&whole)).unwrap(), Some(whole));

@@ -51,6 +51,12 @@ pub(crate) struct CargoRepository {
     pub drop: Vec<String>,
     /// The base URL of the `.crate` downloads.
     pub base_url: String,
+    /// How often the crates.io database dump is read for the name list, as
+    /// the operator wrote it (A7, default `7d`).
+    ///
+    /// The text is kept rather than a span because a span is not
+    /// comparable for equality; the parser has validated it already.
+    pub names_refresh: String,
 }
 
 /// A repository this build can configure, by its source kind.
@@ -174,6 +180,8 @@ struct CargoFields {
     drop: Vec<String>,
     #[serde(default)]
     base_url: Option<String>,
+    #[serde(default)]
+    names_refresh: Option<String>,
 }
 
 /// The selection fields phase 2c brings, refused by name (DESIGN §11.3).
@@ -223,6 +231,9 @@ fn cargo_repository(id: &str, table: toml::Table) -> Result<CargoRepository, Str
         }
         None => agm_src_cargo::DEFAULT_BASE_URL.to_string(),
     };
+    let names_refresh = fields.names_refresh.unwrap_or_else(|| "7d".to_string());
+    parse_span(&names_refresh)
+        .map_err(|error| format!("repository {id}: names_refresh: {error}"))?;
     Ok(CargoRepository {
         id: id.to_string(),
         pins,
@@ -231,6 +242,7 @@ fn cargo_repository(id: &str, table: toml::Table) -> Result<CargoRepository, Str
         dev_deps: fields.dev_deps.unwrap_or(false),
         drop: dropped,
         base_url,
+        names_refresh,
     })
 }
 
@@ -477,6 +489,18 @@ pub(crate) fn before(now: jiff::Timestamp, span: jiff::Span) -> Result<jiff::Tim
         .map_err(|error| format!("{span} before {now}: {error}"))
 }
 
+/// The instant `span` after `now`, counted in UTC calendar units.
+///
+/// # Errors
+/// Returns a message when the result is out of range.
+pub(crate) fn after(now: jiff::Timestamp, span: jiff::Span) -> Result<jiff::Timestamp, String> {
+    let utc = jiff::tz::TimeZone::UTC;
+    utc.to_datetime(now)
+        .checked_add(span)
+        .and_then(|civil| utc.to_timestamp(civil))
+        .map_err(|error| format!("{span} after {now}: {error}"))
+}
+
 /// Check that `url` can be mirrored and served: `https://`, a host, a
 /// path, and no query or fragment (protocol §3.2).
 fn check_url(url: &str) -> Result<(), String> {
@@ -526,7 +550,7 @@ impl Online {
             .map_err(|error| format!("reading {}: {error}", path.display()))?;
         let config =
             Config::parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
-        for sub in ["fetch-index", "releases", "selection", "tmp"] {
+        for sub in ["fetch-index", "names", "releases", "selection", "tmp"] {
             fs::create_dir_all(dir.join(sub))
                 .map_err(|error| format!("creating {}: {error}", dir.join(sub).display()))?;
         }
@@ -575,6 +599,11 @@ impl Online {
         self.dir
             .join("fetch-index")
             .join(format!("{repository}.json"))
+    }
+
+    /// The path of the names document of a `cargo` repository (A7).
+    pub(crate) fn names_path(&self, repository: &str) -> PathBuf {
+        self.dir.join("names").join(format!("{repository}.json"))
     }
 
     /// The path of the selection document of a `cargo` repository (A5).
@@ -977,6 +1006,24 @@ base_url  = "https://static.crates.io"
             let text = format!("[repository.x]\nkind = \"cargo\"\nbase_url = {bad:?}\n");
             let error = Config::parse(&text).expect_err(bad);
             assert!(error.contains("base_url"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn names_refresh_defaults_to_seven_days_and_takes_a_duration() {
+        let config = Config::parse("[repository.c]\nkind = \"cargo\"\n").expect("parse");
+        let cargo = config.repositories["c"].cargo().expect("cargo");
+        assert_eq!(cargo.names_refresh, "7d");
+        let config = Config::parse("[repository.c]\nkind = \"cargo\"\nnames_refresh = \"14d\"\n")
+            .expect("parse");
+        assert_eq!(
+            config.repositories["c"].cargo().unwrap().names_refresh,
+            "14d"
+        );
+        for bad in ["\"soon\"", "\"0d\"", "\"-3d\""] {
+            let text = format!("[repository.c]\nkind = \"cargo\"\nnames_refresh = {bad}\n");
+            let error = Config::parse(&text).expect_err(bad);
+            assert!(error.contains("names_refresh"), "{bad}: {error}");
         }
     }
 

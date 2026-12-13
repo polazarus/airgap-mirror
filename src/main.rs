@@ -20,6 +20,7 @@ mod bootstrap;
 mod cargo_sync;
 mod client;
 mod copy;
+mod db_dump;
 #[cfg(test)]
 mod e2e;
 mod glob;
@@ -1729,7 +1730,7 @@ fn run_sync(
 ) -> ExitCode {
     let result = online::Online::open(dir).and_then(|online| {
         let mut fetcher = client::HttpFetcher::new(ca_file, connect_to)?;
-        online_cmds::sync(&online, &mut fetcher)
+        online_cmds::sync(&online, jiff::Timestamp::now(), &mut fetcher)
     });
     match result {
         Ok(report) => {

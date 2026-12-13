@@ -34,7 +34,7 @@ use agm_src_cargo::{
     CrateEntry, base_url_host, crate_url, drop_versions, index_path, is_valid_crate_name,
     lockfile_deps, parse_index_file, parse_lockfile, registry,
 };
-use agm_src_http::{FetchIndex, Fetcher};
+use agm_src_http::{FetchIndex, FetchSpec, Fetcher};
 
 use crate::online::{CargoRepository, Online};
 use crate::online_cmds::sync_url;
@@ -51,9 +51,16 @@ const MAX_DEPTH: usize = 16;
 /// How many files one glob may consider.
 const MAX_FILES: usize = 100_000;
 
+/// The format tag of the names document (A7).
+pub(crate) const NAMES_FORMAT: &str = "cargo-names/1";
+
 /// What one sync of a cargo repository did.
 #[derive(Debug, Default)]
 pub(crate) struct Report {
+    /// Whether the crates.io database dump was read for the name list.
+    pub names: bool,
+    /// Notes for the operator, such as a dump that could not be fetched.
+    pub notes: Vec<String>,
     /// Index files fetched.
     pub index_files: u64,
     /// Selectors fetched.
@@ -91,9 +98,11 @@ impl Report {
 pub(crate) fn sync(
     online: &Online,
     repository: &CargoRepository,
+    now: jiff::Timestamp,
     fetcher: &mut impl Fetcher,
 ) -> Result<Report, String> {
     let mut report = Report::default();
+    refresh_names(online, repository, now, fetcher, &mut report)?;
     let mut index = online.fetch_index(&repository.id)?;
     let mandatory = mandatory(online, repository)?;
 
@@ -296,16 +305,28 @@ pub(crate) fn plan(
     let planned = agm_src_cargo::plan_snapshot(&entries, &pinned, &repository.base_url)
         .map_err(|error| format!("{}: {error}", repository.id))?;
     let index = online.fetch_index(&repository.id)?;
+    // The name list of the db dump, when one has been read (A7); otherwise
+    // the plan's own list, the crates the index files know.
+    let names = names_state(online, &repository.id)?;
     let mut files = Vec::with_capacity(planned.files.len());
     for file in &planned.files {
         let (hash, size) = if file.path.ends_with(".agm-names") {
-            // The name list is built here, so its hash and size are known.
-            let hash = file
-                .sha256
-                .as_deref()
-                .and_then(|hex| Hash::from_hex(hex).ok())
-                .ok_or_else(|| format!("{}: no hash", file.path))?;
-            (hash, file.size.unwrap_or_default())
+            if let Some(state) = &names {
+                let hash = Hash::from_hex(&state.sha256)
+                    .map_err(|_| format!("{}: not a hash", file.path))?;
+                (hash, state.size)
+            } else {
+                // The name list is built here, so its hash and size are
+                // known — and it has to be in the store, or the snapshot
+                // would name a leaf that is not there.
+                let bytes = agm_src_cargo::names_bytes(&planned.names);
+                let hash = Hash::of(&bytes);
+                online
+                    .store
+                    .insert(&hash, &bytes)
+                    .map_err(|error| error.to_string())?;
+                (hash, u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+            }
         } else {
             let url = format!("https://{}", file.path);
             let entry = index.get(&url).ok_or_else(|| {
@@ -333,7 +354,14 @@ pub(crate) fn plan(
     Ok(Built::Go(Planned {
         upstream_point: upstream_point(&files),
         files,
-        note: format!(" ({} crates)", selected.len()),
+        note: match &names {
+            Some(state) => format!(
+                " ({} crates, {} names from the db dump)",
+                selected.len(),
+                state.crates
+            ),
+            None => format!(" ({} crates, names from the index files)", selected.len()),
+        },
         kind: agm_core::root::Kind::Cargo,
     }))
 }
@@ -592,6 +620,172 @@ fn expand(dir: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
     }
     found.sort();
     Ok(found)
+}
+
+/// The recorded names document of a repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NamesState {
+    /// The SHA-256 of the name list blob.
+    sha256: String,
+    /// Its size in bytes.
+    size: u64,
+    /// How many names it holds.
+    crates: u64,
+    /// When it was read, as RFC 3339 UTC.
+    read_at: String,
+}
+
+/// Read the crates.io database dump for the name list, when it is due.
+///
+/// The dump is fetched at most once per `names_refresh` (`agm sync` passes
+/// the time). It is streamed straight into [`crate::db_dump::read`]: only
+/// the names are kept, as one blob, and the dump itself is never written to
+/// disk. A dump that cannot be fetched is a note, not a failure — the plan
+/// then names the crates the index files do (A7). A dump that fetches but
+/// does not parse is a failure: the upstream is broken.
+fn refresh_names(
+    online: &Online,
+    repository: &CargoRepository,
+    now: jiff::Timestamp,
+    fetcher: &mut impl Fetcher,
+    report: &mut Report,
+) -> Result<(), String> {
+    if let Some(state) = names_state(online, &repository.id)? {
+        let refresh = crate::online::parse_span(&repository.names_refresh)
+            .map_err(|error| format!("{}: names_refresh: {error}", repository.id))?;
+        let read_at: jiff::Timestamp = state
+            .read_at
+            .parse()
+            .map_err(|error| format!("{}: names read_at: {error}", repository.id))?;
+        if crate::online::after(read_at, refresh).is_ok_and(|next| now < next) {
+            return Ok(());
+        }
+    }
+    let spec = FetchSpec {
+        url: crate::db_dump::DUMP_URL.to_string(),
+        etag: None,
+        last_modified: None,
+        expected_sha256: None,
+        range_from: 0,
+        if_range: None,
+    };
+    let (headers, body) = match fetcher.get(&spec) {
+        Ok(response) => response,
+        Err(error) => {
+            report.notes.push(format!(
+                "{}: {error}; the names come from the index files",
+                crate::db_dump::DUMP_URL
+            ));
+            return Ok(());
+        }
+    };
+    if headers.status != 200 {
+        report.notes.push(format!(
+            "{}: status {}; the names come from the index files",
+            crate::db_dump::DUMP_URL,
+            headers.status
+        ));
+        return Ok(());
+    }
+    let mut names = Vec::new();
+    let crates = crate::db_dump::read(body, &mut |name| names.push(name.to_string()))?;
+    let bytes = agm_src_cargo::names_bytes(&names);
+    let hash = Hash::of(&bytes);
+    online
+        .store
+        .insert(&hash, &bytes)
+        .map_err(|error| error.to_string())?;
+    save_names_state(
+        online,
+        &NamesState {
+            sha256: hash.to_hex(),
+            size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            crates: u64::try_from(crates).unwrap_or(u64::MAX),
+            read_at: now.to_string(),
+        },
+        &repository.id,
+    )?;
+    report.names = true;
+    report.notes.push(format!(
+        "{}: {crates} names from the db dump",
+        repository.id
+    ));
+    Ok(())
+}
+
+/// The names document of `repository`, when the dump has been read.
+fn names_state(online: &Online, repository: &str) -> Result<Option<NamesState>, String> {
+    let path = online.names_path(repository);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("reading {}: {error}", path.display())),
+    };
+    let value = cjson::from_cjson(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("{}: not a names document", path.display()))?;
+    for key in object.keys() {
+        if !["agm", "repository", "sha256", "size", "crates", "read_at"].contains(&key.as_str()) {
+            return Err(format!("{}: unknown field {key:?}", path.display()));
+        }
+    }
+    let string = |field: &str| -> Result<String, String> {
+        object
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .map(ToString::to_string)
+            .ok_or_else(|| format!("{}: {field} is missing", path.display()))
+    };
+    let integer = |field: &str| -> Result<u64, String> {
+        object
+            .get(field)
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| format!("{}: {field} is missing", path.display()))
+    };
+    if string("agm")? != NAMES_FORMAT {
+        return Err(format!("{}: not a {NAMES_FORMAT}", path.display()));
+    }
+    if string("repository")? != repository {
+        return Err(format!(
+            "{}: the names of another repository",
+            path.display()
+        ));
+    }
+    Ok(Some(NamesState {
+        sha256: string("sha256")?,
+        size: integer("size")?,
+        crates: integer("crates")?,
+        read_at: string("read_at")?,
+    }))
+}
+
+/// Write the names document of `repository`.
+fn save_names_state(online: &Online, state: &NamesState, repository: &str) -> Result<(), String> {
+    let mut object = serde_json::Map::new();
+    object.insert(
+        "agm".to_string(),
+        serde_json::Value::String(NAMES_FORMAT.to_string()),
+    );
+    object.insert(
+        "repository".to_string(),
+        serde_json::Value::String(repository.to_string()),
+    );
+    object.insert(
+        "sha256".to_string(),
+        serde_json::Value::String(state.sha256.clone()),
+    );
+    object.insert("size".to_string(), serde_json::Value::from(state.size));
+    object.insert("crates".to_string(), serde_json::Value::from(state.crates));
+    object.insert(
+        "read_at".to_string(),
+        serde_json::Value::String(state.read_at.clone()),
+    );
+    let text =
+        cjson::to_cjson(&serde_json::Value::Object(object)).map_err(|error| error.to_string())?;
+    let path = online.names_path(repository);
+    crate::write_atomic(&path, text.as_bytes())
+        .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
 /// One selected version, as the selection document lists it.

@@ -24,6 +24,7 @@ URLs again; the tests check the shapes below, not the versions.
 | `proc-macro2-1.0.107.crate` | <https://static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate> | the same, for `proc-macro2` |
 | `quote-1.0.47.crate` | <https://static.crates.io/crates/quote/quote-1.0.47.crate> | the same, for `quote` |
 | `unicode-ident-1.0.27.crate` | <https://static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate> | the same, for `unicode-ident` |
+| `db-dump.tar.gz` | a slice of <https://static.crates.io/db-dump.tar.gz>, cut by hand | the shape of the crates.io database dump for A7: one `db-dump-2026-12-13/crates.csv` with a realistic header, five rows, and a description holding a comma and escaped quotes |
 | `Cargo.lock.v3` | <https://raw.githubusercontent.com/BurntSushi/ripgrep/13.0.0/Cargo.lock> | lockfile format 3, crates.io sources |
 | `Cargo.lock.v4` | <https://raw.githubusercontent.com/BurntSushi/ripgrep/669cb4c755db20b26c3af3d923c042ae224c7496/Cargo.lock> | lockfile format 4, crates.io sources; pinned to the commit, since `master` moves |
 
@@ -42,6 +43,9 @@ dependency (DESIGN §7.3), `tokio` 1.54 alone reaches about a hundred crates,
 The four `.crate` files are cargo packages (binary tarballs), about 450 KB
 together, fetched on 2026-12-13: they serve as the upstream of the A5 test,
 which checks each download against the `cksum` the index files above give.
+`db-dump.tar.gz` (555 bytes) is a hand-cut slice of the real database dump,
+not a download: the real one is 2.3 GiB (DESIGN §9.5), far too large for git,
+and A7's reader only needs one `crates.csv` with the real columns.
 
 **What is not here.** No fetched crate has its *newest* version yanked, nor
 every version yanked: those are rare, and hunting one would make the fetch

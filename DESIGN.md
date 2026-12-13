@@ -478,6 +478,13 @@ Pinning an old apt version uses `snapshot.debian.org`. The `.deb` is fetched onl
 - Assets are fetched through the API's redirect and stored by SHA-256.
 - Offline, they are served at the original `releases/download` URL.
 
+### 9.5 crates.io (`cargo`)
+
+- The index is the sparse index (`index.crates.io`), fetched per crate; the `.crate` files come from `static.crates.io`. Published crates never change, so the index is the only moving part (A5).
+- **The name list:** `.agm-names` holds every crate name, so a client asking about a crate the mirror does not carry gets a clean "no such crate" rather than a broken index. It comes from the database dump, `static.crates.io/db-dump.tar.gz`, read at most once per `names_refresh` (default `7d`). The dump is *streamed*: it is decompressed and scanned as it arrives and only the sorted name list is kept, as one blob (A7). Without a dump, the snapshot's name list is the crates its index files know, and `agm plan` says so.
+  - **Measured 2026-12-13:** 2,490,677,261 bytes (2.3 GiB) gzipped, downloaded in 54 s on this machine; the archive holds `crates.csv`, `versions.csv`, `dependencies.csv`, `deleted_crates.csv` and a few SQL files, and extracting and counting both CSVs took 65 s of CPU and produced 35.7 million rows. So a names refresh is about two minutes of network and one of CPU, every seven days by default.
+  - Phase 2c reads the same dump for popularity (all-time, 90-day and per-version downloads): the reader streams the rows to a visitor, and the names are just one visitor of it.
+
 ## 10. Configuration (sketch)
 
 ```toml
@@ -575,7 +582,7 @@ metadata_retention = "3y"     # structural blobs, for recovery
 keep_catchups      = false    # protocol §4.0
 ```
 
-**The `cargo` subset of phase 2a.** A `cargo` repository takes `pins`, `hold`, `lockfiles`, `dev_deps`, `drop` and `base_url` while the selection is explicit; `roots`, `budget`, `versions`, `stick` and `exclude` are refused by name as phase 2c (A2). A pin or a hold is written `name@requirement` in Cargo's syntax: `tokio@1.40` is a caret requirement, `serde@=1.0.210` an exact pin. A `hold` takes any requirement and allows the newest version that matches it, so `hold = ["tokio@1.40"]` allows the 1.4x series where `hold = ["tokio@=1.40.5"]` allows one version. The crates a lockfile names are forced in like pins (A3 reads them, A4 selects), and `drop` names crates, not globs.
+**The `cargo` subset of phase 2a.** A `cargo` repository takes `pins`, `hold`, `lockfiles`, `dev_deps`, `drop`, `base_url` and `names_refresh` (the db-dump interval, default `7d`; A7) while the selection is explicit; `roots`, `budget`, `versions`, `stick` and `exclude` are refused by name as phase 2c (A2). A pin or a hold is written `name@requirement` in Cargo's syntax: `tokio@1.40` is a caret requirement, `serde@=1.0.210` an exact pin. A `hold` takes any requirement and allows the newest version that matches it, so `hold = ["tokio@1.40"]` allows the 1.4x series where `hold = ["tokio@=1.40.5"]` allows one version. The crates a lockfile names are forced in like pins (A3 reads them, A4 selects), and `drop` names crates, not globs.
 
 ## 11. Implementation
 
