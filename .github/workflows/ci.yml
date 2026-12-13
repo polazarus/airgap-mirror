@@ -18,7 +18,7 @@ jobs:
       # signature cross-checks, and `xorriso` for the ISO round trip. With
       # AGM_REQUIRE_INTEROP set, a test fails instead of skipping without them.
       - name: Install xorriso
-        run: sudo apt-get update && sudo apt-get install -y xorriso
+        run: sudo apt-get update && sudo apt-get install -y xorriso nginx
       - name: Install sqv 1.6
         run: >-
           cargo install sequoia-sqv@1.6.0 --no-default-features

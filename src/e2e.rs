@@ -1874,7 +1874,8 @@ fn static_tree_answers_as_serve(site: &Path, to: &Path) {
     }
     let (view, _, _) = crate::site::open_site(site).unwrap();
     let current = to.join("current");
-    for url in &urls {
+    let mut answers = Vec::new();
+    for url in urls {
         let (host, path) = url.split_once('/').unwrap();
         let expected = match view.lookup(host, path).unwrap() {
             Response::File {
@@ -1894,7 +1895,235 @@ fn static_tree_answers_as_serve(site: &Path, to: &Path) {
             Response::BadRequest => (400, Vec::new(), None),
         };
         assert_eq!(file_server(&current, host, path), expected, "{url}");
+        answers.push((url, expected));
     }
+    drop(view);
+    nginx_answers_as_serve(site, to, &answers);
+}
+
+/// A17: nginx, with the configuration `agm static web-config --nginx`
+/// writes, gives the status of `agm serve` for every URL of `answers`,
+/// and its bytes and content type for a `200`. Skipped when nginx is not
+/// installed, unless `AGM_REQUIRE_INTEROP` is set.
+fn nginx_answers_as_serve(site: &Path, to: &Path, answers: &[(String, Answer)]) {
+    let Some(nginx) = ["nginx", "/usr/sbin/nginx"].into_iter().find(|name| {
+        std::process::Command::new(name)
+            .arg("-v")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    }) else {
+        interop_skipped("nginx is not installed: the static tree was not checked against it");
+        return;
+    };
+    let work = to.with_extension("nginx");
+    fs::create_dir_all(work.join("tmp")).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config = crate::web_config::nginx(&crate::web_config::Nginx {
+        store: site,
+        to,
+        certs: &work.join("certs"),
+        listen: &format!("127.0.0.1:{port}"),
+    })
+    .unwrap();
+    fs::write(work.join("agm.conf"), &config.text).unwrap();
+    let (server, log) = start_nginx(nginx, &work, port);
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let tls = tls_client(&site.join(crate::site::CA_DIR).join("ca.pem"));
+    let mut failures = Vec::new();
+    let hosts = fs::read_to_string(to.join("current/.agm/hosts.txt")).unwrap();
+    for (url, (status, body, content_type)) in answers {
+        let (host, path) = url.split_once('/').unwrap();
+        let Some((got_status, got_body, got_type)) = https_get(&tls, address, host, path) else {
+            // nginx has no certificate for a name the site does not serve,
+            // and refuses the handshake where agm serve answers 404.
+            if *status != 404 || hosts.lines().any(|served| served == host) {
+                failures.push(format!(
+                    "{url}: agm serve {status}, nginx refused the handshake"
+                ));
+            }
+            continue;
+        };
+        let same = got_status == *status
+            && (*status != 200
+                || (got_body == *body
+                    && got_type.as_deref()
+                        == Some(
+                            content_type
+                                .as_deref()
+                                .unwrap_or(agm_serve::DEFAULT_CONTENT_TYPE),
+                        )));
+        if !same {
+            failures.push(format!(
+                "{url}: agm serve {status} {content_type:?}, nginx {got_status} {got_type:?}"
+            ));
+        }
+    }
+    drop(server);
+    assert!(
+        failures.is_empty(),
+        "{failures:#?}\n{}\n{}",
+        config.text,
+        log()
+    );
+}
+
+/// Start `nginx` on `port` with a main configuration in `work` that
+/// includes `work/agm.conf`, and wait until it listens; the server, and a
+/// reader of its error log.
+fn start_nginx(nginx: &str, work: &Path, port: u16) -> (Nginx, impl Fn() -> String) {
+    let w = work.display();
+    // One process, which a kill stops whole; nothing outside `work`.
+    let main = format!(
+        "daemon off;\nmaster_process off;\npid {w}/nginx.pid;\nerror_log {w}/error.log;\n\
+         events {{}}\nhttp {{\n    access_log off;\n    \
+         client_body_temp_path {w}/tmp/body;\n    proxy_temp_path {w}/tmp/proxy;\n    \
+         fastcgi_temp_path {w}/tmp/fastcgi;\n    uwsgi_temp_path {w}/tmp/uwsgi;\n    \
+         scgi_temp_path {w}/tmp/scgi;\n    include {w}/agm.conf;\n}}\n"
+    );
+    fs::write(work.join("nginx.conf"), main).unwrap();
+    let server = Nginx(
+        std::process::Command::new(nginx)
+            .arg("-e")
+            .arg(work.join("error.log"))
+            .arg("-p")
+            .arg(work)
+            .arg("-c")
+            .arg(work.join("nginx.conf"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(std::sync::Mutex::new)
+            .unwrap(),
+    );
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let error_log = work.join("error.log");
+    let log = move || fs::read_to_string(&error_log).unwrap_or_default();
+    while std::net::TcpStream::connect(address).is_err() {
+        let mut child = server.0.lock().unwrap();
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "nginx stopped: {}",
+            log()
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "nginx did not listen: {}",
+            log()
+        );
+        drop(child);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    (server, log)
+}
+
+/// An nginx the test started, stopped when the test ends, panic or not.
+struct Nginx(std::sync::Mutex<std::process::Child>);
+
+impl Drop for Nginx {
+    fn drop(&mut self) {
+        let child = self
+            .0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// What `agm serve` answers: status, body and content type.
+type Answer = (u16, Vec<u8>, Option<String>);
+
+/// A TLS client that trusts the PEM certificates of `ca`.
+fn tls_client(ca: &Path) -> std::sync::Arc<rustls::ClientConfig> {
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in rustls::pki_types::pem::PemObject::pem_slice_iter(&fs::read(ca).unwrap()) {
+        roots.add(certificate.unwrap()).unwrap();
+    }
+    std::sync::Arc::new(
+        rustls::ClientConfig::builder_with_provider(crate::client::provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )
+}
+
+/// One `GET https://{host}/{path}` sent to `address`: the status, the body
+/// and the content type.
+fn https_get(
+    tls: &std::sync::Arc<rustls::ClientConfig>,
+    address: std::net::SocketAddr,
+    host: &str,
+    path: &str,
+) -> Option<Answer> {
+    use std::io::{Read, Write};
+    let name = rustls::pki_types::ServerName::try_from(host.to_string()).unwrap();
+    let mut connection = rustls::ClientConnection::new(std::sync::Arc::clone(tls), name).unwrap();
+    let mut tcp = std::net::TcpStream::connect(address).unwrap();
+    let mut stream = rustls::Stream::new(&mut connection, &mut tcp);
+    let mut target = String::from("/");
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            target.push(char::from(byte));
+        } else {
+            let _ = std::fmt::Write::write_fmt(&mut target, format_args!("%{byte:02X}"));
+        }
+    }
+    if stream.conn.complete_io(stream.sock).is_err() {
+        return None;
+    }
+    stream
+        .write_all(
+            format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .unwrap();
+    let mut raw = Vec::new();
+    if let Err(error) = stream.read_to_end(&mut raw) {
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::UnexpectedEof,
+            "{host}/{path}: {error}"
+        );
+    }
+    if raw.is_empty() {
+        return None;
+    }
+    let end = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap();
+    let head = std::str::from_utf8(&raw[..end]).unwrap();
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .unwrap()
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut content_type = None;
+    let mut length = None;
+    for line in lines {
+        let (name, value) = line.split_once(':').unwrap();
+        match name.to_ascii_lowercase().as_str() {
+            "content-type" => content_type = Some(value.trim().to_string()),
+            "content-length" => length = Some(value.trim().parse::<usize>().unwrap()),
+            _ => {}
+        }
+    }
+    let mut body = raw[end + 4..].to_vec();
+    if let Some(length) = length {
+        body.truncate(length);
+    }
+    Some((status, body, content_type))
 }
 
 /// A12: `current` names the newest generation; `--keep` removes older

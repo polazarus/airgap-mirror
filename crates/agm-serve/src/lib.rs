@@ -437,20 +437,30 @@ impl TreeView {
 pub fn content_type(path: &str) -> Option<String> {
     let name = path.rsplit('/').next()?;
     let (_, extension) = name.rsplit_once('.')?;
-    let media_type = match extension {
-        "json" => "application/json",
-        "html" => "text/html",
-        "txt" => "text/plain",
-        "gz" => "application/gzip",
-        "xz" => "application/x-xz",
-        "zst" => "application/zstd",
-        "deb" => "application/vnd.debian.binary-package",
-        "crate" => "application/x-tar",
-        "whl" => "application/zip",
-        _ => return None,
-    };
-    Some(media_type.to_string())
+    CONTENT_TYPES
+        .iter()
+        .find(|(known, _)| *known == extension)
+        .map(|(_, media_type)| (*media_type).to_string())
 }
+
+/// The content type of each file extension (protocol §12), which
+/// [`content_type`] uses and `agm static web-config` writes out for a web
+/// server whose own table differs.
+pub const CONTENT_TYPES: &[(&str, &str)] = &[
+    ("json", "application/json"),
+    ("html", "text/html"),
+    ("txt", "text/plain"),
+    ("gz", "application/gzip"),
+    ("xz", "application/x-xz"),
+    ("zst", "application/zstd"),
+    ("deb", "application/vnd.debian.binary-package"),
+    ("crate", "application/x-tar"),
+    ("whl", "application/zip"),
+];
+
+/// The content type of a file without one of [`CONTENT_TYPES`] and
+/// without a node attribute.
+pub const DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
 
 /// Whether a source derives the served content of `host` and `path`
 /// offline, so that only an overlay may answer there (protocol §3.3).

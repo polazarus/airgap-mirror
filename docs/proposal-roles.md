@@ -97,19 +97,20 @@ DIR/
 
 ### 5.2 Serving it
 
-- **`agm static web-config --nginx`** generates one example configuration:
-  - one server block per host name;
-  - the `.agm-index` directory index;
-  - `410` for the listed holes;
-  - the content types;
-  - the cache headers of §6;
-  - the certificates of §7;
-  - the denial of `.agm` names.
+- **`agm static web-config --nginx --to DIR --certs DIR [--listen ADDR]`** prints one example configuration, for nginx's `http` block (built in A17):
+  - one server block per host name, and a default server that refuses the handshake for any other name (`agm serve` issues a certificate for any name and answers `404`; nginx has no certificate to show);
+  - the `.agm-index` directory index, and `404` for a directory without one;
+  - `410` for the listed holes, through a `map` on `$host$uri`;
+  - the content types: protocol §12's table written out, since nginx's `mime.types` differs, and an exact location for each file whose node sets one;
+  - the certificates of §7: those absent from `--certs` are issued by the site CA, `<host>.pem` and `<host>.key`, the own-mode part of `agm ca export`;
+  - the denial of `.agm-` names, reachable only by the index.
+  - **It names one generation**, not `current`: the holes and types it holds belong to that generation's files. After each `agm static` it runs again and `nginx -s reload` is the switch; requests already running finish on the old generation, which `--keep` keeps.
+  - *Not yet:* the cache headers of §6, which wait with them (DESIGN §11.3, "When a deployment asks"). The file sets `map_hash_bucket_size`, which an `http` block setting it too would duplicate.
 - **Other web servers** (Apache, Caddy, IIS) use the same `.agm/` lists, which are documented. `agm` writes one example, not a generator per server.
 - **Object storage or a CDN:**
   - Sync a generation with the infra team's own tool (`rclone`, `s5cmd`, …), then switch the pointer their proxy reads.
   - `agm` needs no S3 client for this.
-- **Equivalence:** a test checks that for every path, `agm serve` and nginx over the static tree answer the same status, bytes and content type. The exceptions are the dynamic endpoints of §5.3.
+- **Equivalence:** a test checks that for every path, `agm serve` and nginx over the static tree answer the same status, bytes and content type. The exceptions are the dynamic endpoints of §5.3, and names the site does not serve (above).
 
 ### 5.3 What stays dynamic
 
@@ -170,7 +171,7 @@ ca/root.pem                    own mode only: the root clients install
 
 ### Both modes
 
-- `agm ca export --to DIR` writes a certificate and key per served host name, with the chain, for a TLS terminator, a web server over the static tree, or an artifact manager.
+- `agm ca export --to DIR` writes a certificate and key per served host name, with the chain, for a TLS terminator, a web server over the static tree, or an artifact manager. In own mode, `agm static web-config --certs DIR` already does this for the names of a static tree (§5.2).
 - It runs again after an update that adds host names, or before the leaves expire.
 - In provided mode the PKI may instead issue those certificates directly, from the printed domain list; `agm` is then out of TLS entirely.
 

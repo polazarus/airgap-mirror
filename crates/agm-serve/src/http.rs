@@ -15,7 +15,7 @@ use crate::{Error as ServeError, Lookup, Response};
 
 /// The content type of a leaf with neither an attribute nor a known
 /// extension (protocol §12).
-const DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
+use crate::DEFAULT_CONTENT_TYPE;
 
 /// The `Allow` header of a `405` response.
 const ALLOW: &str = "GET, HEAD";

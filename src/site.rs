@@ -24,7 +24,7 @@ pub(crate) const LOGS_DIR: &str = "logs";
 const CA_DAYS: u32 = 3650;
 
 /// How long a leaf certificate is valid, in days (DESIGN §5.1).
-const LEAF_DAYS: u32 = 397;
+pub(crate) const LEAF_DAYS: u32 = 397;
 
 /// Create the store, the trust store and the local CA (protocol §9.4).
 /// Returns the paths written.
@@ -86,14 +86,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Returns the message for stderr when the store has no CA, no live root,
 /// or cannot be read.
 pub(crate) fn open_site(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec<String>), String> {
-    let ca_dir = store_dir.join(CA_DIR);
-    let read = |name: &str| {
-        let path = ca_dir.join(name);
-        fs::read_to_string(&path)
-            .map_err(|error| format!("reading {}: {error}; run `agm init`", path.display()))
-    };
-    let ca = agm_pki::Ca::from_pem(&read("ca.pem")?, &read("ca.key")?)
-        .map_err(|error| format!("the CA: {error}"))?;
+    let ca = site_ca(store_dir)?;
     // The state documents are read first: the store's database can be open
     // only once, and the views need it shared.
     let mut live = Vec::new();
@@ -205,6 +198,21 @@ impl RequestLog for FileLog {
             Self::append(&self.blocked, &format!("https://{host}{path} {hash}"));
         }
     }
+}
+
+/// The site CA, which issues the certificates of the served names.
+///
+/// # Errors
+/// Returns the message for stderr when its files cannot be read or parsed.
+pub(crate) fn site_ca(store_dir: &Path) -> Result<agm_pki::Ca, String> {
+    let ca_dir = store_dir.join(CA_DIR);
+    let read = |name: &str| {
+        let path = ca_dir.join(name);
+        fs::read_to_string(&path)
+            .map_err(|error| format!("reading {}: {error}; run `agm init`", path.display()))
+    };
+    agm_pki::Ca::from_pem(&read("ca.pem")?, &read("ca.key")?)
+        .map_err(|error| format!("the CA: {error}"))
 }
 
 /// The names the site in `store_dir` serves, as `format` configuration

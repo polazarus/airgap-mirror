@@ -164,7 +164,7 @@ impl HttpFetcher {
 // rustls deprecates `ring`'s provider for offering no post-quantum key
 // exchange; decision 21 keeps it (DESIGN §12).
 #[allow(deprecated)]
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 

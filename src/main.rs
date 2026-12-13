@@ -38,6 +38,7 @@ mod static_tree;
 mod test_signing;
 mod trust_chain;
 mod watch;
+mod web_config;
 
 /// The offline store directory when `--store` is not given.
 const DEFAULT_STORE: &str = "./agm-store";
@@ -396,13 +397,16 @@ enum OfflineSubcommands {
     /// Write what `agm serve` answers as plain files, for a web server
     /// (proposal §5): a new generation in DIR, then `DIR/current` switched
     /// to it.
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Static {
+        #[command(subcommand)]
+        command: Option<StaticCommands>,
         /// Offline store directory.
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
         store: PathBuf,
         /// The static tree's directory.
-        #[arg(long, value_name = "DIR")]
-        to: PathBuf,
+        #[arg(long, value_name = "DIR", required = true)]
+        to: Option<PathBuf>,
         /// How the files refer to the pool: hard links (the default; one
         /// file system), or copies, cloned where the file system can.
         #[arg(long, value_enum, default_value = "hardlink")]
@@ -427,6 +431,32 @@ enum OfflineSubcommands {
         /// With --print-dns: the address clients reach the mirror at.
         #[arg(long, value_name = "IP", requires = "print_dns")]
         address: Option<std::net::IpAddr>,
+    },
+}
+
+/// `agm static` subcommands.
+#[derive(Subcommand)]
+enum StaticCommands {
+    /// Print a web server's configuration for the current generation of a
+    /// static tree, and issue the certificates it names that are absent.
+    /// Run it again after each `agm static`, then reload the web server.
+    WebConfig {
+        /// Write nginx's configuration, for its http block (the only one).
+        #[arg(long, required = true)]
+        nginx: bool,
+        /// Offline store directory, whose CA issues the certificates.
+        #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
+        store: PathBuf,
+        /// The static tree's directory.
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
+        /// Where each host's certificate and key are, `<host>.pem` and
+        /// `<host>.key`; those absent are issued by the site CA.
+        #[arg(long, value_name = "DIR")]
+        certs: PathBuf,
+        /// nginx's listen parameter: a port, or an address and a port.
+        #[arg(long, value_name = "ADDR", default_value = "443")]
+        listen: String,
     },
 }
 
@@ -680,15 +710,7 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
         } => run_online_verify(online, ca_file.as_deref(), *connect_to),
         OfflineSubcommands::Verify { store, .. } => run_verify(store),
         OfflineSubcommands::Backup { store, to } => run_backup(store, to),
-        OfflineSubcommands::Static {
-            store,
-            to,
-            link,
-            keep,
-        } => match static_tree::write(store, to, *link, *keep) {
-            Ok(written) => finish(write_stdout(&written.summary())),
-            Err(message) => fail(&message),
-        },
+        OfflineSubcommands::Static { .. } => run_static(commands),
         OfflineSubcommands::Serve {
             store,
             print_dns: Some(format),
@@ -707,6 +729,48 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(&error),
         },
+    }
+}
+
+/// `agm static` and `agm static web-config`.
+fn run_static(commands: &OfflineSubcommands) -> ExitCode {
+    match commands {
+        OfflineSubcommands::Static {
+            command:
+                Some(StaticCommands::WebConfig {
+                    store,
+                    to,
+                    certs,
+                    listen,
+                    ..
+                }),
+            ..
+        } => match web_config::nginx(&web_config::Nginx {
+            store,
+            to,
+            certs,
+            listen,
+        }) {
+            Ok(config) => {
+                for host in &config.issued {
+                    write_stderr(&format!("issued the certificate of {host}"));
+                }
+                finish(write_stdout(config.text.trim_end()))
+            }
+            Err(message) => fail(&message),
+        },
+        OfflineSubcommands::Static {
+            store,
+            to: Some(to),
+            link,
+            keep,
+            ..
+        } => match static_tree::write(store, to, *link, *keep) {
+            Ok(written) => finish(write_stdout(&written.summary())),
+            Err(message) => fail(&message),
+        },
+        OfflineSubcommands::Static { to: None, .. } => fail(&"agm static needs --to DIR"),
+        _ => unreachable!("run_static is called for agm static"),
     }
 }
 
