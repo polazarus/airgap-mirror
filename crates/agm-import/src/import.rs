@@ -464,13 +464,26 @@ impl ImportStore {
                 document.structural_missing.clone(),
             )
         };
+        let missing: Vec<Hash> = missing.into_iter().collect();
+        // The overlay is built before the state that makes the root live
+        // is saved, so a filtered path is never live without it (protocol
+        // §7.3); a late copy that fills a hole rebuilds it, and so does a
+        // root that had none (its source type has none, which costs one
+        // read, or it was not in the store yet).
+        let overlay =
+            if live == document.live && missing == document.missing && document.overlay.is_some() {
+                document.overlay
+            } else {
+                self.overlay(live, &missing)?
+            };
         let updated = Document {
             repository: transition.repository.clone(),
             seq,
             root,
             keep,
             live,
-            missing: missing.into_iter().collect(),
+            missing,
+            overlay,
             structural_missing,
         };
         state::save(&directory, &updated)?;
@@ -480,7 +493,8 @@ impl ImportStore {
         })
     }
 
-    /// Make `root` the live root of `repository` (protocol §7.2).
+    /// Make `root` the live root of `repository` (protocol §7.2), with its
+    /// overlay built first (protocol §7.3).
     ///
     /// The root must be one of the repository's kept roots. The state's
     /// sequence number and root do not change: activation only moves the
@@ -496,8 +510,21 @@ impl ImportStore {
         if !document.keep.contains(root) {
             return Err(Error::NotKept { root: *root });
         }
+        // The overlay first, then the switch (protocol §7.3).
+        document.overlay = self.overlay(Some(*root), &document.missing)?;
         document.live = Some(*root);
         state::save(&self.root.join(STATE_DIR), &document)
+    }
+
+    /// The overlay of `live` for the missing set `missing`, built and
+    /// stored; `None` when nothing is live or the source type has no
+    /// filtered path.
+    fn overlay(&self, live: Option<Hash>, missing: &[Hash]) -> Result<Option<Hash>, Error> {
+        let Some(live) = live else {
+            return Ok(None);
+        };
+        let missing: BTreeSet<Hash> = missing.iter().copied().collect();
+        crate::overlay::build(&self.store, &live, &missing)
     }
 
     /// The live root of `repository`, or `None` when no root is live yet.

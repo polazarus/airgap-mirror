@@ -90,6 +90,7 @@ name = "agm-import"
 version = "0.1.0"
 dependencies = [
  "agm-core",
+ "agm-src-cargo",
  "agm-testutil",
  "jiff",
  "serde_json",

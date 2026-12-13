@@ -66,6 +66,14 @@ pub enum Error {
         /// What is wrong with it.
         message: String,
     },
+    /// The overlay of a root cannot be built (protocol §7.3): a blob of
+    /// its tree is missing or does not parse.
+    Overlay {
+        /// The snapshot root the overlay is for.
+        root: Hash,
+        /// What went wrong.
+        message: String,
+    },
     /// A blob, history or store error from `agm-core`.
     Store(StoreError),
     /// A CJSON error while reading or writing a state document.
@@ -102,6 +110,9 @@ impl fmt::Display for Error {
             Error::StagedVolume { name, message } => {
                 write!(f, "the staged volume {name}: {message}")
             }
+            Error::Overlay { root, message } => {
+                write!(f, "the overlay of {root}: {message}")
+            }
             Error::Store(error) => write!(f, "store error: {error}"),
             Error::Cjson(error) => write!(f, "CJSON error: {error}"),
         }
@@ -122,7 +133,8 @@ impl std::error::Error for Error {
             | Error::UnknownRepository(_)
             | Error::InvalidRepository(_)
             | Error::State { .. }
-            | Error::StagedVolume { .. } => None,
+            | Error::StagedVolume { .. }
+            | Error::Overlay { .. } => None,
         }
     }
 }

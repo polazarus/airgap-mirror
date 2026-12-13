@@ -1,7 +1,8 @@
 //! Garbage collection and the store invariant (protocol §2, §7.4).
 //!
 //! The main store holds exactly the blobs reachable from the kept roots of
-//! the subscribed repositories, minus the missing set. [`gc`] restores
+//! the subscribed repositories, minus the missing set, plus the overlay
+//! trees of their live roots. [`gc`] restores
 //! that by mark and sweep, and [`verify`] checks it by walking every kept
 //! root.
 
@@ -164,6 +165,10 @@ impl ImportStore {
             };
             for root in &state.keep {
                 mark.root(root)?;
+            }
+            // The live root's overlay and its derived files (protocol §7.3).
+            if let Some(overlay) = &state.overlay {
+                mark.node(overlay)?;
             }
         }
         // A staged transition that waits for its base or its carries

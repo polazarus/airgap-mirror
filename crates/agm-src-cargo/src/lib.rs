@@ -19,9 +19,11 @@ use std::fmt;
 use agm_core::cjson;
 use agm_core::store::Hash;
 
+mod filter;
 mod lockfile;
 mod registry;
 
+pub use filter::{IndexFile, filter_index};
 pub use lockfile::{LockedPackage, Lockfile, OtherKind, OtherPackage, parse_lockfile};
 pub use registry::{drop_versions, lockfile_deps, registry};
 

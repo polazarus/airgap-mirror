@@ -2413,6 +2413,7 @@ mod tests {
             keep: Vec::new(),
             live: None,
             missing: vec![first, second],
+            overlay: None,
         };
         fs::write(
             root.join(STATE_DIR).join("pypi.json"),
@@ -2867,11 +2868,13 @@ mod tests {
 
         let report = backup::run(&store, &to).expect("back up the store");
         assert_eq!(report.repositories, 1);
-        assert_eq!(report.blobs, 4, "root, tree, index and payload");
+        // The fixture is a cargo snapshot, so its overlay's tree is stored
+        // too (A8).
+        assert_eq!(report.blobs, 5, "root, tree, index, payload and overlay");
         assert!(report.bytes > 0, "{}", report.bytes);
         assert_eq!(
             report.summary(),
-            format!("backup: 4 blobs, {} bytes, 1 repositories", report.bytes)
+            format!("backup: 5 blobs, {} bytes, 1 repositories", report.bytes)
         );
 
         // The copy opens, verifies, and holds the same state document byte

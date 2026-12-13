@@ -2,6 +2,7 @@
 //! offline stores and a third that joins by a seed, exchanging weekly
 //! releases through the commands' own functions, against an HTTPS upstream.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -1456,6 +1457,158 @@ fn a_cargo_seed_carries_its_index_as_structural(online: &Online, dir: &Path, roo
         .unwrap()
         .expect("a state");
     assert_eq!((state.live, state.missing.len()), (Some(root), 4));
+
+    a_cargo_overlay_lists_what_the_site_can_install(root, &built[0], &site_a, &site_b);
+}
+
+/// A8: the overlay of a cargo root, built at import, lists the versions
+/// the site holds and whose dependencies it holds, and follows the holes.
+fn a_cargo_overlay_lists_what_the_site_can_install(
+    root: Hash,
+    built: &agm_export::BuiltVolume,
+    site_a: &Path,
+    site_b: &Path,
+) {
+    let crate_hash = |name: &str| {
+        built.manifest.transitions[0]
+            .files
+            .iter()
+            .find(|file| file.path.ends_with(&format!("-{name}.crate")))
+            .expect("the crate file")
+            .sha256
+    };
+    let index_paths: Vec<&str> = CARGO_PATHS
+        .iter()
+        .copied()
+        .filter(|path| path.starts_with("index.crates.io/") && !path.ends_with("config.json"))
+        .filter(|path| !path.ends_with(".agm-names"))
+        .collect();
+
+    // The whole closure arrived: one line per crate, the selected version,
+    // byte for byte as upstream wrote it.
+    let a = ImportStore::open(site_a).unwrap();
+    let state = a.state("crates-io").unwrap().expect("a state");
+    let overlay = overlay_files(a.store(), state.overlay.expect("a cargo overlay"));
+    let paths: Vec<&str> = overlay.keys().map(String::as_str).collect();
+    assert_eq!(paths, index_paths);
+    for (path, version) in [
+        ("index.crates.io/3/s/syn", "3.0.10"),
+        ("index.crates.io/pr/oc/proc-macro2", "1.0.107"),
+        ("index.crates.io/qu/ot/quote", "1.0.47"),
+        ("index.crates.io/un/ic/unicode-ident", "1.0.27"),
+    ] {
+        let text = std::str::from_utf8(&overlay[path]).unwrap();
+        assert_eq!(text.lines().count(), 1, "{path}: {text}");
+        assert!(
+            text.contains(&format!("\"vers\":\"{version}\"")),
+            "{path}: {text}"
+        );
+        let raw = a
+            .store()
+            .get(&leaf(a.store(), root, path))
+            .unwrap()
+            .unwrap();
+        assert!(
+            std::str::from_utf8(&raw)
+                .unwrap()
+                .lines()
+                .any(|line| format!("{line}\n") == text),
+            "{path}: the kept line is the upstream one"
+        );
+    }
+
+    // Without its payload, nothing is installable, so nothing is listed.
+    let b = ImportStore::open(site_b).unwrap();
+    let state = b.state("crates-io").unwrap().expect("a state");
+    assert!(overlay_files(b.store(), state.overlay.expect("an overlay")).is_empty());
+
+    // Knock-on removal: without quote, syn goes too (it depends on quote,
+    // optionally, which counts); proc-macro2 and unicode-ident stay.
+    let missing: BTreeSet<Hash> = [crate_hash("quote-1.0.47")].into();
+    let without_quote = agm_import::overlay::build(a.store(), &root, &missing)
+        .unwrap()
+        .expect("an overlay");
+    let paths: Vec<String> = overlay_files(a.store(), without_quote)
+        .into_keys()
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "index.crates.io/pr/oc/proc-macro2",
+            "index.crates.io/un/ic/unicode-ident"
+        ]
+    );
+
+    // A late copy, the whole volume again, fills site b's holes and its
+    // overlay becomes site a's, node for node.
+    drop(b);
+    let report = crate::import::run(&built.path, site_b, true).unwrap();
+    let b = ImportStore::open(site_b).unwrap();
+    assert!(report.ok(), "{:?}", report.notes);
+    let state = b.state("crates-io").unwrap().expect("a state");
+    assert_eq!(state.missing.len(), 0);
+    let full = a.state("crates-io").unwrap().expect("a state").overlay;
+    assert_eq!(state.overlay, full);
+
+    // Activation builds the overlay before it switches: with the state's
+    // overlay cleared by hand, `activate` brings it back.
+    let directory = site_b.join(agm_import::import::STATE_DIR);
+    let text = fs::read_to_string(directory.join("crates-io.json")).unwrap();
+    let mut cleared = agm_import::RepoState::from_cjson(&text).unwrap();
+    cleared.overlay = None;
+    fs::write(
+        directory.join("crates-io.json"),
+        cleared.to_cjson().unwrap(),
+    )
+    .unwrap();
+    b.activate("crates-io", &root).unwrap();
+    assert_eq!(
+        b.state("crates-io").unwrap().expect("a state").overlay,
+        full
+    );
+}
+
+/// Every file below the tree `tree`, by path, with its content.
+fn overlay_files(store: &Store, tree: Hash) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut stack = vec![(tree, String::new())];
+    while let Some((hash, prefix)) = stack.pop() {
+        let bytes = store.get(&hash).unwrap().expect("a node");
+        match Node::decode(&bytes).expect("a node decodes") {
+            Node::Directory(entries) => {
+                for entry in entries {
+                    let path = if prefix.is_empty() {
+                        entry.name.clone()
+                    } else {
+                        format!("{prefix}/{}", entry.name)
+                    };
+                    match entry.kind {
+                        EntryKind::File => {
+                            let content = store.get(&entry.hash).unwrap().expect("a file");
+                            files.insert(path, content);
+                        }
+                        EntryKind::Tree => stack.push((entry.hash, path)),
+                    }
+                }
+            }
+            Node::Bucket { children, .. } => {
+                for child in children {
+                    stack.push((child.hash, prefix.clone()));
+                }
+            }
+        }
+    }
+    files
+}
+
+/// The hash of the leaf at `path` in the snapshot `root`.
+fn leaf(store: &Store, root: Hash, path: &str) -> Hash {
+    let bytes = store.get(&root).unwrap().expect("the root");
+    let tree = Root::from_cjson(std::str::from_utf8(&bytes).unwrap())
+        .unwrap()
+        .tree;
+    let files = overlay_files(store, tree);
+    Hash::of(&files[path])
 }
 
 #[test]

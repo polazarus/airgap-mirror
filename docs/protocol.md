@@ -226,11 +226,12 @@ The online side is internet-exposed. A record of what each air-gapped site holds
 For each repository it subscribes to, a site holds:
 - **`seq` and `root`:** the result of the last transition it applied (`0` and none before the first);
 - **`K_r`:** the kept roots of that repository, the `keep` list of that transition;
-- **the live root:** normally `root`, but it can differ after a held activation (§6.3) or an explicit rollback (§7.2).
+- **the live root:** normally `root`, but it can differ after a held activation (§6.3) or an explicit rollback (§7.2);
+- **the overlay:** for a source type with filtered paths (§3.3), the overlay tree of the live root, built for the missing set before the root goes live, and again when `M` changes (§7.1.1, §7.3). For `cargo` it holds each raw index file of the snapshot cut to the lines whose `.crate` file is present (matched by `cksum`), then to the versions whose normal and build dependencies, optional ones included, are met by a kept version, repeated until nothing changes. Kept lines are byte-identical and in upstream order; a crate with no line left has no file.
 
 The **missing set** `M` holds the payload blobs reachable from the kept roots that never arrived intact (§6.1). It is offline knowledge only.
 
-**Store invariant:** the main store holds exactly the blobs reachable from `⋃ K_r` over subscribed repositories, minus `M`. Blobs shared by several repositories are stored once.
+**Store invariant:** the main store holds exactly the blobs reachable from `⋃ K_r` over subscribed repositories, minus `M`, plus the overlay trees of the live roots and the derived files below them. Blobs shared by several repositories are stored once.
 
 ### 4.2 State on paper (tier 0)
 

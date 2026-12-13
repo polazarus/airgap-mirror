@@ -163,16 +163,7 @@ type Pending = BTreeMap<String, Item>;
 /// allow, [`Error::DuplicatePath`] for two files with the same path, and
 /// an error if a node or the root cannot be written.
 pub fn build_snapshot(store: &Store, spec: &SnapshotSpec) -> Result<Hash, Error> {
-    // Sorted, so that a path conflict is reported the same way whatever
-    // the order of the input.
-    let mut files: Vec<&SnapshotFile> = spec.files.iter().collect();
-    files.sort_by(|left, right| left.path.cmp(&right.path));
-    let mut top: Pending = Pending::new();
-    for file in files {
-        let segments = split_path(&file.path)?;
-        insert_path(&mut top, &segments, file)?;
-    }
-    let (tree, totals) = write_dir(store, top)?;
+    let (tree, totals) = tree_of(store, &spec.files)?;
     let document = Root {
         repository: spec.repository.clone(),
         kind: spec.kind,
@@ -188,6 +179,31 @@ pub fn build_snapshot(store: &Store, spec: &SnapshotSpec) -> Result<Hash, Error>
     let id = Hash::of(text.as_bytes());
     store.insert(&id, text.as_bytes())?;
     Ok(id)
+}
+
+/// Build the tree of `files` alone, without a root document, and return
+/// the hash of its top node: an overlay tree (protocol §2, §7.3) is such a
+/// tree, in the same node format as a snapshot's. As for
+/// [`build_snapshot`], the leaves are not written.
+///
+/// # Errors
+/// As [`build_snapshot`].
+pub fn build_tree(store: &Store, files: &[SnapshotFile]) -> Result<Hash, Error> {
+    Ok(tree_of(store, files)?.0)
+}
+
+/// The tree of `files`, written bottom-up, and its totals.
+fn tree_of(store: &Store, files: &[SnapshotFile]) -> Result<(Hash, Totals), Error> {
+    // Sorted, so that a path conflict is reported the same way whatever
+    // the order of the input.
+    let mut files: Vec<&SnapshotFile> = files.iter().collect();
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    let mut top: Pending = Pending::new();
+    for file in files {
+        let segments = split_path(&file.path)?;
+        insert_path(&mut top, &segments, file)?;
+    }
+    write_dir(store, top)
 }
 
 /// Count the file leaves below a snapshot root and sum their sizes.

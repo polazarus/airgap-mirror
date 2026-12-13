@@ -41,6 +41,7 @@ pub mod state;
 mod fsutil;
 pub mod gc;
 pub mod import;
+pub mod overlay;
 
 pub use error::Error;
 pub use import::{Applied, ImportStore, Pruned};

@@ -34,11 +34,12 @@ pub const FORMAT: &str = "state/1";
 
 /// The fields of a state document. The order only keeps the emitted text
 /// readable: CJSON sorts the keys of the document anyway.
-const FIELDS: [&str; 8] = [
+const FIELDS: [&str; 9] = [
     "agm",
     "keep",
     "live",
     "missing",
+    "overlay",
     "repository",
     "root",
     "seq",
@@ -64,6 +65,10 @@ pub struct RepoState {
     /// The payload blobs reachable from the kept roots that never arrived
     /// intact (protocol §4.1), sorted and unique.
     pub missing: Vec<Hash>,
+    /// The overlay tree of the live root, built for `missing` (protocol
+    /// §7.3): `None` for a source type with no filtered path, or before a
+    /// root is live. Written only when set.
+    pub overlay: Option<Hash>,
 }
 
 impl RepoState {
@@ -78,6 +83,7 @@ impl RepoState {
             keep: Vec::new(),
             live: None,
             missing: Vec::new(),
+            overlay: None,
         }
     }
 
@@ -93,15 +99,7 @@ impl RepoState {
     /// exactly when `seq` is not zero, or if CJSON cannot encode the
     /// value.
     pub fn to_cjson(&self) -> Result<String, Error> {
-        render(
-            &self.repository,
-            self.seq,
-            self.root,
-            &self.keep,
-            self.live,
-            &self.missing,
-            None,
-        )
+        render(&Document::from_repo(self, &[]))
     }
 
     /// Parse a state document strictly (protocol §1 and §4.1).
@@ -130,6 +128,7 @@ pub(crate) struct Document {
     pub(crate) keep: Vec<Hash>,
     pub(crate) live: Option<Hash>,
     pub(crate) missing: Vec<Hash>,
+    pub(crate) overlay: Option<Hash>,
     pub(crate) structural_missing: Vec<Hash>,
 }
 
@@ -142,6 +141,7 @@ impl Document {
             keep: repo.keep.clone(),
             live: repo.live,
             missing: repo.missing.clone(),
+            overlay: repo.overlay,
             structural_missing: sorted_unique(structural_missing.iter().copied()),
         }
     }
@@ -154,6 +154,7 @@ impl Document {
             keep: self.keep,
             live: self.live,
             missing: self.missing,
+            overlay: self.overlay,
         }
     }
 
@@ -192,6 +193,17 @@ impl Document {
         let keep = hash_array(object.get("keep"), "keep", expected)?;
         let live = optional_hash(object, "live", expected)?;
         let missing = hash_array(object.get("missing"), "missing", expected)?;
+        let overlay =
+            match object.get("overlay") {
+                None => None,
+                Some(Value::String(text)) => Some(Hash::from_hex(text).map_err(|_| {
+                    invalid(expected, "field \"overlay\" is not a lowercase hex hash")
+                })?),
+                Some(_) => return Err(invalid(expected, "field \"overlay\" must be a hash")),
+            };
+        if overlay.is_some() && live.is_none() {
+            return Err(invalid(expected, "an overlay needs a live root"));
+        }
         let structural_missing = match object.get("structural_missing") {
             Some(value) => hash_array(Some(value), "structural_missing", expected)?,
             None => Vec::new(),
@@ -203,27 +215,13 @@ impl Document {
             keep,
             live,
             missing,
+            overlay,
             structural_missing,
         })
     }
 
     fn to_cjson(&self) -> Result<String, Error> {
-        // An empty list is the same as no list, so a normal document has
-        // exactly the six protocol fields.
-        let structural_missing = if self.structural_missing.is_empty() {
-            None
-        } else {
-            Some(self.structural_missing.as_slice())
-        };
-        render(
-            &self.repository,
-            self.seq,
-            self.root,
-            &self.keep,
-            self.live,
-            &self.missing,
-            structural_missing,
-        )
+        render(self)
     }
 }
 
@@ -307,17 +305,21 @@ fn path(directory: &Path, repository: &str) -> Result<PathBuf, Error> {
 
 /// Render a state document as canonical CJSON.
 ///
-/// `structural_missing` is omitted when it is `None`, which is how the
-/// [`RepoState`] view is written.
-fn render(
-    repository: &str,
-    seq: u64,
-    root: Option<Hash>,
-    keep: &[Hash],
-    live: Option<Hash>,
-    missing: &[Hash],
-    structural_missing: Option<&[Hash]>,
-) -> Result<String, Error> {
+/// An empty structural list is the same as no list and is omitted, so a
+/// normal document has exactly the protocol fields; so is an unset
+/// overlay.
+fn render(document: &Document) -> Result<String, Error> {
+    let Document {
+        repository,
+        seq,
+        root,
+        keep,
+        live,
+        missing,
+        overlay,
+        structural_missing,
+    } = document;
+    let (seq, root, live, overlay) = (*seq, *root, *live, *overlay);
     if !is_repository_id(repository) {
         return Err(invalid(Some(repository), "invalid repository id"));
     }
@@ -326,6 +328,9 @@ fn render(
             Some(repository),
             "root must be set exactly when seq is not zero",
         ));
+    }
+    if overlay.is_some() && live.is_none() {
+        return Err(invalid(Some(repository), "an overlay needs a live root"));
     }
     let keep = sorted_unique(keep.iter().copied());
     let missing = sorted_unique(missing.iter().copied());
@@ -340,10 +345,10 @@ fn render(
         },
     );
     object.insert("missing".to_string(), hashes(&missing));
-    object.insert(
-        "repository".to_string(),
-        Value::String(repository.to_string()),
-    );
+    if let Some(overlay) = overlay {
+        object.insert("overlay".to_string(), Value::String(overlay.to_hex()));
+    }
+    object.insert("repository".to_string(), Value::String(repository.clone()));
     object.insert(
         "root".to_string(),
         match root {
@@ -352,7 +357,7 @@ fn render(
         },
     );
     object.insert("seq".to_string(), Value::from(seq));
-    if let Some(structural_missing) = structural_missing {
+    if !structural_missing.is_empty() {
         object.insert(
             "structural_missing".to_string(),
             hashes(&sorted_unique(structural_missing.iter().copied())),
@@ -520,6 +525,7 @@ mod tests {
             keep: vec![second, first, first],
             live: Some(first),
             missing: vec![hole, first, hole],
+            overlay: None,
             structural_missing: vec![structural, hole],
         };
         save(&directory, &stored).expect("save");
@@ -535,6 +541,7 @@ mod tests {
                 keep: vec![first, second],
                 live: Some(first),
                 missing: vec![first, hole],
+                overlay: None,
             }
         );
         assert_eq!(
@@ -633,6 +640,36 @@ mod tests {
     }
 
     #[test]
+    fn an_overlay_is_written_when_set_and_needs_a_live_root() {
+        let root = hash(0x11);
+        let overlay = hash(0x55);
+        let mut state = RepoState::at_nothing("crates-io");
+        state.seq = 1;
+        state.root = Some(root);
+        state.keep = vec![root];
+        state.live = Some(root);
+        state.overlay = Some(overlay);
+        let text = state.to_cjson().expect("render");
+        let (r, o) = (root.to_hex(), overlay.to_hex());
+        assert_eq!(
+            text,
+            format!(
+                "{{\"agm\":\"{FORMAT}\",\"keep\":[\"{r}\"],\"live\":\"{r}\",\"missing\":[],\"overlay\":\"{o}\",\"repository\":\"crates-io\",\"root\":\"{r}\",\"seq\":1}}"
+            )
+        );
+        assert_eq!(RepoState::from_cjson(&text).expect("parse"), state);
+        // Without an overlay the field is left out, as before A8.
+        state.overlay = None;
+        assert!(!state.to_cjson().expect("render").contains("overlay"));
+        // An overlay with nothing live is refused both ways.
+        let orphan = text.replace(&format!("\"live\":\"{r}\""), "\"live\":null");
+        assert!(RepoState::from_cjson(&orphan).is_err());
+        state.overlay = Some(overlay);
+        state.live = None;
+        assert!(state.to_cjson().is_err());
+    }
+
+    #[test]
     fn the_public_view_omits_the_structural_list() {
         let directory = temp_dir("view");
         let first = hash(0x11);
@@ -644,6 +681,7 @@ mod tests {
             keep: vec![first],
             live: Some(first),
             missing: Vec::new(),
+            overlay: None,
         };
         save(&directory, &Document::from_repo(&repo, &[structural])).expect("save");
         let text = fs::read_to_string(directory.join("r.json")).expect("read");
