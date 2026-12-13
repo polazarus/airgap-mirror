@@ -1,16 +1,15 @@
 # Tasks
 
-The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and is ticked in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
+The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a (A1–A14) can start now; B1, a written study, can go beside it. R31a fits on this machine; R31b, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
+**Order.** Phase 2a continues (A15 first, then A8–A14); B1, a written study, can go beside it. R36 comes before phase 2b. R31b, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
 
 ## Open
 
 ### Before phase 2b: the store at scale
 
-Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.3, check C5). Only R31 needs more disk than this machine has.
+Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.3, check C5). Only R31b needs more disk than this machine has.
 
-- [ ] **R31a. C5's small half, at a million files.** The file-count half of C5 on this machine: 1,000,000 files, with tiny and registry-like sizes, recording peak disk, peak memory and times in DESIGN §11.3. The three copies are sequenced, not stacked: at a million registry-like files online, volume and site add up to about 21 GB, while a site that imports after the online store is dropped needs about 14 GB. So `scale_check` gets a one-way mode (`AGM_SCALE_ONE_WAY=1`) that drops the online store between export and import and keeps the lookups, site GC and verify, skipping the second release. *Done when* both size profiles have run on this machine and the figures are in §11.3.
 - [ ] **R31b. C5's large half and the real apt suite, on a named disk.** 100 GB of large blobs (about 100 GB online, 100 GB volume, 200 GB site, so ~400 GB even sequenced) and B11's real full suite (100–150 GB, three copies) do not fit here. Run them on a machine whose free space the task states, or on a USB HDD — capacity and correctness are valid there, timings are not, and the figures say so. State the suite: the smallest real one with apt's full index set (an Ubuntu LTS `main`-only suite before Debian `main`), with its `pool/` size measured first. *Done when* the large half's figures and the real suite's disk and times are in DESIGN §11.3.
 
 - [ ] **R36. The caches at a million files.** C5's small half (R31a) found the one step that breaks: a warm lookup costs 175.9 µs at a million tiny files against 2.7 µs at 300,000, and 184.7 µs at a million registry-like files against 2.3 µs at 100,000 — the cold pass is no worse than the warm one, so the cache is thrashing rather than cold. Site GC pays the same price twice over (21× the 100,000-file time for ten times the files, about 42 µs a blob against 20). The tree's nodes and the store's pages no longer fit the 64 MiB node cache (R21) and the 64 MiB `redb` cache (R29), and each lookup and each size check goes back to the store through a read transaction of its own. Measure with larger budgets and with one transaction per lookup, then choose: raise the defaults (a site with millions of files has the RAM), size them by store size, keep a compact index of the last tree level, or read a lookup's nodes in one transaction. *Done when* a warm lookup at a million files is within twice the 300,000-file figure, site GC is within twice its per-blob cost, the figures are in DESIGN §11.3, and `bench_serve` confirms them.
@@ -19,12 +18,7 @@ Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.
 
 Explicit lists only: pins, holds, lockfiles and drops, with closure. Popularity, budget, version policies and stickiness are phase 2c. The planner already resolves mandatory entries with closure when it is given no roots, and `agm-src-cargo` already parses index files and plans a snapshot's files. Neither has run on real data, and nothing fetches.
 
-- [ ] **A4. Registry and closure from index files.** Build the planner's `Registry` from parsed index files, following DESIGN §7.3:
-  - normal and build dependencies, every optional one, and dev dependencies only with `dev_deps`;
-  - a renamed dependency by its `package` name, and dependencies of every target;
-  - yanked versions known, but chosen only when a pin or a lockfile names them.
-
-  `agm-plan` then gives the closure of the pins, holds and lockfile entries, minus `drop`. A hold keeps only the versions matching its requirement, so one version of that crate remains. *Done when* the closure of a pin on `syn` from the fixtures is the set expected by hand (four crates: `syn`, `proc-macro2`, `quote`, `unicode-ident`), a lockfile's yanked version is kept, a hold allows exactly one version, and the newest-version-yanked case resolves to the newest one that is not. A1's files cannot carry `tokio`'s closure: following every optional dependency, it is about a hundred crates and 11 MB of index files (DESIGN §7.3), so `tokio` and `openssl` are checked at parser level (rename, target, optional) and `syn` carries the closure test.
+- [ ] **A15. The metadata of a cargo snapshot travels structural.** `agm export` declares no structural leaf (`plan_volumes(..., &BTreeSet::new(), ...)`), so a cargo snapshot's `config.json`, its raw index files and `.agm-names` travel in `payload/` beside the `.crate` files. Protocol §3.3 and §5.2 make them structural: they are what a site needs to find the crates, and a scanner that removes payload files would otherwise break the whole snapshot instead of making holes. Derive the declared set from each transition's snapshot: for `kind = "cargo"`, every leaf whose path does not start with `static.crates.io/` is structural; phase 2b gives apt its own rule. *Done when* an export of the A5/A6 fixture carries the five metadata leaves in `meta/` and the four `.crate` files in `payload/`, and a release/import round trip is unchanged.
 - [ ] **A8. Overlay trees: the filtered sparse index** (DESIGN §5.3, §7.2; protocol §7.1.1, §7.3).
   - **Building:** offline, for each crate's raw index file, keep the lines whose `.crate` is present and not in the missing set. Then drop the versions whose dependencies are no longer met, repeating until nothing changes. The kept lines stay byte-identical, in upstream order. Store the results as blobs under an overlay tree in the §3.2 node format.
   - **Recording:** the live pointer records the root and its overlay root (protocol §7.3). Update the state format and its golden file.
@@ -40,7 +34,6 @@ Explicit lists only: pins, holds, lockfiles and drops, with closure. Popularity,
   4. `cargo fetch --locked` of a test project, with `http.cainfo` set to the site CA and `http.proxy` pointing at a small CONNECT proxy in the test that sends every host to `agm serve`.
 
   The synthetic `.crate` files must be real `.tar.gz` packages with a `Cargo.toml`. Skip when `cargo` is absent, and fail instead under `AGM_REQUIRE_INTEROP`. *Done when* the fetch succeeds, and a second project that needs a version the mirror lacks fails at resolution, not at download.
-- [ ] **A15. The metadata of a cargo snapshot travels structural.** `agm export` declares no structural leaf (`plan_volumes(..., &BTreeSet::new(), ...)`), so a cargo snapshot's `config.json`, its raw index files and `.agm-names` travel in `payload/` beside the `.crate` files. Protocol §3.3 and §5.2 make them structural: they are what a site needs to find the crates, and a scanner that removes payload files would otherwise break the whole snapshot instead of making holes. Derive the declared set from each transition's snapshot: for `kind = "cargo"`, every leaf whose path does not start with `static.crates.io/` is structural; phase 2b gives apt its own rule. *Done when* an export of the A5/A6 fixture carries the five metadata leaves in `meta/` and the four `.crate` files in `payload/`, and a release/import round trip is unchanged.
 - [ ] **A12. `agm static`** (proposal §5).
   - **The tree:** `--to DIR` writes the tree, `pool/`, generations and `current`, the `.agm/` lists, and `.agm-index`, with `--link hardlink|reflink|copy`. Filtered paths hold the overlay only.
   - **The nginx example:** `agm static web-config --nginx`.
@@ -103,7 +96,7 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 
 Each line is one commit; `git log` has the details.
 
-### Review of 2026-12-11 (R1–R30)
+### Review of 2026-12-11 and the store at scale (R1–R34)
 
 - **R1** import verifies signatures and the trust store before reading anything.
 - **R2** export computes the carried set (protocol §5.1).
@@ -135,6 +128,7 @@ Each line is one commit; `git log` has the details.
 - **R28** walks read through one transaction (`Store::reader`); verify hashes each leaf once, in hash order.
 - **R29** a 64 MiB redb cache per store, set with `agm --db-cache`.
 - **R30** per-file JSON lists are written and parsed piecewise, not as trees.
+- **R31a** C5's small half at a million files, one-way (`AGM_SCALE_ONE_WAY=1`): the pipeline scales with the file count, lookups and site GC do not (R36); figures in DESIGN §11.3.
 - **R32** the file list is held once: export moves the transitions into the plans and the manifest, the import keys its expected files by hash, `History::validate` copies nothing, and a history stores one entry per transition record (store format 2); export peak down 67 MiB and import peak 8 MiB at 100,000 files (DESIGN §11.3).
 - **R33** the database is behind an internal trait (`agm-core::backend`): blobs, history document and records, format, batches, snapshots and space; only `backend/redb.rs` names redb, and the public store API and the on-disk format are unchanged.
 - **R34** the store engine measured: fjall against redb through the R33 trait at 100,000 registry-like and 300,000 tiny files, `scale_check` and `bench_serve`; redb kept (DESIGN §12, decision 28) and the fjall backend and its dependency removed.
@@ -156,7 +150,7 @@ Each line is one commit; `git log` has the details.
 - **P13** `agm bootstrap` and `agm self-update`.
 - **P14** the phase 1b tests.
 
-### Phase 2a (A1–A14)
+### Phase 2a (A1–A15)
 
 - **A1** real crates.io fixtures under `tests/fixtures/cargo/`: `config.json`, five index files (a yanked version, renamed dependencies, target-specific and optional ones, `features2`/`dep:`, a two- and a three-letter name) and lockfiles of format 3 and 4, with tests over every shape and none reaching the network.
 - **A2** a `cargo` repository in `agm.toml`: `pins` and `hold` parsed as `name@requirement` into the planner's `Dep<Cargo>`, `lockfiles` globs kept below the online directory, `dev_deps`, `drop` and `base_url`; `roots`, `budget`, `versions`, `stick` and `exclude` refused by name as phase 2c, each with a test.
