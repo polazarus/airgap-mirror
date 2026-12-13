@@ -472,6 +472,14 @@ pub fn is_filtered(kind: Kind, host: &str, path: &str) -> bool {
     }
 }
 
+/// [`is_filtered`], on tree entry names: the path's segments already
+/// decoded, without a directory URL's `.` entry. `agm static` uses it,
+/// since it walks names, not URLs.
+#[must_use]
+pub fn is_filtered_names(kind: Kind, host: &str, names: &[String]) -> bool {
+    is_filtered_segments(kind, host, names)
+}
+
 /// [`is_filtered`], on already decoded path segments.
 fn is_filtered_segments(kind: Kind, host: &str, segments: &[String]) -> bool {
     match kind {

@@ -2,7 +2,7 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a continues (A12, A14; A13 was moved to DESIGN §11.3, "When a deployment asks"); B1, a written study, can go beside it. R36 comes before phase 2b. R31b, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
+**Order.** Phase 2a continues (A17, A18, A14; A13 was moved to DESIGN §11.3, "When a deployment asks"); B1, a written study, can go beside it. R36 comes before phase 2b. R31b, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
 
 ## Open
 
@@ -18,13 +18,8 @@ Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.
 
 Explicit lists only: pins, holds, lockfiles and drops, with closure. Popularity, budget, version policies and stickiness are phase 2c. The planner already resolves mandatory entries with closure when it is given no roots, and `agm-src-cargo` already parses index files and plans a snapshot's files. Neither has run on real data, and nothing fetches.
 
-- [ ] **A12. `agm static`** (proposal §5).
-  - **The tree:** `--to DIR` writes the tree, `pool/`, generations and `current`, the `.agm/` lists, and `.agm-index`, with `--link hardlink|reflink|copy`. Filtered paths hold the overlay only.
-  - **The nginx example:** `agm static web-config --nginx`.
-  - **`agm wishlist --from-log FILE`:** reads common and combined access logs into the wishlist.
-  - **Equivalence test:** for every path of a test site, `agm serve` and the static tree, read through a small file server in the test, give the same status, bytes and content type. nginx itself is used when installed.
-
-  *Done when* the equivalence test passes for the cargo and `http` sites of A11 and `src/e2e.rs`.
+- [ ] **A17. The nginx example** (proposal §5.2). `agm static web-config --nginx` prints one configuration: a server block per host of `.agm/hosts.txt`, the `.agm-index` directory index, `410` for `.agm/holes.txt`, the types of `.agm/types.txt` and of protocol §12 (nginx's `mime.types` differs, so the §12 mapping is written out), the denial of `.agm` names, and the certificates of the site CA. *Done when* the A12 equivalence test also runs against nginx with this configuration when nginx is installed (skipped otherwise, failing under `AGM_REQUIRE_INTEROP`), and the CI installs nginx.
+- [ ] **A18. `agm wishlist --from-log FILE`** (proposal §5.3). Read the common and combined access-log formats and record each `404` the way `agm serve` records one (protocol §10): the same host and name filters, the same wishlist file. *Done when* a log with hits, misses, holes and foreign hosts gives the wishlist `agm serve` would have written for the same requests.
 - [ ] **A14. Close phase 2a** (end-of-phase criteria). Read DESIGN, the protocol and `docs/modes.md` against the code, and fix what disagrees. Record the phase's status in DESIGN §11.3. Check that A1's fixtures, A6's determinism test and A11's client test all run in CI.
 
 ### Phase 2b: apt, full and explicit subset (DESIGN §11.3)
@@ -132,7 +127,7 @@ Each line is one commit; `git log` has the details.
 - **P13** `agm bootstrap` and `agm self-update`.
 - **P14** the phase 1b tests.
 
-### Phase 2a (A1–A16)
+### Phase 2a (A1–A18)
 
 - **A1** real crates.io fixtures under `tests/fixtures/cargo/`: `config.json`, five index files (a yanked version, renamed dependencies, target-specific and optional ones, `features2`/`dep:`, a two- and a three-letter name) and lockfiles of format 3 and 4, with tests over every shape and none reaching the network.
 - **A2** a `cargo` repository in `agm.toml`: `pins` and `hold` parsed as `name@requirement` into the planner's `Dep<Cargo>`, `lockfiles` globs kept below the online directory, `dev_deps`, `drop` and `base_url`; `roots`, `budget`, `versions`, `stick` and `exclude` refused by name as phase 2c, each with a test.
@@ -146,4 +141,5 @@ Each line is one commit; `git log` has the details.
 - **A9** overlays are served: `TreeView::with_overlay` answers a filtered path from the overlay tree, and a filtered path it lacks is a `404`; `agm serve` passes each repository's overlay from its state. Tested on every path of the A8 snapshot through the site's own views: the index from the overlay (never the raw file), `config.json` and the crates from the snapshot, `.agm-names` hidden; without payload, no index and the crates `410`.
 - **A10** `agm verify` checks the closure rule on each overlay: `agm_src_cargo::closure_problems` (sharing the filter's line reading) reports a line that does not parse, a listed version whose `.crate` is not on the site or is a hole, and a dependency no listed version meets, naming the version and the requirement. Tested: both A8 sites pass; an overlay serving syn's raw index file fails with both kinds of problem.
 - **A11** the real `cargo` against the mirror, with no network: after sync, plan, export, sign and import, the site's `agm serve` behind a CONNECT proxy in the test, with cargo trusting the site CA. `cargo generate-lockfile` resolves `syn = "3"` through the filtered index to the four mirrored versions and `cargo fetch --locked` downloads them; `syn = "=2.0.19"` and `serde = "1"` fail at resolution. The client is `$CARGO`, skipped without it unless `AGM_REQUIRE_INTEROP`. It found A16.
+- **A12** `agm static --to DIR [--link hardlink|copy] [--keep N]` (`src/static_tree.rs`): what `agm serve` answers, as plain files: the pool, a new generation with its `.agm/` lists (`generation.json`, `hosts.txt`, `holes.txt`, `types.txt`, `blobs.txt`) and `.agm-index` files, then `current` and `current.txt` switched; old generations and their pool files pruned. Repositories in order, first answer wins; filtered paths from the overlay only; `.agm-` names never written; every directory `agm serve` redirects exists, even when all its files are holes. Tested: for every path of the cargo site (whole and without payload) and of the `http` site (with holes, then filled), a plain file server over `current` gives the status, bytes and type `agm serve` gives; `--keep 1` with copies leaves one generation and a pool exactly its blobs. The nginx example and `--from-log` became A17 and A18.
 - **A16** cargo downloads are served where Cargo asks for them: with the published `config.json` (`"dl": "https://static.crates.io/crates"`, no markers) Cargo requests `crates/<n>/<v>/download`, so `crate_url` builds that URL and the snapshot serves the file there; a volume still names it `<n>-<v>.crate` (protocol §5.2). Found by A11's real client, whose downloads got `404`s from the `<n>-<v>.crate` paths.

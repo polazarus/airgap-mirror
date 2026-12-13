@@ -1,0 +1,487 @@
+//! `agm static`: what `agm serve` answers, as plain files (proposal §5, A12).
+//!
+//! ```text
+//! DIR/
+//!   current -> g000042        switched last, atomically; current.txt too
+//!   pool/<hh>/<hex>           each blob once; the generations link to it
+//!   g000042/
+//!     .agm/generation.json    static-tree/1: the generation, and the live
+//!                             root and overlay of each repository
+//!     .agm/hosts.txt          the host names served
+//!     .agm/holes.txt          <host>/<path> of each hole: answered 410
+//!     .agm/types.txt          <host>/<path> <content-type>, where a tree
+//!                             node attribute sets it
+//!     .agm/blobs.txt          the hashes the generation links, for pool GC
+//!     <host>/<path>           the files
+//!     <host>/<dir>/.agm-index the `.` entry of a directory URL
+//! ```
+//!
+//! The tree is built from the same state `agm serve` reads: each
+//! repository's live root, its missing set and its overlay, in repository
+//! order, the first repository to answer a path winning, as in
+//! [`agm_serve::SiteView`]. Filtered paths hold the overlay's files only,
+//! and `.agm-` names of a snapshot are never written.
+//!
+//! A new generation is written beside the old ones, then `current` is
+//! switched to it with a rename, so a web server reading through
+//! `current` sees one generation or the other. The `keep` newest
+//! generations stay; older ones and the pool files no kept generation
+//! links are removed.
+//!
+//! Files are hard links into `pool/` by default, so a generation shares
+//! the unchanged files of the one before it and the tree must be read-only
+//! for the web server. With [`Link::Copy`] each file is a copy, made with
+//! `std::fs::copy`, which clones the blocks where the file system can
+//! (`copy_file_range`, on btrfs or XFS).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use agm_core::cjson;
+use agm_core::root::{Kind, Root};
+use agm_core::store::{Hash, Store};
+use agm_core::tree::{Attr, EntryKind, Node};
+use agm_import::ImportStore;
+use agm_serve::is_filtered_names;
+
+/// The format tag of `.agm/generation.json`.
+pub(crate) const FORMAT: &str = "static-tree/1";
+
+/// The name a directory URL's `.` entry is written under.
+pub(crate) const INDEX_NAME: &str = ".agm-index";
+
+/// How a generation's files refer to the pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Link {
+    /// A hard link: no second copy; pool and tree on one file system.
+    Hardlink,
+    /// A copy, cloned where the file system can.
+    Copy,
+}
+
+/// What one run wrote.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Written {
+    /// The generation number.
+    pub(crate) generation: u64,
+    /// Files in the generation.
+    pub(crate) files: u64,
+    /// Holes listed.
+    pub(crate) holes: u64,
+    /// Blobs added to the pool.
+    pub(crate) pooled: u64,
+    /// Generations removed.
+    pub(crate) removed: u64,
+}
+
+impl Written {
+    pub(crate) fn summary(&self) -> String {
+        format!(
+            "static: generation {}, {} files, {} holes, {} new blobs in the pool, {} old generations removed",
+            self.generation, self.files, self.holes, self.pooled, self.removed
+        )
+    }
+}
+
+/// One served file: the blob and the content type its node sets.
+struct Served {
+    hash: Hash,
+    content_type: Option<String>,
+}
+
+/// Every answer of one site, by `<host>/<path>`: a file, or a hole.
+#[derive(Default)]
+struct Answers {
+    files: BTreeMap<String, Served>,
+    holes: BTreeSet<String>,
+    /// Directories, which a web server redirects to their URL with a `/`
+    /// as `agm serve` does, even when no file below them is written (all
+    /// holes, for instance).
+    dirs: BTreeSet<String>,
+}
+
+impl Answers {
+    /// Whether an earlier repository already answers `path`.
+    fn claimed(&self, path: &str) -> bool {
+        self.files.contains_key(path) || self.holes.contains(path)
+    }
+}
+
+/// Write the next generation of the static tree of the site at
+/// `store_dir` into `to`, switch `current` to it, and keep the `keep`
+/// newest generations.
+///
+/// # Errors
+/// Returns the message for stderr when the site cannot be read, no
+/// repository is live, or a file cannot be written.
+pub(crate) fn write(
+    store_dir: &Path,
+    to: &Path,
+    link: Link,
+    keep: usize,
+) -> Result<Written, String> {
+    let site = ImportStore::open(store_dir).map_err(|error| error.to_string())?;
+    let store = site.store();
+    let mut answers = Answers::default();
+    let mut live = BTreeMap::new();
+    for repository in site.repositories().map_err(|error| error.to_string())? {
+        let Some(state) = site.state(&repository).map_err(|error| error.to_string())? else {
+            continue;
+        };
+        let Some(root) = state.live else {
+            continue;
+        };
+        let missing: BTreeSet<Hash> = state.missing.iter().copied().collect();
+        collect(
+            store,
+            &repository,
+            root,
+            state.overlay,
+            &missing,
+            &mut answers,
+        )?;
+        live.insert(repository, (root, state.overlay));
+    }
+    if live.is_empty() {
+        return Err("no repository has a live snapshot; import a volume first".to_string());
+    }
+
+    fs::create_dir_all(to.join("pool")).map_err(|error| io(to, &error))?;
+    let generation = generations(to)?.last().map_or(1, |last| last + 1);
+    let name = generation_name(generation);
+    let dir = to.join(&name);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(|error| io(&dir, &error))?;
+    }
+    let mut written = Written {
+        generation,
+        ..Written::default()
+    };
+    let mut blobs = BTreeSet::new();
+    for (path, served) in &answers.files {
+        let pooled = pool_path(to, &served.hash);
+        if !pooled.exists() {
+            add_to_pool(store, &served.hash, &pooled)?;
+            written.pooled += 1;
+        }
+        let target = dir.join(path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|error| io(parent, &error))?;
+        }
+        match link {
+            Link::Hardlink => {
+                fs::hard_link(&pooled, &target).map_err(|error| io(&target, &error))?;
+            }
+            Link::Copy => {
+                fs::copy(&pooled, &target).map_err(|error| io(&target, &error))?;
+            }
+        }
+        blobs.insert(served.hash);
+        written.files += 1;
+    }
+    for path in &answers.dirs {
+        let target = dir.join(path);
+        fs::create_dir_all(&target).map_err(|error| io(&target, &error))?;
+    }
+    written.holes = answers.holes.len() as u64;
+    write_lists(&dir, generation, &live, &answers, &blobs)?;
+
+    // The switch: a symlink renamed over `current`, then `current.txt` for
+    // targets without symlinks.
+    let next = to.join("current.next");
+    let _ = fs::remove_file(&next);
+    std::os::unix::fs::symlink(&name, &next).map_err(|error| io(&next, &error))?;
+    fs::rename(&next, to.join("current")).map_err(|error| io(to, &error))?;
+    write_atomic(&to.join("current.txt"), format!("{name}\n").as_bytes())?;
+
+    written.removed = prune(to, keep.max(1))?;
+    Ok(written)
+}
+
+/// Add every answer of one repository that no earlier repository gives:
+/// the files of its snapshot, apart from `.agm-` names and filtered paths,
+/// and the files of its overlay; leaves in `missing` are holes.
+fn collect(
+    store: &Store,
+    repository: &str,
+    root: Hash,
+    overlay: Option<Hash>,
+    missing: &BTreeSet<Hash>,
+    answers: &mut Answers,
+) -> Result<(), String> {
+    let bytes = store
+        .get(&root)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{repository}: the live root {root} is not in the store"))?;
+    let text =
+        std::str::from_utf8(&bytes).map_err(|_| format!("{repository}: the root is not UTF-8"))?;
+    let document = Root::from_cjson(text).map_err(|error| format!("{repository}: {error}"))?;
+    let mut leaves = Vec::new();
+    let mut dirs = Vec::new();
+    walk(store, document.tree, &mut leaves, &mut dirs)?;
+    answers.dirs.extend(
+        dirs.into_iter()
+            .filter(|path| is_served_path(document.kind, path, false)),
+    );
+    if let Some(overlay) = overlay {
+        // The overlay answers its filtered paths first (protocol §7.3).
+        let mut derived = Vec::new();
+        let mut dirs = Vec::new();
+        walk(store, overlay, &mut derived, &mut dirs)?;
+        answers.dirs.extend(
+            dirs.into_iter()
+                .filter(|path| is_served_path(document.kind, path, true)),
+        );
+        for (path, hash, content_type) in derived {
+            if is_served_path(document.kind, &path, true) && !answers.claimed(&path) {
+                answers.files.insert(path, Served { hash, content_type });
+            }
+        }
+    }
+    for (path, hash, content_type) in leaves {
+        if !is_served_path(document.kind, &path, false) || answers.claimed(&path) {
+            continue;
+        }
+        if missing.contains(&hash) {
+            answers.holes.insert(path);
+        } else if store.contains(&hash).map_err(|error| error.to_string())? {
+            answers.files.insert(path, Served { hash, content_type });
+        } else {
+            return Err(format!(
+                "{repository}: {path} is neither in the store nor a hole; run `agm verify`"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `path` (`<host>/<segments>`, a directory URL's `.` entry
+/// already renamed) is served from a snapshot, or from an overlay when
+/// `from_overlay`: `.agm-` names never are, and a filtered path only from
+/// an overlay.
+fn is_served_path(kind: Kind, path: &str, from_overlay: bool) -> bool {
+    let Some((host, rest)) = path.split_once('/') else {
+        return false;
+    };
+    let mut names: Vec<String> = rest.split('/').map(str::to_string).collect();
+    if names.last().map(String::as_str) == Some(INDEX_NAME) {
+        names.pop();
+    }
+    if names.iter().any(|name| name.starts_with(".agm-")) {
+        return false;
+    }
+    is_filtered_names(kind, host, &names) == from_overlay
+}
+
+/// Every leaf below the tree `tree`, as `(path, hash, content type)`, with
+/// a directory URL's `.` entry written as [`INDEX_NAME`], and every
+/// directory below a host in `dirs`.
+fn walk(
+    store: &Store,
+    tree: Hash,
+    out: &mut Vec<(String, Hash, Option<String>)>,
+    dirs: &mut Vec<String>,
+) -> Result<(), String> {
+    let mut stack = vec![(tree, String::new())];
+    while let Some((hash, prefix)) = stack.pop() {
+        let bytes = store
+            .get(&hash)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("the tree node {hash} is not in the store; run `agm verify`"))?;
+        match Node::decode(&bytes).map_err(|error| format!("the tree node {hash}: {error}"))? {
+            Node::Directory(entries) => {
+                for entry in entries {
+                    let name = if entry.name == "." {
+                        INDEX_NAME
+                    } else {
+                        entry.name.as_str()
+                    };
+                    let path = if prefix.is_empty() {
+                        name.to_string()
+                    } else {
+                        format!("{prefix}/{name}")
+                    };
+                    match entry.kind {
+                        EntryKind::Tree => {
+                            if !prefix.is_empty() {
+                                dirs.push(path.clone());
+                            }
+                            stack.push((entry.hash, path));
+                        }
+                        EntryKind::File => {
+                            let content_type = entry.attrs.iter().find_map(|attr| match attr {
+                                Attr::ContentType(value) => Some(value.clone()),
+                                Attr::LastModified(_) => None,
+                            });
+                            out.push((path, entry.hash, content_type));
+                        }
+                    }
+                }
+            }
+            Node::Bucket { children, .. } => {
+                stack.extend(
+                    children
+                        .into_iter()
+                        .map(|child| (child.hash, prefix.clone())),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Write the `.agm/` lists of a generation.
+fn write_lists(
+    dir: &Path,
+    generation: u64,
+    live: &BTreeMap<String, (Hash, Option<Hash>)>,
+    answers: &Answers,
+    blobs: &BTreeSet<Hash>,
+) -> Result<(), String> {
+    let meta = dir.join(".agm");
+    fs::create_dir_all(&meta).map_err(|error| io(&meta, &error))?;
+    let mut repositories = serde_json::Map::new();
+    for (repository, (root, overlay)) in live {
+        let mut entry = serde_json::Map::new();
+        entry.insert("root".to_string(), root.to_hex().into());
+        entry.insert(
+            "overlay".to_string(),
+            overlay.map_or(serde_json::Value::Null, |hash| hash.to_hex().into()),
+        );
+        repositories.insert(repository.clone(), entry.into());
+    }
+    let mut document = serde_json::Map::new();
+    document.insert("agm".to_string(), FORMAT.into());
+    document.insert("generation".to_string(), generation.into());
+    document.insert("repositories".to_string(), repositories.into());
+    let text = cjson::to_cjson(&document.into()).map_err(|error| error.to_string())?;
+    write_atomic(&meta.join("generation.json"), text.as_bytes())?;
+
+    let hosts: BTreeSet<&str> = answers
+        .files
+        .keys()
+        .chain(answers.holes.iter())
+        .filter_map(|path| path.split_once('/').map(|(host, _)| host))
+        .collect();
+    write_lines(
+        &meta.join("hosts.txt"),
+        hosts.iter().map(|host| (*host).to_string()),
+    )?;
+    write_lines(&meta.join("holes.txt"), answers.holes.iter().cloned())?;
+    write_lines(
+        &meta.join("types.txt"),
+        answers.files.iter().filter_map(|(path, served)| {
+            served
+                .content_type
+                .as_ref()
+                .map(|value| format!("{path} {value}"))
+        }),
+    )?;
+    write_lines(&meta.join("blobs.txt"), blobs.iter().map(Hash::to_hex))
+}
+
+/// Remove all but the `keep` newest generations, then the pool files that
+/// no kept generation links; the number of generations removed.
+fn prune(to: &Path, keep: usize) -> Result<u64, String> {
+    let all = generations(to)?;
+    let cut = all.len().saturating_sub(keep);
+    for generation in &all[..cut] {
+        let dir = to.join(generation_name(*generation));
+        fs::remove_dir_all(&dir).map_err(|error| io(&dir, &error))?;
+    }
+    let mut kept = BTreeSet::new();
+    for generation in &all[cut..] {
+        let list = to.join(generation_name(*generation)).join(".agm/blobs.txt");
+        let text = fs::read_to_string(&list).map_err(|error| io(&list, &error))?;
+        kept.extend(text.lines().map(str::to_string));
+    }
+    let pool = to.join("pool");
+    for shard in fs::read_dir(&pool).map_err(|error| io(&pool, &error))? {
+        let shard = shard.map_err(|error| io(&pool, &error))?.path();
+        for file in fs::read_dir(&shard).map_err(|error| io(&shard, &error))? {
+            let file = file.map_err(|error| io(&shard, &error))?.path();
+            let name = file
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if !kept.contains(name) {
+                fs::remove_file(&file).map_err(|error| io(&file, &error))?;
+            }
+        }
+    }
+    Ok(cut as u64)
+}
+
+/// The generation numbers present in `to`, ascending.
+fn generations(to: &Path) -> Result<Vec<u64>, String> {
+    let mut found = Vec::new();
+    let entries = match fs::read_dir(to) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(found),
+        Err(error) => return Err(io(to, &error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| io(to, &error))?;
+        let name = entry.file_name();
+        if let Some(number) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix('g'))
+            .filter(|digits| digits.len() == 6)
+            .and_then(|digits| digits.parse::<u64>().ok())
+        {
+            found.push(number);
+        }
+    }
+    found.sort_unstable();
+    Ok(found)
+}
+
+fn generation_name(generation: u64) -> String {
+    format!("g{generation:06}")
+}
+
+/// `pool/<hh>/<hex>`.
+pub(crate) fn pool_path(to: &Path, hash: &Hash) -> PathBuf {
+    let hex = hash.to_hex();
+    to.join("pool").join(&hex[..2]).join(hex)
+}
+
+/// Copy the blob `hash` from the store to `path`, streamed, through a
+/// temporary file renamed into place.
+fn add_to_pool(store: &Store, hash: &Hash, path: &Path) -> Result<(), String> {
+    let parent = path.parent().expect("a pool path has a shard");
+    fs::create_dir_all(parent).map_err(|error| io(parent, &error))?;
+    let mut reader = store
+        .open_blob(hash)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("the blob {hash} is not in the store"))?;
+    let partial = path.with_extension("part");
+    let mut file = fs::File::create(&partial).map_err(|error| io(&partial, &error))?;
+    std::io::copy(&mut reader, &mut file).map_err(|error| io(&partial, &error))?;
+    file.sync_all().map_err(|error| io(&partial, &error))?;
+    fs::rename(&partial, path).map_err(|error| io(path, &error))
+}
+
+fn write_lines(path: &Path, lines: impl Iterator<Item = String>) -> Result<(), String> {
+    let mut text = String::new();
+    for line in lines {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    write_atomic(path, text.as_bytes())
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let partial = path.with_extension("part");
+    let mut file = fs::File::create(&partial).map_err(|error| io(&partial, &error))?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|error| io(&partial, &error))?;
+    fs::rename(&partial, path).map_err(|error| io(path, &error))
+}
+
+fn io(path: &Path, error: &std::io::Error) -> String {
+    format!("{}: {error}", path.display())
+}

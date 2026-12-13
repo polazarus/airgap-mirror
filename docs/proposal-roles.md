@@ -75,10 +75,11 @@ DIR/
   current -> g000042        switched last, atomically; current.txt too, for targets without symlinks
   pool/<hh>/<hex>           each blob once, by hash; the generations hard-link into it
   g000042/
-    .agm/generation.json    static-tree/1: generation, created, the live root of each repository
+    .agm/generation.json    static-tree/1: generation, the live root and overlay of each repository
     .agm/hosts.txt          the host names served
     .agm/holes.txt          <host>/<path> of each hole: answered 410
     .agm/types.txt          <host>/<path> <content-type>, where a node attribute sets it
+    .agm/blobs.txt          the hashes the generation links: what pool GC keeps
     <host>/<path>           the files, hard links into pool/
     <host>/<dir>/.agm-index the `.` entry of a directory URL (a path ending in /)
   g000041/                  kept while a retained root needs it: the apt grace period, downloads in flight
@@ -86,8 +87,9 @@ DIR/
 
 - **Disk:**
   - Each distinct blob is stored once, in `pool/`.
-  - The `pool/` also links to the store's own files when both are on one file system, so large blobs take no second copy.
-  - `--link reflink|copy` handles other file systems.
+  - `--link copy` handles other file systems: each file is copied with `std::fs::copy`, which clones the blocks where the file system can (btrfs, XFS).
+  - `--keep N` (default 2) keeps the newest generations; older ones go, and so do the pool files only they linked.
+  - *Not yet:* the pool linking to the store's own large files, so they take no second copy.
   - A generation shares the unchanged files of the one before it.
 - **Filtered paths** (the cargo and PyPI indexes) hold only the overlay files, never the raw upstream index, as `agm serve` answers them.
 - **Hidden names:** `.agm`-prefixed names are never served (protocol §3.3). The web server configuration denies them, so `.agm/` and `.agm-index` are safe to keep in the tree.

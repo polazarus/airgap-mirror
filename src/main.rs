@@ -33,6 +33,7 @@ mod online_verify;
 #[cfg(test)]
 mod scale;
 mod site;
+mod static_tree;
 #[cfg(test)]
 mod test_signing;
 mod trust_chain;
@@ -392,6 +393,25 @@ enum OfflineSubcommands {
         #[arg(long, value_name = "DIR")]
         to: PathBuf,
     },
+    /// Write what `agm serve` answers as plain files, for a web server
+    /// (proposal §5): a new generation in DIR, then `DIR/current` switched
+    /// to it.
+    Static {
+        /// Offline store directory.
+        #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
+        store: PathBuf,
+        /// The static tree's directory.
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
+        /// How the files refer to the pool: hard links (the default; one
+        /// file system), or copies, cloned where the file system can.
+        #[arg(long, value_enum, default_value = "hardlink")]
+        link: static_tree::Link,
+        /// How many generations to keep: the newest, and older ones a
+        /// client may still be reading.
+        #[arg(long, value_name = "N", default_value_t = 2)]
+        keep: usize,
+    },
     /// Serve the offline store over HTTPS.
     Serve {
         /// Offline store directory.
@@ -660,6 +680,15 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
         } => run_online_verify(online, ca_file.as_deref(), *connect_to),
         OfflineSubcommands::Verify { store, .. } => run_verify(store),
         OfflineSubcommands::Backup { store, to } => run_backup(store, to),
+        OfflineSubcommands::Static {
+            store,
+            to,
+            link,
+            keep,
+        } => match static_tree::write(store, to, *link, *keep) {
+            Ok(written) => finish(write_stdout(&written.summary())),
+            Err(message) => fail(&message),
+        },
         OfflineSubcommands::Serve {
             store,
             print_dns: Some(format),

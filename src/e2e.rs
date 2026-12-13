@@ -621,6 +621,7 @@ fn holes_late_copies_replays_and_a_resumed_export() {
     let site_a = site(&dir, "a");
     import(&damaged, &site_a);
     assert_eq!((seq(&site_a), missing(&site_a)), (1, 2));
+    static_tree_answers_as_serve(&site_a, &dir.join("static-a"));
     assert_eq!(
         get(&site_a, "a.txt"),
         Err(agm_src_http::FetchError::Status { status: 410 })
@@ -629,6 +630,9 @@ fn holes_late_copies_replays_and_a_resumed_export() {
     // The intact copy, imported late, fills the holes.
     import(&week1, &site_a);
     assert_eq!((seq(&site_a), missing(&site_a)), (1, 0));
+    // A second generation, sharing the pool with the first.
+    static_tree_answers_as_serve(&site_a, &dir.join("static-a"));
+    static_generations_are_switched_and_pruned(&site_a, &dir.join("static-a"));
     assert_eq!(get(&site_a, "a.txt").unwrap(), b"one");
     assert_eq!(get(&site_a, "big.bin").unwrap(), big(0));
 
@@ -1791,6 +1795,9 @@ fn a_cargo_site_serves_its_overlay(
     index_paths: &[&str],
     raw_syn: Hash,
 ) {
+    // A12: the static trees answer as `agm serve` does.
+    static_tree_answers_as_serve(site_a, &site_a.with_extension("static"));
+    static_tree_answers_as_serve(site_b, &site_b.with_extension("static"));
     for (path, response) in served(site_a, root) {
         match (index_paths.contains(&path.as_str()), response) {
             (true, Response::File { hash, .. }) => {
@@ -1811,6 +1818,185 @@ fn a_cargo_site_serves_its_overlay(
             (_, response) => panic!("{path}: {response:?}"),
         }
     }
+}
+
+/// A12: write the static tree of `site` into `to` and check that, for
+/// every path of every live snapshot and overlay and a few more, a plain
+/// file server over `to/current` gives the status, bytes and content type
+/// `agm serve` gives.
+fn static_tree_answers_as_serve(site: &Path, to: &Path) {
+    let written =
+        crate::static_tree::write(site, to, crate::static_tree::Link::Hardlink, 2).unwrap();
+    assert!(written.files + written.holes > 0, "{written:?}");
+    // Every served path: the leaves of the live roots and the overlays,
+    // as URLs, a `.` entry as its directory URL.
+    let mut urls = BTreeSet::new();
+    {
+        let store = ImportStore::open(site).unwrap();
+        for repository in store.repositories().unwrap() {
+            let Some(state) = store.state(&repository).unwrap() else {
+                continue;
+            };
+            let Some(root) = state.live else { continue };
+            let mut trees = vec![
+                Root::from_cjson(
+                    std::str::from_utf8(&store.store().get(&root).unwrap().unwrap()).unwrap(),
+                )
+                .unwrap()
+                .tree,
+            ];
+            trees.extend(state.overlay);
+            for tree in trees {
+                for path in tree_paths(store.store(), tree) {
+                    urls.insert(
+                        path.strip_suffix("/.")
+                            .map_or(path.clone(), |dir| format!("{dir}/")),
+                    );
+                    // The directory itself, without its slash, redirects.
+                    if let Some((dir, _)) = path.rsplit_once('/')
+                        && dir.contains('/')
+                    {
+                        urls.insert(dir.to_string());
+                    }
+                }
+                urls.insert("index.crates.io/no/such/file".to_string());
+            }
+        }
+    }
+    let hosts: BTreeSet<String> = urls
+        .iter()
+        .filter_map(|url| url.split_once('/').map(|(host, _)| host.to_string()))
+        .collect();
+    for host in &hosts {
+        urls.insert(format!("{host}/"));
+        urls.insert(format!("{host}/.agm-names"));
+        urls.insert(format!("{host}/missing.txt"));
+    }
+    let (view, _, _) = crate::site::open_site(site).unwrap();
+    let current = to.join("current");
+    for url in &urls {
+        let (host, path) = url.split_once('/').unwrap();
+        let expected = match view.lookup(host, path).unwrap() {
+            Response::File {
+                hash,
+                size,
+                content_type,
+                ..
+            } => {
+                let mut body = Vec::new();
+                std::io::Read::read_to_end(&mut view.open_range(hash, 0, size).unwrap(), &mut body)
+                    .unwrap();
+                (200, body, content_type)
+            }
+            Response::Redirect { .. } => (301, Vec::new(), None),
+            Response::Gone(_) => (410, Vec::new(), None),
+            Response::NotFound => (404, Vec::new(), None),
+            Response::BadRequest => (400, Vec::new(), None),
+        };
+        assert_eq!(file_server(&current, host, path), expected, "{url}");
+    }
+}
+
+/// A12: `current` names the newest generation; `--keep` removes older
+/// ones and the pool files only they linked; copies serve the same.
+fn static_generations_are_switched_and_pruned(site: &Path, to: &Path) {
+    use crate::static_tree::{Link, write};
+    let name = |path: &Path| fs::read_link(path).unwrap().display().to_string();
+    assert_eq!(name(&to.join("current")), "g000002");
+    assert_eq!(
+        fs::read_to_string(to.join("current.txt")).unwrap(),
+        "g000002\n"
+    );
+    assert!(to.join("g000001").is_dir(), "two generations are kept");
+    let written = write(site, to, Link::Copy, 1).unwrap();
+    assert_eq!((written.generation, written.removed), (3, 2), "{written:?}");
+    assert_eq!(name(&to.join("current")), "g000003");
+    assert!(!to.join("g000001").exists() && !to.join("g000002").exists());
+    // The pool holds exactly what the kept generation lists.
+    let listed: BTreeSet<String> = fs::read_to_string(to.join("g000003/.agm/blobs.txt"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let pooled: BTreeSet<String> = files_below(&to.join("pool"))
+        .iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(pooled, listed);
+    // A copy is a file of its own, not a link into the pool.
+    let any = to.join("g000003").join(HOST).join("a.txt");
+    assert_eq!(fs::read(&any).unwrap(), b"one");
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::nlink(&fs::metadata(&any).unwrap()),
+        1
+    );
+}
+
+/// A plain file server over a static tree's `current` directory, as the
+/// nginx example configures one: `.agm` names denied, holes `410`, a
+/// directory URL's `.agm-index`, a directory without its slash
+/// redirected, types from `types.txt` or protocol §12.
+fn file_server(current: &Path, host: &str, path: &str) -> (u16, Vec<u8>, Option<String>) {
+    let list = |name: &str| fs::read_to_string(current.join(".agm").join(name)).unwrap();
+    let names: Vec<&str> = path.split('/').filter(|name| !name.is_empty()).collect();
+    if names.iter().any(|name| name.starts_with(".agm")) {
+        return (404, Vec::new(), None);
+    }
+    let directory_url = path.is_empty() || path.ends_with('/');
+    let mut relative = vec![host];
+    relative.extend(&names);
+    if directory_url {
+        relative.push(crate::static_tree::INDEX_NAME);
+    }
+    let relative = relative.join("/");
+    if list("holes.txt").lines().any(|line| line == relative) {
+        return (410, Vec::new(), None);
+    }
+    let file = current.join(&relative);
+    if !directory_url && file.is_dir() {
+        return (301, Vec::new(), None);
+    }
+    match fs::read(&file) {
+        Ok(body) => {
+            let listed = list("types.txt").lines().find_map(|line| {
+                line.strip_prefix(&format!("{relative} "))
+                    .map(str::to_string)
+            });
+            (200, body, listed.or_else(|| agm_serve::content_type(path)))
+        }
+        Err(_) => (404, Vec::new(), None),
+    }
+}
+
+/// Every leaf path below the tree `tree`, a `.` entry kept as `.`.
+fn tree_paths(store: &Store, tree: Hash) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut stack = vec![(tree, String::new())];
+    while let Some((hash, prefix)) = stack.pop() {
+        match Node::decode(&store.get(&hash).unwrap().expect("a node")).unwrap() {
+            Node::Directory(entries) => {
+                for entry in entries {
+                    let path = if prefix.is_empty() {
+                        entry.name.clone()
+                    } else {
+                        format!("{prefix}/{}", entry.name)
+                    };
+                    match entry.kind {
+                        EntryKind::File => paths.push(path),
+                        EntryKind::Tree => stack.push((entry.hash, path)),
+                    }
+                }
+            }
+            Node::Bucket { children, .. } => {
+                stack.extend(
+                    children
+                        .into_iter()
+                        .map(|child| (child.hash, prefix.clone())),
+                );
+            }
+        }
+    }
+    paths
 }
 
 /// Every path of the snapshot `root`, with the answer the site at `site`
