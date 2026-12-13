@@ -241,6 +241,29 @@ impl<E: Ecosystem> Registry<E> {
             .push(info);
     }
 
+    /// Every version of `name`, or `None` when the package is unknown.
+    ///
+    /// The order is the order they were inserted in, which is the order of
+    /// the upstream metadata.
+    #[must_use]
+    pub fn package(&self, name: &str) -> Option<&[PkgVersionInfo<E>]> {
+        self.map.get(name).map(Vec::as_slice)
+    }
+
+    /// Keep only the versions of `dep.name` that match `dep.req`
+    /// (DESIGN §7.3: a `hold` allows one version of a package).
+    ///
+    /// Returns whether any version is left, so a caller can report a hold
+    /// that matches nothing. Yanked versions stay; resolution skips them on
+    /// its own.
+    pub fn restrict_to(&mut self, dep: &Dep<E>) -> bool {
+        let Some(versions) = self.map.get_mut(&dep.name) else {
+            return false;
+        };
+        versions.retain(|info| E::req_matches(&dep.req, &info.ver.version));
+        !versions.is_empty()
+    }
+
     /// Look up one exact version.
     #[must_use]
     pub fn get(&self, name: &str, version: &E::Version) -> Option<&PkgVersionInfo<E>> {

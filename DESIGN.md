@@ -359,7 +359,8 @@ Limit: if two pinned roots genuinely conflict (pip allows one version per packag
 - Dependencies followed: normal and build dependencies, plus **all optional dependencies** (enabled features are unknown).
 - Dev dependencies only if `dev_deps = true`.
 - For each requirement: the newest matching version that isn't yanked, plus any version that a pin or lockfile requires.
-- **Lockfiles:** formats 3 and 4 are read. A package whose `source` is crates.io (`registry+https://github.com/rust-lang/crates.io-index`, or `sparse+https://index.crates.io/`) is an exact `(name, version)` entry; a package from git (phase 5), from another registry or from the workspace itself is reported, not followed, and the lockfile is still accepted (A3).
+- **Closures are large:** every optional dependency is followed, because the enabled features are unknown, and every target is followed, so the Windows and wasm subtrees come in. A pin on `tokio` 1.54 alone closes to about a hundred crates and 11 MB of index files against the real index (A4); `syn` closes to four. That is the price of the conservative rule; the size budget (phase 2c) and the phase 2b study are where it is revisited.
+- **Lockfiles:** formats 3 and 4 are read. A package whose `source` is crates.io (`registry+https://github.com/rust-lang/crates.io-index`, or `sparse+https://index.crates.io/`) is an exact `(name, version)` entry; a package from git (phase 5), from another registry or from the workspace itself is reported, not followed, and the lockfile is still accepted (A3). A lockfile entry pins exactly what it names, and the closure still takes the newest version for every other requirement, so two versions of one crate can be selected side by side — the same thing a real build can do.
 - Cargo allows several semver-incompatible versions side by side, so the rule is close to a full guarantee. The exceptions are `links` conflicts and exact `=` pins.
 
 **PyPI**

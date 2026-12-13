@@ -20,8 +20,10 @@ use agm_core::cjson;
 use agm_core::store::Hash;
 
 mod lockfile;
+mod registry;
 
 pub use lockfile::{LockedPackage, Lockfile, OtherKind, OtherPackage, parse_lockfile};
+pub use registry::{drop_versions, lockfile_deps, registry};
 
 /// The host of the crates.io sparse index (protocol §3.3).
 const INDEX_HOST: &str = "index.crates.io";
@@ -73,6 +75,15 @@ pub struct CrateDep {
     pub optional: bool,
     /// `normal`, `dev` or `build`; `None` when the index names no kind.
     pub kind: Option<String>,
+    /// The crate the dependency is really on, when it is renamed
+    /// (`foo = { package = "bar" }`): `name` is then the alias.
+    pub package: Option<String>,
+    /// The target the dependency applies to, as the index writes it (a
+    /// `cfg(...)` expression or a triple); `None` for all targets.
+    ///
+    /// Phase 2a follows every target, so this is kept for the report and
+    /// for the per-target selection of a later phase.
+    pub target: Option<String>,
 }
 
 /// An error in a crates.io index file, in a crate name or in a URL that
@@ -128,6 +139,15 @@ pub enum Error {
         /// The format the file declares.
         found: u64,
     },
+    /// An index entry the registry cannot take.
+    Entry {
+        /// The crate name.
+        name: String,
+        /// The version.
+        version: String,
+        /// What is wrong with it.
+        what: String,
+    },
 }
 
 impl Error {
@@ -165,6 +185,11 @@ impl fmt::Display for Error {
                 f,
                 "lockfile format {found} is not one this agm reads (3 or 4)"
             ),
+            Error::Entry {
+                name,
+                version,
+                what,
+            } => write!(f, "{name} {version}: {what}"),
         }
     }
 }
@@ -181,7 +206,8 @@ impl std::error::Error for Error {
             | Error::NotAnHttpsUrl(_)
             | Error::Toml(_)
             | Error::Lockfile { .. }
-            | Error::LockfileFormat { .. } => None,
+            | Error::LockfileFormat { .. }
+            | Error::Entry { .. } => None,
         }
     }
 }
@@ -209,6 +235,70 @@ pub fn parse_index_file(text: &str) -> Result<Vec<CrateEntry>, Error> {
         entries.push(parse_line(line, index + 1)?);
     }
     Ok(entries)
+}
+
+/// Parse one `deps` item of an index line; `position` is its index in the
+/// array, for the error, and `line_number` is 1-based.
+fn parse_dep(
+    item: &serde_json::Value,
+    position: usize,
+    line_number: usize,
+) -> Result<CrateDep, Error> {
+    let parent = format!("deps[{position}]");
+    let dep = item
+        .as_object()
+        .ok_or_else(|| Error::wrong(line_number, parent.as_str(), "expected an object"))?;
+    let dep_string = |field: &str| -> Result<String, Error> {
+        let path = format!("{parent}.{field}");
+        let Some(value) = dep.get(field) else {
+            return Err(Error::missing(line_number, path));
+        };
+        value
+            .as_str()
+            .map(ToString::to_string)
+            .ok_or_else(|| Error::wrong(line_number, path, "expected a string"))
+    };
+    let optional_path = format!("{parent}.optional");
+    let Some(value) = dep.get("optional") else {
+        return Err(Error::missing(line_number, optional_path));
+    };
+    let optional = value
+        .as_bool()
+        .ok_or_else(|| Error::wrong(line_number, optional_path, "expected a bool"))?;
+    // An absent or null kind is none; anything else must be a string.
+    let kind: Option<String> = dep
+        .get("kind")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            let path = format!("{parent}.kind");
+            value
+                .as_str()
+                .map(ToString::to_string)
+                .ok_or_else(|| Error::wrong(line_number, path, "expected a string"))
+        })
+        .transpose()?;
+    // An absent or null `package` or `target` is none.
+    let optional_string = |field: &str| -> Result<Option<String>, Error> {
+        match dep.get(field) {
+            None => Ok(None),
+            Some(value) if value.is_null() => Ok(None),
+            Some(value) => {
+                let path = format!("{parent}.{field}");
+                value
+                    .as_str()
+                    .map(|text| Some(text.to_string()))
+                    .ok_or_else(|| Error::wrong(line_number, path, "expected a string"))
+            }
+        }
+    };
+    Ok(CrateDep {
+        name: dep_string("name")?,
+        req: dep_string("req")?,
+        optional,
+        kind,
+        package: optional_string("package")?,
+        target: optional_string("target")?,
+    })
 }
 
 /// Parse one index line; `line_number` is 1-based, for the error.
@@ -251,48 +341,11 @@ fn parse_line(line: &str, line_number: usize) -> Result<CrateEntry, Error> {
     let items = value
         .as_array()
         .ok_or_else(|| Error::wrong(line_number, "deps", "expected an array"))?;
-    let mut deps = Vec::with_capacity(items.len());
-    for (position, item) in items.iter().enumerate() {
-        let parent = format!("deps[{position}]");
-        let dep = item
-            .as_object()
-            .ok_or_else(|| Error::wrong(line_number, parent.as_str(), "expected an object"))?;
-        let dep_string = |field: &str| -> Result<String, Error> {
-            let path = format!("{parent}.{field}");
-            let Some(value) = dep.get(field) else {
-                return Err(Error::missing(line_number, path));
-            };
-            value
-                .as_str()
-                .map(ToString::to_string)
-                .ok_or_else(|| Error::wrong(line_number, path, "expected a string"))
-        };
-        let optional_path = format!("{parent}.optional");
-        let Some(value) = dep.get("optional") else {
-            return Err(Error::missing(line_number, optional_path));
-        };
-        let optional = value
-            .as_bool()
-            .ok_or_else(|| Error::wrong(line_number, optional_path, "expected a bool"))?;
-        // An absent or null kind is none; anything else must be a string.
-        let kind: Option<String> = dep
-            .get("kind")
-            .filter(|value| !value.is_null())
-            .map(|value| {
-                let path = format!("{parent}.kind");
-                value
-                    .as_str()
-                    .map(ToString::to_string)
-                    .ok_or_else(|| Error::wrong(line_number, path, "expected a string"))
-            })
-            .transpose()?;
-        deps.push(CrateDep {
-            name: dep_string("name")?,
-            req: dep_string("req")?,
-            optional,
-            kind,
-        });
-    }
+    let deps = items
+        .iter()
+        .enumerate()
+        .map(|(position, item)| parse_dep(item, position, line_number))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(CrateEntry {
         name,
         version,
@@ -994,6 +1047,8 @@ mod tests {
                 req: "^1.0".to_string(),
                 optional: true,
                 kind: Some("build".to_string()),
+                package: None,
+                target: None,
             }]
         );
         assert_eq!(entries[1].version, "0.9.0");
