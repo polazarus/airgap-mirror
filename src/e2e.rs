@@ -15,7 +15,7 @@ use agm_core::tree::{EntryKind, Node};
 use agm_import::ImportStore;
 use agm_serve::http::RequestLog;
 use agm_serve::server::CertResolver;
-use agm_serve::{Lookup, TreeView};
+use agm_serve::{Lookup, Response, TreeView};
 use agm_src_http::{FetchSpec, fetch};
 
 use crate::client::HttpFetcher;
@@ -1521,6 +1521,7 @@ fn a_cargo_overlay_lists_what_the_site_can_install(
     let b = ImportStore::open(site_b).unwrap();
     let state = b.state("crates-io").unwrap().expect("a state");
     assert!(overlay_files(b.store(), state.overlay.expect("an overlay")).is_empty());
+    let raw_syn = leaf(a.store(), root, "index.crates.io/3/s/syn");
 
     // Knock-on removal: without quote, syn goes too (it depends on quote,
     // optionally, which counts); proc-macro2 and unicode-ident stay.
@@ -1539,9 +1540,12 @@ fn a_cargo_overlay_lists_what_the_site_can_install(
         ]
     );
 
+    drop((a, b));
+    a_cargo_site_serves_its_overlay(root, site_a, site_b, &overlay, &index_paths, raw_syn);
+    let a = ImportStore::open(site_a).unwrap();
+
     // A late copy, the whole volume again, fills site b's holes and its
     // overlay becomes site a's, node for node.
-    drop(b);
     let report = crate::import::run(&built.path, site_b, true).unwrap();
     let b = ImportStore::open(site_b).unwrap();
     assert!(report.ok(), "{:?}", report.notes);
@@ -1566,6 +1570,55 @@ fn a_cargo_overlay_lists_what_the_site_can_install(
         b.state("crates-io").unwrap().expect("a state").overlay,
         full
     );
+}
+
+/// A9: every path of the snapshot, served as `agm serve` would. Site a
+/// answers the index from its overlay, never the raw file; site b, with no
+/// payload, has no index to serve and the crates are holes.
+fn a_cargo_site_serves_its_overlay(
+    root: Hash,
+    site_a: &Path,
+    site_b: &Path,
+    overlay: &BTreeMap<String, Vec<u8>>,
+    index_paths: &[&str],
+    raw_syn: Hash,
+) {
+    for (path, response) in served(site_a, root) {
+        match (index_paths.contains(&path.as_str()), response) {
+            (true, Response::File { hash, .. }) => {
+                assert_eq!(hash, Hash::of(&overlay[&path]), "{path}");
+            }
+            (false, Response::File { .. }) if !path.ends_with(".agm-names") => {}
+            (false, Response::NotFound) if path.ends_with(".agm-names") => {}
+            (_, response) => panic!("{path}: {response:?}"),
+        }
+    }
+    assert_ne!(raw_syn, Hash::of(&overlay["index.crates.io/3/s/syn"]));
+    for (path, response) in served(site_b, root) {
+        match (index_paths.contains(&path.as_str()), response) {
+            (true, Response::NotFound) => {}
+            (false, Response::Gone(_))
+                if Path::new(&path).extension() == Some("crate".as_ref()) => {}
+            (false, Response::File { .. }) if path.ends_with("config.json") => {}
+            (false, Response::NotFound) if path.ends_with(".agm-names") => {}
+            (_, response) => panic!("{path}: {response:?}"),
+        }
+    }
+}
+
+/// Every path of the snapshot `root`, with the answer the site at `site`
+/// gives it through the views `agm serve` builds.
+fn served(site: &Path, root: Hash) -> Vec<(String, Response)> {
+    let paths = snapshot_paths(ImportStore::open(site).unwrap().store(), root);
+    let (view, _, _) = crate::site::open_site(site).unwrap();
+    paths
+        .into_iter()
+        .map(|path| {
+            let (host, rest) = path.split_once('/').expect("a host");
+            let response = view.lookup(host, rest).unwrap();
+            (path, response)
+        })
+        .collect()
 }
 
 /// Every file below the tree `tree`, by path, with its content.

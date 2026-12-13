@@ -2,7 +2,7 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a continues (A9–A14); B1, a written study, can go beside it. R36 comes before phase 2b. R31b, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
+**Order.** Phase 2a continues (A10–A14); B1, a written study, can go beside it. R36 comes before phase 2b. R31b, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
 
 ## Open
 
@@ -18,7 +18,6 @@ Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.
 
 Explicit lists only: pins, holds, lockfiles and drops, with closure. Popularity, budget, version policies and stickiness are phase 2c. The planner already resolves mandatory entries with closure when it is given no roots, and `agm-src-cargo` already parses index files and plans a snapshot's files. Neither has run on real data, and nothing fetches.
 
-- [ ] **A9. Serve overlays.** `SiteView` asks each repository's overlay, then its snapshot. Under a filtered path (`is_filtered`: all of `index.crates.io` except `config.json`), only the overlay answers, and a path it lacks is a `404` (protocol §12). *Done when* the raw index is never served in a test that asks for every path of a cargo snapshot.
 - [ ] **A10. `agm verify` checks closure** (DESIGN §7.1). For every version the cargo overlay lists, every dependency (§7.3 rules) is met by a listed version; a failure names the version and the dependency. *Done when* a store built with a broken overlay fails verify, and the A8 tests' stores pass it.
 - [ ] **A11. Real client: `cargo fetch` against the mirror.** End to end, with no network:
   1. the A5 fixture server is the upstream;
@@ -158,3 +157,4 @@ Each line is one commit; `git log` has the details.
 - **A7** `.agm-names` from the crates.io db dump: `names_refresh` (default `7d`) on a cargo repository, the dump streamed through a separate reader (no dump kept) to a sorted name-list blob and a `names/<id>.json` record; without a dump the plan names the crates its index files know and says so. Measured at 2.3 GiB and 54 s to download (DESIGN §9.5).
 - **A15** a cargo snapshot's metadata travels structural: `agm_export::declared_structural` declares every `.agm-` leaf and, for `cargo`, every leaf under `index.crates.io` (protocol §3.3); export leaves them out of the payload and carries them in `meta/`. Tested end to end: a seed carries four `.crate` files as payload, and a site that receives it without `payload/` goes live with four holes. Before, the index files travelled as payload, so removing them broke the snapshot instead of making holes.
 - **A8** overlay trees: `agm_src_cargo::filter_index` keeps the index lines whose `.crate` (by `cksum`) is present, then drops versions with an unmet normal or build dependency (optional ones count, dev ones never) until nothing changes; `agm_import::overlay::build` makes the tree; the state records `overlay` (written only when set, so other documents are unchanged), built before a root goes live, on `activate`, and again when the missing set changes; GC keeps it. Tested on the real fixtures end to end: one line per crate, byte-identical; no payload, no file; without `quote`, `syn` goes too; a late copy restores the overlay node for node; `activate` rebuilds it. The overlay is rebuilt whole and the fixed point is quadratic in the worst case: fine at phase 2a sizes, to measure in phase 2c.
+- **A9** overlays are served: `TreeView::with_overlay` answers a filtered path from the overlay tree, and a filtered path it lacks is a `404`; `agm serve` passes each repository's overlay from its state. Tested on every path of the A8 snapshot through the site's own views: the index from the overlay (never the raw file), `config.json` and the crates from the snapshot, `.agm-names` hidden; without payload, no index and the crates `410`.

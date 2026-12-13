@@ -111,6 +111,7 @@ pub(crate) fn open_site(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec
                     repository,
                     root,
                     state.missing.into_iter().collect::<BTreeSet<Hash>>(),
+                    state.overlay,
                 ));
             }
         }
@@ -124,11 +125,15 @@ pub(crate) fn open_site(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec
     let cache = Arc::new(NodeCache::default());
     let mut views = Vec::new();
     let mut names = Vec::new();
-    for (repository, root, missing) in live {
-        let view = TreeView::open(Arc::clone(&store), root)
+    for (repository, root, missing, overlay) in live {
+        let mut view = TreeView::open(Arc::clone(&store), root)
             .map_err(|error| format!("{repository}: {error}"))?
             .with_holes(&missing)
             .with_cache(Arc::clone(&cache));
+        // The filtered paths answer from the overlay (protocol §7.3, A9).
+        if let Some(overlay) = overlay {
+            view = view.with_overlay(overlay);
+        }
         views.push(view);
         names.push(repository);
     }

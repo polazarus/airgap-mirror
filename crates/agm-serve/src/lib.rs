@@ -9,9 +9,10 @@
 //!
 //! [`http`] maps a request to a response on top of the lookup, and
 //! [`server`] is the network layer: TLS with one leaf per SNI name
-//! ([`server::CertResolver`]) and HTTP/1.1 ([`server::serve`]). Overlay
-//! trees, the git handlers, HTTP/2 and the log files behind
-//! [`http::RequestLog`] are later steps of §11.3.
+//! ([`server::CertResolver`]) and HTTP/1.1 and HTTP/2 ([`server::serve`]).
+//! A filtered path is answered from the view's overlay tree
+//! ([`TreeView::with_overlay`], protocol §7.3). The git handlers are a
+//! later step of §11.3.
 
 pub mod cache;
 pub mod dns;
@@ -161,6 +162,7 @@ pub struct TreeView {
     store: Arc<Store>,
     root: Root,
     missing: BTreeSet<Hash>,
+    overlay: Option<Hash>,
     cache: Arc<NodeCache>,
 }
 
@@ -182,8 +184,20 @@ impl TreeView {
             store,
             root,
             missing: BTreeSet::new(),
+            overlay: None,
             cache: Arc::new(NodeCache::default()),
         })
+    }
+
+    /// Answer the snapshot's filtered paths (protocol §3.3) from the
+    /// overlay tree `tree` (protocol §7.3): the site's derived files, such
+    /// as the filtered sparse index. Without an overlay a filtered path is
+    /// a `404`; with one, a path the overlay lacks is a `404` too, never
+    /// the raw upstream file (protocol §12).
+    #[must_use]
+    pub fn with_overlay(mut self, tree: Hash) -> Self {
+        self.overlay = Some(tree);
+        self
     }
 
     /// Use `cache` for decoded tree nodes instead of the view's own, so that
@@ -229,8 +243,9 @@ impl TreeView {
     ///   trailing slash, so the caller can send the directory URL;
     /// - [`Response::Gone`] for a leaf in the missing set (§6.1, §7.1.1);
     /// - [`Response::NotFound`] for an unknown path, for a path with an
-    ///   `.agm-` name (§3.3), and for a filtered path (§3.3), which only an
-    ///   overlay may answer, never the raw upstream file;
+    ///   `.agm-` name (§3.3), and for a filtered path (§3.3) that the
+    ///   overlay ([`TreeView::with_overlay`]) lacks: only the overlay
+    ///   answers there, never the raw upstream file;
     /// - [`Response::BadRequest`] for a path that does not decode to entry
     ///   names: an empty segment, `..`, a NUL, an invalid escape or
     ///   invalid UTF-8, and for a `host` that is not an entry name.
@@ -248,10 +263,15 @@ impl TreeView {
         if is_hidden(host, &requested.segments) {
             return Ok(Response::NotFound);
         }
-        if is_filtered_segments(self.root.kind, host, &requested.segments) {
-            return Ok(Response::NotFound);
-        }
-        let Some(host_entry) = self.find(self.root.tree, host)? else {
+        let top = if is_filtered_segments(self.root.kind, host, &requested.segments) {
+            match self.overlay {
+                Some(overlay) => overlay,
+                None => return Ok(Response::NotFound),
+            }
+        } else {
+            self.root.tree
+        };
+        let Some(host_entry) = self.find(top, host)? else {
             return Ok(Response::NotFound);
         };
         if host_entry.kind != EntryKind::Tree {
@@ -1015,6 +1035,45 @@ mod tests {
         let (hash, _, _) = file(pypi.lookup(PYPI_HOST, "/api/x").unwrap());
         assert_eq!(hash, fixture.api_x);
         // Another host of the same snapshot is untouched by these rules.
+        let (hash, _, _) = file(cargo.lookup(STATIC_HOST, CRATE_PATH).unwrap());
+        assert_eq!(hash, fixture.crate_file);
+    }
+
+    #[test]
+    fn an_overlay_answers_the_filtered_paths_and_only_them() {
+        let fixture = Fixture::new("overlay");
+        // The overlay holds a filtered serde file, at the raw file's path.
+        let (filtered, filtered_size) = blob(&fixture.store, br#"{"name":"serde","filtered":1}"#);
+        let rd = node(
+            &fixture.store,
+            vec![Entry::file("serde", filtered, filtered_size)],
+        );
+        let se = node(&fixture.store, vec![Entry::tree("rd", rd, filtered_size)]);
+        let index = node(&fixture.store, vec![Entry::tree("se", se, filtered_size)]);
+        let overlay = node(
+            &fixture.store,
+            vec![Entry::tree(CARGO_INDEX_HOST, index, filtered_size)],
+        );
+        let cargo = fixture.cargo().with_overlay(overlay);
+        // The filtered path answers from the overlay, never the raw file.
+        let (hash, _, _) = file(cargo.lookup(CARGO_INDEX_HOST, "se/rd/serde").unwrap());
+        assert_eq!(hash, filtered);
+        assert_ne!(hash, fixture.sparse_serde);
+        // A filtered path the overlay lacks is a 404, even though the
+        // snapshot has a file there (the index directory's `.` entry).
+        assert_eq!(
+            cargo.lookup(CARGO_INDEX_HOST, "/").unwrap(),
+            Response::NotFound
+        );
+        // config.json is not filtered: it is the snapshot's.
+        let (hash, _, _) = file(cargo.lookup(CARGO_INDEX_HOST, CARGO_CONFIG_PATH).unwrap());
+        assert_eq!(hash, fixture.config_json);
+        // `.agm-` names stay hidden, overlay or not.
+        assert_eq!(
+            cargo.lookup(CARGO_INDEX_HOST, ".agm-names").unwrap(),
+            Response::NotFound
+        );
+        // The download host is the snapshot's.
         let (hash, _, _) = file(cargo.lookup(STATIC_HOST, CRATE_PATH).unwrap());
         assert_eq!(hash, fixture.crate_file);
     }
