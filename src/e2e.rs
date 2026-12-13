@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use agm_core::build::{SnapshotFile, SnapshotSpec, build_snapshot};
-use agm_core::root::Kind;
+use agm_core::root::{Kind, Root};
 use agm_core::store::{Hash, Store};
+use agm_core::tree::{EntryKind, Node};
 use agm_import::ImportStore;
 use agm_serve::http::RequestLog;
 use agm_serve::server::CertResolver;
@@ -1247,6 +1248,51 @@ fn cargo_fixture(name: &str) -> Vec<u8> {
     fs::read(&path).unwrap_or_else(|e| panic!("reading {path}: {e}"))
 }
 
+/// The upstream of the cargo tests: the A1 index files and the four real
+/// `.crate` files of `syn`'s closure, at the paths their hosts serve.
+fn cargo_upstream_files() -> Vec<(String, Vec<u8>)> {
+    [
+        ("index.crates.io/config.json", "config.json"),
+        ("index.crates.io/3/s/syn", "syn.json"),
+        ("index.crates.io/pr/oc/proc-macro2", "proc-macro2.json"),
+        ("index.crates.io/qu/ot/quote", "quote.json"),
+        ("index.crates.io/un/ic/unicode-ident", "unicode-ident.json"),
+        (
+            "static.crates.io/crates/syn/syn-3.0.10.crate",
+            "syn-3.0.10.crate",
+        ),
+        (
+            "static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate",
+            "proc-macro2-1.0.107.crate",
+        ),
+        (
+            "static.crates.io/crates/quote/quote-1.0.47.crate",
+            "quote-1.0.47.crate",
+        ),
+        (
+            "static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate",
+            "unicode-ident-1.0.27.crate",
+        ),
+    ]
+    .iter()
+    .map(|(path, fixture)| (path.to_string(), cargo_fixture(fixture)))
+    .collect()
+}
+
+/// The paths the A5 selection's snapshot must carry (A6).
+const CARGO_PATHS: [&str; 10] = [
+    "index.crates.io/.agm-names",
+    "index.crates.io/3/s/syn",
+    "index.crates.io/config.json",
+    "index.crates.io/pr/oc/proc-macro2",
+    "index.crates.io/qu/ot/quote",
+    "index.crates.io/un/ic/unicode-ident",
+    "static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate",
+    "static.crates.io/crates/quote/quote-1.0.47.crate",
+    "static.crates.io/crates/syn/syn-3.0.10.crate",
+    "static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate",
+];
+
 #[test]
 fn a_cargo_sync_fetches_the_closure_then_only_asks() {
     // A5 end to end: the A1 index files and the four real `.crate` files of
@@ -1260,44 +1306,7 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
         "[repository.crates-io]\nkind = \"cargo\"\npins = [\"syn@3\"]\n",
     )
     .unwrap();
-    let files: Vec<(String, Vec<u8>)> = vec![
-        (
-            "index.crates.io/config.json".to_string(),
-            cargo_fixture("config.json"),
-        ),
-        (
-            "index.crates.io/3/s/syn".to_string(),
-            cargo_fixture("syn.json"),
-        ),
-        (
-            "index.crates.io/pr/oc/proc-macro2".to_string(),
-            cargo_fixture("proc-macro2.json"),
-        ),
-        (
-            "index.crates.io/qu/ot/quote".to_string(),
-            cargo_fixture("quote.json"),
-        ),
-        (
-            "index.crates.io/un/ic/unicode-ident".to_string(),
-            cargo_fixture("unicode-ident.json"),
-        ),
-        (
-            "static.crates.io/crates/syn/syn-3.0.10.crate".to_string(),
-            cargo_fixture("syn-3.0.10.crate"),
-        ),
-        (
-            "static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate".to_string(),
-            cargo_fixture("proc-macro2-1.0.107.crate"),
-        ),
-        (
-            "static.crates.io/crates/quote/quote-1.0.47.crate".to_string(),
-            cargo_fixture("quote-1.0.47.crate"),
-        ),
-        (
-            "static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate".to_string(),
-            cargo_fixture("unicode-ident-1.0.27.crate"),
-        ),
-    ];
+    let files = cargo_upstream_files();
     let upstream = Upstream::start_paths(&dir, 1, &files);
     let online = Online::open(&online_dir).unwrap();
     let repository = online.config.repositories["crates-io"]
@@ -1330,5 +1339,56 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert_eq!((report.index_files, report.crates), (0, 0), "{report:?}");
     assert_eq!(report.unchanged, 9, "every URL was a conditional request");
+
+    // A6: the snapshot of that selection.
+    let lines = crate::online_cmds::plan(&online, "2026-12-08T19:47:50Z").unwrap();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].contains("#1 "), "{lines:?}");
+    assert!(lines[0].contains("(4 crates)"), "{lines:?}");
+    let history = online
+        .store
+        .snapshots("crates-io")
+        .unwrap()
+        .expect("a history");
+    let root = history.latest().expect("a snapshot").root;
+    let mut paths = snapshot_paths(&online.store, root);
+    paths.sort();
+    assert_eq!(paths, CARGO_PATHS);
+    // The same inputs and the same store give the same tree: nothing new.
+    let lines = crate::online_cmds::plan(&online, "2026-12-09T00:00:00Z").unwrap();
+    assert!(lines[0].contains("unchanged at #1"), "{lines:?}");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Every file path of the snapshot `root`, in tree order.
+fn snapshot_paths(store: &Store, root: Hash) -> Vec<String> {
+    let bytes = store.get(&root).unwrap().expect("the root");
+    let text = std::str::from_utf8(&bytes).expect("CJSON text");
+    let document = Root::from_cjson(text).expect("the root parses");
+    let mut paths = Vec::new();
+    let mut stack = vec![(document.tree, String::new())];
+    while let Some((hash, prefix)) = stack.pop() {
+        let bytes = store.get(&hash).unwrap().expect("a node");
+        match Node::decode(&bytes).expect("a node decodes") {
+            Node::Directory(entries) => {
+                for entry in entries {
+                    let path = if prefix.is_empty() {
+                        entry.name.clone()
+                    } else {
+                        format!("{prefix}/{}", entry.name)
+                    };
+                    match entry.kind {
+                        EntryKind::File => paths.push(path),
+                        EntryKind::Tree => stack.push((entry.hash, path)),
+                    }
+                }
+            }
+            Node::Bucket { children, .. } => {
+                for child in children {
+                    stack.push((child.hash, prefix.clone()));
+                }
+            }
+        }
+    }
+    paths
 }

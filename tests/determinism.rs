@@ -583,3 +583,136 @@ fn planner_output_is_identical_across_runs() {
         "the selection must be iterated in a fixed order"
     );
 }
+
+/// A `tests/fixtures/cargo` file, by name.
+fn cargo_fixture(name: &str) -> Vec<u8> {
+    let path = format!("{}/tests/fixtures/cargo/{name}", env!("CARGO_MANIFEST_DIR"));
+    fs::read(&path).unwrap_or_else(|e| panic!("reading {path}: {e}"))
+}
+
+/// The bytes of every file the A1 cargo plan names: the fixture itself, or
+/// the name list the plan builds.
+fn cargo_plan_files(names: &[String]) -> Vec<(String, Vec<u8>)> {
+    let fixtures: [(&str, &str); 9] = [
+        ("index.crates.io/config.json", "config.json"),
+        ("index.crates.io/3/s/syn", "syn.json"),
+        ("index.crates.io/pr/oc/proc-macro2", "proc-macro2.json"),
+        ("index.crates.io/qu/ot/quote", "quote.json"),
+        ("index.crates.io/un/ic/unicode-ident", "unicode-ident.json"),
+        (
+            "static.crates.io/crates/syn/syn-3.0.10.crate",
+            "syn-3.0.10.crate",
+        ),
+        (
+            "static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate",
+            "proc-macro2-1.0.107.crate",
+        ),
+        (
+            "static.crates.io/crates/quote/quote-1.0.47.crate",
+            "quote-1.0.47.crate",
+        ),
+        (
+            "static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate",
+            "unicode-ident-1.0.27.crate",
+        ),
+    ];
+    let mut files = Vec::new();
+    files.push((
+        "index.crates.io/.agm-names".to_string(),
+        agm_src_cargo::names_bytes(names),
+    ));
+    for (path, fixture) in fixtures {
+        files.push((path.to_string(), cargo_fixture(fixture)));
+    }
+    files
+}
+
+/// The cargo snapshot of the A1 fixtures, planned from the selection A5
+/// would save: the same inputs and the same reference time give the same
+/// root (A6, DESIGN §11.3 phase 2a).
+#[test]
+fn a_cargo_snapshot_is_byte_identical_across_runs() {
+    use agm_src_cargo::{DEFAULT_BASE_URL, parse_index_file, plan_snapshot};
+
+    // The four selected versions of `syn`'s closure, and the fixture each
+    // crate's index file is.
+    let entries: Vec<agm_src_cargo::CrateEntry> = [
+        ("syn.json", "syn", "3.0.10"),
+        ("proc-macro2.json", "proc-macro2", "1.0.107"),
+        ("quote.json", "quote", "1.0.47"),
+        ("unicode-ident.json", "unicode-ident", "1.0.27"),
+    ]
+    .iter()
+    .flat_map(|(file, name, version)| {
+        let text = String::from_utf8(cargo_fixture(file)).expect("UTF-8");
+        parse_index_file(&text)
+            .expect("the fixture parses")
+            .into_iter()
+            .filter(move |entry| entry.name == *name && entry.version == *version)
+            .collect::<Vec<_>>()
+    })
+    .collect();
+    let pinned: BTreeSet<(String, String)> = entries
+        .iter()
+        .map(|entry| (entry.name.clone(), entry.version.clone()))
+        .collect();
+    let plan = plan_snapshot(&entries, &pinned, DEFAULT_BASE_URL).expect("a plan");
+
+    let planned_files = cargo_plan_files(&plan.names);
+    let dir = temp_dir("cargo-plan");
+    fs::create_dir_all(&dir).unwrap();
+    let store = Store::open(&dir).unwrap();
+    let bytes_of: std::collections::BTreeMap<String, Vec<u8>> = planned_files.into_iter().collect();
+    let mut files = Vec::with_capacity(plan.files.len());
+    for file in &plan.files {
+        let bytes = bytes_of
+            .get(&file.path)
+            .cloned()
+            .unwrap_or_else(|| panic!("no bytes for {}", file.path));
+        let hash = Hash::of(&bytes);
+        if let Some(planned) = &file.sha256 {
+            assert_eq!(planned, &hash.to_hex(), "{}", file.path);
+        }
+        store.insert(&hash, &bytes).expect("insert a planned file");
+        let size = u64::try_from(bytes.len()).expect("the size fits");
+        if let Some(planned) = file.size {
+            assert_eq!(planned, size, "{}", file.path);
+        }
+        files.push(SnapshotFile {
+            path: file.path.clone(),
+            hash,
+            size,
+        });
+    }
+
+    let spec = || SnapshotSpec {
+        repository: REPOSITORY.to_string(),
+        kind: Kind::Cargo,
+        seq: 1,
+        created: REFERENCE_TIME.to_string(),
+        upstream_point: Hash::of(b"selection").to_hex(),
+        parent: None,
+        files: files.clone(),
+    };
+    let first = build_snapshot(&store, &spec()).expect("the first build");
+    let second = build_snapshot(&store, &spec()).expect("the second build");
+    assert_eq!(first, second, "the same inputs give the same root");
+    let (paths, _structural) = snapshot_contents(&store, &first);
+    let names: Vec<&str> = paths.iter().map(|(path, _, _)| path.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "index.crates.io/.agm-names",
+            "index.crates.io/3/s/syn",
+            "index.crates.io/config.json",
+            "index.crates.io/pr/oc/proc-macro2",
+            "index.crates.io/qu/ot/quote",
+            "index.crates.io/un/ic/unicode-ident",
+            "static.crates.io/crates/proc-macro2/proc-macro2-1.0.107.crate",
+            "static.crates.io/crates/quote/quote-1.0.47.crate",
+            "static.crates.io/crates/syn/syn-3.0.10.crate",
+            "static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate",
+        ]
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

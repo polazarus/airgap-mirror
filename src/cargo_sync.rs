@@ -28,7 +28,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use agm_core::cjson;
-use agm_plan::{Cargo, Dep, Ecosystem, PlanConfig, PlanInput, plan};
+use agm_core::store::Hash;
+use agm_plan::{Cargo, Dep, Ecosystem, PlanConfig, PlanInput, plan as run_plan};
 use agm_src_cargo::{
     CrateEntry, base_url_host, crate_url, drop_versions, index_path, is_valid_crate_name,
     lockfile_deps, parse_index_file, parse_lockfile, registry,
@@ -196,7 +197,7 @@ fn select(
         }
     }
     let dropped = drop_versions(&registry, &repository.drop);
-    let outcome = plan(&PlanInput {
+    let outcome = run_plan(&PlanInput {
         registry,
         roots: Vec::new(),
         mandatory,
@@ -246,6 +247,184 @@ fn select(
         });
     }
     Ok(selected)
+}
+
+/// Plan the next snapshot of a `cargo` repository from its selection
+/// (A6, protocol §3.3).
+///
+/// The files are the ones `plan_snapshot` gives for the selected versions:
+/// `index.crates.io/config.json`, one raw index file per crate, the
+/// `.agm-names` leaf, and the `.crate` file of every selected version under
+/// `static.crates.io`. Their blobs are the ones `agm sync` fetched, so their
+/// hashes and sizes come from the fetch index; a file the sync did not
+/// fetch is an error rather than a missing leaf.
+///
+/// The upstream point is the hash of the selection document: the snapshot
+/// says exactly which selection it is of, and two runs over the same store
+/// give the same root (A6's determinism test).
+pub(crate) fn plan(
+    online: &Online,
+    repository: &CargoRepository,
+) -> Result<crate::online_cmds::Built, String> {
+    use crate::online_cmds::{Built, Planned};
+    let Some((_text, selected)) = read_selection(online, &repository.id)? else {
+        return Ok(Built::Skip(format!(
+            "{}: nothing synced yet; run `agm sync`",
+            repository.id
+        )));
+    };
+    if selected.is_empty() {
+        return Ok(Built::Skip(format!(
+            "{}: the selection is empty; nothing to plan",
+            repository.id
+        )));
+    }
+    let entries: Vec<CrateEntry> = selected
+        .iter()
+        .map(|selected| CrateEntry {
+            name: selected.name.clone(),
+            version: selected.version.clone(),
+            checksum: selected.cksum.clone(),
+            yanked: false,
+            deps: Vec::new(),
+        })
+        .collect();
+    let pinned: BTreeSet<(String, String)> = selected
+        .iter()
+        .map(|selected| (selected.name.clone(), selected.version.clone()))
+        .collect();
+    let planned = agm_src_cargo::plan_snapshot(&entries, &pinned, &repository.base_url)
+        .map_err(|error| format!("{}: {error}", repository.id))?;
+    let index = online.fetch_index(&repository.id)?;
+    let mut files = Vec::with_capacity(planned.files.len());
+    for file in &planned.files {
+        let (hash, size) = if file.path.ends_with(".agm-names") {
+            // The name list is built here, so its hash and size are known.
+            let hash = file
+                .sha256
+                .as_deref()
+                .and_then(|hex| Hash::from_hex(hex).ok())
+                .ok_or_else(|| format!("{}: no hash", file.path))?;
+            (hash, file.size.unwrap_or_default())
+        } else {
+            let url = format!("https://{}", file.path);
+            let entry = index.get(&url).ok_or_else(|| {
+                format!(
+                    "{}: not fetched yet; run `agm sync` before `agm plan`",
+                    file.path
+                )
+            })?;
+            if let Some(planned) = &file.sha256
+                && *planned != entry.sha256.to_hex()
+            {
+                return Err(format!(
+                    "{}: the fetched blob is not the planned one",
+                    file.path
+                ));
+            }
+            (entry.sha256, entry.size)
+        };
+        files.push(agm_core::build::SnapshotFile {
+            path: file.path.clone(),
+            hash,
+            size,
+        });
+    }
+    Ok(Built::Go(Planned {
+        upstream_point: upstream_point(&files),
+        files,
+        note: format!(" ({} crates)", selected.len()),
+        kind: agm_core::root::Kind::Cargo,
+    }))
+}
+
+/// The upstream point of a cargo snapshot: the hash of its file list.
+///
+/// A selection names versions; the files say exactly which bytes, index
+/// files included, so a root that names this point names the upstream state
+/// it mirrors (DESIGN §3.2). The selection's own hash would not change when
+/// an index file gains a version.
+fn upstream_point(files: &[agm_core::build::SnapshotFile]) -> String {
+    let mut text = String::new();
+    for file in files {
+        text.push_str(&file.path);
+        text.push('\u{0}');
+        text.push_str(&file.hash.to_hex());
+        text.push('\n');
+    }
+    Hash::of(text.as_bytes()).to_hex()
+}
+
+/// The selection document of `repository`, with its text.
+///
+/// Strict like every document: the format tag, the repository and one
+/// object per crate, with `name`, `version` and `cksum`.
+fn read_selection(
+    online: &Online,
+    repository: &str,
+) -> Result<Option<(String, Vec<Selected>)>, String> {
+    let path = online.selection_path(repository);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("reading {}: {error}", path.display())),
+    };
+    let value = cjson::from_cjson(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("{}: not a selection", path.display()))?;
+    for key in object.keys() {
+        if !["agm", "repository", "crates"].contains(&key.as_str()) {
+            return Err(format!("{}: unknown field {key:?}", path.display()));
+        }
+    }
+    let string = |field: &str| -> Result<String, String> {
+        object
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .map(ToString::to_string)
+            .ok_or_else(|| format!("{}: {field} is missing", path.display()))
+    };
+    if string("agm")? != SELECTION_FORMAT {
+        return Err(format!("{}: not a {}", path.display(), SELECTION_FORMAT));
+    }
+    if string("repository")? != repository {
+        return Err(format!(
+            "{}: the selection of another repository",
+            path.display()
+        ));
+    }
+    let crates = object
+        .get("crates")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("{}: crates is missing", path.display()))?;
+    let mut selected = Vec::with_capacity(crates.len());
+    for (index, entry) in crates.iter().enumerate() {
+        let object = entry
+            .as_object()
+            .ok_or_else(|| format!("{}: crates[{index}] is not an object", path.display()))?;
+        for key in object.keys() {
+            if !["name", "version", "cksum"].contains(&key.as_str()) {
+                return Err(format!(
+                    "{}: crates[{index}] has an unknown field {key:?}",
+                    path.display()
+                ));
+            }
+        }
+        let field = |name: &str| -> Result<String, String> {
+            object
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .map(ToString::to_string)
+                .ok_or_else(|| format!("{}: crates[{index}].{name} is missing", path.display()))
+        };
+        selected.push(Selected {
+            name: field("name")?,
+            version: field("version")?,
+            cksum: field("cksum")?,
+        });
+    }
+    Ok(Some((text, selected)))
 }
 
 /// Fetch `url` through the fetch path and count it in the report.

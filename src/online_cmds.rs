@@ -15,7 +15,7 @@ use agm_export::media::Media;
 use agm_export::{BuiltVolume, WriteOptions, carried_files, plan_volumes, read_back, write_volume};
 use agm_src_http::{FetchError, FetchSpec, Fetcher, Headers, IndexEntry, fetch_resumable};
 
-use crate::online::{Online, Release, ReleaseSnapshot, served_path};
+use crate::online::{Online, Release, ReleaseSnapshot, Repository, served_path};
 
 /// What `agm sync` did.
 #[derive(Debug, Default)]
@@ -291,83 +291,125 @@ impl Partial {
 pub(crate) fn plan(online: &Online, reference_time: &str) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     for repository in online.config.repositories.values() {
-        let Some(http) = repository.http() else {
-            // A cargo snapshot is built from its index in A6.
-            lines.push(format!(
-                "{}: a cargo snapshot is planned in phase 2a (A6); nothing was planned",
-                repository.id()
-            ));
-            continue;
+        let built = match repository {
+            Repository::Http(http) => plan_http(online, http)?,
+            Repository::Cargo(cargo) => crate::cargo_sync::plan(online, cargo)?,
         };
-        let id = &http.id;
-        let index = online.fetch_index(id)?;
-        let mut files = Vec::new();
-        let mut absent = 0;
-        for url in &http.urls {
-            match index.get(url) {
-                Some(entry) => files.push(SnapshotFile {
-                    path: served_path(url),
-                    hash: entry.sha256,
-                    size: entry.size,
-                }),
-                None => absent += 1,
+        let planned = match built {
+            Built::Skip(line) => {
+                lines.push(line);
+                continue;
             }
-        }
-        if files.is_empty() {
-            lines.push(format!("{id}: nothing fetched yet; run `agm sync`"));
-            continue;
-        }
-        let mut history = online
-            .store
-            .snapshots(id)
-            .map_err(|error| error.to_string())?
-            .unwrap_or_else(|| History::new(id.as_str()));
-        let latest = history.latest().cloned();
-        let seq = latest.as_ref().map_or(1, |snapshot| snapshot.seq + 1);
-        let root = build_snapshot(
-            &online.store,
-            &SnapshotSpec {
-                repository: id.clone(),
-                kind: Kind::Http,
-                seq,
-                created: reference_time.to_string(),
-                upstream_point: Hash::of(index.to_cjson().as_bytes()).to_hex(),
-                parent: latest.as_ref().map(|snapshot| snapshot.root),
-                files,
-            },
-        )
-        .map_err(|error| format!("{id}: {error}"))?;
-        let unchanged = match &latest {
-            Some(snapshot) => tree_of(online, snapshot.root)? == tree_of(online, root)?,
-            None => false,
+            Built::Go(planned) => planned,
         };
-        let skipped = if absent > 0 {
+        lines.push(record(online, reference_time, repository.id(), planned)?);
+    }
+    Ok(lines)
+}
+
+/// What a repository's planner produced.
+pub(crate) enum Built {
+    /// Nothing to plan, with the line that says why.
+    Skip(String),
+    /// The files of the next snapshot, and what identified the upstream.
+    Go(Planned),
+}
+
+/// One repository's files, ready to be a snapshot.
+pub(crate) struct Planned {
+    /// The files the snapshot serves.
+    pub files: Vec<agm_core::build::SnapshotFile>,
+    /// Free text identifying the upstream state (DESIGN §3.2).
+    pub upstream_point: String,
+    /// What the plan line adds, such as the URLs not fetched yet.
+    pub note: String,
+    /// The source kind of the snapshot.
+    pub kind: Kind,
+}
+
+/// Plan an `http` repository from its fetch index.
+fn plan_http(online: &Online, http: &crate::online::HttpRepository) -> Result<Built, String> {
+    let index = online.fetch_index(&http.id)?;
+    let mut files = Vec::new();
+    let mut absent = 0;
+    for url in &http.urls {
+        match index.get(url) {
+            Some(entry) => files.push(SnapshotFile {
+                path: served_path(url),
+                hash: entry.sha256,
+                size: entry.size,
+            }),
+            None => absent += 1,
+        }
+    }
+    if files.is_empty() {
+        return Ok(Built::Skip(format!(
+            "{}: nothing fetched yet; run `agm sync`",
+            http.id
+        )));
+    }
+    Ok(Built::Go(Planned {
+        files,
+        upstream_point: Hash::of(index.to_cjson().as_bytes()).to_hex(),
+        note: if absent > 0 {
             format!(" ({absent} URLs not fetched yet)")
         } else {
             String::new()
-        };
-        if unchanged {
-            let seq = latest.map_or(0, |snapshot| snapshot.seq);
-            lines.push(format!("{id}: unchanged at #{seq}{skipped}"));
-            continue;
-        }
-        history
-            .push_snapshot(Snapshot {
-                seq,
-                root,
-                created: reference_time.to_string(),
-            })
-            .map_err(|error| format!("{id}: {error}"))?;
-        let mut txn = online
-            .store
-            .begin_write()
-            .map_err(|error| error.to_string())?;
-        txn.put_snapshots(&history)
-            .map_err(|error| error.to_string())?;
-        txn.commit().map_err(|error| error.to_string())?;
-        lines.push(format!("{id}: #{seq} {root}{skipped}"));
+        },
+        kind: Kind::Http,
+    }))
+}
+
+/// Record the planned snapshot of `id`, or say that nothing changed.
+fn record(
+    online: &Online,
+    reference_time: &str,
+    id: &str,
+    planned: Planned,
+) -> Result<String, String> {
+    let mut history = online
+        .store
+        .snapshots(id)
+        .map_err(|error| error.to_string())?
+        .unwrap_or_else(|| History::new(id));
+    let latest = history.latest().cloned();
+    let seq = latest.as_ref().map_or(1, |snapshot| snapshot.seq + 1);
+    let root = build_snapshot(
+        &online.store,
+        &SnapshotSpec {
+            repository: id.to_string(),
+            kind: planned.kind,
+            seq,
+            created: reference_time.to_string(),
+            upstream_point: planned.upstream_point,
+            parent: latest.as_ref().map(|snapshot| snapshot.root),
+            files: planned.files,
+        },
+    )
+    .map_err(|error| format!("{id}: {error}"))?;
+    let unchanged = match &latest {
+        Some(snapshot) => tree_of(online, snapshot.root)? == tree_of(online, root)?,
+        None => false,
+    };
+    if unchanged {
+        let seq = latest.map_or(0, |snapshot| snapshot.seq);
+        return Ok(format!("{id}: unchanged at #{seq}{}", planned.note));
     }
-    Ok(lines)
+    history
+        .push_snapshot(Snapshot {
+            seq,
+            root,
+            created: reference_time.to_string(),
+        })
+        .map_err(|error| format!("{id}: {error}"))?;
+    let mut txn = online
+        .store
+        .begin_write()
+        .map_err(|error| error.to_string())?;
+    txn.put_snapshots(&history)
+        .map_err(|error| error.to_string())?;
+    txn.commit().map_err(|error| error.to_string())?;
+    Ok(format!("{id}: #{seq} {root}{}", planned.note))
 }
 
 /// The tree of the root `root`.
