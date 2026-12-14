@@ -940,6 +940,16 @@ Whichever phase first brings content a site wants (2a or 2b). These were done fo
 - `cargo` `mode = "full"`: every version upstream lists, yanked ones included (lockfiles may name them), the served index filtered as in phase 2a; 910 GB on 2026-12-14 and about 11 GB a week (decision 36). A full mirror is never run on a test machine (decision 28): its scale test uses the real index and db-dump with minimal `.crate` files, as B9 does for apt;
 - the revision of the closure rule for pins and roots (§7.3), which decides what a popularity selection costs.
 
+*Measured (2026-12-14), the top crates by 90-day downloads from that day's db-dump, each root's newest version, closed by `agm-plan` (`Registry::resolve`, `plan`) with normal and build dependencies, every target, dev dependencies left out:*
+
+| Roots | Roots alone | Optional followed (today's rule) | Required only (no optional) |
+|---|---|---|---|
+| top 1,000 | 0.13 GB | 2,865 versions of 1,930 crates, 0.45 GB | 1,135 versions of 1,030 crates, 0.15 GB |
+| top 5,000 | 0.85 GB | 11,261 versions of 6,773 crates, 2.08 GB | 6,386 versions of 5,227 crates, 1.10 GB |
+| top 20,000 | 4.35 GB | 37,237 versions of 22,336 crates, 7.97 GB | 27,282 versions of 20,395 crates, 5.79 GB |
+
+*With optional dependencies the figures are the closure with unresolvable dependencies skipped. `plan` itself does not skip them: a root whose closure holds one dependency with no matching version is cut whole (`closure_set` returns `None`), and 24 such dependencies (all versions yanked, as `core2` or `syn ^0.10`; only pre-releases, as `ort`) cut 3,316 of the top 5,000 roots, leaving 1,875 versions and 0.23 GB. An unresolvable **optional** dependency must not cut its root: the closure rule's revision has to settle that, with the size of each rule above. Popularity at these sizes is cheap; a full mirror is 910 GB (decision 36).*
+
 The cargo part of this phase is in the MVP (decision 36); what it needs for PyPI comes with phase 4.
 
 #### Phase 3: toolchains
