@@ -2,13 +2,13 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a is done (DESIGN §11.3). Next: phase 2b, starting with B1, a written study. R31b, which needs a large disk, waits at the end, until such a machine is at hand; it comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
+**Order.** Phase 2a is done (DESIGN §11.3). Next: phase 2b, starting with B1, a written study. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28). D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
 
 ## Open
 
 ### Phase 2b: apt, full and explicit subset (DESIGN §11.3)
 
-Two constraints shape this phase. A suite is much more than `Packages` and `pool/`, so it starts with a study, and code follows what it finds. And a full suite does not fit this machine (100–150 GB, stored three times, against 9 GB free), so tests use real metadata with few packages (subset), or a real suite's metadata with tiny payloads (the shrunk suite); the full size waits for a machine with the disk. Planned in detail when B1 is written; the steps are these.
+Two constraints shape this phase. A suite is much more than `Packages` and `pool/`, so it starts with a study, and code follows what it finds. And a full suite does not fit this machine (100–150 GB, stored three times, against 9 GB free), so tests use real metadata with few packages (subset), or a real suite's metadata with tiny payloads (the shrunk suite). No test machine will ever hold a full suite (decision 28). Planned in detail when B1 is written; the steps are these.
 
 - [ ] **B1. State of the art: the Debian and Ubuntu archives** (`docs/apt.md`). Before any apt code. For a current Debian release with its `-updates`, `-security` and `-backports` suites, and a current Ubuntu LTS with its pockets, and `ports.ubuntu.com`:
   - **what the archive publishes:** under `dists/`, `InRelease`, `Release` and `Release.gpg`; `Packages` per component and architecture, `binary-all` and `No-Support-for-Architecture-all`; `Sources`; `i18n/Translation-*` and `Description-md5`; `Contents-*`; AppStream (`dep11/Components-*`, icon tarballs); Ubuntu's `cnf/Commands-*`; `by-hash/`; pdiffs (`*.diff/Index`); `debian-installer/` udebs and `installer-*` images; Ubuntu's `signed/`. Each with its compressions, size for one suite, and which `Release` lists;
@@ -36,14 +36,18 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
   - a `-security`-like `InRelease` past its `Valid-Until`, with the behaviour B1 chose.
 
   Skip what is not installed; fail instead under `AGM_REQUIRE_INTEROP`.
-- [ ] **B11. Scale, at the real package count:** the shrunk Debian suite through sync, plan, export, import, serve, GC and verify on this machine (the metadata and minimal `.deb` files are about 1 GB, three copies through the pipeline; state the space used), timed beside C5's figures in DESIGN §11.3. The real full suite goes to R31b's machine: there, record its disk and times, and that is the condition for a site mirroring a full suite.
+- [ ] **B11. Scale, at the real package count:** the shrunk Debian suite through sync, plan, export, import, serve, GC and verify on this machine (the metadata and minimal `.deb` files are about 1 GB, three copies through the pipeline; state the space used), timed beside C5's figures in DESIGN §11.3. A full suite at full size is never run here (decision 28): the operator guide (D1) gives the disk it needs, from the shrunk suite's counts and a suite's measured `pool/` size.
 - [ ] **B12. Close phase 2b**, as A14.
 
 ### Before the first deployment (DESIGN §11.3)
 
-- [ ] **D1. Operator guide** (`docs/operator.md`): what to run on which machine, in what order, for the small and the larger deployment of proposal §2: setting up the online side and a site, the first seed, regular releases, transport, holes and repairs, backup, and updating `agm`. Importing on a site that serves: stop `agm serve`, import, start it (one process opens the store), or serve the static tree (A12). `agm import` should say so when it finds the store open, instead of redb's "Database already open".
+- [ ] **D1. Operator guide** (`docs/operator.md`): what to run on which machine, in what order, for the small and the larger deployment of proposal §2: setting up the online side and a site, the disk each needs (a full apt suite's, computed as B11 says), the first seed, regular releases, transport, holes and repairs, backup, and updating `agm`. Importing on a site that serves: stop `agm serve`, import, start it (one process opens the store), or serve the static tree (A12). `agm import` should say so when it finds the store open, instead of redb's "Database already open".
 - [ ] **D2. Packaging:** systemd units (a timer for `sync`, `plan` and `export`; a service for `serve`, stopped around each import, since one process opens the store), log rotation for the wishlist and blocked logs, and the files' modes and owners. Document them in D1.
 - [ ] **D3. A licence.** *Needs the owner's decision.* Then add the `LICENSE` file, the `license` field of every crate, and its line in `deny.toml`.
+
+### Store at scale
+
+- [ ] **R40. C5's large half, at the size this disk allows.** It replaces R31b: no test machine will hold the 100 GB half or a full apt suite (decision 28). Run `scale_check` with large blobs only, sized so the three copies (online, volume, site) fit with a margin (about 4 GB of blobs, 12 GB in all, on this machine's 16 GB free), with at least one blob above ISO 9660's 4 GiB file limit if it fits, otherwise the ISO part size lowered to cut them. Record throughput and heap peak for export, import, GC and verify, and check that memory does not grow with blob size, so the full size can be extrapolated. `scale.rs` already sizes them (`AGM_SCALE_LARGE`, `AGM_SCALE_LARGE_MIB`) but builds each blob in memory, which a blob above 4 GiB cannot afford on 7 GB of RAM: make it stream them. *Done when* the figures and the extrapolation are in DESIGN §11.3.
 
 ### Test hygiene
 
@@ -52,12 +56,6 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 ### With the first push
 
 - [ ] **R35. Check the CI workflow on GitHub.** `.github/workflows/ci.yml` has never run, because nothing has been pushed. It installs `xorriso` through apt, builds `sqv` 1.6 with `cargo install`, and runs the tests with `AGM_REQUIRE_INTEROP=1`, so a missing tool fails the run. *Done when* the workflow passes on GitHub, with the ISO round trip and the ML-DSA `sqv` checks run, not skipped. Cache the `sqv` build if it dominates the run time.
-
-### Later: needs a large disk
-
-Not on this machine. The real full suite is the condition for a site mirroring one (B11); until then, phase 2b is checked at the real package count with the shrunk suite.
-
-- [ ] **R31b. C5's large half and the real apt suite, on a named disk.** 100 GB of large blobs (about 100 GB online, 100 GB volume, 200 GB site, so ~400 GB even sequenced) and B11's real full suite (100–150 GB, three copies) do not fit here. Run them on a machine whose free space the task states, or on a USB HDD — capacity and correctness are valid there, timings are not, and the figures say so. State the suite: the smallest real one with apt's full index set (an Ubuntu LTS `main`-only suite before Debian `main`), with its `pool/` size measured first. *Done when* the large half's figures and the real suite's disk and times are in DESIGN §11.3.
 
 ## Done
 

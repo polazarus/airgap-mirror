@@ -773,7 +773,7 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 
 #### Before phase 2
 
-*Status (2026-12-12): done, apart from R31a and R31b (`docs/tasks.md`): the small half runs on this machine, the large half and the real apt suite need a machine with the disk.* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
+*Status (2026-12-12): done, apart from the large half (`docs/tasks.md`): the small half ran at a million files (R31a, R36); the large half runs at the size this disk allows (R40), since no test machine will hold 100 GB of it (decision 28).* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
 
 **Check C5, scale:** a synthetic store with a million small blobs and 100 GB of large ones. Time import, export (the carried-set walk, R13), GC, `verify` and serving. Record the result here; anything that does not scale becomes a task before phase 2b.
 
@@ -895,7 +895,7 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 
 - **real metadata, few packages:** subset mode with explicit package lists moves into this phase (popcon ranking stays in 2c). A suite's complete real metadata, pinned at a date through `snapshot.debian.org` and `snapshot.ubuntu.com`, and only the payload of a few packages and their closure;
 - **real package count, tiny payloads:** a *shrunk suite*, made by a test tool from a suite's real metadata, with every `pool/` file replaced by a minimal valid `.deb` and the indexes rewritten and signed with a test key. Full mode runs on it at the real count of packages and index files;
-- **full size:** a real full suite runs on a machine with the disk (with R31), and is a condition of a site mirroring a full suite, not of closing the phase.
+- **full size:** never on a test machine (decision 28). The disk a full suite needs is computed from the shrunk suite's counts and the suite's measured `pool/` size, and the operator guide states it.
 
 The phase:
 
@@ -997,9 +997,13 @@ Decided 2026-12-11, after the plan review ([`docs/review-plan.md`](docs/review-p
 26. **On request, under decision 22:** the built-in DNS responder, a data-diode sender and re-signed filtered apt indexes. Protocol §5.7 stays the interface for diode products. cgit or gitweb replace `agm`'s own git viewer.
 27. **Defects first:** a store format version (R23) and the interop tools in CI (R24) are done before phase 2.
 
+Decided 2026-12-14:
+
+28. **No full mirror on a test machine:** no test machine will have the disk for a full apt suite or C5's 100 GB of large blobs. Full size is checked at the real count with tiny payloads (the shrunk suite) and at the real blob size with fewer blobs (R40), and extrapolated from both. The first site that mirrors a full suite measures it on its own hardware. CI runs on GitHub's free runners, which hold the build and the test suite but no scale test.
+
 ## 13. Open questions
 
-No design decision is open, apart from the licence (§11.2) and the store engine (below). Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1, C2 and C5 are done, C5 except its full-size run (R31):
+No design decision is open, apart from the licence (§11.2) and the store engine (below). Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1, C2 and C5 are done, C5 except its large half (R40):
 
 | Check | Question | Phase |
 |---|---|---|
@@ -1007,7 +1011,7 @@ No design decision is open, apart from the licence (§11.2) and the store engine
 | C2 | concatenated multi-signer signatures with rPGP and `sqv --signatures N` | 1b, first |
 | C3 | uv's Python download metadata: embedded or fetched at run time | 3, before `agm-src-uv` |
 | C4 | rPGP without default features verifies RSA (`InRelease`, rustup `.asc`) | 2b, after the study (B2) |
-| C5 | the store at scale: a million small blobs and 100 GB of large ones | before phase 2; full size in R31a (small half) and R31b (large half) |
+| C5 | the store at scale: a million small blobs and 100 GB of large ones | before phase 2; the small half at full size (R31a, R36), the large half at this disk's size and extrapolated (R40, decision 28) |
 
 One follow-up is recorded from C1: rPGP 0.22's crypto stack carries four advisories with no fixed release. They are ignored with reasons in `deny.toml` and analysed in §4; re-run C1 when rPGP 0.23 appears, and treat a cryptography fix in `ml-dsa` or `curve25519-dalek` as a reason to patch the dependency tree even without a new rPGP release.
 
