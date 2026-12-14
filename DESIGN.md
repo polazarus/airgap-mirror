@@ -302,6 +302,11 @@ plan(upstream metadata, popularity data, previous snapshot, this run's requests,
 
 **Version policy per root:** `latest`, `latest-per-major`, `latest-n`, or `cover-recent = <fraction>`. The last one keeps the fewest versions that together account for the given share of recent downloads.
 
+- **A "major" is a compatibility line**, as the ecosystem defines it. For Cargo that is the major version, `0.<minor>` for 0.x, and `0.0.<patch>` for 0.0.x: `rand` 0.8 and 0.9 are two lines, as `syn` 1 and 2 are.
+- **`max = M`** bounds `latest-per-major` to the M newest lines, and `cover-recent` to M versions. Unbounded, `latest-per-major` keeps every line ever published.
+- **Default proposed:** `latest-per-major` with `max = 2` or `3`, settled by measuring it beside `latest` (§11.3, phase 2c).
+- Whatever the policy, the closure adds, for each requirement, the newest matching version, so older lines still needed by dependents come in anyway (`latest` already gives 1.7 versions per crate in the top 5,000).
+
 ### 6.2 Budget: greedy by marginal cost
 
 ```
@@ -938,7 +943,8 @@ Whichever phase first brings content a site wants (2a or 2b). These were done fo
 
 - deterministic planner (§6): popularity from the crates.io db-dump, version policies, budget, sticky selection, `plan --dry-run` and `--explain`;
 - `cargo` `mode = "full"`: every version upstream lists, yanked ones included (lockfiles may name them), the served index filtered as in phase 2a; 910 GB on 2026-12-14 and about 11 GB a week (decision 36). A full mirror is never run on a test machine (decision 28): its scale test uses the real index and db-dump with minimal `.crate` files, as B9 does for apt;
-- the revision of the closure rule for pins and roots (§7.3), which decides what a popularity selection costs.
+- the revision of the closure rule for pins and roots (§7.3), which decides what a popularity selection costs;
+- version policies by compatibility line, with `max` (§6.1). *Finding (2026-12-14):* `agm-plan`'s `latest-per-major` groups by the semver major (`Ecosystem::major`), so every 0.x version of a crate is one group and a 0.x crate keeps one version; `CoverRecent` and `LatestPerMajor` have no bound. Both are fixed in this phase, and the top-N table below is measured again with `latest-per-major`, `max = 2` and `3`.
 
 *Measured (2026-12-14), the top crates by 90-day downloads from that day's db-dump, each root's newest version, closed by `agm-plan` (`Registry::resolve`, `plan`) with normal and build dependencies, every target, dev dependencies left out:*
 
