@@ -18,9 +18,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use agm_core::store::Hash;
 use agm_core::tree::Node;
 
-/// The default budget: 64 MiB of encoded nodes. Decoded nodes take about
-/// twice their encoded size, so the cache holds up to about 128 MiB.
-pub const DEFAULT_BUDGET: usize = 64 * 1024 * 1024;
+/// The default budget: 256 MiB of encoded nodes. Decoded nodes take about
+/// twice their encoded size, so the cache holds up to about 512 MiB, and
+/// only a site with that much tree fills it.
+///
+/// The hot generation holds half the budget, so the budget must be about
+/// twice the tree a server walks: at a million index-like files the tree
+/// is 54 MiB encoded, in 1,012 nodes of up to 57 KB, and with 64 MiB every
+/// warm lookup missed and decoded a 57 KB node again (182.6 µs, against
+/// 4.2 µs with 128 MiB and 3.5 µs with 256; R36, DESIGN §11.3).
+pub const DEFAULT_BUDGET: usize = 256 * 1024 * 1024;
 
 /// Decoded tree nodes by hash, shared by every view of a server.
 pub struct NodeCache {

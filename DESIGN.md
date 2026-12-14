@@ -259,7 +259,7 @@ The usual setup is one Linux mirror host serving a LAN, but nothing assumes a si
 
 - **Everything is served straight from the sha256-named blob store.** There is no tree of files laid out by path.
   - For each request, the server walks the live snapshot's tree nodes, `host → path segments → leaf hash`, and streams the blob from the database or `objects/<hh>/<hex>`.
-  - Hot nodes are cached in memory (`agm_serve::NodeCache`, 64 MiB of encoded nodes by default, shared by all repositories), and a walk is a few binary searches.
+  - Hot nodes are cached in memory (`agm_serve::NodeCache`, 256 MiB of encoded nodes by default, shared by all repositories; R36 sized it), and a walk is a few binary searches.
   - The hash is the `ETag`. Files are streamed from the store; zero-copy `sendfile` isn't possible through rustls (kTLS could add it later).
 - **Derived files** (filtered cargo/PyPI indexes, re-signed apt indexes) are sha256-named blobs too, in the local store. Each repository has an **overlay tree** in the same node format, checked before the upstream snapshot.
   - Under the paths a source declares **filtered** (the cargo index, PyPI simple and JSON pages), only the overlay answers. The raw upstream index is never served there, even for a path the overlay lacks.
@@ -845,6 +845,19 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
   | lookup, warm | 2.3 µs | 3.1 µs | 2.7 µs | 2.8 µs |
 
   `bench_serve` with 100,000 small files and 256 MiB of large ones, 4 cores, 15 s of load: redb served 28,738 small files a second with the node cache and 9,730 without, 1,765 MB/s of large blobs and 1,125 handshakes a second; fjall 34,220 and 10,380, 1,702 MB/s and 1,174. **redb stays** (decision 28, §12). The measurements were taken with the store 93 % full: both engines wrote the same data, and the difference matters less than the run-to-run variation seen earlier (the same redb import took 41.9 s in the R32 run and 59.4 s here). The fjall backend, its features and its dependency were removed after the decision; the trait stays.
+
+  *R36 (2026-12-14), the caches at a million files,* on this machine, 1,000,000 tiny files (`AGM_SCALE_VERSIONS=2`), no large files, one run each, a 64 MiB database cache throughout. The served tree is **1,012 nodes, 54 MiB encoded**: 1,000 directories of 1,000 entries, nodes of up to 57 KB.
+
+  | Node cache | lookup, cold | lookup, warm |
+  |---|---|---|
+  | 64 MiB (the old default) | 183.9 µs | 182.6 µs |
+  | 128 MiB | 7.2 µs | 4.2 µs |
+  | 256 MiB | 6.4 µs | 3.5 µs |
+  | 1,024 MiB | 6.2 µs | 4.0 µs |
+
+  The cache keeps half its budget hot, so a tree larger than half the budget is never hot: every warm lookup missed and decoded a 57 KB node again. The **default budget is now 256 MiB** (`agm_serve::cache::DEFAULT_BUDGET`), twice the tree of a million index-like files with room to spare; it is a ceiling, so a smaller site uses less. A second run with the new default gave 4.4 µs warm (the 300,000-file run: 2.7 µs). The database cache was not the cause, and stays at 64 MiB.
+
+  **Site GC** marked each file by a probe of the database in tree order, a random read each once the database outgrows its cache. It now collects the files it reaches and checks them against the store's sorted key list, which the sweep reads anyway: **14.5 s before, 4.4 s after**, on the same build and data (4.4 µs a blob, against 8 µs at 300,000 files). `bench_serve` with the new default: 28,754 small files a second (28,738 in R34), 1,465 MB/s, 1,156 handshakes a second. The million registry-like files (R31a's 42.8 s GC, 184.7 µs lookups, the same tree shape) were not run again: the site alone takes 13.7 GB.
 
 #### Phase 2a: cargo, explicit
 

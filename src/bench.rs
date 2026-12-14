@@ -313,7 +313,10 @@ fn bench_serve() {
          {connections} connections, {seconds} s a run"
     );
     for (label, budget) in [
-        ("node cache 64 MiB", agm_serve::cache::DEFAULT_BUDGET),
+        (
+            "node cache, the default budget",
+            agm_serve::cache::DEFAULT_BUDGET,
+        ),
         ("no node cache", 0),
     ] {
         let cache = Arc::new(NodeCache::new(budget));

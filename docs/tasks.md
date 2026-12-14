@@ -2,15 +2,9 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a is done (DESIGN §11.3). Next: R36, then phase 2b, starting with B1, a written study. R31b, which needs a large disk, waits at the end, until such a machine is at hand; it comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
+**Order.** Phase 2a is done (DESIGN §11.3). Next: phase 2b, starting with B1, a written study. R31b, which needs a large disk, waits at the end, until such a machine is at hand; it comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
 
 ## Open
-
-### Before phase 2b: the store at scale
-
-Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.3, check C5). What needs more disk than this machine has (8.6 GB free on 2026-12-14) waits at the end of the list.
-
-- [ ] **R36. The caches at a million files.** C5's small half (R31a) found the one step that breaks: a warm lookup costs 175.9 µs at a million tiny files against 2.7 µs at 300,000, and 184.7 µs at a million registry-like files against 2.3 µs at 100,000 — the cold pass is no worse than the warm one, so the cache is thrashing rather than cold. Site GC pays the same price twice over (21× the 100,000-file time for ten times the files, about 42 µs a blob against 20). The tree's nodes and the store's pages no longer fit the 64 MiB node cache (R21) and the 64 MiB `redb` cache (R29), and each lookup and each size check goes back to the store through a read transaction of its own. Measure with larger budgets and with one transaction per lookup, then choose: raise the defaults (a site with millions of files has the RAM), size them by store size, keep a compact index of the last tree level, or read a lookup's nodes in one transaction. *Done when* a warm lookup at a million files is within twice the 300,000-file figure, site GC is within twice its per-blob cost, the figures are in DESIGN §11.3, and `bench_serve` confirms them.
 
 ### Phase 2b: apt, full and explicit subset (DESIGN §11.3)
 
@@ -69,7 +63,7 @@ Not on this machine. The real full suite is the condition for a site mirroring o
 
 Each line is one commit; `git log` has the details.
 
-### Review of 2026-12-11 and the store at scale (R1–R34)
+### Review of 2026-12-11 and the store at scale (R1–R36)
 
 - **R1** import verifies signatures and the trust store before reading anything.
 - **R2** export computes the carried set (protocol §5.1).
@@ -105,6 +99,7 @@ Each line is one commit; `git log` has the details.
 - **R32** the file list is held once: export moves the transitions into the plans and the manifest, the import keys its expected files by hash, `History::validate` copies nothing, and a history stores one entry per transition record (store format 2); export peak down 67 MiB and import peak 8 MiB at 100,000 files (DESIGN §11.3).
 - **R33** the database is behind an internal trait (`agm-core::backend`): blobs, history document and records, format, batches, snapshots and space; only `backend/redb.rs` names redb, and the public store API and the on-disk format are unchanged.
 - **R34** the store engine measured: fjall against redb through the R33 trait at 100,000 registry-like and 300,000 tiny files, `scale_check` and `bench_serve`; redb kept (DESIGN §12, decision 28) and the fjall backend and its dependency removed.
+- **R36** the caches at a million files: the tree (1,012 nodes, 54 MiB) never fit the hot half of the 64 MiB node cache, so warm lookups took 182.6 µs; the default budget is now 256 MiB (4.4 µs). Site GC checks reached files against the sorted key list instead of a probe each, 14.5 s to 4.4 s. `scale_check` gained `AGM_SCALE_DB_CACHE_MIB`, `AGM_SCALE_NODE_CACHE_MIB` and the tree's size. Figures in DESIGN §11.3.
 
 ### Phase 1 (P1–P14)
 

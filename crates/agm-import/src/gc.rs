@@ -73,21 +73,31 @@ impl ImportStore {
     /// blob cannot be removed.
     pub fn gc(&self) -> Result<GcReport, Error> {
         let mut report = GcReport::default();
-        let marked = {
+        let (marked, files) = {
             let blobs = self.store().reader()?;
             self.mark(&blobs, &mut report)?
         };
+        // One sorted pass over the store's keys, for the check and the
+        // sweep: a probe per file in tree order costs a random read each
+        // once the database outgrows its cache (R36).
+        let present = self.store().list()?;
+        let absent = absent_files(&files, &present);
+        if !absent.is_empty() {
+            report.damaged = true;
+            report.already_missing.extend(absent);
+        }
+        report.already_missing.sort();
+        report.already_missing.dedup();
         report.kept = marked.len();
         if report.damaged {
             // A root or node could not be read, so the reachable set is
             // unknown: deleting anything now could make the damage worse.
-            report.already_missing.sort();
             return Ok(report);
         }
         // One transaction for the whole sweep: a commit per blob would
         // cost an fsync and fragment the database (check C5).
         let mut txn = self.store().begin_write()?;
-        for hash in self.store().list()? {
+        for hash in present {
             if !marked.contains(&hash) {
                 let size = self.store().size(&hash)?.unwrap_or(0);
                 txn.remove(&hash)?;
@@ -154,9 +164,17 @@ impl ImportStore {
     }
 
     /// Mark every blob a kept root reaches.
-    fn mark(&self, blobs: &StoreReader, report: &mut GcReport) -> Result<BTreeSet<Hash>, Error> {
+    ///
+    /// The files reached are returned apart, unchecked: the caller checks
+    /// them against the store's list ([`absent_files`]).
+    fn mark(
+        &self,
+        blobs: &StoreReader,
+        report: &mut GcReport,
+    ) -> Result<(BTreeSet<Hash>, BTreeSet<Hash>), Error> {
         let mut marked: BTreeSet<Hash> = BTreeSet::new();
         let mut absent: Vec<Hash> = Vec::new();
+        let mut files: BTreeSet<Hash> = BTreeSet::new();
         for repository in self.repositories()? {
             let Some(state) = self.state(&repository)? else {
                 continue;
@@ -167,6 +185,7 @@ impl ImportStore {
                 missing: &missing,
                 marked: &mut marked,
                 absent: &mut absent,
+                files: &mut files,
                 damaged: &mut report.damaged,
             };
             for root in &state.keep {
@@ -182,6 +201,7 @@ impl ImportStore {
         // kept roots reach stays, and what they lack is not damage, since
         // the volume that brings it may still come.
         let mut pending_absent = Vec::new();
+        let mut pending_files = BTreeSet::new();
         let mut pending_damaged = false;
         let none = BTreeSet::new();
         let mut mark = Mark {
@@ -189,6 +209,7 @@ impl ImportStore {
             missing: &none,
             marked: &mut marked,
             absent: &mut pending_absent,
+            files: &mut pending_files,
             damaged: &mut pending_damaged,
         };
         for volume in self.staged_volumes()? {
@@ -198,10 +219,8 @@ impl ImportStore {
                 }
             }
         }
-        absent.sort();
-        absent.dedup();
         report.already_missing = absent;
-        Ok(marked)
+        Ok((marked, files))
     }
 }
 
@@ -309,8 +328,12 @@ struct Mark<'a, 'r> {
     missing: &'a BTreeSet<Hash>,
     /// Every blob reached so far.
     marked: &'a mut BTreeSet<Hash>,
-    /// Blobs reached but not present.
+    /// Roots and nodes reached but not present.
     absent: &'a mut Vec<Hash>,
+    /// Files reached, not in the missing set: checked present afterwards,
+    /// against the store's sorted list, not probed one by one in tree
+    /// order (R36).
+    files: &'a mut BTreeSet<Hash>,
     /// Whether a root or node could not be read.
     damaged: &'a mut bool,
 }
@@ -350,12 +373,8 @@ impl Mark<'_, '_> {
                             if self.missing.contains(&entry.hash) {
                                 continue;
                             }
-                            if !self.marked.insert(entry.hash) {
-                                continue;
-                            }
-                            if !self.blobs.contains(&entry.hash)? {
-                                self.absent.push(entry.hash);
-                                *self.damaged = true;
+                            if self.marked.insert(entry.hash) {
+                                self.files.insert(entry.hash);
                             }
                         }
                         EntryKind::Tree => self.node(&entry.hash)?,
@@ -370,6 +389,20 @@ impl Mark<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// The files of `files` that `present`, the store's sorted list, lacks: a
+/// merge of two sorted sequences.
+fn absent_files(files: &BTreeSet<Hash>, present: &[Hash]) -> Vec<Hash> {
+    let mut absent = Vec::new();
+    let mut present = present.iter().peekable();
+    for file in files {
+        while present.next_if(|hash| *hash < file).is_some() {}
+        if present.peek() != Some(&file) {
+            absent.push(*file);
+        }
+    }
+    absent
 }
 
 /// The walk of one kept root by `verify`.
@@ -523,6 +556,23 @@ mod tests {
     use agm_core::root::Kind;
     use agm_core::tree::{self, Entry};
     use agm_core::volume::{Base, File, FileKind, Transition};
+
+    #[test]
+    fn absent_files_are_found_by_a_merge_with_the_sorted_list() {
+        let hash = |n: u8| Hash::of(&[n]);
+        let mut present: Vec<Hash> = [1, 2, 4, 6].map(hash).to_vec();
+        present.sort();
+        let files: std::collections::BTreeSet<Hash> =
+            [1, 3, 4, 5, 7].map(hash).into_iter().collect();
+        let mut expected: Vec<Hash> = [3, 5, 7].map(hash).to_vec();
+        expected.sort();
+        assert_eq!(super::absent_files(&files, &present), expected);
+        assert_eq!(super::absent_files(&files, &[]).len(), 5);
+        assert_eq!(
+            super::absent_files(&std::collections::BTreeSet::new(), &present),
+            Vec::new()
+        );
+    }
 
     fn temp_root(tag: &str) -> agm_testutil::TestDir {
         agm_testutil::TestDir::new(&format!("gc-{tag}"))

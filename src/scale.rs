@@ -21,6 +21,12 @@
 //! online GC are skipped (R31a). A small file has 1 to `AGM_SCALE_VERSIONS` lines of
 //! about 130 bytes (default 300, log-uniform, as in a registry index; 2
 //! gives the tiny files of the first C5 run).
+//!
+//! For the caches (R36): `AGM_SCALE_DB_CACHE_MIB` sets the database page
+//! cache of every store the run opens (default 64, `agm --db-cache`), and
+//! `AGM_SCALE_NODE_CACHE_MIB`, a comma-separated list (default 64), runs
+//! the lookup passes once per node-cache budget. The run reports the
+//! served tree's node count and encoded size, which those budgets hold.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -38,6 +44,34 @@ use crate::online_cmds::{ExportKind, export, plan};
 
 const HOST: &str = "index.example";
 const BATCH: usize = 20_000;
+
+/// The node count, encoded bytes and largest node of the snapshot `root`'s
+/// tree: what a node cache holding all of it needs.
+fn tree_size(store: &Store, root: Hash) -> (usize, usize, usize) {
+    use agm_core::tree::{EntryKind, Node};
+    let text = String::from_utf8(store.get(&root).unwrap().unwrap()).unwrap();
+    let tree = agm_core::root::Root::from_cjson(&text).unwrap().tree;
+    let (mut nodes, mut bytes, mut largest) = (0, 0, 0);
+    let mut stack = vec![tree];
+    while let Some(hash) = stack.pop() {
+        let blob = store.get(&hash).unwrap().unwrap();
+        nodes += 1;
+        bytes += blob.len();
+        largest = largest.max(blob.len());
+        match Node::decode(&blob).unwrap() {
+            Node::Directory(entries) => stack.extend(
+                entries
+                    .into_iter()
+                    .filter(|entry| entry.kind == EntryKind::Tree)
+                    .map(|entry| entry.hash),
+            ),
+            Node::Bucket { children, .. } => {
+                stack.extend(children.into_iter().map(|child| child.hash));
+            }
+        }
+    }
+    (nodes, bytes, largest)
+}
 
 fn setting(name: &str, default: usize) -> usize {
     std::env::var(name)
@@ -187,9 +221,21 @@ fn scale_check() {
     let changed = setting("AGM_SCALE_CHANGED_PERMILLE", 10);
     let versions = setting("AGM_SCALE_VERSIONS", 300);
     let one_way = setting("AGM_SCALE_ONE_WAY", 0) == 1;
+    let db_cache = setting("AGM_SCALE_DB_CACHE_MIB", 64);
+    agm_core::store::set_default_cache_bytes(db_cache * 1024 * 1024);
+    let node_budgets: Vec<usize> = std::env::var("AGM_SCALE_NODE_CACHE_MIB")
+        .unwrap_or_else(|_| "64".to_string())
+        .split(',')
+        .map(|mib| {
+            mib.trim()
+                .parse()
+                .expect("AGM_SCALE_NODE_CACHE_MIB: MiB, comma-separated")
+        })
+        .collect();
     let dir = agm_testutil::TestDir::new("scale");
     println!(
-        "C5: {files} small files, {large_count} x {large_mib} MiB large, {changed}\u{2030} changed"
+        "C5: {files} small files, {large_count} x {large_mib} MiB large, {changed}\u{2030} changed, \
+         {db_cache} MiB database cache, node caches {node_budgets:?} MiB"
     );
 
     reset_peak();
@@ -298,27 +344,36 @@ fn scale_check() {
     let root = live.live.unwrap();
     drop(store);
     let served = Arc::new(Store::open(&site.join("store")).unwrap());
-    let view = TreeView::open(Arc::clone(&served), root)
-        .unwrap()
-        .with_cache(Arc::new(NodeCache::default()));
+    let (nodes, bytes, largest) = tree_size(&served, root);
+    clock.lap(
+        "served tree",
+        &format!(
+            "{nodes} nodes, {} MiB encoded, largest {largest} bytes",
+            bytes / (1024 * 1024)
+        ),
+    );
     let lookups = 100_000.min(files);
-    for pass in ["cold", "warm"] {
-        let started = Instant::now();
-        for i in 0..lookups {
-            let n = (i * 7919) % files;
-            assert!(matches!(
-                view.lookup(HOST, &small_path(n)).unwrap(),
-                Response::File { .. }
-            ));
+    for budget in &node_budgets {
+        let view = TreeView::open(Arc::clone(&served), root)
+            .unwrap()
+            .with_cache(Arc::new(NodeCache::new(budget * 1024 * 1024)));
+        for pass in ["cold", "warm"] {
+            let started = Instant::now();
+            for i in 0..lookups {
+                let n = (i * 7919) % files;
+                assert!(matches!(
+                    view.lookup(HOST, &small_path(n)).unwrap(),
+                    Response::File { .. }
+                ));
+            }
+            #[allow(clippy::cast_precision_loss, reason = "a rate for a report")]
+            let micros = started.elapsed().as_secs_f64() * 1e6 / lookups as f64;
+            clock.lap(
+                &format!("{lookups} lookups, {pass}, {budget} MiB node cache"),
+                &format!("{micros:.1} µs each"),
+            );
         }
-        #[allow(clippy::cast_precision_loss, reason = "a rate for a report")]
-        let micros = started.elapsed().as_secs_f64() * 1e6 / lookups as f64;
-        clock.lap(
-            &format!("{lookups} lookups, {pass}"),
-            &format!("{micros:.1} µs each"),
-        );
     }
-    drop(view);
     drop(served);
 
     let store = ImportStore::open(&site).unwrap();
