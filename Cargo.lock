@@ -149,6 +149,7 @@ name = "agm-src-apt"
 version = "0.1.0"
 dependencies = [
  "agm-core",
+ "agm-sign",
 ]
 
 [[package]]

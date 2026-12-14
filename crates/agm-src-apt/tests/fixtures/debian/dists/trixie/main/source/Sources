@@ -1,0 +1,341 @@
+Package: 0ad
+Binary: 0ad
+Version: 0.27.0-2
+Maintainer: Debian Games Team <pkg-games-devel@lists.alioth.debian.org>
+Uploaders: Vincent Cheng <vcheng@debian.org>, Ludovic Rousseau <rousseau@debian.org>
+Build-Depends: autoconf, automake, cargo (>= 1.66.0), cmake, debhelper-compat (= 13), dh-exec (>= 0.1), dpkg-dev (>= 1.15.5), libboost-dev (>= 1.57.0.1), libboost-filesystem-dev (>= 1.57.0.1), libcurl4-gnutls-dev (>= 7.32.0) | libcurl4-dev (>= 7.32.0), libenet-dev (>= 1.3), libfmt-dev (>= 4.0.0), libfreetype-dev, libgloox-dev (>= 1.0.10), libicu-dev (>= 67.1-4~), libminiupnpc-dev (>= 1.6), libogg-dev, libopenal-dev, libpng-dev, libsdl2-dev (>= 2.0.5), libsodium-dev (>= 1.0.14), libvorbis-dev, libwxgtk3.2-dev, libxcursor-dev, libxml2-dev, llvm, pkgconf, python3, rustc (>= 1.66.0), tzdata, zlib1g-dev (>= 1:1.2.3)
+Architecture: amd64 arm64 armhf i386 kfreebsd-amd64 kfreebsd-i386
+Standards-Version: 4.7.0
+Format: 3.0 (quilt)
+Files:
+ 41e498d3f318e9cc41f94806624b83c5 2568 0ad_0.27.0-2.dsc
+ eed38373348856d4af17aed31e7e02f7 152170976 0ad_0.27.0.orig.tar.xz
+ b39ebf46fc1dded686c8bc4c6a7e1a97 79464 0ad_0.27.0-2.debian.tar.xz
+Vcs-Browser: https://salsa.debian.org/games-team/0ad
+Vcs-Git: https://salsa.debian.org/games-team/0ad.git
+Checksums-Sha256:
+ 0af449bf29675c37a4c6e8eea44e731563bfb3b2d9c1f521529a255a6b40529b 2568 0ad_0.27.0-2.dsc
+ aa94857009750d5f61dbf016bc150e3bdcbdb3acdfc8ad20b73ab8b43e9a1ba6 152170976 0ad_0.27.0.orig.tar.xz
+ c624a83bc47899f235ca2a3b424cf1ce5f4eae934caed3edd44bb3163ec44a54 79464 0ad_0.27.0-2.debian.tar.xz
+Homepage: https://play0ad.com/
+Package-List: 
+ 0ad deb games optional arch=amd64,arm64,armhf,i386,kfreebsd-amd64,kfreebsd-i386
+Directory: pool/main/0/0ad
+Priority: source
+Section: games
+
+Package: 0ad-data
+Binary: 0ad-data, 0ad-data-common
+Version: 0.27.0-1
+Maintainer: Debian Games Team <pkg-games-devel@lists.alioth.debian.org>
+Uploaders: Vincent Cheng <vcheng@debian.org>, Ludovic Rousseau <rousseau@debian.org>
+Build-Depends: debhelper-compat (= 13), dpkg-dev (>= 1.15.5)
+Architecture: all
+Standards-Version: 4.7.0
+Format: 3.0 (quilt)
+Files:
+ 90187382d5ac28d155e612e5d551ebf7 2033 0ad-data_0.27.0-1.dsc
+ e899afc9a5583570069d5ef3ce248f27 1367701984 0ad-data_0.27.0.orig.tar.xz
+ 9e1468ae6091ea1b106377fc410f6b40 13496 0ad-data_0.27.0-1.debian.tar.xz
+Vcs-Browser: https://salsa.debian.org/games-team/0ad-data
+Vcs-Git: https://salsa.debian.org/games-team/0ad-data.git
+Checksums-Sha256:
+ 3c00d1daa8c289583401bd609b91392347fda1a2bd60c5016f144868b05fcf77 2033 0ad-data_0.27.0-1.dsc
+ 3e48855ab8e1ef81270338462c8270b015213f14f5e054aab92ad74d5ea59dea 1367701984 0ad-data_0.27.0.orig.tar.xz
+ a7457dbfcec1dea53e6a88c326fc51543cc74926a5cd1c89982770d4bef776bb 13496 0ad-data_0.27.0-1.debian.tar.xz
+Homepage: https://play0ad.com/
+Package-List: 
+ 0ad-data deb games optional arch=all
+ 0ad-data-common deb games optional arch=all
+Directory: pool/main/0/0ad-data
+Priority: source
+Section: games
+
+Package: 0install-solver
+Binary: lib0install-solver-ocaml-dev, lib0install-solver-ocaml
+Version: 2.18-1
+Maintainer: Debian OCaml Maintainers <debian-ocaml-maint@lists.debian.org>
+Uploaders: Stéphane Glondu <glondu@debian.org>
+Build-Depends: debhelper-compat (= 13), ocaml, ocaml-dune, libounit-ocaml-dev <!nocheck>, dh-ocaml (>= 2)
+Architecture: any
+Standards-Version: 4.7.0
+Format: 3.0 (quilt)
+Files:
+ add6dbb66fb108533e8652d485d5c557 1843 0install-solver_2.18-1.dsc
+ 030edc9b1d3676c06d51397ffb5a737d 452385 0install-solver_2.18.orig.tar.bz2
+ 0d82a2013e8382bb52f7052cb8bef973 1744 0install-solver_2.18-1.debian.tar.xz
+Vcs-Browser: https://salsa.debian.org/ocaml-team/0install-solver
+Vcs-Git: https://salsa.debian.org/ocaml-team/0install-solver.git
+Checksums-Sha256:
+ b6592bf1b73d324cdbca7e309443f84459fc19e4d8a875b6c359e23a7a6be75a 1843 0install-solver_2.18-1.dsc
+ 648c4b318c1a26dfcb44065c226ab8ca723795924ad80a3bf39ae1ce0e9920c3 452385 0install-solver_2.18.orig.tar.bz2
+ fa9f2ab083d18eaa80a9371d2d973270e9825f853411ce1e964aacad13ee5a5b 1744 0install-solver_2.18-1.debian.tar.xz
+Homepage: https://docs.0install.net/developers/solver/
+Package-List: 
+ lib0install-solver-ocaml deb ocaml optional arch=any
+ lib0install-solver-ocaml-dev deb ocaml optional arch=any
+Directory: pool/main/0/0install-solver
+Priority: optional
+Section: misc
+
+Package: 0xffff
+Binary: 0xffff
+Version: 0.9-1
+Maintainer: Sebastian Reichel <sre@debian.org>
+Build-Depends: debhelper-compat (= 13), libusb-dev
+Architecture: any
+Standards-Version: 4.5.1
+Format: 3.0 (quilt)
+Files:
+ 25dcf8e15bc9794a5f39b6293d3565bf 1812 0xffff_0.9-1.dsc
+ 731f5d3011b2f054b4378e4375a2e77d 64845 0xffff_0.9.orig.tar.gz
+ 391d2ccf91390d724c883dcda311b36c 5144 0xffff_0.9-1.debian.tar.xz
+Vcs-Browser: https://salsa.debian.org/debian/0xffff
+Vcs-Git: https://salsa.debian.org/debian/0xffff.git
+Checksums-Sha256:
+ b726d5f4d8c36e98669a3fa0205bd3e2c63c71889a4a06de9a2b5f8e1a458df1 1812 0xffff_0.9-1.dsc
+ 2494885f399b12659d3e148c681dc782a4056dc32799b0bbf721a90063547882 64845 0xffff_0.9.orig.tar.gz
+ 13e18f3eacbcd2a48c789226fd603fb023a96d340b9d24a52f67eb1eb36f1046 5144 0xffff_0.9-1.debian.tar.xz
+Homepage: https://github.com/pali/0xFFFF
+Package-List: 
+ 0xffff deb misc optional arch=any
+Directory: pool/main/0/0xffff
+Priority: source
+Section: misc
+
+Package: 2048
+Binary: 2048
+Version: 1.0.3-1
+Maintainer: Debian Games Team <pkg-games-devel@lists.alioth.debian.org>
+Uploaders: Ricardo Mones <mones@debian.org>
+Build-Depends: debhelper-compat (= 13)
+Architecture: any
+Standards-Version: 4.7.2
+Format: 3.0 (quilt)
+Files:
+ 8ceff261ea61053cd72e88617840655b 1851 2048_1.0.3-1.dsc
+ 985dbe50d12e05167e0991379a22810e 8796 2048_1.0.3.orig.tar.xz
+ b243fa4abf00bd9c59d0acf2c36e87b1 4148 2048_1.0.3-1.debian.tar.xz
+Vcs-Browser: https://salsa.debian.org/games-team/2048
+Vcs-Git: https://salsa.debian.org/games-team/2048.git
+Checksums-Sha256:
+ cd7a8e1e7a08bc7028090c4fbe44f5c68a5ae237a6ee1c5df595604e987c1968 1851 2048_1.0.3-1.dsc
+ 1bc6e0ff98e253624d82934c6f2b789ac8dabf2c17b9d39e5b2714fe386a2542 8796 2048_1.0.3.orig.tar.xz
+ e325a8d6d458029b2382397c17773e86b0609570e1ae91a17460b7bb44a4b0ad 4148 2048_1.0.3-1.debian.tar.xz
+Homepage: https://github.com/mevdschee/2048.c
+Package-List: 
+ 2048 deb games optional arch=any
+Directory: pool/main/2/2048
+Priority: extra
+Section: misc
+
+Package: 2048-qt
+Binary: 2048-qt
+Version: 0.1.6-2
+Maintainer: Alejandro Garrido Mota <alejandro@debian.org>
+Build-Depends: debhelper (>= 12~), qtbase5-dev, qtdeclarative5-dev
+Architecture: any
+Standards-Version: 4.3.0
+Format: 3.0 (quilt)
+Files:
+ ef38a72d50b447a8f0434ad6965b908f 1861 2048-qt_0.1.6-2.dsc
+ cca8ebf496c70a2c1a56fbe9e893062b 1863953 2048-qt_0.1.6.orig.tar.gz
+ 4ad5ba7027cc6efe137a6dea59a6555a 4824 2048-qt_0.1.6-2.debian.tar.xz
+Vcs-Browser: https://salsa.debian.org/alejandro/2048-qt
+Vcs-Git: https://salsa.debian.org/alejandro/2048-qt.git
+Checksums-Sha256:
+ f12e2f900aab1666926ce4b68b5d6c405f38c0d3582f680c9f9d1814721380fb 1861 2048-qt_0.1.6-2.dsc
+ 994b472d9798ebcae6b5e5a733f175f0278ab9f2f6cde1511a08335899e8f892 1863953 2048-qt_0.1.6.orig.tar.gz
+ f599bc77507808efd464e749055bd257ba379eeb2a5ab26a3b6c2f85f413ba05 4824 2048-qt_0.1.6-2.debian.tar.xz
+Homepage: https://github.com/xiaoyong/2048-Qt
+Package-List: 
+ 2048-qt deb games optional arch=any
+Directory: pool/main/2/2048-qt
+Priority: optional
+Section: misc
+
+Package: 2ping
+Binary: 2ping
+Version: 4.5-1.2
+Maintainer: Ryan Finnie <ryan@finnie.org>
+Build-Depends: debhelper, debhelper-compat (= 13), dpkg-dev (>= 1.16.1~), python3-pytest, python3-setuptools, python3-all, dh-python, bash-completion
+Architecture: all
+Standards-Version: 4.5.0
+Format: 3.0 (quilt)
+Files:
+ ae82f5d73aca504b36e750efb6b0f2d0 2280 2ping_4.5-1.2.dsc
+ 80889d373d3ef6a50221cc62ca09fa7d 77771 2ping_4.5.orig.tar.gz
+ 27a98b9e4e6a18cb3526f7dec5e69671 833 2ping_4.5.orig.tar.gz.asc
+ f31e9ed60784e6471515cc36ee808f80 6712 2ping_4.5-1.2.debian.tar.xz
+Vcs-Browser: https://salsa.debian.org/rfinnie/2ping-pkg-debian
+Vcs-Git: https://salsa.debian.org/rfinnie/2ping-pkg-debian.git
+Checksums-Sha256:
+ 3ec60e903f5a11dca07fc0ead98e6a3460844cafa93fa0123f5b3ce6e880c541 2280 2ping_4.5-1.2.dsc
+ 867009928bf767d36279f90ff8f891855804c0004849f9554ac77fcd7f0fdb7b 77771 2ping_4.5.orig.tar.gz
+ 90c76b504b4ae472e8a69aa450349805d0fccc5735873070a79a87dc76eff79a 833 2ping_4.5.orig.tar.gz.asc
+ 5a47df75ede3413aa52e543c0ba24fbd507dd704f1814a3e38174961a166cf5f 6712 2ping_4.5-1.2.debian.tar.xz
+Homepage: https://www.finnie.org/software/2ping/
+Package-List: 
+ 2ping deb net optional arch=all
+Testsuite: autopkgtest
+Testsuite-Triggers: python3-distro, python3-dnspython, python3-netifaces, python3-pycryptodome, python3-systemd
+Directory: pool/main/2/2ping
+Priority: source
+Section: net
+
+Package: 2vcard
+Binary: 2vcard
+Version: 0.6-5
+Maintainer: Debian QA Group <packages@qa.debian.org>
+Build-Depends: debhelper-compat (= 13)
+Architecture: all
+Standards-Version: 4.7.0
+Format: 3.0 (quilt)
+Files:
+ d978a0546750e6faedf76fe07186eaf3 1818 2vcard_0.6-5.dsc
+ 0b09d196fbb0bbcb8e3cf7ca5f0e3711 10471 2vcard_0.6.orig.tar.gz
+ 20eb578d2c8cb0983465d8139677147a 5024 2vcard_0.6-5.debian.tar.xz
+Vcs-Browser: https://salsa.debian.org/debian/2vcard
+Vcs-Git: https://salsa.debian.org/debian/2vcard.git
+Checksums-Sha256:
+ e02e2d020103fdeb4e821af998da172ee31907c37046ee0452c698de16471661 1818 2vcard_0.6-5.dsc
+ 36edf243e5a4e497a26508ef3398621600ce40d4120482da9ca1914b2378448c 10471 2vcard_0.6.orig.tar.gz
+ 5c4db0d38681dcdcaa51a640d49d3a599a0e1547432c6b7c3fadf8f57db65eec 5024 2vcard_0.6-5.debian.tar.xz
+Homepage: https://www.netmeister.org/apps/2vcard/
+Package-List: 
+ 2vcard deb utils optional arch=all
+Testsuite: autopkgtest
+Directory: pool/main/2/2vcard
+Priority: source
+Section: utils
+
+Package: 3270font
+Binary: fonts-3270
+Version: 3.0.1-1
+Maintainer: Debian Fonts Task Force <debian-fonts@lists.debian.org>
+Uploaders: Adam Borowski <kilobyte@angband.pl>
+Build-Depends: debhelper-compat (= 13), fontforge-nox | fontforge
+Architecture: all
+Standards-Version: 4.6.1
+Format: 3.0 (quilt)
+Files:
+ 32d72b2980e7566bb986a9cf890d5039 1940 3270font_3.0.1-1.dsc
+ e1c81d3a2b97cc47f2be3e16929d81b8 1987534 3270font_3.0.1.orig.tar.gz
+ 6e12d426abd8835fa5ad49be055dec1f 4004 3270font_3.0.1-1.debian.tar.xz
+Vcs-Browser: https://github.com/kilobyte/3270font/tree/debian
+Vcs-Git: https://github.com/kilobyte/3270font.git -b debian
+Checksums-Sha256:
+ 49c35626fb2b82b87b95e8afd74f8463da7a52fd4571f70377fcb98bb5d4a2c8 1940 3270font_3.0.1-1.dsc
+ 744b6faf38dc51226d437687b5fc56df0ebc9d0b927c9fb0297e89eddf518da4 1987534 3270font_3.0.1.orig.tar.gz
+ b13744393a48c859128bfcfcaee5b5ba9965894390b799d83a21880b477c405a 4004 3270font_3.0.1-1.debian.tar.xz
+Homepage: https://github.com/rbanffy/3270font
+Package-List: 
+ fonts-3270 deb fonts optional arch=all
+Directory: pool/main/3/3270font
+Priority: optional
+Section: misc
+
+Package: 389-ds-base
+Binary: 389-ds, 389-ds-base-libs, 389-ds-base-dev, 389-ds-base, python3-lib389, cockpit-389-ds
+Version: 3.1.2+dfsg1-1+deb13u1
+Maintainer: Debian FreeIPA Team <pkg-freeipa-devel@alioth-lists.debian.net>
+Uploaders: Timo Aaltonen <tjaalton@debian.org>,
+Build-Depends: libcmocka-dev, cargo, debhelper-compat (= 13), dh-cargo, dh-python, doxygen, libbz2-dev, libcrack2-dev, libdb-dev, libevent-dev, libicu-dev, libjson-c-dev, libkrb5-dev, libldap-dev, liblmdb-dev, libltdl-dev, libnspr4-dev, libnss3-dev, libpam0g-dev, libpci-dev, libpcre2-dev, librust-base64-dev, librust-cbindgen-0+default-dev, librust-cc-dev, librust-crossbeam-dev, librust-fernet-dev, librust-jobserver-dev, librust-lru-dev, librust-openssl-dev, librust-parking-lot-dev, librust-paste-dev, librust-rand-dev, librust-smallvec-dev, librust-tokio-dev, librust-clap-3-dev, libsasl2-dev, libsnmp-dev, libssl-dev, libsystemd-dev, pkgconf, python3-all-dev, python3-argcomplete, python3-argparse-manpage, python3-cryptography, python3-dateutil, python3-ldap, python3-packaging, python3-selinux, python3-sepolicy, python3-setuptools, rsync, rustc, zlib1g-dev
+Architecture: any all
+Standards-Version: 4.6.0
+Format: 3.0 (quilt)
+Files:
+ 18dae3fdbbcd382f4c35fb44ccd5463b 3168 389-ds-base_3.1.2+dfsg1-1+deb13u1.dsc
+ 27f4dd0be4d3f22eaa66ce451c57aa52 5371948 389-ds-base_3.1.2+dfsg1.orig.tar.xz
+ 2082e8e038bac9b164d304760fd07aa8 834184 389-ds-base_3.1.2+dfsg1-1+deb13u1.debian.tar.xz
+Vcs-Browser: https://salsa.debian.org/freeipa-team/389-ds-base
+Vcs-Git: https://salsa.debian.org/freeipa-team/389-ds-base.git
+Checksums-Sha256:
+ bd60c6a163b44ade7776f0eba073765515b254fc5f8d80e3cfe6cf7e26d411e4 3168 389-ds-base_3.1.2+dfsg1-1+deb13u1.dsc
+ 6ab3be41790fc505852463574a93a7f46280487d1e7e31aa0b55ec4edf9cbc3e 5371948 389-ds-base_3.1.2+dfsg1.orig.tar.xz
+ 9a053a2134af203ebd572239344a63050ff08e940c6d3b01b357bf082e94e79b 834184 389-ds-base_3.1.2+dfsg1-1+deb13u1.debian.tar.xz
+Homepage: https://directory.fedoraproject.org
+Package-List: 
+ 389-ds deb net optional arch=all
+ 389-ds-base deb net optional arch=any
+ 389-ds-base-dev deb libdevel optional arch=any
+ 389-ds-base-libs deb libs optional arch=any
+ cockpit-389-ds deb net optional arch=all
+ python3-lib389 deb net optional arch=all
+Testsuite: autopkgtest
+Directory: pool/main/3/389-ds-base
+Priority: source
+Section: net
+
+Package: curl
+Binary: curl, libcurl4t64, libcurl3t64-gnutls, libcurl4-openssl-dev, libcurl4-gnutls-dev, libcurl4-doc
+Version: 8.14.1-2+deb13u5
+Maintainer: Debian Curl Maintainers <team+curl@tracker.debian.org>
+Uploaders: Carlos Henrique Lima Melara <charlesmelara@riseup.net>, Samuel Henrique <samueloph@debian.org>, Sergio Durigan Junior <sergiodj@debian.org>
+Build-Depends: dpkg-dev (>= 1.22.5), debhelper-compat (= 13), autoconf, automake, ca-certificates, groff-base, libbrotli-dev, libgnutls28-dev, libidn2-dev, libkrb5-dev, libldap2-dev <!pkg.curl.noldap>, libnghttp2-dev, libpsl-dev, librtmp-dev, libssh2-1-dev, libssl-dev, libtool, libzstd-dev, locales-all <!nocheck>, libngtcp2-dev (>= 1.2.0), libngtcp2-crypto-gnutls-dev (>= 1.2.0), libnghttp3-dev (>= 1.1.0), openssh-server <!nocheck>, python3:native <!nocheck>, python3-impacket [!alpha !hppa !m68k !sh4] <!nocheck>, gnutls-bin [!ppc64el] <!nocheck>, quilt, stunnel4 <!nocheck>, zlib1g-dev
+Build-Conflicts: autoconf2.13, automake1.4
+Architecture: any all
+Standards-Version: 4.7.2
+Format: 3.0 (quilt)
+Files:
+ be68351e4d3a4d094e77331b05a4a317 3263 curl_8.14.1-2+deb13u5.dsc
+ 745dfc1da8c44eb9ce6ede16fd102c32 4250332 curl_8.14.1.orig.tar.gz
+ e90da3c198bfec67be08392e2a974103 488 curl_8.14.1.orig.tar.gz.asc
+ 7372cbf30b98b036c5e37828552f9b6c 72312 curl_8.14.1-2+deb13u5.debian.tar.xz
+Vcs-Browser: https://salsa.debian.org/debian/curl
+Vcs-Git: https://salsa.debian.org/debian/curl.git
+Checksums-Sha256:
+ 9a9a2c95cdc8b5d76892c70858f25eaf2dc0b0a475a1e43e0b4ad428414752df 3263 curl_8.14.1-2+deb13u5.dsc
+ 6766ada7101d292b42b8b15681120acd68effa4a9660935853cf6d61f0d984d4 4250332 curl_8.14.1.orig.tar.gz
+ 39cc2ec8ddc39d04e3e7101bbed46d858d0875cbb297a6bfa20959fa2bc7d5c7 488 curl_8.14.1.orig.tar.gz.asc
+ ebdfcfab1c2001c7a539fe2a4044dbf666a544393f191bedce9ee2d07c4ea925 72312 curl_8.14.1-2+deb13u5.debian.tar.xz
+Homepage: https://curl.se/
+Package-List: 
+ curl deb web optional arch=any
+ libcurl3t64-gnutls deb libs optional arch=any
+ libcurl4-doc deb doc optional arch=all
+ libcurl4-gnutls-dev deb libdevel optional arch=any
+ libcurl4-openssl-dev deb libdevel optional arch=any
+ libcurl4t64 deb libs optional arch=any
+Testsuite: autopkgtest
+Testsuite-Triggers: @builddeps@, build-essential, gcc, libc-dev, libcurl-dev, libldap-dev, pkgconf, slapd
+Extra-Source-Only: yes
+Directory: pool/main/c/curl
+Priority: source
+Section: libs
+
+Package: curl
+Binary: curl, libcurl4t64, libcurl3t64-gnutls, libcurl4-openssl-dev, libcurl4-gnutls-dev, libcurl4-doc
+Version: 8.14.1-2+deb13u7
+Maintainer: Debian Curl Maintainers <team+curl@tracker.debian.org>
+Uploaders: Carlos Henrique Lima Melara <charlesmelara@riseup.net>, Samuel Henrique <samueloph@debian.org>, Sergio Durigan Junior <sergiodj@debian.org>
+Build-Depends: dpkg-dev (>= 1.22.5), debhelper-compat (= 13), autoconf, automake, ca-certificates, groff-base, libbrotli-dev, libgnutls28-dev, libidn2-dev, libkrb5-dev, libldap2-dev <!pkg.curl.noldap>, libnghttp2-dev, libpsl-dev, librtmp-dev, libssh2-1-dev, libssl-dev, libtool, libzstd-dev, locales-all <!nocheck>, libngtcp2-dev (>= 1.2.0), libngtcp2-crypto-gnutls-dev (>= 1.2.0), libnghttp3-dev (>= 1.1.0), openssh-server <!nocheck>, python3:native <!nocheck>, python3-impacket [!alpha !hppa !m68k !sh4] <!nocheck>, gnutls-bin [!ppc64el] <!nocheck>, quilt, stunnel4 <!nocheck>, zlib1g-dev
+Build-Conflicts: autoconf2.13, automake1.4
+Architecture: any all
+Standards-Version: 4.7.2
+Format: 3.0 (quilt)
+Files:
+ 8ccac33cd3cee853931db1f292157cc4 3263 curl_8.14.1-2+deb13u7.dsc
+ 745dfc1da8c44eb9ce6ede16fd102c32 4250332 curl_8.14.1.orig.tar.gz
+ e90da3c198bfec67be08392e2a974103 488 curl_8.14.1.orig.tar.gz.asc
+ 65d0a16929c6dc1d0030d27cbc65893b 75756 curl_8.14.1-2+deb13u7.debian.tar.xz
+Vcs-Browser: https://salsa.debian.org/debian/curl
+Vcs-Git: https://salsa.debian.org/debian/curl.git
+Checksums-Sha256:
+ a559b829ff852b2ee1ac0e448b5d9c18e0f94875bc820d037609d4d807ac6f57 3263 curl_8.14.1-2+deb13u7.dsc
+ 6766ada7101d292b42b8b15681120acd68effa4a9660935853cf6d61f0d984d4 4250332 curl_8.14.1.orig.tar.gz
+ 39cc2ec8ddc39d04e3e7101bbed46d858d0875cbb297a6bfa20959fa2bc7d5c7 488 curl_8.14.1.orig.tar.gz.asc
+ e0f627ee2b9ae61078b2835edc25c8b94a0b57e180a1bc72dd8636ef260c370b 75756 curl_8.14.1-2+deb13u7.debian.tar.xz
+Homepage: https://curl.se/
+Package-List: 
+ curl deb web optional arch=any
+ libcurl3t64-gnutls deb libs optional arch=any
+ libcurl4-doc deb doc optional arch=all
+ libcurl4-gnutls-dev deb libdevel optional arch=any
+ libcurl4-openssl-dev deb libdevel optional arch=any
+ libcurl4t64 deb libs optional arch=any
+Testsuite: autopkgtest
+Testsuite-Triggers: @builddeps@, build-essential, gcc, libc-dev, libcurl-dev, libldap-dev, pkgconf, slapd
+Directory: pool/main/c/curl
+Priority: source
+Section: libs

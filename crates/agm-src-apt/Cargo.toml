@@ -11,3 +11,7 @@ workspace = true
 
 [dependencies]
 agm-core = { path = "../agm-core" }
+
+[dev-dependencies]
+# The real `InRelease` fixtures are parsed as the sync will: verified first.
+agm-sign = { path = "../agm-sign" }

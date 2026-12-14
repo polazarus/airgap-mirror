@@ -1,0 +1,190 @@
+Package: 0ad-data
+Version: 0.27.0-1
+Installed-Size: 3433612
+Maintainer: Debian Games Team <pkg-games-devel@lists.alioth.debian.org>
+Architecture: all
+Pre-Depends: dpkg (>= 1.15.6~)
+Suggests: 0ad
+Description: Real-time strategy game of ancient warfare (data files)
+Multi-Arch: foreign
+Homepage: https://play0ad.com/
+Description-md5: 26581e685027d5ae84824362a4ba59ee
+Tag: role::app-data
+Section: games
+Priority: optional
+Filename: pool/main/0/0ad-data/0ad-data_0.27.0-1_all.deb
+Size: 1389812248
+MD5sum: 8bc5ae2a785f8a88e4c6a1ecc1e0e245
+SHA256: 7a25d66175bdc75cbd6a90e98b71dcb0d76f7763c589bd71880503f1c6185e4c
+
+Package: 0ad-data-common
+Source: 0ad-data
+Version: 0.27.0-1
+Installed-Size: 2429
+Maintainer: Debian Games Team <pkg-games-devel@lists.alioth.debian.org>
+Architecture: all
+Replaces: 0ad-data (<< 0.0.12-1~)
+Depends: fonts-dejavu-core | ttf-dejavu-core, fonts-freefont-ttf | ttf-freefont, fonts-texgyre | tex-gyre
+Pre-Depends: dpkg (>= 1.15.6~)
+Suggests: 0ad
+Breaks: 0ad-data (<< 0.0.12-1~)
+Description: Real-time strategy game of ancient warfare (common data files)
+Multi-Arch: foreign
+Homepage: https://play0ad.com/
+Description-md5: 8d014b839c4c4e9b6f82c7512d7e3496
+Tag: game::strategy, role::app-data, role::program, use::gameplaying
+Section: games
+Priority: optional
+Filename: pool/main/0/0ad-data/0ad-data-common_0.27.0-1_all.deb
+Size: 779452
+MD5sum: ba44c5d8f88845662e2be65011d44b0b
+SHA256: 90f8919a2c976214c7fdc289c8ea9063e521e0bb46af3968e7ee9f2b5fb3fd26
+
+Package: 2ping
+Version: 4.5-1.2
+Installed-Size: 155
+Maintainer: Ryan Finnie <ryan@finnie.org>
+Architecture: all
+Depends: python3:any, python3-pkg-resources, lsb-base (>= 3.0-6)
+Recommends: python3-distro, python3-dnspython, python3-netifaces
+Suggests: python3-pycryptodome, python3-systemd
+Description: Ping utility to determine directional packet loss
+Homepage: https://www.finnie.org/software/2ping/
+Description-md5: 2543c220a763445976d1348c5b593743
+Tag: implemented-in::perl, interface::commandline, protocol::ip,
+ role::program, scope::utility, use::analysing, use::measuring,
+ works-with::network-traffic
+Section: net
+Priority: optional
+Filename: pool/main/2/2ping/2ping_4.5-1.2_all.deb
+Size: 33648
+MD5sum: 1d6a6db7e2a222fdb71d7edbfc24cf87
+SHA256: 2adf9f5e3237593e4a2343f9a87c28d6a45e7a9b82f005fce5459c88cbfa9e0b
+
+Package: 2vcard
+Version: 0.6-5
+Installed-Size: 52
+Maintainer: Debian QA Group <packages@qa.debian.org>
+Architecture: all
+Depends: perl:any
+Description: convert an addressbook to VCARD file format
+Multi-Arch: foreign
+Homepage: https://www.netmeister.org/apps/2vcard/
+Description-md5: 772b42c5a35b82967966265253189059
+Tag: implemented-in::perl, role::program, use::converting, works-with::pim
+Section: utils
+Priority: optional
+Filename: pool/main/2/2vcard/2vcard_0.6-5_all.deb
+Size: 13988
+MD5sum: 5eb79043274b18066accd0d97eba6a08
+SHA256: f9e82690d36aa5d11dc65bed505c2dae01a6ecc0a9c40dbd26e3a01f3c840b97
+
+Package: fonts-3270
+Source: 3270font
+Version: 3.0.1-1
+Installed-Size: 775
+Maintainer: Debian Fonts Task Force <debian-fonts@lists.debian.org>
+Architecture: all
+Description: monospaced font based on IBM 3270 terminals
+Multi-Arch: foreign
+Homepage: https://github.com/rbanffy/3270font
+Description-md5: ee5f05e9172509d63dcb4f7ecb71ae03
+Tag: made-of::font, role::data, x11::font
+Section: fonts
+Priority: optional
+Filename: pool/main/3/3270font/fonts-3270_3.0.1-1_all.deb
+Size: 184620
+MD5sum: 615f3c062a67a400e25c53cb606639ab
+SHA256: d182dd722580251486253c97c6664e7fd743761a9be3a3479a1ed3177982ead1
+
+Package: 389-ds
+Source: 389-ds-base
+Version: 3.1.2+dfsg1-1+deb13u1
+Installed-Size: 43
+Maintainer: Debian FreeIPA Team <pkg-freeipa-devel@alioth-lists.debian.net>
+Architecture: all
+Depends: 389-ds-base, cockpit-389-ds
+Description: 389 Directory Server suite - metapackage
+Homepage: https://directory.fedoraproject.org
+Description-md5: 72b0f037b5c7bab3e3a681a127817467
+Tag: role::metapackage, security::authentication, system::server
+Section: net
+Priority: optional
+Filename: pool/main/3/389-ds-base/389-ds_3.1.2+dfsg1-1+deb13u1_all.deb
+Size: 14660
+MD5sum: d7ade21a94a5a3d98fcecd03ed0a7be4
+SHA256: 4c98a53f71ae2debba85f9582f00d422414334c641f3b807f6b68b0c08335dbf
+
+Package: cockpit-389-ds
+Source: 389-ds-base
+Version: 3.1.2+dfsg1-1+deb13u1
+Installed-Size: 876
+Maintainer: Debian FreeIPA Team <pkg-freeipa-devel@alioth-lists.debian.net>
+Architecture: all
+Depends: cockpit, libjs-bootstrap, libjs-c3, libjs-d3, libjs-jquery-datatables, libjs-jquery-datatables-extensions, libjs-jquery-jstree, libjs-moment, libnss3-tools, python3, python3-lib389
+Description: Cockpit user interface for 389 Directory Server
+Multi-Arch: foreign
+Homepage: https://directory.fedoraproject.org
+Description-md5: 29c953a4198b73567ac827862c4a3e0f
+Section: net
+Priority: optional
+Filename: pool/main/3/389-ds-base/cockpit-389-ds_3.1.2+dfsg1-1+deb13u1_all.deb
+Size: 858980
+MD5sum: 4747814bc7b26d4a70e2a9c4d176cbba
+SHA256: d7f87d9aa2cc62c967965b9d85cdc75d5d9b013bb009e6e31e839389e5998d0c
+
+Package: python3-lib389
+Source: 389-ds-base
+Version: 3.1.2+dfsg1-1+deb13u1
+Installed-Size: 2439
+Maintainer: Debian FreeIPA Team <pkg-freeipa-devel@alioth-lists.debian.net>
+Architecture: all
+Replaces: 389-ds-base (<< 1.4.0.18-1~), python-lib389 (<< 1.3.7.8)
+Depends: python3-argcomplete, python3-argparse-manpage, python3-cryptography, python3-dateutil, python3-distro, python3-ldap, python3-pkg-resources, python3-pyasn1, python3-pyasn1-modules, python3:any, libnss3-tools, openssl, python3-packaging, python3-pytest
+Conflicts: 389-ds-base (<< 1.4.0.18-1~), python-lib389 (<< 1.3.7.8)
+Description: Python3 module for accessing and configuring the 389 Directory Server
+Homepage: https://directory.fedoraproject.org
+Description-md5: 312a10ddcf41c03aed17c8e2759b4410
+Section: net
+Priority: optional
+Filename: pool/main/3/389-ds-base/python3-lib389_3.1.2+dfsg1-1+deb13u1_all.deb
+Size: 414860
+MD5sum: fc8fc14cf60d12e98ce105fbc6112f0a
+SHA256: c065f888f85c9eecaa64e1dfd0027899d7e2f9df358fbd270ffcca41f1834ff2
+
+Package: 4ti2-doc
+Source: 4ti2
+Version: 1.6.10+ds-1.1
+Installed-Size: 420
+Maintainer: Debian Math Team <team+math@tracker.debian.org>
+Architecture: all
+Suggests: lib4ti2-dev (= 1.6.10+ds-1.1), 4ti2 (= 1.6.10+ds-1.1), pdf-viewer
+Description: mathematical tool suite for problems on linear spaces -- user guide
+Multi-Arch: foreign
+Homepage: https://4ti2.github.io/
+Description-md5: 91b1a130272354c0655306a2fe0d9ca3
+Section: doc
+Priority: optional
+Filename: pool/main/4/4ti2/4ti2-doc_1.6.10+ds-1.1_all.deb
+Size: 358404
+MD5sum: 2649c8c6c923f3ecddaf82c8aa3dcf21
+SHA256: c043b15af808b1e6beff24ae59cd12bec83285b5fc86b8e31275c9bbf12fb987
+
+Package: 7kaa-data
+Source: 7kaa
+Version: 2.15.6+ds-2
+Installed-Size: 117159
+Maintainer: Debian Games Team <pkg-games-devel@lists.alioth.debian.org>
+Architecture: all
+Recommends: 7kaa
+Description: Seven Kingdoms: Ancient Adversaries - game data
+Multi-Arch: foreign
+Homepage: https://www.7kfans.com/
+Description-md5: d2c38d2cd63cff84979e509f902ba6c8
+Tag: role::app-data
+Section: games
+Priority: optional
+Filename: pool/main/7/7kaa/7kaa-data_2.15.6+ds-2_all.deb
+Size: 43330328
+MD5sum: b0d2b2de0201079708e9816b4549cc17
+SHA256: aca16adfc93f063a49ed0d2de31fec7e0909ceb5da501ba602cdc23c03b17df3

@@ -4,9 +4,11 @@
 //! An apt snapshot is built from two upstream files and the plan they
 //! give:
 //!
-//! - the `Release` file of a suite, or its signed `InRelease` twin, which
-//!   names the suite, its architectures and the checksums of its indexes.
-//!   [`parse_release`] reads it.
+//! - the `Release` file of a suite, which names the suite, its
+//!   architectures and the checksums of its indexes. [`parse_release`]
+//!   reads it: the text of `InRelease` once its signature is checked
+//!   (`agm_sign::upstream::verify_cleartext` returns it), never the signed
+//!   file itself.
 //! - the `Packages` index of one component and architecture, one stanza
 //!   per package. [`parse_packages`] reads it.
 //! - the snapshot plan: [`plan_snapshot`] for the suite's metadata and
@@ -83,6 +85,12 @@ pub enum Error {
         /// What is wrong with its value.
         what: &'static str,
     },
+    /// The file is still signed: a line of `OpenPGP` armor. Its signature is
+    /// checked first, and the text that check returns is what is parsed.
+    Signed {
+        /// The 1-based line of the armor.
+        line: usize,
+    },
     /// Two lines of the `SHA256` section name the same path.
     DuplicatePath {
         /// The 1-based line of the second one.
@@ -101,6 +109,10 @@ impl fmt::Display for Error {
             } => write!(f, "line {line}: missing {field:?}"),
             Error::MissingField { line: None, field } => write!(f, "missing {field:?}"),
             Error::Malformed { line, field, what } => write!(f, "line {line}: {field:?}: {what}"),
+            Error::Signed { line } => write!(
+                f,
+                "line {line}: a signed file; parse the text its signature check returns"
+            ),
             Error::DuplicatePath { line, path } => {
                 write!(f, "line {line}: duplicate path {path:?}")
             }
@@ -155,7 +167,11 @@ fn parse_size(token: &str, line: usize, field: &'static str) -> Result<u64, Erro
     })
 }
 
-/// Parse a `Release` or `InRelease` file (DESIGN §7.2, protocol §3.3).
+/// Parse a `Release` file, or the signed text of an `InRelease` (DESIGN
+/// §7.2, protocol §3.3).
+///
+/// A signed `InRelease` is refused: its text is read only after its
+/// signature is checked, and the check returns the text to parse.
 ///
 /// The file is a `Field: value` text format. This reads `Suite`,
 /// `Codename`, `Date`, `Architectures` and `Components`, and the
@@ -169,7 +185,8 @@ fn parse_size(token: &str, line: usize, field: &'static str) -> Result<u64, Erro
 /// choice.
 ///
 /// # Errors
-/// Returns [`Error::MissingField`] when `Suite`, `Codename`,
+/// Returns [`Error::Signed`] for a line of `OpenPGP` armor,
+/// [`Error::MissingField`] when `Suite`, `Codename`,
 /// `Architectures`, `Components` or the `SHA256` section is absent,
 /// [`Error::Malformed`] when a `SHA256` line is not `<hash> <size>
 /// <path>`, its hash is not 64 lowercase hex characters or its size is
@@ -187,6 +204,9 @@ pub fn parse_release(text: &str) -> Result<ReleaseFile, Error> {
     let mut has_sha256_section = false;
     for (number, raw) in text.lines().enumerate() {
         let line = number + 1;
+        if raw.starts_with("-----BEGIN PGP") {
+            return Err(Error::Signed { line });
+        }
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;

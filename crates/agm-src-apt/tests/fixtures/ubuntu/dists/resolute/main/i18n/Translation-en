@@ -1,0 +1,413 @@
+Package: 3cpio
+Description-md5: faa71d955e6c1333d395f19500e0e98f
+Description-en: Manage initrd cpio archives
+ 3cpio is a tool to manage initramfs cpio files for the Linux kernel. The Linux
+ kernel's initramfs buffer format is based around the newc or crc cpio formats.
+ Multiple cpio archives can be concatenated and the last archive can be
+ compressed. Different compression algorithms can be used depending on what
+ support was compiled into the Linux kernel. 3cpio is tailored to initramfs
+ cpio files and will not gain support for other cpio formats.
+ .
+ 3cpio supports creating, examining, listing, and extracting the content of
+ the initramfs cpio.
+
+Package: accountsservice
+Description-md5: 8aeed0a03c7cd494f0c4b8d977483d7e
+Description-en: query and manipulate user account information
+ The AccountService project provides a set of D-Bus
+ interfaces for querying and manipulating user account
+ information and an implementation of these interfaces,
+ based on the useradd, usermod and userdel commands.
+
+Package: acct
+Description-md5: a8f7cb7549ff65cf52109256666a48dd
+Description-en: GNU Accounting utilities for process and login accounting
+ GNU Accounting Utilities is a set of utilities which reports and summarizes
+ data about process execution statistics and user connect times.
+ .
+ "Process accounting" provides summaries of system resource usage based on the
+ commands executed on the system. "Login accounting" provides summaries of
+ system resource usage based on connect time.
+ .
+ The 'last' command is provided by the wtmpdb package and not included here.
+ The 'ac' login accounting tool is not effective on current Debian systems
+ since the transition to wtmpdb but can be used for forensic purposes.
+
+Package: acl
+Description-md5: b83fc53f6059dbeb88f11752e70968e7
+Description-en: access control list - utilities
+ This package contains the getfacl and setfacl utilities needed for
+ manipulating access control lists. It also contains the chacl IRIX
+ compatible utility.
+
+Package: acpid
+Description-md5: 6a7c4e4695f570d8fbcaec667cdcfcfe
+Description-en: Advanced Configuration and Power Interface event daemon
+ Modern computers support the Advanced Configuration and Power Interface (ACPI)
+ to allow intelligent power management on your system and to query battery and
+ configuration status.
+ .
+ ACPID is a completely flexible, totally extensible daemon for delivering
+ ACPI events. It listens on netlink interface (or on the deprecated file
+ /proc/acpi/event), and when an event occurs, executes programs to handle the
+ event. The programs it executes are configured through a set of configuration
+ files, which can be dropped into place by packages or by the admin.
+
+Package: adcli
+Description-md5: 3f005076e7a98a598f65545cbab3b448
+Description-en: Tool for performing actions on an Active Directory domain
+ This tool allows the administrator to join the local machine to an Active
+ Directory (AD) domain. It's taking care of creating the computer account on the
+ domain and adjusting the kerberos (keytab) configuration.
+ .
+ It also allows the domain administrator to manage the users or the groups and
+ the computer accounts in Active Directory (AD) domains.
+
+Package: adduser
+Description-md5: 969d4648bb1d258cd017f65058d5ffe2
+Description-en: add and remove users and groups
+ This package includes the 'adduser' and 'deluser' commands for creating
+ and removing users.
+ .
+ - 'adduser' creates new users and groups and adds existing users to
+ existing groups;
+ - 'deluser' removes users and groups and removes users from a given
+ group.
+ .
+ Adding users with 'adduser' is much easier than adding them manually.
+ 'Adduser' will choose UID and GID values that conform to Debian policy,
+ create a home directory, copy skeletal user configuration, and
+ automate setting initial values for the user's password, real name
+ and so on.
+ .
+ 'Deluser' can back up and remove users' home directories
+ and mail spool or all the files they own on the system.
+ .
+ A custom script can be executed after each of the commands.
+ .
+ 'Adduser' and 'Deluser' are intended to be used by the local
+ administrator in lieu of the tools from the 'useradd' suite, and
+ they provide support for easy use from Debian package maintainer
+ scripts, functioning as kind of a policy layer to make those scripts
+ easier and more stable to write and maintain.
+
+Package: adsys
+Description-md5: 9cb0b39321e000a2d2b61ddc74cad714
+Description-en: AD SYStem integration
+ ADSys is an AD SYStem tool to integrate GPOs with a linux system.
+ It allows one to handle machine and users GPOs, mapping them to dconf keys,
+ apparmor rules, mounts, proxy settings, certificate autoenrollment and running
+ scripts at different points in time.
+
+Package: advancecomp
+Description-md5: 45269d7ed6ff6092f699fce2e0061b74
+Description-en: collection of recompression utilities
+ AdvanceCOMP contains recompression utilities for your .zip archives, .png
+ images, .mng video clips and .gz files.
+ .
+ For recompression, 7-Zip (http://www.7-zip.com) is used, which generally gives
+ 5-10% more compression than zLib.
+
+Package: adwaita-icon-theme
+Description-md5: 1e7ddab69a53a6e2e2f8d8b4538bb88f
+Description-en: default icon theme of GNOME
+ This package contains the default icon theme used by the GNOME desktop.
+ The icons are used in core apps like Settings, Files, and GNOME Shell.
+ .
+ Other apps are recommended to include their own icons using the GNOME
+ Design Team's Icon Development Kit.
+
+Package: aide
+Description-md5: 1d70ba920a3b80bc791be197bf18814c
+Description-en: Advanced Intrusion Detection Environment - dynamic binary
+ AIDE is an intrusion detection system that detects changes to files on
+ the local system. It creates a database from the regular expression rules
+ that it finds from the config file. Once this database is initialized
+ it can be used to verify the integrity of the files. It has several
+ message digest algorithms (md5, sha1, rmd160, tiger, haval, etc.) that are
+ used to check the integrity of the file. More algorithms can be added
+ with relative ease. All of the usual file attributes can also be checked
+ for inconsistencies.
+
+Package: aide-common
+Description-md5: 7a8490e442a29581e6cca1b191be3f62
+Description-en: Advanced Intrusion Detection Environment - Common files
+ AIDE is an intrusion detection system that detects changes to files on
+ the local system. It creates a database from the regular expression rules
+ that it finds from the config file. Once this database is initialized
+ it can be used to verify the integrity of the files. It has several
+ message digest algorithms (md5, sha1, rmd160, tiger, haval, etc.) that are
+ used to check the integrity of the file. More algorithms can be added
+ with relative ease. All of the usual file attributes can also be checked
+ for inconsistencies.
+ .
+ This package contains base and configuration files that are needed to
+ run the actual binaries.
+ .
+ You will almost certainly want to tweak the configuration file in
+ /etc/aide/aide.conf or drop your own config snippets into
+ /etc/aide/aide.conf.d.
+
+Package: alembic
+Description-md5: 780904efe2d55e6fbbab38b01eb2802e
+Description-en: lightweight database migration tool for SQLAlchemy
+ Alembic is a new database migration tool, written by the author
+ of SQLAlchemy. A migration tool offers the following functionality:
+ .
+ * Can emit ALTER statements to a database in order to change the
+ structure of tables and other constructs
+ * Provides a system whereby "migration scripts" may be constructed;
+ each script indicates a particular series of steps that can
+ "upgrade" a target database to a new version, and optionally a
+ series of steps that can "downgrade" similarly, doing the same
+ steps in reverse.
+ * Allows the scripts to execute in some sequential manner.
+ .
+ This package provides /usr/bin/alembic script and documentation for Alembic,
+ and depends on the python3-alembic package which contains all the actual code
+ (in Python 3) for Alembic to actually work.
+
+Package: alsa-base
+Description-md5: 14d30d1beb8026b3d2636c32c5a92cca
+Description-en: ALSA driver configuration files
+ This package contains various configuration files for
+ the ALSA drivers.
+ .
+ For ALSA to work on a system with a given sound card,
+ there must be an ALSA driver for that card in the kernel.
+ Linux 2.6 as shipped in linux-image packages contains
+ ALSA drivers for all supported sound cards in the form
+ of loadable modules. A custom alsa-modules package can
+ be built from the sources in the alsa-source package
+ using the m-a utility (included in the module-assistant
+ package). Please read the README.Debian file for more
+ information about loading and building modules.
+ .
+ ALSA is the Advanced Linux Sound Architecture.
+
+Package: alsa-topology-conf
+Description-md5: 5b8bf095ff0102805ed804bd0ad47988
+Description-en: ALSA topology configuration files
+ This package contains ALSA topology configuration files that can be used
+ by libasound2 for specific audio hardware.
+ .
+ ALSA is the Advanced Linux Sound Architecture.
+
+Package: alsa-ucm-conf
+Description-md5: 1edd2f0aab3ae775b9d9748f76c78d66
+Description-en: ALSA Use Case Manager configuration files
+ This package contains ALSA Use Case Manager configuration of audio
+ input/output names and routing for specific audio hardware. They can be
+ used with the alsaucm tool.
+ .
+ Installing these configuration files is absolutely necessary to make some
+ sound hardware work. Its installation is highly recommended in order to
+ use ALSA-backed hardware.
+ .
+ ALSA is the Advanced Linux Sound Architecture.
+
+Package: alsa-utils
+Description-md5: 191c05251adf995ad54abb40697664e5
+Description-en: Utilities for configuring and using ALSA
+ Included tools:
+ - alsactl: advanced controls for ALSA sound drivers
+ - alsaloop: create loopbacks between PCM capture and playback devices
+ - alsamixer: curses mixer
+ - alsaucm: alsa use case manager
+ - amixer: command line mixer
+ - amidi: read from and write to ALSA RawMIDI ports
+ - aplay, arecord: command line playback and recording
+ - aplaymidi, arecordmidi: command line MIDI playback and recording
+ - aconnect, aseqnet, aseqdump: command line MIDI sequencer control
+ - iecset: set or dump IEC958 status bits
+ - speaker-test: speaker test tone generator
+ .
+ ALSA is the Advanced Linux Sound Architecture.
+
+Package: amavisd-new
+Description-md5: d95fd9c270e69763b2674a7c7629b731
+Description-en: Interface between MTA and virus scanner/content filters
+ AMaViSd-new is a script that interfaces a mail transport agent (MTA) with
+ zero or more virus scanners, and spamassassin (optional).
+ .
+ It supports all common virus scanners (more than 20 different AVs), with
+ direct talk-to-daemon support for ClamAV, OpenAntiVirus, Trophie, AVG,
+ f-prot, and Sophos AVs.
+ .
+ AMaViSd-new supports all MTAs through its generic SMTP/LMTP filter mode
+ (ideal for postfix and exim).  It is faster and safer to use the SMTP/LMTP
+ filter mode than using the AMaViS pipe client.  It supports sendmail milter
+ through the amavisd-new-milter package.
+
+Package: amd64-microcode
+Description-md5: c5296e9fb6c0cbc6d0e238cd0cf80dc3
+Description-en: Platform firmware and microcode for AMD CPUs and SoCs
+ This package contains microcode patches for AMD AMD64
+ processors.  AMD releases microcode patches to correct
+ processor behavior as documented in the respective processor
+ revision guides.
+ .
+ This package includes the required firmware to enable AMD
+ SEV (Secure Encrypted Virtualization) functionality.
+ .
+ This package also includes AMD TAs (Trusted Applications)
+ required by AMD platform drivers such as AMD PMF (Platform
+ Management Framework).
+ .
+ For Intel processors, please refer to the intel-microcode package.
+
+Package: anacron
+Description-md5: fa1ec89f10f7e1d462277e65ba40f1e1
+Description-en: cron-like program that doesn't go by time
+ Anacron (like "anac(h)ronistic") is a periodic command scheduler.  It
+ executes commands at intervals specified in days.  Unlike cron, it
+ does not assume that the system is running continuously.  It can
+ therefore be used to control the execution of daily, weekly, monthly,
+ and yearly jobs (or anything with a period of n days), on systems that
+ don't run 24 hours a day.  When installed and configured properly,
+ Anacron will make sure that the commands are run at the specified
+ intervals as closely as machine uptime permits.
+ .
+ This package is pre-configured to execute the daily jobs of the
+ Debian system.  You should install this program if your system isn't
+ powered on 24 hours a day to make sure the maintenance jobs of other
+ Debian packages are executed each day.
+
+Package: anope
+Description-md5: 95a7e1fe6464d28773955cb4faff8689
+Description-en: IRC Services designed for flexibility and ease of use
+ Anope offers various services to maintain your IRC network.
+ .
+ The following main services are included: NickServ, ChanServ, MemoServ,
+ OperServ, BotServ, and HostServ.
+ .
+ The following IRC servers are supported:
+ .
+ * Bahamut 1.4.27 or later (including 1.8)
+ * Charybdis 3.4 or later
+ * ircd-hybrid 8.2.23 or later
+ * InspIRCd 1.2 or later
+ * ngIRCd 19.2 or later
+ * Plexus 3 or later
+ * Ratbox 2.0.6 or later
+ * UnrealIRCd 3.2 or later
+
+Package: aodh-api
+Description-md5: 6b8d05cc8a7eaa3240864a08b5d1cd55
+Description-en: OpenStack Telemetry (Ceilometer) Alarming - API server
+ Ceilometer aims to deliver a Single Point Of Contact for billing systems,
+ providing all the counters they need to establish customer billing, across
+ all current and future OpenStack components. The delivery of counters must be
+ traceable and auditable, the counters must be easily extensible to support new
+ projects, and agents doing data collections should be independent of the
+ overall system.
+ .
+ (A ceilometer is an instrument that measures cloud coverage.)
+ .
+ This package contains the API service.
+
+Package: aodh-common
+Description-md5: 4d4a9638c22eafe95e8cdbfdae651022
+Description-en: OpenStack Telemetry (Ceilometer) Alarming - common files
+ Ceilometer aims to deliver a Single Point Of Contact for billing systems,
+ providing all the counters they need to establish customer billing, across
+ all current and future OpenStack components. The delivery of counters must be
+ traceable and auditable, the counters must be easily extensible to support new
+ projects, and agents doing data collections should be independent of the
+ overall system.
+ .
+ (A ceilometer is an instrument that measures cloud coverage.)
+ .
+ This package contains files that are needed for all parts of Aodh.
+
+Package: aodh-doc
+Description-md5: 4ccc03ab50d461abc9243b8af3d07f6a
+Description-en: OpenStack efficient metering counters system - doc
+ Ceilometer aims to deliver a Single Point Of Contact for billing systems,
+ providing all the counters they need to establish customer billing, across
+ all current and future OpenStack components. The delivery of counters must be
+ traceable and auditable, the counters must be easily extensible to support new
+ projects, and agents doing data collections should be independent of the
+ overall system.
+ .
+ (A ceilometer is an instrument that measures cloud coverage.)
+ .
+ This package contains the documentation.
+
+Package: aodh-evaluator
+Description-md5: fe4c736374d97e3e64811d6cf36d5251
+Description-en: OpenStack Telemetry (Ceilometer) Alarming - alarm evaluator
+ Ceilometer aims to deliver a Single Point Of Contact for billing systems,
+ providing all the counters they need to establish customer billing, across
+ all current and future OpenStack components. The delivery of counters must be
+ traceable and auditable, the counters must be easily extensible to support new
+ projects, and agents doing data collections should be independent of the
+ overall system.
+ .
+ (A ceilometer is an instrument that measures cloud coverage.)
+ .
+ This package contains the alarm evaluator daemon.
+
+Package: aodh-expirer
+Description-md5: 51f8b5079e2ff8324ac5cb238d635e6d
+Description-en: OpenStack Telemetry (Ceilometer) Alarming - expirer
+ Ceilometer aims to deliver a Single Point Of Contact for billing systems,
+ providing all the counters they need to establish customer billing, across
+ all current and future OpenStack components. The delivery of counters must be
+ traceable and auditable, the counters must be easily extensible to support new
+ projects, and agents doing data collections should be independent of the
+ overall system.
+ .
+ (A ceilometer is an instrument that measures cloud coverage.)
+ .
+ This package contains the expirer. it is the script that handles time-to-live
+ support, when it is not natively supported by the database backend.
+
+Package: aodh-listener
+Description-md5: 87e1470b816f8799b76e76049bd8f4ed
+Description-en: OpenStack Telemetry (Ceilometer) Alarming - listener
+ Ceilometer aims to deliver a Single Point Of Contact for billing systems,
+ providing all the counters they need to establish customer billing, across
+ all current and future OpenStack components. The delivery of counters must be
+ traceable and auditable, the counters must be easily extensible to support new
+ projects, and agents doing data collections should be independent of the
+ overall system.
+ .
+ (A ceilometer is an instrument that measures cloud coverage.)
+ .
+ This package contains the listener daemon: it does an alarm on an event.
+
+Package: aodh-notifier
+Description-md5: 208a8b4aba2f6446389952d8bdf9281e
+Description-en: OpenStack Telemetry (Ceilometer) Alarming - alarm notifier
+ Ceilometer aims to deliver a Single Point Of Contact for billing systems,
+ providing all the counters they need to establish customer billing, across
+ all current and future OpenStack components. The delivery of counters must be
+ traceable and auditable, the counters must be easily extensible to support new
+ projects, and agents doing data collections should be independent of the
+ overall system.
+ .
+ (A ceilometer is an instrument that measures cloud coverage.)
+ .
+ This package contains the alarm notifier daemon.
+
+Package: apache2
+Description-md5: d02426bc360345e5acd45367716dc35c
+Description-en: Apache HTTP Server
+ The Apache HTTP Server Project's goal is to build a secure, efficient and
+ extensible HTTP server as standards-compliant open source software. The
+ result has long been the number one web server on the Internet.
+ .
+ Installing this package results in a full installation, including the
+ configuration files, init scripts and support scripts.
+
+Package: apache2-bin
+Description-md5: 37901ca6bbb9305b61d0920ecc08204f
+Description-en: Apache HTTP Server (modules and other binary files)
+ The Apache HTTP Server Project's goal is to build a secure, efficient and
+ extensible HTTP server as standards-compliant open source software. The
+ result has long been the number one web server on the Internet.
+ .
+ This package contains the binaries only and does not set up a working
+ web-server instance. Install the "apache2" package to get a fully working
+ instance.

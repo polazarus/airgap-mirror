@@ -1,0 +1,1442 @@
+---
+File: DEP-11
+Version: '1.0'
+Origin: debian-trixie-main
+MediaBaseUrl: https://appstream.debian.org/media/trixie
+Time: 20250808T201448
+---
+Type: desktop-application
+ID: org.gnome.gitg
+Package: gitg
+ProjectLicense: GPL-2.0+
+Name:
+  zh-Hant-TW: gitg
+  he: gitg
+  vi: gitg
+  eu: gitg
+  fur: gitg
+  en-GB: gitg
+  bs-Latn: gitg
+  ka: gitg
+  nb: gitg
+  ja: gitg
+  de: gitg
+  ms: gitg
+  oc: gitg
+  pt: gitg
+  ro: gitg
+  pt-BR: gitg
+  hr: gitg
+  ru: gitg
+  gl: gitg
+  zh-Hant-HK: gitg
+  uk: gitg
+  C: gitg
+  kk-Cyrl: gitg
+  fr: gitg
+  lt: gitg
+  sv: gitg
+  sk: gitg
+  el: gitg
+  ca: gitg
+  da: gitg
+  it: gitg
+  ko: 기트지
+  es: gitg
+  ne: gitg
+  sl: gitg
+  sr-Cyrl: гитг
+  tr: gitg
+  zh-Hans-CN: gitg
+  id: gitg
+  ab: gitg
+  fi: gitg
+  lv: gitg
+  pl: gitg
+  pa: gitg
+  ca-valencia: gitg
+  sr-Latn: gitg
+  eo: gitg
+  nl: gitg
+  hu: gitg
+  bg: gitg
+  cs: gitg
+  as: gitg
+Summary:
+  zh-Hant-TW: git 的圖形使用者介面
+  fur: Interface utent grafiche par git
+  eu: Git erabiltzeko erabiltzaile-interfaze grafikoa
+  he: מנשק משתמש גרפי ל־git
+  de: Eine grafische Oberfläche für git
+  ms: Antara muka pengguna bergrafik untuk git
+  pt: Uma interface gráfica de utilizador para o git
+  gl: Interface de usuario gráfica para git<
+  hr: Grafičko korisničko sučelje za git
+  pt-BR: Interface gráfica do usuário para o git
+  ru: Графический интерфейс пользователя для git
+  ro: Interfață grafică pentru utilizator pentru git
+  el: Γραφική διεπαφή χρήστη για το git
+  fr: Interface graphique pour git
+  kk-Cyrl: Git үшін графикалық пайдаланушы интерфейсі
+  da: Grafisk brugerflade til git
+  C: Graphical user interface for git
+  lt: Grafinė naudotojo sąsaja git įrankiui
+  sv: Grafiskt användargränssnitt för git
+  sk: Grafické používateľské rozhranie pre git
+  ca: Interfície gràfica pel git
+  uk: Графічний інтерфейс користувача для git
+  ko: git 그래픽 사용자 인터페이스
+  es: Interfaz gráfica de usuario para git
+  it: Interfaccia grafica per git
+  sl: Grafični uporabniški vmesnik za git
+  sr-Cyrl: Графичко корисничко сучеље за гит
+  tr: git için grafiksel kullanıcı arayüzü
+  zh-Hans-CN: Git 的图形用户界面
+  id: Antarmuka pengguna grafis untuk git
+  fi: Graafinen käyttöliittymä git-versionhallintaan
+  pl: Graficzny interfejs użytkownika dla systemu git
+  en-GB: Graphical user interface for git
+  hu: Grafikus felhasználói felület a Githez
+  cs: Grafické uživatelské rozhraní pro git
+  nl: Grafische gebruikersinterface voor git
+  bg: Графичен потребителски интерфейс за git
+Description:
+  he: >-
+    <p>‏gitg הוא ממשק משתמש גרפי עבור גיט. מטרתו להיות כלי קטן, מהיר ונוח להצגת היסטוריה של מאגרי גיט. לצד ההצגה, gitg מספק
+    גם מספר כלים לניהול המאגרים שלך ולביצוע העבודה שלך.</p>
+
+    <p>יעדים:</p>
+
+    <ul>
+      <li>עיון במאגרי git מקומיים</li>
+      <li>שיבוט מאגרי גיט מקומיים ומרוחקים</li>
+      <li>הגשת קבצים</li>
+      <li>אחזור טלאי ממאגר</li>
+    </ul>
+  zh-Hant-TW: >-
+    <p>目標：</p>
+
+    <ul>
+      <li>瀏覽本機 git 版本庫</li>
+      <li>複製本機及遠端 git 版本庫</li>
+      <li>提交檔案</li>
+      <li>自提交抓取修補檔 (patch)</li>
+    </ul>
+  fur: >-
+    <p>gitg al è une interface utent grafiche par git. Al ponte a jessi un piçul, svelt e util imprest par visualizâ la cronologjie
+    dai dipuesits di git. Sore a dâ une visualizazion, gitg al furnìs ancje diviersis utilitâts par gjestî il to dipuesit
+    e consegnâ il to lavôr.</p>
+
+    <p>Obietîfs:</p>
+
+    <ul>
+      <li>Eplore i dipuesits git locâi</li>
+      <li>Clone i dipuesits git locâi e lontans</li>
+      <li>Cree un blec partint di une consegne</li>
+    </ul>
+  vi: >-
+    <p>gitg là lmootj giao diện người dùng dạng đồ họa dành cho git. Nó nhắm đến một công cụ nhỏ, nhanh và thuận tiện cho
+    việc hiển thị trực quan lịch sử của một kho git. Bên cạch tính trực quan, gitg còn cung cấp nhiều tiện ích để quản lý
+    kho và chuyển giao công việc của bạn.</p>
+
+    <ul>
+      <li>Duyệt các kho git nội bộ</li>
+      <li>Nhân bản kho git nội bộ cũng như trên mạng</li>
+      <li>Chuyển giao các tập tin</li>
+      <li>Lây miếng vá từ lần chuyển giao</li>
+    </ul>
+  eu: >-
+    <p>gitg git erabiltzeko erabiltzaile-interfaze grafikoa da. Tresna txikia, azkarra eta egokia izateko asmoz sortu zen,
+    eta git biltegien historia bistaratzeko balio du. Bisualizazioaz gain, gitg-k zenbait tresna ditu zure biltegia kudeatzeko
+    eta zure lana egikaritzeko.</p>
+
+    <p>Helburuak:</p>
+
+    <ul>
+      <li>Arakatu git biltegi lokalak</li>
+      <li>Klonatu git biltegi lokalak eta urrunekoak</li>
+      <li>Egikaritu fitxategiak</li>
+      <li>Atzitu adabakia egikaritze batetik</li>
+    </ul>
+  ka: >-
+    <p>მიზნები:</p>
+
+    <ul>
+      <li>ლოკალური git-ის რეპოზიტორიების მოძებნა</li>
+      <li>ლოკალური და დაშორებული git რეპოზიტორიების კლონირება</li>
+      <li>ფაილების გადაცემა</li>
+      <li>კომიტიდან პაჩის მიღება</li>
+    </ul>
+  de: >-
+    <p>gitg ist eine grafische Benutzeroberfläche für Git. Es möchte ein kleines, schnelles und bequemes Werkzeug sein, um
+    die Chronik von Git-Repositorys darzustellen. Neben der Darstellung bietet gitg verschiedene Hilfsmittel, um Ihr Repository
+    zu verwalten und Ihre Arbeit zu committen.</p>
+
+    <p>Ziele:</p>
+
+    <ul>
+      <li>Lokale Git-Repositorys durchstöbern</li>
+      <li>Lokale und entfernte Git-Repositorys klonen</li>
+      <li>Dateien committen</li>
+      <li>Einen Patch eines Commits erstellen</li>
+    </ul>
+  ms: >-
+    <p>git ialah satu antara muka pengguna bergrafi untuk git. Ia merupakan alat bersaiz kecil, pantas dan mudah untuk visualkan
+    sejarah repositori git. Selain dari pemayaan, gitg juga menyediakan beberapa utiliti untuk mengurus repositori anda dan
+    keterikatan kerja anda.</p>
+
+    <p>Matlamat:</p>
+
+    <ul>
+      <li>Layar repositori-repositori git setempat</li>
+      <li>Klon repositori-repositori setempat dan git jauh</li>
+      <li>Ikat fail</li>
+      <li>Peroleh tampalan dari satu keterikatan</li>
+    </ul>
+  pt: >-
+    <p>O gitg é uma interface gráfica do utilizador para o git. Destina-se a ser uma ferramenta pequena, rápida e conveniente
+    para visualizar o histórico de repositórios git. Além da visualização, o gitg também fornece diversos utilitários para
+    gerir o seu repositório e submeter o seu trabalho.</p>
+
+    <p>Objectivos:</p>
+
+    <ul>
+      <li>Navegar repositórios git locais</li>
+      <li>Clonar repositórios gits locais e remotos</li>
+      <li>Submeter ficheiros</li>
+      <li>Obter um patch de uma submissão</li>
+    </ul>
+  gl: >-
+    <p>gitg é unha interface gráfica para git. Intenta ser unha ferramenta pequena, rápida e conveniente para visualizar o
+    historial de repositorios git. Ademais da visualización, gitg tamén lle fornece varias utilidades para xestionar o seu
+    repositorio e remitir o seu traballo.</p>
+
+    <p>Obxectivos:</p>
+
+    <ul>
+      <li>Explorar repositorios git locais</li>
+      <li>Clonar repositorios git locais e remotos</li>
+      <li>Remitir ficheiros</li>
+      <li>Obter un parche desde un commit</li>
+    </ul>
+  hr: >-
+    <p>gitg je grafičko korisničko sučelje za git. Cilj mu je biti mali, brz i praktičan alat za vizualizaciju povijesti git
+    repozitorija. Osim vizualizacije, gitg još nudi nekoliko pomagala za upravljanje vašim repozitorijima i slanju vašeg rada.</p>
+
+    <p>Namjena:</p>
+
+    <ul>
+      <li>Pregledavanje lokalnih git repozitorija</li>
+      <li>Kloniranje lokalnih i udaljenih git repozitorija</li>
+      <li>Podnesak datoteka</li>
+      <li>Preuzimanje zakrpa iz podneska</li>
+    </ul>
+  pt-BR: >-
+    <p>O gitg é uma interface gráfica do usuário para o git. Destina-se a ser uma ferramenta pequena, rápida e conveniente
+    para visualizar o histórico de repositórios git. Além da visualização, o gitg também fornece diversos utilitários para
+    gerenciar seu repositório e fazer commit do seu trabalho.</p>
+
+    <p>Finalidades:</p>
+
+    <ul>
+      <li>Navegar repositórios git locais</li>
+      <li>Clonar repositórios gits locais e remotos</li>
+      <li>Fazer commits de arquivos</li>
+      <li>Obter um patch de um commit</li>
+    </ul>
+  ru: >-
+    <p>gitg - это графический интерфейс пользователя для git. Приложение создано быть компактным, быстрым и удобным инструментом
+    для визуализации истории репозиториев git. Кроме визуализации gitg также предоставляет несколько утилит для управления
+    вашим репозиторием и загрузки вашей работы.</p>
+
+    <p>Цели:</p>
+
+    <ul>
+      <li>Просмотр локальных репозиториев</li>
+      <li>Клонирование локальных и сетевых репозиторием git</li>
+      <li>Файлы коммита</li>
+      <li>Запросить патч из коммита</li>
+    </ul>
+  el: >-
+    <p>Στόχοι:</p>
+
+    <ul>
+      <li>Περιήγηση τοπικών αποθετηρίων git</li>
+      <li>Δημιουργία κλώνου τοπικού και απομακρυσμένου αποθετηρίου git</li>
+    </ul>
+  fr: >-
+    <p>gitg est une interface graphique pour git. Il vise à être un outil simple, rapide et pratique pour visualiser l’historique
+    des dépôts git. Outre la visualisation, gitg fournit également plusieurs utilitaires permettant de gérer votre dépôt et
+    de valider votre travail.</p>
+
+    <p>Objectifs :</p>
+
+    <ul>
+      <li>Naviguer dans les dépôts locaux</li>
+      <li>Cloner des dépôts git locaux et distants</li>
+      <li>Commiter les fichiers</li>
+      <li>Créer un correctif à partir d’un commit</li>
+    </ul>
+  kk-Cyrl: >-
+    <p>gitg — git үшін графикалық пайдаланушы интерфейсі. Ол git репозиторийлер тарихын көрнекілендіру үшін шағын, жылдам
+    әрі ыңғайлы құрал болуға бағытталған. Визуализациядан басқа, gitg сондай-ақ, репозиторийді басқару және өз жұмысыңызды
+    жасау үшін бірнеше утилиталарды ұсынады.</p>
+
+    <p>Мақсаттар:</p>
+
+    <ul>
+      <li>Жергілікті git репозиторийлерін шолу</li>
+      <li>Жергілікті және қашықтағы git репозиторийлерін клондау</li>
+    </ul>
+  ro: >-
+    <p>gitg este o interfață grafică pentru utilizator pentru git. Își propune să fie o unealtă de mici dimensiuni, rapidă
+    și convenabilă pentru a vizualiza istoricul depozitelor git. În afară de vizualizare, gitg furnizează de asemenea mai
+    multe utilitare pentru a vă administra depozitul și pentru a vă comite munca.</p>
+
+    <p>Obiective:</p>
+
+    <ul>
+      <li>Navighează depozitele git locale</li>
+      <li>Clonează depozitele git locale și la distanță</li>
+      <li>Fișierele comitului</li>
+      <li>Recuperează un patch de la un comit</li>
+    </ul>
+  uk: >-
+    <p>gitg — графічний інтерфейс користувача для git. Програма є компактним, швидким і зручним засобом візуалізації журналу
+    сховищ git. Окрім візуалізації, у gitg передбачено декілька інструментів для керування вашим сховищем та надсилання результатів
+    вашої роботи.</p>
+
+    <p>Призначення:</p>
+
+    <ul>
+      <li>Навігація локальними сховищами git</li>
+      <li>Клонування локальних та віддалених сховищ git</li>
+      <li>Внесення файлів до сховищ</li>
+      <li>Створення латок на основі внесків</li>
+    </ul>
+  lt: >-
+    <p>gitg yra git grafinė naudotojo sąsaja. Ji siekia būti paprastu, greitu bei patogiu įrankiu vizualizuoti git saugyklos
+    istoriją. Be vizualizacijos gitg taip pat pateikia įrankių jūsų saugyklai tvarkyti bei darbui patvirtinti.</p>
+
+    <p>Tikslai:</p>
+
+    <ul>
+      <li>Naršyti vietines git saugyklas</li>
+      <li>Klonuoti vietines bei nuotolines git saugyklas</li>
+      <li>Patvirtinti failus</li>
+      <li>Gauti pataisą pagal patvirtinimą</li>
+    </ul>
+  sv: >-
+    <p>gitg är ett grafiskt användargränssnitt för git. Det siktar på att vara ett litet, snabbt och behändigt verktyg för
+    att visualisera historiken för git-arkiv. Förutom visualisering tillhandahåller gitg också flera verktyg för att hantera
+    ditt arkiv och checka in ditt arbete.</p>
+
+    <p>Mål:</p>
+
+    <ul>
+      <li>Bläddra i lokala git-arkiv</li>
+      <li>Klona lokala git-arkiv och fjärrarkiv</li>
+      <li>Checka in filer</li>
+      <li>Erhåll en patch från en incheckning</li>
+    </ul>
+  ca: >-
+    <p>el gitg és una interfície gràfica d'usuari pel git. El seu objectiu és ser una eina ràpida i còmode per a visualitzar
+    l'historial de dipòsits git. A banda de la visualització, el gitg també incorpora diverses utilitats per a gestionar els
+    dipòsits i publicar els vostres canvis.</p>
+
+    <p>Objectius:</p>
+
+    <ul>
+      <li>Navega pels dipòsits git locals</li>
+      <li>Clona dipòsits git tant locals com remots</li>
+      <li>Publica els fitxers</li>
+      <li>Recupera pedaços d'una publicació</li>
+    </ul>
+  sk: >-
+    <p>Ciele:</p>
+
+    <ul>
+      <li>Prehliadanie miestnych git repozitárov</li>
+      <li>Klonovanie miestnych a vzdialených repozitárov git</li>
+      <li>Začleňovanie súborov</li>
+      <li>Získavanie záplat zo začlenení</li>
+    </ul>
+  da: >-
+    <p>gitg er en grafisk brugerflade til git. Den bestræber sig på at være et lille, hurtigt og bekvemt værktøj til at visualisere
+    historikken af git-arkiver. Udover visualisering har gitg også adskillige redskaber til at håndtere dit arkiv og committe
+    dit arbejde.</p>
+
+    <p>Mål:</p>
+
+    <ul>
+      <li>Gennemse lokale git-arkiver</li>
+      <li>Klon lokale og remote git-arkiver</li>
+      <li>Commit filer</li>
+      <li>Hent patch fra et commit</li>
+    </ul>
+  C: >-
+    <p>
+          gitg is a graphical user interface for git. It aims at being a small,
+          fast and convenient tool to visualize the history of git repositories.
+          Besides visualization, gitg also provides several utilities to manage your
+          repository and commit your work.
+        </p>
+    <p>Goals:</p>
+
+    <ul>
+      <li>Browse local git repositories</li>
+      <li>Clone local and remote git repositories</li>
+      <li>Commit files</li>
+      <li>Retrieve patch from a commit</li>
+    </ul>
+  ko: >-
+    <p>기트지는 git 그래픽 사용자 인터페이스입니다. git 저장소의 이력을 나타내는 작은 규모의, 빠르고, 편리한 도구를 지향합니다. 시각 표현 기능과 더불어 기트지는 저장소를 관리하고 작업 내용을 제출하는 몇가지
+    편의 수단을 제공합니다.</p>
+
+    <p>목표:</p>
+
+    <ul>
+      <li>로컬 git 저장소 탐색</li>
+      <li>로컬 및 원격 git 저장소 복제</li>
+      <li>파일 커밋</li>
+      <li>커밋에서 패치 가져오기</li>
+    </ul>
+  es: >-
+    <p>gitg es una interfaz gráfica de usuario para git. Pretende ser una herramienta pequeña, rápida y adecuada para ver
+    el histórico de repositorios git. Más allá de la visualización gitg proporciona varias utilidades para gestionar su repositorio
+    y aplicar su trabajo.</p>
+
+    <p>Objetivos:</p>
+
+    <ul>
+      <li>Examinar repositorios git locales</li>
+      <li>Clonar repositorios git locales y remotos</li>
+      <li>Aplicar cambios en archivos</li>
+      <li>Obtener el parche de un «commit»</li>
+    </ul>
+  it: >-
+    <p>gitg è un'interfaccia grafica per git: uno strumento semplice e veloce per visualizzare la storia di repository git.
+    Oltre alla visualizzazione dei repository, gitg fornisce diversi strumenti per la gestione del lavoro con git.</p>
+
+    <p>Goal:</p>
+
+    <ul>
+      <li>Esplorare repository git locali</li>
+      <li>Clonare repository git locali e remoti</li>
+      <li>Eseguire il commit di file</li>
+      <li>Recuperare patch da un commit</li>
+    </ul>
+  sl: >-
+    <p>Program gitg je uporabniški vmesnik za git. Zasnovan je z mislijo hitrega delovanja in priročnosti za pregled zgodovine
+    skladišč git. Ob vizualizaciji program podpira tudi več pripomočkov z a upravljanje s skladišči in uveljavljanje kode.</p>
+
+    <p>Cilji:</p>
+
+    <ul>
+      <li>Prebrskaj krajevna skladišča git</li>
+      <li>Kloniranje krajevnih in oddaljenih skladišč git</li>
+      <li>Uveljavi datoteke</li>
+      <li>Pridobi popravek iz izbrane uveljavitve</li>
+    </ul>
+  sr-Cyrl: >-
+    <p>Гитг је графичко корисничко сучеље за гит алат. Намера је да буде мала, брза и одговарајућа алатка за визуелизовање
+    историјата гит ризнице. Поред визуелизовања, гитг пружа и пар других алата за управљање вашом ризницом и за предавање
+    вашег рада.</p>
+
+    <p>Циљеви:</p>
+
+    <ul>
+      <li>Прегледај локалне гит ризнице</li>
+      <li>Клонирање локалних и удаљених гит ризница</li>
+      <li>Предај датотеке</li>
+      <li>Допреми закрпу из предаје</li>
+    </ul>
+  tr: >-
+    <p>gitg, git için grafiksel kullanıcı arayüzüdür; depoların geçmişini görselleştirmeyi amaçlayan küçük, hızlı ve kullanışlı
+    araçtır. Bunların yanı sıra deponuzu yönetmeniz ve çalışmanızı işlemeniz için birtakım yardımcı araçlar sunar.</p>
+
+    <p>Amaçlar:</p>
+
+    <ul>
+      <li>Yerel git depolarına göz at</li>
+      <li>Yerel ve uzak git depolarını klonla</li>
+      <li>Dosyaları işle</li>
+      <li>Bir işlemeden yama al</li>
+    </ul>
+  zh-Hans-CN: >-
+    <p>gitg 是个 git 的图形用户界面。它的目标是成为小型、快速方便的工具，可视化 git 仓库的历史。除了可视化功能，gitg 也提供了多个实用工具来管理你的仓库以及提交你的工作。</p>
+
+    <p>目标：</p>
+
+    <ul>
+      <li>浏览本地 git 仓库</li>
+      <li>克隆本地和远程 git 仓库</li>
+      <li>提交文件</li>
+      <li>从提交中提取补丁</li>
+    </ul>
+  id: >-
+    <p>gitg merupakan antarmuka pengguna grafis untuk git. Ini bertujuan untuk menjadi alat yang ringan, cepat dan nyaman
+    untuk memvisualisasikan riwayat repositori git. Selain visualisasi, gitg juga menyediakan beberapa utilitas untuk mengelola
+    repositori Anda dan melakukan pekerjaan Anda.</p>
+
+    <p>Tujuan:</p>
+
+    <ul>
+      <li>Jelajahi repositori git lokal</li>
+      <li>Klon repositori git lokal dan remote</li>
+      <li>Berkas komit</li>
+      <li>Ambil tambalan dari komit</li>
+    </ul>
+  fi: >-
+    <p>gitg on graafinen käyttöliittymä gitiin. Sen on tarkoitus olla pieni, nopea ja kätevä työkalu git-tietovarastojen historian
+    visualisointiin. Visualisoinnin lisäksi gitg tarjoaa useita työkaluja tietovarastojen hallintaan ja tekemäsi työn kommitointiin.</p>
+
+    <p>Tavoitteet:</p>
+
+    <ul>
+      <li>Selaa paikallisia git-tietovarastoja</li>
+      <li>Kloonaa paikallisia ja etä-git-tietovarastoja</li>
+      <li>Kommitoi tiedostoja</li>
+      <li>Luo paikka kommitista</li>
+    </ul>
+  pl: >-
+    <p>gitg to graficzny interfejs użytkownika dla systemu git. To w zamierzeniu małe, szybkie i wygodne narzędzie do wizualizowania
+    historii repozytoriów git. Oprócz tego gitg zapewnia także kilka narzędzi do zarządzania repozytoriami i zatwierdzania
+    swojej pracy.</p>
+
+    <p>Funkcje programu:</p>
+
+    <ul>
+      <li>Przeglądanie lokalnych repozytoriów git</li>
+      <li>Klonowanie lokalnych i zdalnych repozytoriów git</li>
+      <li>Zatwierdzanie plików</li>
+      <li>Tworzenie łaty z zatwierdzenia</li>
+    </ul>
+  en-GB: >-
+    <p>gitg is a graphical user interface for git. It aims at being a small, fast and convenient tool to visualise the history
+    of git repositories. Besides visualisation, gitg also provides several utilities to manage your repository and commit
+    your work.</p>
+
+    <p>Goals:</p>
+
+    <ul>
+      <li>Browse local git repositories</li>
+      <li>Clone local and remote git repositories</li>
+      <li>Commit files</li>
+      <li>Retrieve patch from a commit</li>
+    </ul>
+  hu: >-
+    <p>A gitg egy grafikus felhasználói felület a git verziókezelőhöz. Célja, hogy egy kicsi, gyors és kényelmes eszköz legyen
+    a git tárolók előzményeinek megjelenítéséhez. A vizuális megjelenítés mellett a gitg számos segédprogramot is biztosít
+    a tároló kezeléséhez és a munka véglegesítéséhez.</p>
+
+    <p>Célok:</p>
+
+    <ul>
+      <li>Helyi git tárolók tallózása</li>
+      <li>Helyi és távoli git tárolók klónozása</li>
+      <li>Fájlok véglegesítése</li>
+      <li>Folt lekérése egy véglegesítésből</li>
+    </ul>
+  cs: >-
+    <p>gitg je grafické uživatelské rozhraní pro git. Záměrem je malý, rychlý a praktický nástroj pro grafickou prezentaci
+    historie repozitářů git. Mimo toho také poskytuje několik pomůcek pro správu repozitářů a zařazování vaší práce do nich.</p>
+
+    <p>Zaměřuje se na:</p>
+
+    <ul>
+      <li>Procházení místních repozitářů git</li>
+      <li>Klonování místních a vzdálených repozitářů git</li>
+      <li>Zařazování souborů</li>
+      <li>Vytváření záplat</li>
+    </ul>
+  eo: >-
+    <p>gitg estas grafika fasado por git. Ĝi celas esti eta, rapida, kaj kunvena ilo por bildigi la historion de git-deponejoj.
+    Krom bildigo, gitg ankaŭ provizas kelkajn ilojn por mastrumi vian deponejon kaj enmeti vian laboron.</p>
+
+    <ul>
+      <li>Foliumi lokajn git-deponejojn</li>
+      <li>Klonigi lokajn kaj deforajn git-deponejojn</li>
+      <li>Enmeti dosierojn</li>
+      <li>Ricevi flikaĵon de la enmetaĵo</li>
+    </ul>
+  nl: >-
+    <p>gitg is een grafische gebruikersinterface voor git. Het heeft als doel een snel, klein en handig hulpmiddel te zijn
+    om de geschiedenis van git-repository’s te visualiseren. Naast visualisering biedt gitg ook verschillende hulpmiddelen
+    om uw repository te beheren en uw werk te committen.</p>
+
+    <p>Doelen:</p>
+
+    <ul>
+      <li>Lokale git-repository’s doorbladeren</li>
+      <li>Kloon lokale en externe git-repository’s</li>
+      <li>Bestanden committen</li>
+      <li>Patch ophalen uit commit</li>
+    </ul>
+  bg: >-
+    <p>gitg е графичен интерфейс към git. Това е малък, бърз и удобен инструмент за разглеждане на историята на хранилища
+    на git. Освен визуализация gitg има възможности за управление на хранилища и подаване на промѐни.</p>
+
+    <p>Цели:</p>
+
+    <ul>
+      <li>Разглеждане на локални хранилища</li>
+      <li>Клониране на локални и отдалечени хранилища</li>
+      <li>Подаване на файлове</li>
+      <li>Създаване на кръпка от подаване</li>
+    </ul>
+ProjectGroup: GNOME
+Developer:
+  name:
+    sv: Gitg-gruppen
+    es: El equipo de Gitg
+    pt: A equipa do Gitg
+    he: צוות Gitg
+    zh-Hans-CN: Gitg 团队
+    tr: Gitg Takımı
+    lt: Gitg komanda
+    pl: Zespół gitg
+    fr: L’équipe de Gitg
+    de: Das Gitg-Team
+    sl: Ekipa gitg
+    uk: Команда Gitg
+    C: The Gitg Team
+    cs: Tým Gitg
+    id: Tim Gitg
+    bg: Екипът на Gitg
+    eu: Gitg taldea
+    ko: 기트지 팀
+    hu: A Gitg csapat
+    da: Gitg-holdet
+    ru: The Gitg Team
+    gl: O equipo de Gitg
+Categories:
+- Development
+- RevisionControl
+Url:
+  homepage: https://wiki.gnome.org/Apps/Gitg
+  bugtracker: https://gitlab.gnome.org/GNOME/gitg/issues
+  translate: https://wiki.gnome.org/TranslationProject
+  donation: https://www.gnome.org/friends/
+Icon:
+  cached:
+  - name: gitg_org.gnome.gitg.png
+    width: 48
+    height: 48
+  - name: gitg_org.gnome.gitg.png
+    width: 64
+    height: 64
+  - name: gitg_org.gnome.gitg.png
+    width: 128
+    height: 128
+  remote:
+  - url: org/gnome/gitg/8f3ac281a11d64923fdab8f88e31e564/icons/128x128/gitg_org.gnome.gitg.png
+    width: 128
+    height: 128
+  stock: org.gnome.gitg
+Launchable:
+  desktop-id:
+  - org.gnome.gitg.desktop
+Provides:
+  mediatypes:
+  - x-scheme-handler/gitg
+Languages:
+- locale: as
+  percentage: 42
+- locale: bg
+  percentage: 100
+- locale: bs
+  percentage: 50
+- locale: ca
+  percentage: 95
+- locale: ca@valencia
+  percentage: 47
+- locale: cs
+  percentage: 100
+- locale: da
+  percentage: 100
+- locale: de
+  percentage: 100
+- locale: el
+  percentage: 81
+- locale: en_GB
+  percentage: 95
+- locale: en_US
+  percentage: 100
+- locale: eo
+  percentage: 69
+- locale: es
+  percentage: 100
+- locale: eu
+  percentage: 100
+- locale: fi
+  percentage: 73
+- locale: fr
+  percentage: 100
+- locale: fur
+  percentage: 81
+- locale: gl
+  percentage: 100
+- locale: he
+  percentage: 81
+- locale: hr
+  percentage: 79
+- locale: hu
+  percentage: 100
+- locale: id
+  percentage: 100
+- locale: it
+  percentage: 95
+- locale: ka
+  percentage: 31
+- locale: kk
+  percentage: 39
+- locale: ko
+  percentage: 100
+- locale: lt
+  percentage: 100
+- locale: lv
+  percentage: 75
+- locale: ms
+  percentage: 87
+- locale: nb
+  percentage: 35
+- locale: ne
+  percentage: 49
+- locale: nl
+  percentage: 95
+- locale: oc
+  percentage: 71
+- locale: pl
+  percentage: 100
+- locale: pt
+  percentage: 100
+- locale: pt_BR
+  percentage: 95
+- locale: ro
+  percentage: 91
+- locale: ru
+  percentage: 100
+- locale: sk
+  percentage: 88
+- locale: sl
+  percentage: 100
+- locale: sr
+  percentage: 95
+- locale: sr@latin
+  percentage: 75
+- locale: sv
+  percentage: 100
+- locale: tr
+  percentage: 100
+- locale: uk
+  percentage: 100
+- locale: vi
+  percentage: 79
+- locale: zh_CN
+  percentage: 99
+- locale: zh_HK
+  percentage: 34
+- locale: zh_TW
+  percentage: 86
+Releases:
+- version: '44'
+  type: stable
+  unix-timestamp: 1691020800
+  description:
+    C: >-
+      <p>Bug fixes:</p>
+
+      <ul>
+        <li>args to build libgit2</li>
+        <li>inter fixes</li>
+        <li>undle git in flatpak distro</li>
+        <li>ix flatpak dependencies</li>
+        <li>dd sha1 and committer name to history view</li>
+        <li>ontrol available lanes to paint</li>
+        <li>itg mainline needs to be explicitly set</li>
+        <li>nsert lanes directly in correct order</li>
+        <li>void load history twice</li>
+        <li>how commit details for submodule history view</li>
+        <li>onor core.hooksPath property</li>
+        <li>dd file filter by name for stage view</li>
+        <li>efresh references on external change</li>
+        <li>heck renamed branch prefix does not match with existing branches</li>
+        <li>tart rename edition from history view</li>
+        <li>alculate selected ref on history view</li>
+        <li>isable remove current checked branch</li>
+        <li>how info on errors in command line about init option</li>
+        <li>etrieve correctly the parent window for context menus</li>
+        <li>pen files in external editor</li>
+        <li>euse previous filemode when staging patches</li>
+        <li>ix window growing each start</li>
+        <li>llow to sign commits</li>
+        <li>orrect behaviour of --standalone option</li>
+        <li>ption to delete sources from disk</li>
+        <li>ustomizable datetime format</li>
+        <li>onor avatar service settings</li>
+        <li>onor commit settings</li>
+        <li>latpak: upgrade libssh2 to version 1.10.0</li>
+        <li>eal correctly with stage/unstage of selection on new files</li>
+        <li>onor system preferences about using dark theme</li>
+        <li>o not disable image diff tools</li>
+        <li>ighlight characters outside margins</li>
+        <li>nclude conflict status</li>
+        <li>se datetime for visited</li>
+        <li>se non deprecated show_uri</li>
+        <li>andle all DiffLineType</li>
+        <li>se timezone constructor</li>
+        <li>dded init option</li>
+        <li>pdate release 41 metadata info</li>
+        <li>dded reference action to create patch</li>
+        <li>dded reference action to add tags</li>
+        <li>dded reference action to create branch</li>
+        <li>anage invalid remotes</li>
+        <li>llow to edit remotes</li>
+        <li>llow to remove remotes</li>
+        <li>llow to add new remotes</li>
+        <li>efault to text diff if mime type detection fails</li>
+        <li>ix offset from parsing tags</li>
+        <li>void parse html tags from commits</li>
+        <li>how diff renderer switch only when diff expanded</li>
+        <li>pdate windows installer</li>
+      </ul>
+- version: '41'
+  type: stable
+  unix-timestamp: 1640563200
+  description:
+    C: >-
+      <p>Bug fixes:</p>
+
+      <ul>
+        <li>Manage if there's no textconv config</li>
+        <li>Convert to text using gitattributes config</li>
+        <li>Side by side diff text renderers</li>
+        <li>Read setup for smart commits from git config</li>
+        <li>Show diff stats only on text renderer</li>
+        <li>Put image renderer first on stack</li>
+        <li>Allow to diff images as text if its mime type supports it</li>
+        <li>Add new-window action to desktop file</li>
+        <li>Fix the ninja call in one of the building guides</li>
+        <li>TextView needs to be wrapped in a scroll view</li>
+        <li>fix libgitg-date test package failure</li>
+        <li>Use GUri instead of SoupURI</li>
+        <li>Avoid return null if old or new file fails to load</li>
+        <li>Properly mark "head" parameter of ActionSupport.stash_if_needed() as nullable</li>
+        <li>Silence -Wincompatible-pointer-types warning</li>
+        <li>Option to switch to the newly created branch</li>
+        <li>Remote branches can be checked out using double-click.</li>
+        <li>Add shortcuts for history panels</li>
+        <li>Give some button alt key</li>
+        <li>Fix Ctrl+O shortcut does not work</li>
+        <li>Add missing Preferences shortcut</li>
+        <li>Do not follow symlinks on recursive scan</li>
+        <li>Local branch checkout using double-click.</li>
+        <li>fix CSS warning on MacOS</li>
+        <li>Fix libgitg compile on macOS</li>
+        <li>fixup! Honor prepare-commit-msg hook</li>
+        <li>Rely on libgit for global config files</li>
+        <li>Avoid shell injection on hooks</li>
+        <li>Honor prepare-commit-msg hook</li>
+        <li>Escape subject commit text</li>
+        <li>Add message history to commit dialog</li>
+        <li>Activities can process key events</li>
+        <li>Update shortcut dialog</li>
+        <li>config for fonts</li>
+        <li>icon: update app icon</li>
+        <li>Don't ellipsize commit subject</li>
+        <li>Avoid duplicating Signed-off-by signature</li>
+        <li>Consider author and committer when filtering</li>
+        <li>Remove style deprecations</li>
+        <li>on close, selection should display back the gear menu</li>
+        <li>add "RevisionControl" to desktop file Categories</li>
+        <li>GitgHistory.RefRow: Don't assume that every GgitSignature has a time</li>
+        <li>Change gtkspell3 to gspell</li>
+        <li>vala: Remove obsolete vapi files</li>
+        <li>Remove submodules config</li>
+      </ul>
+- version: 3.32.1
+  type: stable
+  unix-timestamp: 1564012800
+  description:
+    C: >-
+      <p>Bug fixes:</p>
+
+      <ul>
+        <li>Support repository being null</li>
+        <li>Allow copying file names</li>
+      </ul>
+- version: 3.32.0
+  type: stable
+  unix-timestamp: 1558569600
+  description:
+    C: >-
+      <p>Bug fixes:</p>
+
+      <ul>
+        <li>Detect links in commit messages</li>
+        <li>Push action with http/ssh support</li>
+        <li>Fix time sort mode</li>
+        <li>Add push support</li>
+        <li>Add typeahead find feature</li>
+        <li>Respect system fonts</li>
+        <li>Update submodules at clone</li>
+        <li>Add body to patch</li>
+        <li>Shorcut to open preferences</li>
+        <li>Honor GIT_DIR env</li>
+        <li>Update menus for AppMenu removal</li>
+        <li>Bump libgit2 to 0.27</li>
+        <li>Use Unicode typography in user-visible strings</li>
+        <li>Fix shared library paths in typelib files</li>
+        <li>Migrate from Intltool to Gettext</li>
+        <li>Meson polish</li>
+        <li>Removed autotools</li>
+        <li>Fixes in documentation</li>
+        <li>Fixed several deprecations</li>
+        <li>Misc fixes</li>
+      </ul>
+ContentRating:
+  oars-1.1: {}
+---
+Type: desktop-application
+ID: homebank.desktop
+Package: homebank
+Name:
+  he: HomeBank
+  pt-PT: HomeBank
+  eu: HomeBank
+  nds: HomeBank
+  vi: HomeBank
+  ta: இல்லவங்கி
+  zh-TW: HomeBank
+  uk: HomeBank
+  nb: HjemmeBank
+  ja: HomeBank
+  de: HomeBank
+  si: HomeBank
+  fr-CA: HomeBank
+  be: HomeBank
+  gl: HomeBank
+  ms: HomeBank
+  hr: Homebank
+  pt: HomeBank
+  fa: HomeBank
+  oc: HomeBank
+  el: HomeBank
+  zh-CN: HomeBank
+  C: HomeBank
+  fr: HomeBank
+  is: Heimabanki
+  ckb: ماڵەبانک
+  lt: HomeBank apskaita
+  af: HomeBank
+  ca: HomeBank
+  ro: HomeBank
+  da: HomeBank
+  pt-BR: HomeBank
+  en-AU: HomeBank
+  sv: HomeBank
+  br: HomeBank
+  ko: 홈 뱅크
+  es: HomeBank
+  ar: مصرف البيت
+  it: HomeBank
+  sl: HomeBank
+  ru: HomeBank
+  tr: HomeBank
+  id: HomeBank
+  cs: HomeBank
+  sr: Кућна Банка
+  fi: Kotipankki
+  et: HomeBank
+  cy: HomeBank
+  en-GB: HomeBank
+  en-CA: HomeBank
+  lv: HomeBank
+  hu: HomeBank
+  nl: HomeBank
+  pl: HomeBank
+Summary:
+  he: ראיית חשבונות אישית חופשית, קלה ופשוטה לכולם
+  eu: Kontabilitate pertsonala doan eta erraz edonorentzat
+  nds: Frei, sehr einfach zu bedienen, persönliche Buchhaltung für jedermann
+  vi: Kế toán cá nhân miễn phí, dễ dàng cho tất cả mọi người
+  zh-TW: 自由易用的個人財務管理
+  nb: Gratis, enkelt, personlig regnskap for alle
+  ja: 無料で使いやすい、みんなの家計簿
+  de: Kostenlose und einfache Kontenverwaltung für alle
+  fr-CA: La comptabilité personnelle, gratuite et facile pour tous
+  be: Бясплатны, просты, асабісты ўлік для ўсіх
+  gl: Contabilidade persoal, libre e fácil para todos.
+  ms: Perakaunan peribadi untuk semua orang yang mudah dan percuma
+  pt-BR: Contabilidade pessoal fácil e gratuita para todos
+  pt: Contabilidade pessoal gratuita e fácil para toda a gente
+  fa: آزاد,آسان,برنامه حسابداری شخصی برای همه
+  ru: Бесплатный и удобный учёт личных финансов для всех
+  el: Δωρεάν, εύκολη, διαχείριση των προσωπικών σας οικονομικών
+  zh-CN: 自由、易用、适合所有人的个人财务软件
+  C: Free, easy, personal accounting for everyone
+  fr: Comptabilité personnelle, gratuite et facile pour tous
+  da: Personlig, nem og gratis økonomistyring for alle
+  ckb: خۆڕایی، ئاسان ، ژمێریاری تاکەکەسی بۆ هەمووان
+  lt: Laisva ir paprasta asmeninių finansų apskaita kiekvienam
+  af: Gratis, maklik, persoonlike finansiële paket fir almal
+  ca: Comptabilitat personal, lliure i senzilla per a tothom.
+  ro: Gratuit, ușor de folosit, contabilitate personală pentru fiecare
+  sv: Gratis, enkel, personlig bokföring för alla
+  uk: Безкоштовна, проста бухгалтерія для кожного
+  br: Jederezh personel, digoust hag aes evit an holl
+  ko: 모두를 위한 쉬운 무료 개인 회계
+  es: Contabilidad personal fácil y gratis para todos
+  ar: مجاني وسهل الاستخدام لجميع الناس
+  it: Gestione facile e gratuita della contabilità personale
+  sl: Brezplačno in enostavno računovodstvo za vsakogar
+  ta: அனைவருக்கும் இலவச, எளிதான, தனிப்பட்ட கணக்கு
+  tr: Herkes için ücretsiz kolay ve kişisel muhasebe
+  cs: Jednoduché, osobní účetnictví zdarma pro každého
+  id: Akuntasi pribadi yang mudah dan gratis untuk semua orang
+  sr: Бесплатно, лако, лично рачуноводство за свакога
+  fi: Avointa, ilmaista ja helppoa henkilökohtaista kirjanpitoa kaikille
+  et: Tasuta, lihtne, isiklik arvepidamine igaühele
+  cy: Cyfrifo personol hawdd i bawb - yn rhydd a rhad
+  en-GB: Free, easy, personal accounting for everyone
+  en-CA: Free, easy, personal accounting for everyone
+  pl: Bezpłatna i łatwa księgowość osobista dla każdego
+  hu: Ingyenes, egyszerű, személyi pénzügyi program mindenkinek
+  nl: Gratis en eenvoudige persoonlijke boekhouding voor iedereen
+Description:
+  fr: >-
+    <p>HomeBank est un logiciel rapide, simple et facile d’utilisation de gestion personnelle de comptes bancaires. Il possède
+    un grand nombre de fonctionnalités comme des outils simples d&apos;analyse avec graphiques (statistiques, budget, découvert,
+    coûts de la voiture), des rapports utiles (comment est dépensé l’argent, l’évolution en fonction du temps), la gestion
+    de plusieurs comptes bancaires, la gestion du budget, des alertes de rappels, l&apos;importation à partir des fichiers
+    OFX/QFX-CSV ou un état visuel des opérations. HomeBank est basé sur GTK2.</p>
+  sk: >-
+    <p>HomeBank je rýchly, jednoduchý a ľahko použiteľný program na správu svojich účtov. Poskytuje veľa funkcií, napr. jednoduchú
+    analýzu s grafickými diagramami (štatistiky, bilancia, prečerpanie, náklady auta), užitočné správy („Kam putujú vaše peniaze“,
+    „Časové trendy“), podporuje viac účtov, správu rozpočtu, pripomienkovač, import zo súborov OFX/QFX-CSV, vizuálny stav
+    operácií. Je založený na GTK2.</p>
+  pl: >-
+    <p>HomeBank to łatwy w obsłudze program do zarządzania kontami osobistymi. Posiada wiele funkcji, takich jak: analiza
+    za pomocą wykresów (statystyki, budżet, debet, wydatki na samochód), przydatne raporty (&quot;Gdzie wydano Twoje pieniądze&quot;,
+    &quot;Raport o trendach czasowych&quot;), obsługa wielu kont, zarządzanie budżetem, przypomnienia, import plików OFX,
+    QFX- CSV, wizualny status transakcji. Program został napisany przy użyciu GTK+2.</p>
+  it: >-
+    <p>HomeBank è un programma veloce, semplice e facile da usare per gestire la propria contabilità personale. Ha molte funzionalità
+    come una facile analisi con grafici (statistiche, budget, scoperto, costo macchina), rapporti utili (&quot;Dove vanno
+    i soldi&quot;, &quot;Rapporto temporale della tendenza&quot;), supporto per conti multipli, gestione del budget, promemoria,
+    importazione da file OFX/QFX-CSV, stato visivo delle operazioni. Si basa su GTK2.</p>
+  ru: >-
+    <p>HomeBank — простая в использовании программа для управления личными счетами. Она имеет множество возможностей, таких
+    как анализ с графиками (статистика, бюджет, овердрафт, расходы на автомобиль), полезные отчёты («На что уходят ваши деньги»,
+    «Временной тренд»), поддержка нескольких счетов, управление бюджетом, напоминания, импорт файлов OFX, QFX-CSV, наглядный
+    статус операций. Написана с использованием GTK+2.</p>
+  en: >-
+    <p>HomeBank is a fast, simple and easy to use program to manage your personal accounting. It has a lot of features such
+    as easy analysis with  graphical charts (statistics, budget, overdrawn, car cost), useful reports (&quot;Where your money
+    goes&quot;, &quot;Trend Time Report&quot; ), multi-accounts  support, budget management, reminder, import from  OFX/QFX-CSV
+    files, visual status of operations. It is based on GTK2.</p>
+  da: >-
+    <p>HomeBank er et hurtigt og simpelt program til at håndtere din personlige bogføring. Programmet har en masse funktioner
+    såsom nem analyse med grafiske diagrammer (statistik, budget, overtræk, bilomkostninger), nyttige rapporter (»Hvad gik
+    pengene til«, »Trend-rapport«), understøttelse af flere kontoer, budgethåndtering, rykkere, import fra OFX/QFX-CSV-filer
+    og visuel status for handlinger. Programmet er baseret på GTK2.</p>
+  C: >-
+    <p>HomeBank is a fast, simple and easy to use program to manage your personal accounting. It has a lot of features such
+    as easy analysis with  graphical charts (statistics, budget, overdrawn, car cost), useful reports (&quot;Where your money
+    goes&quot;, &quot;Trend Time Report&quot; ), multi-accounts  support, budget management, reminder, import from  OFX/QFX-CSV
+    files, visual status of operations. It is based on GTK2.</p>
+Categories:
+- Office
+- Finance
+Keywords:
+  he:
+  - מימון
+  - פיננסים
+  - חשבונאות
+  - תקציב
+  - אישי
+  - כסף
+  eu:
+  - finantzak
+  - kontabilitatea
+  - aurrekontua
+  - pertsonala
+  - dirua
+  vi:
+  - tài chính
+  - kế toán
+  - ngân sách
+  - cá nhân
+  - tiền
+  zh-TW:
+  - 財務
+  - 會計
+  - 預算
+  - 個人
+  - 錢
+  nb:
+  - økonomi
+  - regnskap
+  - budsjett
+  - personlig
+  - penger
+  ja:
+  - ファイナンス
+  - 会計
+  - 家計簿
+  - 予算
+  - 個人向け
+  - お金
+  de:
+  - Finanzen
+  - Buchungen
+  - Budget
+  - Persönliches
+  - Geld
+  fr-CA:
+  - finances
+  - comptabilité
+  - budget
+  - personnel
+  - 'argent '
+  be:
+  - фінансы
+  - ўлік
+  - ' бюджэт'
+  - ' асабістае'
+  - ' грошы'
+  gl:
+  - finanzas
+  - contabilidade
+  - orzamento
+  - persoal
+  - diñeiro
+  ms:
+  - kewangan
+  - perakaunan
+  - bajet
+  - peribadi
+  - wang
+  pt-BR:
+  - finanças
+  - contabilidade
+  - orçamento
+  - pessoal
+  - dinheiro
+  pt:
+  - finanças
+  - contabilidade
+  - orçamento
+  - pessoal
+  - dinheiro
+  fa:
+  - امور مالی؛ حسابداری؛ بودجه؛ شخصی؛ پول؛
+  ru:
+  - финансы
+  - учет
+  - бюджет
+  - личное
+  - деньги
+  el:
+  - οικονομικά
+  - λογιστική
+  - προϋπολογισμός
+  - προσωπικά
+  - χρήματα
+  zh-CN:
+  - 财务
+  - 会计
+  - 预算
+  - 个人
+  - 理财
+  C:
+  - finance
+  - accounting
+  - budget
+  - personal
+  - money
+  fr:
+  - finances
+  - comptabilité
+  - budget
+  - personnel
+  - 'argent '
+  da:
+  - økonomi
+  - regnskab
+  - budget
+  - personlig
+  - penge
+  ckb:
+  - دارایی
+  - ژمێریاری
+  - موچە
+  - کەسایەتی
+  - پارە
+  lt:
+  - finansai
+  - apskaita
+  - biudžetas
+  - asmeninė
+  - pinigai
+  - namai
+  - šeimos
+  - bankas
+  ca:
+  - finances
+  - comptabilitat
+  - pressupost
+  - personal
+  - diners
+  sv:
+  - finanser
+  - bokföring
+  - budget
+  - personlig
+  - pengar
+  ro:
+  - finante
+  - contabilitate
+  - buget
+  - personal
+  - bani
+  uk:
+  - фінанси
+  - облік
+  - бюджет
+  - особисте
+  - гроші
+  br:
+  - kellidoù
+  - kontoù
+  - kellidsteuñv
+  - personel
+  - arc'hant
+  it:
+  - finanza
+  - contabilità
+  - bilancio
+  - personale
+  - soldi
+  es:
+  - finanzas
+  - contabilidad
+  - presupuesto
+  - personal
+  - dinero
+  ar:
+  - مالي
+  - محاسبة
+  - ميزانية
+  - شخصي
+  - نقدي
+  ko:
+  - 금융
+  - 회계
+  - 예산
+  - 개인
+  - 돈
+  sl:
+  - finance
+  - računovodstvo
+  - denar
+  - budget
+  - osebno
+  - banka
+  ta:
+  - நிதி
+  - ' கணக்கியல்'
+  - ' வரவு செலவு திட்டம்'
+  - ' தனிப்பட்ட'
+  - ' பணம்'
+  tr:
+  - finans
+  - muhasebe
+  - bütçe
+  - kişisel
+  - para
+  cs:
+  - finance,účetnictví,rozpočet,osobní,peníze
+  id:
+  - keuangan
+  - akuntansi
+  - anggaran
+  - pribadi
+  - uang
+  sr:
+  - финансије
+  - обрачун
+  - буџет
+  - лично
+  - новац
+  fi:
+  - finance
+  - accounting
+  - budget
+  - personal
+  - money
+  - finanssi
+  - kirjanpito
+  - talous
+  - budjetti
+  - raha
+  et:
+  - rahandus
+  - arvepidamine
+  - eelarve
+  - isiklik
+  - raha
+  cy:
+  - cyllid
+  - cyfrifo
+  - cyllidebu
+  - personol
+  - arian
+  hu:
+  - pénzügy
+  - könyvelés
+  - költségvetés
+  - személyes
+  - pénz
+  en-CA:
+  - finance
+  - accounting
+  - budget
+  - personal
+  - money
+  pl:
+  - finanse
+  - księgowość
+  - budżet
+  - osobiste
+  - pieniądze
+  en-GB:
+  - finance
+  - accounting
+  - budget
+  - personal
+  - money
+  nl:
+  - financiën
+  - boekhouding
+  - budget
+  - persoonlijk
+  - geld
+Icon:
+  cached:
+  - name: homebank_homebank.png
+    width: 48
+    height: 48
+  - name: homebank_homebank.png
+    width: 64
+    height: 64
+  - name: homebank_homebank.png
+    width: 128
+    height: 128
+  remote:
+  - url: h/ho/homebank.desktop/1e14410a37bff35e94d255c831c0c290/icons/128x128/homebank_homebank.png
+    width: 128
+    height: 128
+  stock: homebank
+Launchable:
+  desktop-id:
+  - homebank.desktop
+Provides:
+  mediatypes:
+  - application/x-homebank
+---
+Type: desktop-application
+ID: freedv.desktop
+Package: freedv
+Name:
+  C: FreeDV
+Summary:
+  C: Digital Voice mode for HF Radio
+Description:
+  it: >-
+    <p>FreeDV è una modalità per voce digitale pensata per la trasmissione e la ricezione via radio ad alta frequenza (HF).
+    Usa un modem FDM (multiplazione a divisione di frequenza) con 15 portanti e nessuna correzione degli errori FEC (Forward
+    Error Correction). Un codificatore-decodificatore (Codec 2) vocale a basso bit-rate fornisce una qualità vocale che non
+    affatica l&apos;ascoltatore con rumori o interferenze normalmente associati con la voce analogica SSB (Single SideBand).
+    Sono necessari un ricevitore-trasmettitore SSB HF, un personal computer e due schede audio. La simulazione del percorso
+    e test HF in onda hanno mostrato che la decodifica della voce è possibile con un rapporto segnale/rumore di 4dB.</p>
+
+    <p>Il software FreeDV è stato sviluppato da David Rowe (Codec 2, implementazione del modem FDM, integrazione) e David
+    Witten (GUI, progettazione dell&apos;architettura). La progettazione e l&apos;interfaccia utente di FreeDV sono basati
+    sul precedente programma FDMDV che è stato sviluppato da Francesco Lanza. La progettazione e lo sviluppo del modem FDM
+    sono stati supportati da Peter Martinez.</p>
+  fr: >-
+    <p>FreeDV est un mode vocal numérique destiné à la transmission et la réception radio de haute fréquence (HF). Il utilise
+    un modem de multiplexage par répartition de fréquence (FDM) avec 15 porteuses et aucune correction d&apos;erreur directe
+    (FEC). Un encodeur/décodeur vocal bas débit (Codec 2) fournit une qualité vocale sans fatigue auditive causée par le bruit
+    et les interférences habituellement associés avec les voix analogiques à bande latérale unique (SSB). Un transmetteur
+    HF SSB, un ordinateur et deux cartes son sont nécessaires. Les simulations de propagation et les tests HF à l&apos;antenne
+    ont montré que le décodage de la voix est possible pour un rapport de signal sur bruit de 4 dB.</p>
+
+    <p>Le logiciel FreeDV a été développé par David Rowe (Codec 2, implémentation du modem FDM, intégration) et David Witten
+    (interface graphique, conception de l&apos;architecture). La conception de FreeDV et l&apos;interface utilisateur sont
+    basées sur la version antérieure du programme FDMDV développé par Francesco Lanza. La conception et le développement du
+    modem FDM ont été pris en charge par Peter Martinez.</p>
+  C: >-
+    <p>FreeDV is a digital voice mode intended for transmission and reception over high-frequency (HF) radio. It uses a frequency
+    division multiplex (FDM) modem with 15 carriers and no forward error correction (FEC). A low bit-rate voice coder-decoder
+    (Codec 2) provides voice quality without the listener fatigue caused by noise and interference normally associated with
+    analog single sideband (SSB) voice. A HF SSB transceiver, personal computer and two sound cards are required. Path simulation
+    and on-the-air HF testing have shown that decoding voice is possible at a signal-to-noise ratio of 4 dB.</p>
+
+    <p>The FreeDV software was developed by David Rowe (Codec 2, FDM modem implementation, integration) and David Witten (GUI,
+    architecture design). The FreeDV design and user interface was based on the earlier FDMDV program which was developed
+    by Francesco Lanza. The FDM modem design and development was supported from Peter Martinez.</p>
+  da: >-
+    <p>FreeDV er en digital lydtilstand for transmission og modtagelse af højfrekvent (HF) radio. Programmet bruger et frequency
+    division multiplex-modem (FDM) med 15 carriere og ingen forward error correction (FEC). En stemme koder-afkoder med lav
+    bithastighed (Codec 2) tilbyder en lydkvalitet uden lydtabet medført af støj og interferens som normalt følger med analog
+    single sideband-lyd (SSB). En HF SSB-transceiver, personlig computer og to lydkort er krævet. Stisimulering og on-the-air
+    HF-test har vist at afkodning af lyd er muligt på et signal-til-støj forhold på 4 dB.</p>
+
+    <p>FreeDV-programmet blev udviklet af David Rowe (Codec 2, FDM-modemimplementering, integration) og David Witten (grafisk
+    brugerflade, arkitekturdesign). FreeDV-designet og brugergrænsefladen blev baseret på det tidligere FDMDV-program, som
+    blev udviklet af Francesco Lanza. FDM-modemdesignet og udviklingen blev understøttet af Peter Martinez.</p>
+  en: >-
+    <p>FreeDV is a digital voice mode intended for transmission and reception over high-frequency (HF) radio. It uses a frequency
+    division multiplex (FDM) modem with 15 carriers and no forward error correction (FEC). A low bit-rate voice coder-decoder
+    (Codec 2) provides voice quality without the listener fatigue caused by noise and interference normally associated with
+    analog single sideband (SSB) voice. A HF SSB transceiver, personal computer and two sound cards are required. Path simulation
+    and on-the-air HF testing have shown that decoding voice is possible at a signal-to-noise ratio of 4 dB.</p>
+
+    <p>The FreeDV software was developed by David Rowe (Codec 2, FDM modem implementation, integration) and David Witten (GUI,
+    architecture design). The FreeDV design and user interface was based on the earlier FDMDV program which was developed
+    by Francesco Lanza. The FDM modem design and development was supported from Peter Martinez.</p>
+Categories:
+- AudioVideo
+- Audio
+- HamRadio
+Keywords:
+  C:
+  - Radio
+  - HAM
+  - HF
+  - RF
+  - codec2
+  - voice
+  - modem
+Icon:
+  cached:
+  - name: freedv_freedv.png
+    width: 48
+    height: 48
+  - name: freedv_freedv.png
+    width: 64
+    height: 64
+  - name: freedv_freedv.png
+    width: 128
+    height: 128
+  remote:
+  - url: f/fr/freedv.desktop/136ab3d8a69b08cb8ee5946a4d6dd9ed/icons/128x128/freedv_freedv.png
+    width: 128
+    height: 128
+  stock: freedv
+Launchable:
+  desktop-id:
+  - freedv.desktop

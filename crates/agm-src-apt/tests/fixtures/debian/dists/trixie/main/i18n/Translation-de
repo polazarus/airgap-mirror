@@ -1,0 +1,340 @@
+Package: 0ad
+Description-md5: d943033bedada21853d2ae54a2578a7b
+Description-de: Echtzeit-Strategiespiel über antike Kriegsführung
+ 0 A.D. ist ein freies, quelloffenes, plattformübergreifendes
+ Echtzeit-Strategiespiel (RTS) über antike Kriegsführung. In Kürze: es ist
+ ein Kriegs-/Wirtschaftsspiel in dem Spieler die Geschichte westlicher
+ Zivilisationen zwischen 500 vor Christus und 500 nach Christus nacherleben
+ oder neu schreiben können. Das Projekt ist sehr ambitioniert, verfügt über
+ aktuelle 3D-Grafiken, detailliertes Artwork, Sound sowie eine flexible und
+ leistungsfähige selbst erstellte Spielengine.
+
+Package: 0ad-data
+Description-md5: 26581e685027d5ae84824362a4ba59ee
+Description-de: Echtzeit-Strategiespiel über antike Kriegsführung (Datendateien)
+ 0 A.D. ist ein freies, quelloffenes, plattformübergreifendes
+ Echtzeit-Strategiespiel (RTS) über antike Kriegsführung. In Kürze: es ist
+ ein Kriegs-/Wirtschaftsspiel, in dem Spieler die Geschichte westlicher
+ Zivilisationen zwischen 500 vor Christus und 500 nach Christus nacherleben
+ oder neu schreiben können. Das Projekt ist sehr ambitioniert, verfügt über
+ aktuelle 3D-Grafiken, detailliertes Artwork, Sound sowie eine flexible und
+ leistungsfähige selbst erstellte Spielengine.
+ .
+ Dieses Paket enthält die wichtigsten von 0 A.D. benötigten Datendateien.
+
+Package: 0ad-data-common
+Description-md5: 8d014b839c4c4e9b6f82c7512d7e3496
+Description-de: Echtzeit-Strategiespiel über antike Kriegsführung (gemeinsame Datendateien)
+ 0 A.D. ist ein freies, quelloffenes, plattformübergreifendes
+ Echtzeit-Strategiespiel (RTS) über antike Kriegsführung. In Kürze: es ist
+ ein Kriegs-/Wirtschaftsspiel, in dem Spieler die Geschichte westlicher
+ Zivilisationen zwischen 500 vor Christus und 500 nach Christus nacherleben
+ oder neu schreiben können. Das Projekt ist sehr ambitioniert, verfügt über
+ aktuelle 3D-Grafiken, detailliertes Artwork, Sound sowie eine flexible und
+ leistungsfähige selbst erstellte Spielengine.
+ .
+ Dieses Paket enthält die von 0 A.D. benötigten Datendateien (Konfiguration
+ und Werkzeuge).
+
+Package: 2048-qt
+Description-md5: 0f25c2ca95ceff4500fde9f651d74f2e
+Description-de: Mathematik-Rätselspiel
+ 2048 puzzle ist ein Mathematik-Rätselspiel, in dem Sie Kacheln in einem
+ Raster umherschieben und kombinieren, um eine Kachel mit der Zahl 2048 zu
+ erzeugen. Sie müssen die Kacheln mit gleichen Zahlen (2n) vereinen, indem
+ Sie die Pfeiltasten in vier verschiedene Richtungen bewegen. Wenn
+ sich zwei Kacheln mit der gleichen Zahl berühren, werden sie zu einer
+ Kachel vereint.
+
+Package: 2ping
+Description-md5: 2543c220a763445976d1348c5b593743
+Description-de: Ping-Hilfswerkzeug, um gerichteten Paketverlust zu bestimmen
+ 2ping ist ein bidirektionales Ping-Hilfswerkzeug. Es verwendet 3-Weg-Pings
+ (akin zu TCP SYN, SYN/ACK, ACK) und nachträglichen Statusvergleich zwischen
+ einem 2ping-Empfänger und einem 2ping-Client, um zu bestimmen, in welcher
+ Richtung der Paketverlust auftritt.
+
+Package: 2vcard
+Description-md5: 772b42c5a35b82967966265253189059
+Description-de: Konvertierung eines Adressbuches in das Dateiformat vCard
+ 2vcard konvertiert Adressbücher und alias-Dateien in das populäre Dateiformat
+ vCard. Derzeit kann 2vcard die folgenden Formate konvertieren: abook, Eudora,
+ Juno, LDIF, mutt, mh und pine.
+ .
+ 2vcard wurde mit Perl entwickelt.
+
+Package: 3270-common
+Description-md5: a1fad8fe7f911b2c01164ff75d013e53
+Description-de: Gemeinsame Dateien für IBM 3270 Emulatoren und pr3287
+ "3270-common" enthält Dateien, auf die andere "3270" Pakete verweisen.
+
+Package: 3dchess
+Description-md5: 12d01b96d7645ee302ebc29cde999e92
+Description-de: Spielen Sie Schach auf 3 Brettern
+ Das Spiel verfügt über drei vertikal gestapelte Schachbretter; 96
+ Spielsteine, die meisten davon traditionelle Schachfiguren mit einigen
+ Erweiterungen; 26 mögliche Richtungen, in die gezogen werden kann. Es
+ bietet für die meisten Spieler (außer ein paar sehr erfahrenen und guten
+ Spielern) eine Herausforderung.
+
+Package: 3depict
+Description-md5: 246db3da16c5305f24976464271087a5
+Description-de: Visualisierung und Analyse für einwertige Punktdaten
+ Dieses Programm stellt eine grafische Oberfläche bereit, um reellwertige
+ Punktdaten (x,y,z;Wert) wissenschaftlich zu untersuchen. Dabei zielt es
+ auf Anwendungen für tomographische Atomsonden ab. Das Programm kann jedoch
+ auch für andere Anwendungen nützlich sein.
+
+Package: 4g8
+Description-md5: 08a3e421414ebaacb3294625688dc573
+Description-de: Pakete in geswitchten Netzwerken aufzeichnen und abfangen
+ 4G8 ermöglicht es Ihnen den Datenverkehr eines Dritten auf Kosten einer
+ leicht erhöhten Latenz zu diesem Host-PC in einer geswitchten Umgebung
+ aufzuzeichnen. Dabei nutzt es das Senden von gefälschten ARP-Paketen
+ (ARP-Spoofing) und Paketaufzeichnungs- und -rekonstruktionstechniken aus.
+ 4G8 funktioniert mit fast allen TCP, ICMP und UDP IPv4 Datenströmen.
+
+Package: 6tunnel
+Description-md5: 860002e3477a2706be336a14451bba8e
+Description-de: TCP-Proxy für nicht IPv6-fähige Anwendungen
+ 6tunnel ermöglicht Ihnen die Nutzung von Diensten, die von IPv6-Hosts zur
+ Verfügung gestellt werden, mit reinen IPv4-Anwendungen und umgekehrt. Er
+ kann an jede Ihrer IPv4- oder IPv6-Adressen gebunden werden und leitet
+ alle Daten zum IPv4- oder IPv6-Host weiter.
+ .
+ Tunneln für Anwendungen, die kein IPv6 sprechen. 6tunnel kann
+ beispielsweise als IPv6-fähiger IRC-Proxy in einem anderen Netzwerk
+ verwendet werden.
+
+Package: 9menu
+Description-md5: 33212022c95de2da6fad4458526c39d8
+Description-de: Erzeugt Menüs für X aus einer Shell
+ Dies ist ein einfaches Programm, das es Ihnen ermöglicht, Menüs für X aus
+ einer Shell heraus zu erstellen. Jeder Menüeintrag stellt ein ausführbares
+ Programm dar. 9menu wurde für den Windowmanager 9wm erstellt, kann jedoch
+ auch mit jedem anderen Windowmanager benutzt werden.
+
+Package: 9mount
+Description-md5: 4182335fbd3c0ecfabffdab292d174e0
+Description-de: Benutzerprogramme für das Einhängen von Plan9-Dateisystemen (v9fs)
+ 9mount ist ein Satz von Mount-Werkzeugen, die mit den Benutzerrechten des
+ Besitzers der Datei ausgeführt werden. Sie sollen helfen, mit der
+ schlechten Mount-Unterstützung durch Linux zurecht zu kommen.
+ .
+ Die Werkzeuge enthalten Sicherheitsüberprüfungen: 9mount lässt sie
+ Dateisysteme nur in »non-sticky«-Verzeichnisse einhängen, auf die Sie
+ Schreibzugriff haben; 9umount lässt Sie nur 9p-Partitionen aushängen, die
+ Sie selbst eingehängt haben.
+
+Package: 9wm
+Description-md5: 8688fd1950a581cab602da38d7022371
+Description-de: X11-Fenstermanager, inspiriert vom Plan-9-Fenstersystem
+ 9wm bietet eine sehr einfache und saubere »click-to-type«-Oberfläche.
+ Er nutzt das X11-Schriftsystem (das leider Unicode nicht unterstützt).
+ .
+ 9wm bietet weder virtuelle Desktops, individuelle Anpassungen,
+ Tastenbelegungen, Unterstützung für »Extended Window Manager Hints«
+ (EWMH) noch Compositing. Er weist keine Farben zu - eine gute
+ Nachricht, falls Sie noch im Jahr 1993 leben.
+ .
+ Falls Sie einen Fenstermanager von Grund auf neu schreiben wollen,
+ ist 9wm ein guter Ausgangspunkt. Viele Leute haben genau das getan.
+
+Package: a2jmidid
+Description-md5: a182a4ee1593f675a64da0a57440bb9a
+Description-de: Daemon zum Funktionieren des veralteten ALSA MIDI in JACK-MIDI-Systemen
+ Das Hauptziel dieses Projekts ist die einfache Verwendung von veralteten,
+ nicht an JACK angepassten Anwendungen, in einem JACK-MIDI-System. a2jmidid
+ ist ein Daemon, der automatische Überbrückung implementiert. Jedem
+ ALSA-Sequenzer-Port ordnet a2jmidid einen JACK-MIDI-Port zu. Falls ein
+ ALSA-Sequenzer-Port sowohl Eingabe- als auch Ausgabe-Port ist, werden
+ zwei JACK-MIDI-Ports zugeordnet: einer für die Eingabe und einer für die
+ Ausgabe.
+
+Package: a2ps
+Description-md5: 732bd45324c6fce1aa914b7b0167c68a
+Description-de: GNU a2ps - »Alles nach PostScript«-Konvertierung und Schöndruck
+ GNU a2ps konvertiert Dateien nach PostScript zum Ausdrucken oder Anschauen.
+ Es hat ein nettes Standardformat, typischerweise zwei Seiten auf einer
+ physikalischen Seite, Seitenränder, Kopfzeilen mit nützlichen Informationen
+ (Seitenzahl, Druckdatum, Dateiname oder angegebener Text),
+ Zeilennummerierung und Symbolersetzung sowie Schöndruck für diverse
+ Programmiersprachen.
+ .
+ Historisch gesehen war a2ps ursprünglich ein Konverter für Text nach
+ PostScript, aber dank kluger Delegierung kann man es jetzt für alle
+ möglichen Arten von Dateien verwenden. Es kann z.B. auch Handbuchseiten,
+ dvi-Dateien, Texinfo (…) bearbeiten.
+ .
+ Einige der bemerkenswertesten Features von a2ps sind:
+  - diverse Codierungen (alle Latin-* und weitere),
+  - diverse Schriften (automatisches Nachladen von Schriften),
+  - diverse Medien,
+  - diverse Druckerschnittstellen,
+  - diverse Ausgabearten,
+  - diverse Programmiersprachen,
+  - diverse Hilfeapplikationen
+  - und diverse gesprochene Sprachen.
+
+Package: a56
+Description-md5: e2a5c0e79ee0be60f379e6e2377bc1b4
+Description-de: Assembler für Motorola DSP56001
+ a56 ist ein Assembler für die Mikrocontroller-Familie Motorola DSP56001.
+ .
+ Er ermöglicht die Kompilierung der Firmware, die im dsp56k.c-Treiber von
+ Linux verwendet wird.
+ .
+ Beispielhaften DSP-Code für musikalische Effekte wie Chorus, Flanger und Hall
+ finden sie unter http://www.zdomain.com/a56/src/examples/ (leider verhindert
+ das Urheberrecht seine Verteilung).
+
+Package: a7xpg
+Description-md5: e38bd4430a3538c59e6acec068b6f645
+Description-de: Jagd-Actionspiel
+ Ziel des Spiels ist es, in jedem Level alle Goldbarren zu finden und
+ Kollisionen mit jeglichen Gegnern zu vermeiden. In höheren Levels werden Sie
+ stärkere Gegner antreffen und Sie können für kurze Zeit unbesiegbar werden,
+ wenn Sie Gold in hoher Geschwindigkeit sammeln.
+ .
+ A7Xpg ist ein weiteres Spiel von Kenta Cho.
+
+Package: a7xpg-data
+Description-md5: 1ab7e6e42cf00b0a9ea4f59b9fbe4717
+Description-de: Jagd-Actionspiel - Spieldaten
+ Ziel des Spiels ist es, in jedem Level alle Goldbarren zu finden und
+ Kollisionen mit Gegnern zu vermeiden. In höheren Levels werden Sie
+ stärkere Gegner antreffen und Sie können für kurze Zeit unbesiegbar
+ werden, wenn Sie Gold in hoher Geschwindigkeit sammeln.
+ .
+ Dieses Paket enthält die architekturunabhängigen Daten für das Spiel
+ A7Xpg.
+
+Package: aa3d
+Description-md5: 258e8b120f0545ac1a4843f1beb1ded5
+Description-de: ASCII-Kunst Stereogramm-Generator
+ Dieses Programm erzeugt die bekannten und populären
+ Zufallspunkt-Stereogramme in ASCII-Kunst.
+ .
+ Eigenschaften:
+   * hochqualitatives ASCII-Kunst-Stereogramm-Rendering
+   * hochkonfigurierbar
+   * benutzerfreundliche Kommandozeilenschnittstelle (einschließlich
+     vollständiger Online-Hilfe)
+
+Package: aaphoto
+Description-md5: 18ea6fb428eb6d3251a8ec5e91ec82f4
+Description-de: Auto Adjust Photo, automatische Farbkorrektur von Fotos
+ »Auto Adjust Photo« ist eine kleine Kommandozeilen-Bildbearbeitung zur
+ automatischen Farbkorrektur von Fotos. Sie versucht Bilder besser aussehen
+ zu lassen. Dies wird nach Analyse des Eingangsbildes durch die optimale
+ Einstellung von Kontrast, Gamma-Wert, Farbgleichgewicht und -sättigung
+ erreicht.
+
+Package: abcmidi
+Description-md5: 698e90e5569ad6cf07f3d57abc0b5f7a
+Description-de: Konverter für ABC <-> Midi
+ Dieses Paket enthält die Programme »abc2midi« und »midi2abc«. abc2midi
+ wandelt eine ABC-Notation in das MIDI-Standardformat um, midi2abc übernimmt
+ die Gegenrichtung. Aus Gitarrenakkorden in einer ABC-Datei können
+ Begleitungen und auch diverse MIDI-Ereignisse erzeugt werden; die
+ MIDI-nach-ABC-Übersetzung versucht Akkorde, Triolen und Verzierungen
+ selbst herauszufinden.
+ .
+ Das Paket enthält auch »abc2abc« (einen »Schöndrucker«/Transponierer),
+ »mftext« (gibt MIDI-Dateien als Text aus) und »midicopy« (extrahiert
+ einzelne Spuren, Kanäle oder Zeitintervalle aus einer MIDI-Datei).
+ .
+ Überdies enthält das Paket das Programm »Yet another ABC to PostScript
+ converter« (yaps), das Musik im ABC-Format nach PostScript umwandelt,
+ welches dann auf dem Bildschirm angezeigt oder gedruckt werden kann. Es ist
+ im Wesentlichen eine (nicht ausschließliche) Alternative zu abc2ps. yaps
+ beruht auf dem PostScript-Code von abc2ps und dem ABC-Parser von abcmidi.
+
+Package: abe
+Description-md5: b4ec019e3f9096ddfecc52da6004b162
+Description-de: »Abe's Amazing Adventure«, ein seitwärts scrollendes Spiel
+ In diesem scrollenden Spiel erforschen Sie eine alte Pyramide. Dabei
+ springen Sie von Podest zu Podest und sammeln Schlüssel. Das Spiel erinnert
+ entfernt an den Stil ähnlicher Spiele für den Commodore+4. Es soll
+ jungen Leuten all die coolen Spiele zeigen, die sie verpasst haben.
+
+Package: abe-data
+Description-md5: 567c8a00faab670558b096d2b6229f5c
+Description-de: »Abe's Amazing Adventure«, ein seitwärts scrollendes Spiel -- Daten
+ In diesem scrollenden Spiel erforschen Sie eine alte Pyramide. Dabei
+ springen Sie von Podest zu Podest und sammeln Schlüssel. Das Spiel erinnert
+ entfernt an den Stil ähnlicher Spiele für den Commodore+4. Es soll
+ jungen Leuten all die coolen Spiele zeigen, die sie verpasst haben.
+ .
+ Dieses Paket enthält die architekturunabhängigen Datendateien.
+
+Package: abgate
+Description-md5: 8ed397bfde5cea8deeeec8e0c72aad99
+Description-de: LV2-»Noise Gate«-Erweiterung
+ abGate ist eine LV2-»Noise Gate«-Erweiterung im LV2-Format zur Manipulation
+ von Störgeräuschen. Ein »Noise Gate« schwächt ein Audiosignal ab, wenn es
+ unter eine gewählte Schwelle fällt. Damit kann es auf Audio-Tracks angewandt
+ werden, die eine oder mehrere Perioden von Stille haben, bei denen kein
+ Geräusch vorhanden sein soll.
+
+Package: abi-compliance-checker
+Description-md5: 540b577fa010ac3ef038ebd7b829f7bd
+Description-de: Werkzeug zum Vergleich der ABI-Kompatibilität von C/C++-Laufzeitbibliotheken
+ abi-compliance-checker kann die Wahrscheinlichkeit verringern, dass eine
+ Anwendung abstürzt, wenn sich die dazu verlinkten Laufzeitbibliotheken
+ geändert haben. Signaturen und Definitionen von Datentypen zweier
+ Bibliotheksversionen werden verglichen, indem die Dateien mit den
+ Laufzeitobjekten (.so) selbst untersucht werden. Darüber hinaus werden die
+ Header-Dateien (.h) der zwei Bibliotheksversionen und deren Abhängigkeiten
+ analysiert.
+ .
+ Dieses Werkzeug kann Entwicklern von Laufzeitbibliotheken helfen, die über
+ Veröffentlichungen hinweg eine Binärkompatibilität anstreben. Sie können
+ damit überprüfen, ob versehentlich die Binärschnittstelle (ABI) geändert
+ wurde.
+ .
+ Mit abi-compliance-checker kann auch die Binärkompatibilität zwischen
+ verschiedenen Linux-Distributionen beurteilt werden.
+
+Package: abicheck
+Description-md5: a38281f070a37064c10336aabb05a83f
+Description-de: Überprüfungswerkzeug für Binärkompatibilität
+ ABIcheck ist ein Werkzeug, um die Übereinstimmung einer Anwendung
+ mit dem definierten Application Binary Interface (ABI) einer Bibliothek
+ zu überprüfen. Es basiert auf in der Bibliothek enthaltenen
+ ABI-Definitions-Informationen. Beispieldefinitionen werden für GNOME
+ und glibc gegeben.
+
+Package: abiword
+Description-md5: 30063e6f0ad54b0bc4811f0becf40355
+Description-de: Effiziente und mächtige Textverarbeitung mit Unterstützung für Teamarbeit
+ AbiWord ist ein vollständiges und effizientes Textverarbeitungsprogramm. Es
+ eignet sich für eine Vielzahl von Textverarbeitungsaufgaben und ist durch
+ viele Plugins erweiterbar.
+ .
+ Dieses Paket enthält viele der verfügbaren Import- und Exporterweiterungen,
+ die es AbiWord ermöglichen, mit ODT, WordPerfect und anderen Formaten
+ umzugehen. Es enthält ferner Erweiterungen, um mit anderen AbiWord-Benutzern
+ unter Linux und Windows (über TCP oder Jabber/XMPP) direkt zusammenarbeiten
+ zu können, zur Unterstützung von webbasierten Übersetzungen und Wörterbüchern
+ und vieles mehr.
+
+Package: abiword-common
+Description-md5: 168081fc8391dc5eb8f29d63bb588273
+Description-de: Effiziente, mächtige Textverarbeitung, unterstützt Teamarbeit -- gemeinsame Dateien
+ AbiWord ist ein komplettes und effizientes Textverarbeitungsprogramm. Es
+ eignet sich für eine Vielzahl von Textverarbeitungsaufgaben und ist
+ durch viele Plugins erweiterbar.
+ .
+ Dieses Paket enthält die gemeinsam genutzten Dateien, die auf allen
+ Architekturen ohne Änderung genutzt werden.
+
+Package: abiword-plugin-grammar
+Description-md5: 1501ee0849f0b04532649cc33398cac2
+Description-de: Grammatikprüfung für AbiWord
+ AbiWord ist ein vollständiges und effizientes Textverarbeitungsprogramm. Es
+ eignet sich für eine Vielzahl von Textverarbeitungsaufgaben und ist durch
+ viele Plugins erweiterbar.
+ .
+ Dieses Paket enthält eine inline-Grammatikprüfung für AbiWord-Dokumente.
+ Derzeit wird nur Englisch unterstützt.

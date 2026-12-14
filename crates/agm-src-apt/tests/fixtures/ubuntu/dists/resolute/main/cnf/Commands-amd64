@@ -1,0 +1,60 @@
+suite: resolute
+component: main
+arch: amd64
+
+
+name: 3cpio
+version: 0.14.0-1ubuntu1
+commands: 3cpio
+
+name: acct
+version: 6.6.4-10build1
+commands: ac,accton,dump-acct,dump-utmp,lastcomm,sa
+
+name: acl
+version: 2.3.2-2
+commands: chacl,getfacl,setfacl
+
+name: acpid
+version: 1:2.0.34-1ubuntu3
+commands: acpi_listen,acpid
+
+name: adcli
+version: 0.9.2-1ubuntu3
+commands: adcli
+
+name: adduser
+version: 3.153ubuntu1
+commands: addgroup,adduser,delgroup,deluser
+
+name: adsys
+version: 0.16.4ubuntu1
+commands: adsysctl,adsysd
+
+name: advancecomp
+version: 2.5-1build2
+commands: advdef,advmng,advpng,advzip
+
+name: aide
+version: 0.19.2-3
+commands: aide
+
+name: aide-common
+version: 0.19.2-3
+commands: aideinit
+
+name: alembic
+version: 1.18.4-1
+commands: alembic
+
+name: alsa-base
+version: 1.0.25+dfsg-0ubuntu9
+commands: alsa
+
+name: alsa-utils
+version: 1.2.15.2-1ubuntu1
+commands: aconnect,alsa-info,alsabat,alsabat-test,alsactl,alsaloop,alsamixer,alsatplg,alsaucm,amidi,amixer,aplay,aplaymidi,aplaymidi2,arecord,arecordmidi,arecordmidi2,aseqdump,aseqnet,aseqsend,axfer,iecset,nhlt-dmic-info,speaker-test
+
+name: amavisd-new
+version: 1:2.13.0-7ubuntu2
+commands: amavis-mc,amavis-services,amavisd,amavisd-agent,amavisd-nanny,amavisd-new-cronjob,amavisd-release,amavisd-signer,amavisd-snmp-subagent,amavisd-submit,p0f-analyzer

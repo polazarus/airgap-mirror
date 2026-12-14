@@ -1,0 +1,614 @@
+Package: 3cpio
+Source: rust-threecpio
+Priority: optional
+Section: utils
+Installed-Size: 713
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 0.14.0-1ubuntu1
+Recommends: zstd
+Suggests: bzip2, lz4, lzop, xz-utils
+Depends: libc6 (>= 2.39), libgcc-s1 (>= 4.2)
+Filename: pool/main/r/rust-threecpio/3cpio_0.14.0-1ubuntu1_amd64.deb
+Size: 285342
+MD5sum: 5829d45e7440bc9aa6127588f17b28b3
+SHA1: 1700e6198a346d5ed82a0981bdac6509fba6af89
+SHA256: f5c5134cfde8015c24a511b1f3087af7387280ddf009e0d83e92676bf8b9c4ac
+SHA512: c6d8da36367859f89810be93810c0a23210ce0933e7cd409049839496fc0f01bed7793a050d0085a2d175409c837e3ab421a1d4fbc3bec30973cd6dc48a6dc34
+Homepage: https://github.com/bdrung/3cpio
+Description: Manage initrd cpio archives
+Description-md5: faa71d955e6c1333d395f19500e0e98f
+Static-Built-Using: rust-defaults (= 1.88.0ubuntu3)
+Original-Maintainer: Debian Rust Maintainers <pkg-rust-maintainers@alioth-lists.debian.net>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: cloud-minimal, ubuntu-desktop-minimal, ubuntu-desktop, cloud-image, cloud-image, server-minimal, server, ubuntu-server-raspi, ubuntu-desktop-raspi, kubuntu-desktop, kubuntu-full, xubuntu-live, ubuntustudio-dvd-live, ubuntustudio-live, ubuntukylin-live, ubuntu-mate-core, ubuntu-mate-desktop, ubuntu-budgie-live, ubuntu-unity-desktop, edubuntu-desktop-gnome-minimal, edubuntu-desktop-gnome, edubuntu-desktop-gnome-raspi, ubuntucinnamon-live
+
+Package: accountsservice
+Priority: optional
+Section: gnome
+Installed-Size: 532
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 23.13.9-8ubuntu5
+Recommends: default-logind | logind, polkitd
+Suggests: gnome-control-center
+Depends: default-dbus-system-bus | dbus-system-bus, libaccountsservice0 (= 23.13.9-8ubuntu5), libc6 (>= 2.34), libglib2.0-0t64 (>= 2.83.0), libpolkit-gobject-1-0 (>= 0.99)
+Filename: pool/main/a/accountsservice/accountsservice_23.13.9-8ubuntu5_amd64.deb
+Size: 72170
+MD5sum: 20f2862679cf5c8c0da80dee1aadcb26
+SHA1: 9ee4d355a55c1a4672215dd9361c599c5e5a56ca
+SHA256: 601d5a41cc832c0255c7ffeb6325fc84dcf8aa267d1610e3d8c211ead23b62df
+SHA512: d9ae781a5fd53468bc647b4836e266330151a071d4bcf23a2f151c6ed294a9f7a6843b1246005c5b2b6ffa68a77ed3cff2be7ff4cd99f4d03600c058002b43a3
+Homepage: https://www.freedesktop.org/wiki/Software/AccountsService/
+Description: query and manipulate user account information
+Description-md5: 8aeed0a03c7cd494f0c4b8d977483d7e
+Original-Maintainer: Debian freedesktop.org maintainers <pkg-freedesktop-maintainers@lists.alioth.debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: ubuntu-desktop-minimal, ubuntu-desktop, ubuntu-desktop-raspi, kubuntu-desktop, xubuntu-minimal, xubuntu-desktop, lubuntu-desktop-minimal, lubuntu-desktop, lubuntu-desktop, ubuntustudio-desktop, ubuntustudio-desktop-core, ubuntukylin-desktop, ubuntukylin-desktop-minimal, ubuntu-mate-core, ubuntu-mate-desktop, ubuntu-budgie-desktop-minimal, ubuntu-budgie-desktop, ubuntu-budgie-desktop-raspi, ubuntu-unity-desktop, edubuntu-desktop-gnome-minimal, edubuntu-desktop-gnome-raspi, ubuntucinnamon-desktop-minimal, ubuntucinnamon-desktop-raspi
+
+Package: acct
+Priority: optional
+Section: admin
+Installed-Size: 314
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 6.6.4-10build1
+Recommends: logrotate
+Suggests: wtmpdb
+Depends: libc6 (>= 2.38)
+Pre-Depends: init-system-helpers (>= 1.54~)
+Filename: pool/main/a/acct/acct_6.6.4-10build1_amd64.deb
+Size: 91480
+MD5sum: 1c2889526bd7757a92c2f9e9f923bb6a
+SHA1: bb4ec883937ca483d3d8a37c7351e62a3f9fe1ae
+SHA256: fbdf3cde8d34d3063242b91c329d8ce4742eb7b2828ccab1e4ef710ce9f4329e
+SHA512: 71d3312032ce2de345690d89c1e14e05419b6b2fa61a950cd23c8e54f1c05afd889d539da97e87e2f90818b4caa720d5980025ab3dafcdb2f692da4bc9fa0ae7
+Homepage: https://www.gnu.org/software/acct/
+Description: GNU Accounting utilities for process and login accounting
+Description-md5: a8f7cb7549ff65cf52109256666a48dd
+Original-Maintainer: Debian Security Tools <team+pkg-security@tracker.debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: acl
+Priority: optional
+Section: utils
+Installed-Size: 192
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 2.3.2-2
+Depends: libacl1 (= 2.3.2-2), libc6 (>= 2.38)
+Filename: pool/main/a/acl/acl_2.3.2-2_amd64.deb
+Size: 39366
+MD5sum: 67416bb769b7729971cbc47ad9818e1d
+SHA1: 974d99b36f0c173136769bb83a7b02300a10a27d
+SHA256: 74bb8008be63c1deb1cd9e9ebde8189a762962a6cc4e0a36d4943380ed46a15f
+SHA512: e3671b824b556fae019f98137c2e6199de2565c22065aa63ba6be2425e93e1eea37e1fbdff0be3c58b73a316f5441ca39385d5ef387172fa868742ced63aa207
+Homepage: https://savannah.nongnu.org/projects/acl/
+Description: access control list - utilities
+Description-md5: b83fc53f6059dbeb88f11752e70968e7
+Original-Maintainer: Guillem Jover <guillem@debian.org>
+Multi-Arch: foreign
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: ubuntu-desktop-minimal, ubuntu-desktop, print-server, ubuntu-desktop-raspi, kubuntu-desktop, xubuntu-minimal, xubuntu-desktop, lubuntu-desktop-minimal, lubuntu-desktop, lubuntu-desktop, ubuntustudio-desktop, ubuntustudio-desktop-core, ubuntukylin-desktop, ubuntukylin-desktop-minimal, ubuntu-mate-core, ubuntu-mate-desktop, ubuntu-budgie-desktop-minimal, ubuntu-budgie-desktop, ubuntu-budgie-desktop-raspi, ubuntu-unity-desktop, edubuntu-desktop-gnome-minimal, edubuntu-desktop-gnome-raspi, ubuntucinnamon-desktop-minimal, ubuntucinnamon-desktop-raspi
+
+Package: acpid
+Priority: optional
+Section: admin
+Installed-Size: 125
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 1:2.0.34-1ubuntu3
+Depends: libc6 (>= 2.38), sysvinit-utils (>= 3.05-4), kmod
+Pre-Depends: init-system-helpers (>= 1.54~)
+Filename: pool/main/a/acpid/acpid_2.0.34-1ubuntu3_amd64.deb
+Size: 36654
+MD5sum: 385b11e10f8a32064aa4f19cd5997bed
+SHA1: 80bfe41d7886e2fd2f617ade7e818ce8ba9610a3
+SHA256: 4bb3b52bb92e2599a48227961373ddbaabb79d8ea1beaaefef141872f8184fba
+SHA512: 935f56858d88cbb9c7ea4da5bcd74b5a5911b426222d25e23d5b6378c24e17e5d081902d3a8067db12399696b9e37dfc8280e92c662d56be658618dcc82187ed
+Homepage: http://sourceforge.net/projects/acpid2/
+Description: Advanced Configuration and Power Interface event daemon
+Description-md5: 6a7c4e4695f570d8fbcaec667cdcfcfe
+Original-Maintainer: Josue Ortega <josue@debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: adcli
+Priority: optional
+Section: admin
+Installed-Size: 303
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 0.9.2-1ubuntu3
+Depends: libsasl2-modules-gssapi-mit, libc6 (>= 2.38), libgssapi-krb5-2 (>= 1.6.dfsg.2), libk5crypto3 (>= 1.20), libkrb5-3 (>= 1.12~alpha1+dfsg), libldap2 (>= 2.6.2)
+Filename: pool/main/a/adcli/adcli_0.9.2-1ubuntu3_amd64.deb
+Size: 99740
+MD5sum: 533cdc7ab5d7a8ffd70023b4c624d0dd
+SHA1: 9d86b187b76bf1238ddf024169fb7edb39b595e0
+SHA256: 05b1c549bd831ccee273aed057be7b6a46c00e4144720d4d51684d4d8ce2e408
+SHA512: 3c1a99e8bfb0e3617b7ed4171ea1f6bce119bd907ee655a1da159fea10feb847203fd4cd4bd57ac7699aa723d9c10456138b3f1f610074e8d1130430a4b4d21f
+Homepage: https://www.freedesktop.org/software/realmd/
+Description: Tool for performing actions on an Active Directory domain
+Description-md5: 3f005076e7a98a598f65545cbab3b448
+Original-Maintainer: Laurent Bigonville <bigon@debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: ubuntu-live, ubuntu-mate-core, ubuntu-mate-desktop, edubuntu-live, ubuntucinnamon-live
+
+Package: adduser
+Priority: important
+Section: admin
+Installed-Size: 437
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: all
+Version: 3.153ubuntu1
+Suggests: liblocale-gettext-perl, perl, cron, quota, ecryptfs-utils (>= 67-1)
+Depends: passwd (>= 1:4.17.2-5)
+Filename: pool/main/a/adduser/adduser_3.153ubuntu1_all.deb
+Size: 194420
+MD5sum: 456dd5ccbc126bfad6d73f4d7cbf55e1
+SHA1: 955c4741e78241703e46b0b07366c0e25c6574bc
+SHA256: 78de3c5c3ec5657bcbdc10c2b2bcd9cedd78e6814182566f1522af422b26d3ce
+SHA512: 57eedf016be823ee5d4ea24904fa4d2239f6fd95f0a30f46adb2505a7066650e0587fd5ae6960aa1c9fee01a17b278ef11d376075dd0b2baab5f3a236f4e3f30
+Description: add and remove users and groups
+Description-md5: 969d4648bb1d258cd017f65058d5ffe2
+Multi-Arch: foreign
+Original-Maintainer: Debian Adduser Developers <adduser@packages.debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: cloud-minimal, minimal, server-minimal
+
+Package: adsys
+Priority: optional
+Section: admin
+Installed-Size: 26204
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 0.16.4ubuntu1
+Recommends: ubuntu-advantage-desktop-daemon
+Suggests: curlftpfs, ubuntu-proxy-manager, python3-cepces
+Depends: libc6 (>= 2.34), libglib2.0-0t64 (>= 2.16.0), libkrb5-3 (>= 1.6.dfsg.2), libpam0g (>= 0.99.7.1), libsmbclient0 (>= 2:4.0.3+dfsg1), libwbclient0 (>= 2:4.0.3+dfsg1), python3, python3-samba, samba-dsdb-modules, sssd | winbind, sssd | krb5-user, sssd-dbus | winbind, apparmor, cifs-utils, nfs-common, gvfs
+Filename: pool/main/a/adsys/adsys_0.16.4ubuntu1_amd64.deb
+Size: 6859720
+MD5sum: d6c21206f95465d58617e9b409ee1be8
+SHA1: 491505176d302fe45238ada91d95d3bc46dd3062
+SHA256: d4e053646b5479071b6660f846b93e911913dc7dc8ef5d6aab477c17b7b339c7
+SHA512: 4bc15b26a445867185c57316413bdd263fbdbd7a45095f4043ba78cc7a06e6fbc75f3130f442eed91a2d2bb03e90b947ac52585d3b1f95270bc25c472dcd6084
+Homepage: https://github.com/ubuntu/adsys
+Description: AD SYStem integration
+Description-md5: 9cb0b39321e000a2d2b61ddc74cad714
+Built-Using: golang-1.26 (= 1.26.0-1)
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: advancecomp
+Priority: optional
+Section: utils
+Installed-Size: 732
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 2.5-1build2
+Depends: libc6 (>= 2.38), libgcc-s1 (>= 3.3.1), libstdc++6 (>= 14), zlib1g (>= 1:1.1.4)
+Filename: pool/main/a/advancecomp/advancecomp_2.5-1build2_amd64.deb
+Size: 192948
+MD5sum: 04b047a2a6c3ba438ed8cebafa106bd5
+SHA1: cdf9a6f5116d63bb1fd5a1f43dfdb18c0a55d947
+SHA256: da38634c899442e7bee301e92fceda790536e002a81d96a062cfeb56a1024eab
+SHA512: a466aef23267adcd629acb90882c3fe33081f7f7e720a4673920902669915f7dd109209579323aa663748742c2007dc6498fb443141d2d52a64446b7c5097c65
+Homepage: http://www.advancemame.it/
+Description: collection of recompression utilities
+Description-md5: 45269d7ed6ff6092f699fce2e0061b74
+Original-Maintainer: Piotr Ożarowski <piotr@debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: adwaita-icon-theme
+Priority: optional
+Section: gnome
+Installed-Size: 13488
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: all
+Version: 50.0-1
+Recommends: librsvg2-common
+Replaces: adwaita-icon-theme-full (<< 45.1), gnome-themes-standard-data (<< 3.18.0-2~)
+Suggests: adwaita-icon-theme-legacy
+Provides: adwaita-icon-theme-full (= 50.0-1), gnome-icon-theme-symbolic
+Depends: gtk-update-icon-cache, hicolor-icon-theme
+Breaks: adwaita-icon-theme-full (<< 45.1), gnome-themes-standard-data (<< 3.18.0-2~), libmutter-12-0 (<< 44.8-3~), libmutter-13-0 (<< 45.3-3~)
+Filename: pool/main/a/adwaita-icon-theme/adwaita-icon-theme_50.0-1_all.deb
+Size: 580384
+MD5sum: cf8c9551043ac778781871584471ddfe
+SHA1: 59c58d0761c9338309d172ada5dd48d7a5f1855c
+SHA256: db9f11a94f993de589e7d8879664cb371eb8aefc8a2bce100d923951e4ef30c8
+SHA512: ca5c46452485b18cda25c5588e86547148306282b257a3086fe81561ca23098e31bdadcff260085e83f3f1097b1f393057afadf7b7572a07b2cca63f7a28160f
+Homepage: https://gitlab.gnome.org/GNOME/adwaita-icon-theme
+Description: default icon theme of GNOME
+Description-md5: 1e7ddab69a53a6e2e2f8d8b4538bb88f
+Original-Maintainer: Debian GNOME Maintainers <pkg-gnome-maintainers@lists.alioth.debian.org>
+Multi-Arch: foreign
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: ubuntu-desktop-minimal, ubuntu-desktop, ubuntu-wsl, ubuntu-desktop-raspi, kubuntu-desktop, xubuntu-minimal, xubuntu-desktop, lubuntu-desktop-minimal, lubuntu-desktop, lubuntu-desktop, ubuntustudio-desktop, ubuntustudio-desktop-core, ubuntukylin-desktop, ubuntukylin-desktop-minimal, ubuntu-mate-core, ubuntu-mate-desktop, ubuntu-budgie-desktop-minimal, ubuntu-budgie-desktop, ubuntu-budgie-desktop-raspi, ubuntu-unity-desktop, edubuntu-desktop-gnome-minimal, edubuntu-desktop-gnome-raspi, ubuntucinnamon-desktop-minimal, ubuntucinnamon-desktop-raspi
+
+Package: aide
+Priority: optional
+Section: admin
+Installed-Size: 307
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 0.19.2-3
+Recommends: aide-common (= 0.19.2-3)
+Replaces: aide-dynamic, aide-xen
+Suggests: figlet
+Provides: aide-binary
+Depends: libacl1 (>= 2.2.23), libaudit1 (>= 1:2.2.1), libc6 (>= 2.38), libcap2 (>= 1:2.10), libext2fs2t64 (>= 1.46.2), libnettle8t64 (>= 3.8), libpcre2-8-0 (>= 10.22), libselinux1 (>= 3.1~), zlib1g (>= 1:1.1.4)
+Filename: pool/main/a/aide/aide_0.19.2-3_amd64.deb
+Size: 133234
+MD5sum: a314f840fb5e6d34bb82019c71fe864f
+SHA1: 64f1479d4fb0875df2085f3e94877a70f47b738b
+SHA256: 4f07f5583859e6f43f1e2e975e59c67225fcdaa529ac15f56d639cb924a21bdd
+SHA512: 47cfe0cd0e86fa347e4b4f54d1a9bd2f3599d560b6c17938aeea7bc1516ba7919ec642fc7ec16c97d3d46eff8aab177d11c6c0bb23bd4f583aa4110136ac47e6
+Homepage: https://aide.github.io
+Description: Advanced Intrusion Detection Environment - dynamic binary
+Description-md5: 1d70ba920a3b80bc791be197bf18814c
+Original-Maintainer: Aide Maintainers <aide@packages.debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: aide-common
+Source: aide
+Priority: optional
+Section: admin
+Installed-Size: 506
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: all
+Version: 0.19.2-3
+Recommends: bsd-mailx | mailx | s-nail, cron | cron-daemon
+Depends: aide (>= 0.17), liblockfile1, ucf (>= 2.0020), debconf (>= 0.5) | debconf-2.0, systemd | systemd-standalone-sysusers | systemd-sysusers
+Filename: pool/main/a/aide/aide-common_0.19.2-3_all.deb
+Size: 94308
+MD5sum: 90735edc411375214602dd672c5ef627
+SHA1: 108a85803d0fa0b3691ebdf3543a0554f5f6d2d9
+SHA256: 3ee74fa9a633c8d7a955d89caeb68c97b06b431142313a4c63d5d7e6d2c2bcec
+SHA512: 6ca2e77018f4fe8416ce707f43cda3156b9563d4857ea0faba96133707a3aa79345474d2b6aa3377ad835f82ee7fd199b069c85290e8b47c206b578106473a38
+Homepage: https://aide.github.io
+Description: Advanced Intrusion Detection Environment - Common files
+Description-md5: 7a8490e442a29581e6cca1b191be3f62
+Original-Maintainer: Aide Maintainers <aide@packages.debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: alembic
+Priority: optional
+Section: python
+Installed-Size: 11488
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: all
+Version: 1.18.4-1
+Depends: python3-alembic (= 1.18.4-1), python3:any, libjs-sphinxdoc (>= 8.2)
+Filename: pool/main/a/alembic/alembic_1.18.4-1_all.deb
+Size: 1909366
+MD5sum: 76761579fc7a06d293a15b956d917b10
+SHA1: cef14d6b1277da674d3b4b1c22cc4daad630d16f
+SHA256: 19aec5bb1e6d6b77682b3268d45a9a26578f1911b28f302f3a267b763230272e
+SHA512: 70e8a7270d5f6dd1bbbc00d13066c3c0ecf6366c5ef96e82423840d6a28714c5f87271eb2405b0ae4f74d7f743408eb103e066953b341d5959f7dc06966ed85b
+Homepage: https://github.com/sqlalchemy/alembic
+Description: lightweight database migration tool for SQLAlchemy
+Description-md5: 780904efe2d55e6fbbab38b01eb2802e
+Original-Maintainer: Debian Python Team <team+python@tracker.debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: alsa-base
+Source: alsa-driver
+Priority: optional
+Section: sound
+Installed-Size: 441
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: all
+Version: 1.0.25+dfsg-0ubuntu9
+Recommends: alsa-utils
+Suggests: apmd (>= 3.0.2-1), alsa-oss, oss-compat
+Provides: alsa
+Depends: kmod (>= 17-1), linux-sound-base, udev
+Filename: pool/main/a/alsa-driver/alsa-base_1.0.25+dfsg-0ubuntu9_all.deb
+Size: 144288
+MD5sum: e02e408591493f6ffa7cab9271ea6524
+SHA1: 3f95344a0892d3ab4ffce0f4d2dfa7e23937678f
+SHA256: e8eabd601da99025d1c1e3cbff5dea11d9ec3792dd18485ef957e486d21eb679
+SHA512: 57dc842e5d0d9726eeaedcbad75e4e092d22412a493daae7461f891aeb414838750908bb177312f0bd69423e5fcdfcbee2cfd134f51a294dbee3037c2daf7e26
+Homepage: http://www.alsa-project.org/
+Description: ALSA driver configuration files
+Description-md5: 14d30d1beb8026b3d2636c32c5a92cca
+Multi-Arch: foreign
+Original-Maintainer: Debian ALSA Maintainers <pkg-alsa-devel@lists.alioth.debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: ubuntu-desktop-minimal, ubuntu-desktop, ubuntu-desktop-raspi, kubuntu-desktop, xubuntu-minimal, xubuntu-desktop, lubuntu-desktop, ubuntustudio-desktop, ubuntustudio-desktop-core, ubuntukylin-desktop, ubuntukylin-desktop-minimal, ubuntu-mate-core, ubuntu-mate-desktop, ubuntu-budgie-desktop-minimal, ubuntu-budgie-desktop, ubuntu-budgie-desktop-raspi, ubuntu-unity-desktop, edubuntu-desktop-gnome-minimal, edubuntu-desktop-gnome-raspi, ubuntucinnamon-desktop-minimal, ubuntucinnamon-desktop-raspi
+
+Package: alsa-topology-conf
+Priority: optional
+Section: libs
+Installed-Size: 420
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: all
+Version: 1.2.5.1-3build1
+Replaces: libasound2-data (<< 1.2.1)
+Enhances: libasound2-data
+Breaks: libasound2-data (<< 1.2.1)
+Filename: pool/main/a/alsa-topology-conf/alsa-topology-conf_1.2.5.1-3build1_all.deb
+Size: 15646
+MD5sum: d9cdd8cb35161f306e7f1caee9583ba9
+SHA1: 2efdfc89592d67330813511b2589b39625f9a119
+SHA256: bbc3fc573a85d8dfbc30f83c5ee709f76963bb72a96d10943dc149ce1fdf8074
+SHA512: 76ed4aedd08d5758ce9eeb29dd2892cc830589271eb2888041791426efc1414f51a14e06385585dea37c009fc28dcbe3febb300db67e5e61f513e545e87e3faa
+Homepage: https://www.alsa-project.org/
+Description: ALSA topology configuration files
+Description-md5: 5b8bf095ff0102805ed804bd0ad47988
+Original-Maintainer: Debian ALSA Maintainers <pkg-alsa-devel@lists.alioth.debian.org>
+Multi-Arch: foreign
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: ubuntu-desktop-minimal, ubuntu-desktop, ubuntu-desktop-raspi, kubuntu-desktop, xubuntu-minimal, xubuntu-desktop, lubuntu-desktop-minimal, lubuntu-desktop, lubuntu-desktop, ubuntustudio-desktop, ubuntustudio-desktop-core, ubuntukylin-desktop, ubuntukylin-desktop-minimal, ubuntu-mate-core, ubuntu-mate-desktop, ubuntu-budgie-desktop-minimal, ubuntu-budgie-desktop, ubuntu-budgie-desktop-raspi, ubuntu-unity-desktop, edubuntu-desktop-gnome-minimal, edubuntu-desktop-gnome-raspi, ubuntucinnamon-desktop-minimal, ubuntucinnamon-desktop-raspi
+
+Package: alsa-ucm-conf
+Priority: optional
+Section: libs
+Installed-Size: 1515
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: all
+Version: 1.2.15.3-1ubuntu1
+Depends: libasound2t64 (>= 1.2.15)
+Filename: pool/main/a/alsa-ucm-conf/alsa-ucm-conf_1.2.15.3-1ubuntu1_all.deb
+Size: 104230
+MD5sum: 5f75d17bb4b5fd922a3c1a847c92dbc2
+SHA1: a7180fa7631691b66327faaf6f12c0855b85d9e5
+SHA256: e339ddd51a3560090eb0d855595b2e54173c741e1fa2b0c9f376c51ffea43ab5
+SHA512: d885ceacc05ac857d50e64b33127d48b44335bfec046b87bfcd069374e46ff9001e5e0f15d940e5fe7934379a0b69aa02204c1c58f81ae4e9986d2452000bbd0
+Homepage: https://www.alsa-project.org/
+Description: ALSA Use Case Manager configuration files
+Description-md5: 1edd2f0aab3ae775b9d9748f76c78d66
+Multi-Arch: foreign
+Original-Maintainer: Debian ALSA Maintainers <pkg-alsa-devel@lists.alioth.debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: ubuntu-desktop-minimal, ubuntu-desktop, ubuntu-desktop-raspi, kubuntu-desktop, xubuntu-minimal, xubuntu-desktop, lubuntu-desktop-minimal, lubuntu-desktop, lubuntu-desktop, ubuntustudio-desktop, ubuntustudio-desktop-core, ubuntukylin-desktop, ubuntukylin-desktop-minimal, ubuntu-mate-core, ubuntu-mate-desktop, ubuntu-budgie-desktop-minimal, ubuntu-budgie-desktop, ubuntu-budgie-desktop-raspi, ubuntu-unity-desktop, edubuntu-desktop-gnome-minimal, edubuntu-desktop-gnome-raspi, ubuntucinnamon-desktop-minimal, ubuntucinnamon-desktop-raspi
+
+Package: alsa-utils
+Priority: optional
+Section: sound
+Installed-Size: 2752
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 1.2.15.2-1ubuntu1
+Suggests: dialog
+Provides: audio-mixer
+Depends: kmod (>= 17-1~), libasound2t64 (>= 1.2.15), libatopology2t64 (>= 1.2.2), libc6 (>= 2.38), libfftw3-single3 (>= 3.3.10), libncursesw6 (>= 6), libsamplerate0 (>= 0.1.7), libtinfo6 (>= 6)
+Filename: pool/main/a/alsa-utils/alsa-utils_1.2.15.2-1ubuntu1_amd64.deb
+Size: 1217576
+MD5sum: 41c9f8bc0f7f625032b64022fda1fae8
+SHA1: 99e5c5946b4e6aca00985bad7f3e838aff484053
+SHA256: d24c8b4b7155fe184873a808482f317c23fa8858e36cf9712235c9accdd43884
+SHA512: 8f59f94338198269f157b59a3fa8642a1889e304da5853b29af74fb5f272d80ec04124594ea516ee9994eff32a790a42b5fb954395f8b1a4444d7cfcc7dccf12
+Homepage: https://www.alsa-project.org/
+Description: Utilities for configuring and using ALSA
+Description-md5: 191c05251adf995ad54abb40697664e5
+Multi-Arch: foreign
+Original-Maintainer: Debian ALSA Maintainers <pkg-alsa-devel@lists.alioth.debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: ubuntu-desktop-minimal, ubuntu-desktop, ubuntu-desktop-raspi, kubuntu-desktop, xubuntu-minimal, xubuntu-desktop, lubuntu-desktop, ubuntustudio-desktop, ubuntustudio-desktop-core, ubuntukylin-desktop, ubuntukylin-desktop-minimal, ubuntu-mate-core, ubuntu-mate-desktop, ubuntu-budgie-desktop-minimal, ubuntu-budgie-desktop, ubuntu-budgie-desktop-raspi, ubuntu-unity-desktop, edubuntu-desktop-gnome-minimal, edubuntu-desktop-gnome-raspi, ubuntucinnamon-desktop-minimal, ubuntucinnamon-desktop-raspi
+
+Package: amavisd-new
+Priority: extra
+Section: mail
+Installed-Size: 2778
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: all
+Version: 1:2.13.0-7ubuntu2
+Recommends: libnet-patricia-perl
+Replaces: amavis
+Suggests: apt-listchanges, arj, cabextract, clamav, clamav-daemon, cpio, lhasa, libauthen-sasl-perl, libdbi-perl, libjson-perl, liblwp-protocol-https-perl, libnet-ldap-perl, libnet-ssleay-perl, libsnmp-perl, libwww-perl, lzop, nomarch, 7zip, rpm, spamassassin, unrar, altermine
+Provides: amavis
+Depends: debconf | debconf-2.0, file, libarchive-tar-perl, libarchive-zip-perl, libberkeleydb-perl, libconvert-tnef-perl, libconvert-uulib-perl, libdigest-md5-perl, libio-stringy-perl, libmail-dkim-perl, libmailtools-perl, libmime-base64-perl, libmime-tools-perl, libnet-libidn-perl, libnet-server-perl, libtime-hires-perl, libunix-syslog-perl, libnet-snmp-perl, pax, perl | libcompress-raw-zlib-perl, init-system-helpers (>= 1.51), systemd | systemd-standalone-sysusers | systemd-sysusers, perl:any
+Conflicts: amavis
+Filename: pool/main/a/amavisd-new/amavisd-new_2.13.0-7ubuntu2_all.deb
+Size: 632910
+MD5sum: 595457e2dc77b8afa8220c94ecfee8ed
+SHA1: e9e137865190b67bdce205b6dd3e7b78a70124ea
+SHA256: b3d71c8c0873f401fd39125b3f2ee0cd4bdbcb1291ee5be80fa465f3e4e6de3f
+SHA512: f5ce2296561b0eb39ff7bc759d8b532c4c2297115a9151feb78faf4e6796cfa2aef0a3c6103e53dd81288619c6d35123be4f79572c41feeb9694c34774823426
+Homepage: https://www.ijs.si/software/amavisd/
+Description: Interface between MTA and virus scanner/content filters
+Description-md5: d95fd9c270e69763b2674a7c7629b731
+Original-Maintainer: Brian May <bam@debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+
+Package: amd64-microcode
+Priority: extra
+Section: admin
+Installed-Size: 885
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 3.20251202.1ubuntu2
+Recommends: dracut (>= 044) | initramfs-tools (>= 0.113~) | tiny-initramfs
+Depends: 3cpio
+Breaks: intel-microcode (<< 2)
+Filename: pool/main/a/amd64-microcode/amd64-microcode_3.20251202.1ubuntu2_amd64.deb
+Size: 458364
+MD5sum: f341f7d4e47fb9eba5fe5887bc4427ad
+SHA1: 5fe51e2e9e7732b8978b359e23dbbb8fa3b7e178
+SHA256: 1880a63dc981bfc2fe2c9d18354c3cdea17f925dc77177eb8d68aabec02f716b
+SHA512: 01952407847afceaaf18fbf702a166bf28fc771d1b5def0388ba86634bb2755e6702cafe53c7398fdcf3aa73690ed7d4b22e7c2e585d7e20de3318d43ab776d9
+Description: Platform firmware and microcode for AMD CPUs and SoCs
+Description-md5: c5296e9fb6c0cbc6d0e238cd0cf80dc3
+Original-Maintainer: Henrique de Moraes Holschuh <hmh@debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: cloud-minimal
+
+Package: anacron
+Priority: optional
+Section: admin
+Installed-Size: 99
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 2.3-45ubuntu1
+Recommends: cron | cron-daemon
+Suggests: default-mta | mail-transport-agent, rsyslog | system-log-daemon, powermgmt-base
+Depends: libc6 (>= 2.38)
+Filename: pool/main/a/anacron/anacron_2.3-45ubuntu1_amd64.deb
+Size: 29528
+MD5sum: f1b7f18e85d50657716f4c2bda414a0c
+SHA1: c5d75a9d7a774c2a18fb9c572799a79ab331acd9
+SHA256: 243d09f952b9d9d83f0717e1ad2b41436e99b4352e79eb94d791483740e05189
+SHA512: 37ae1e95407eb18e066dbe815be3eb58f307ff743f8063ccda91eb8df6f20a35b8eb2021037e50a1963033f5c80b5e1564cce5165d883e956b22f33379a05cd7
+Homepage: http://sourceforge.net/projects/anacron/
+Description: cron-like program that doesn't go by time
+Description-md5: fa1ec89f10f7e1d462277e65ba40f1e1
+Original-Maintainer: Lance Lin <lq27267@gmail.com>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: ubuntu-desktop-minimal, ubuntu-desktop, ubuntu-desktop-raspi, kubuntu-desktop, xubuntu-minimal, xubuntu-desktop, lubuntu-desktop-minimal, lubuntu-desktop, lubuntu-desktop, ubuntustudio-desktop, ubuntustudio-desktop-core, ubuntukylin-desktop, ubuntukylin-desktop-minimal, ubuntu-mate-core, ubuntu-mate-desktop, ubuntu-budgie-desktop-minimal, ubuntu-budgie-desktop, ubuntu-budgie-desktop-raspi, ubuntu-unity-desktop, edubuntu-desktop-gnome-minimal, edubuntu-desktop-gnome-raspi, ubuntucinnamon-desktop-minimal, ubuntucinnamon-desktop-raspi
+
+Package: base-files
+Priority: required
+Section: admin
+Installed-Size: 440
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 14ubuntu6
+Replaces: base, dpkg (<= 1.15.0), miscutils
+Provides: base, usr-is-merged
+Depends: libc6 (>= 2.34), libcrypt1 (>= 1:4.4.10-10ubuntu3)
+Pre-Depends: awk
+Breaks: debian-security-support (<< 2019.04.25), initscripts (<< 2.88dsf-13.3), sendfile (<< 2.1b.20080616-5.2~), ubuntu-server (<< 1.453)
+Essential: yes
+Filename: pool/main/b/base-files/base-files_14ubuntu6_amd64.deb
+Size: 75050
+MD5sum: caf1269780a8f582ae82802d01547ce3
+SHA1: 612286303cd0e9a439191075e00879c485fb29df
+SHA256: b766d8381fadc5e22249ba34632798dab333f9d896108092ce0f2d220b1b0537
+SHA512: 6d1f80bd2d76a57b8bd068d547eef80fc034121f89cca977b8b150272f020aabcef5bb7f66616b542783cfdc863bf30920fd6bd57263a67c900cd985cfa800fa
+Description: Debian base system miscellaneous files
+Description-md5: 6d16337f57b84c4747f56438355b2395
+Multi-Arch: foreign
+Original-Maintainer: Santiago Vila <sanvila@debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: cloud-minimal, minimal, server-minimal
+
+Package: curl
+Priority: optional
+Section: web
+Installed-Size: 509
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 8.18.0-1ubuntu2
+Recommends: bash-completion
+Depends: libcurl4t64 (= 8.18.0-1ubuntu2), libc6 (>= 2.34), zlib1g (>= 1:1.1.4)
+Filename: pool/main/c/curl/curl_8.18.0-1ubuntu2_amd64.deb
+Size: 271898
+MD5sum: dc516a131a3652211db2d72e37928cb2
+SHA1: 79a23d536ddffede4fe9e05ffc6244d28a98bf65
+SHA256: e0848724d39a0519bc781697d9827cf87013a423632be2208e4afdef190ee788
+SHA512: f2abc95795df89faa07e4af355f66ab4fc256ba38260c29aab9446fc88c369b069a200e5f9d6d456877454f37254668026637fab238f689daf624f8383599c8d
+Homepage: https://curl.se/
+Description: command line tool for transferring data with URL syntax
+Description-md5: f83293d10df083ae6f7bb7d01642913c
+Multi-Arch: foreign
+Original-Maintainer: Debian Curl Maintainers <team+curl@tracker.debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: cloud-minimal, cloud-image, cloud-image, server-minimal, ubuntu-wsl, server, ubuntu-server-raspi, kubuntu-desktop, kubuntu-full, lubuntu-desktop-minimal, lubuntu-desktop, ubuntustudio-desktop, ubuntu-budgie-desktop-minimal, ubuntu-budgie-desktop, ubuntu-budgie-desktop-raspi, edubuntu-desktop-gnome, edubuntu-desktop-gnome-raspi
+
+Package: libc6
+Source: glibc
+Priority: required
+Section: libs
+Installed-Size: 5793
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 2.43-2ubuntu2
+Recommends: libidn2-0 (>= 2.0.5~)
+Replaces: libc6-amd64
+Suggests: glibc-doc, debconf | debconf-2.0, locales, libnss-nis, libnss-nisplus
+Depends: libgcc-s1, libc-gconv-modules-extra (= 2.43-2ubuntu2)
+Breaks: base-files (<< 13.3~), dhcpcd (<< 1:10.1.0-7~), libamdhip64-5 (<< 5.7.1-5+b1), libhiprtc-builtins5 (<< 5.7.1-5+b1), librccl1 (<< 5.4.3-3build1), libswupdate0.1 (<< 2024.12.1+dfsg-1+b3), locales (<< 2.43), locales-all (<< 2.43), lua-swupdate (<< 2024.12.1+dfsg-1+b3), nscd (<< 2.43), pd-scaf (<< 1:0.14.1+darcs20180201-6build5), postgresql-15-pllua (<< 1:2.0.12-4), postgresql-17-pllua (<< 1:2.0.12-3+b2), python3-mrgingham (<< 1.25-1), python3-onnxruntime (<< 1.20.1+dfsg-2~), sysvinit (<< 3.09-2~), sysvinit-core (<< 3.09-2~), uwsgi-plugin-pypy3 (<< 0.0.2+b1)
+Filename: pool/main/g/glibc/libc6_2.43-2ubuntu2_amd64.deb
+Size: 2103270
+MD5sum: 1441687c9da369008574e33c416a7748
+SHA1: 259cbf97faf5dcc37c9aa18dd45eceea72a80c7c
+SHA256: c13775dc0c984403f3fcad229d14507a9f387763bd07ace1e5f93897ee6b8434
+SHA512: ed1401356c89bc62bb74bfcae8ce0de1b41e260c97b639cc44c47bb657c5a902ecd6bd3aa83c101a4cc002c39e1ed32f46319f112bf47c778b2645b2b8fee296
+Homepage: https://www.gnu.org/software/libc/libc.html
+Description: GNU C Library: Shared libraries
+Description-md5: fc3001b0b90a1c8e6690b283a619d57f
+Original-Maintainer: GNU Libc Maintainers <debian-glibc@lists.debian.org>
+Multi-Arch: same
+Original-Vcs-Browser: https://salsa.debian.org/glibc-team/glibc
+Original-Vcs-Git: https://salsa.debian.org/glibc-team/glibc.git
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: cloud-minimal, minimal, server-minimal
+
+Package: libcurl4t64
+Source: curl
+Priority: optional
+Section: libs
+Installed-Size: 1018
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 8.18.0-1ubuntu2
+Recommends: ca-certificates
+Replaces: libcurl3, libcurl4
+Provides: libcurl4 (= 8.18.0-1ubuntu2)
+Depends: libbrotli1 (>= 0.6.0), libc6 (>= 2.34), libgssapi-krb5-2 (>= 1.17), libidn2-0 (>= 2.0.0), libldap2 (>= 2.6.2), libnghttp2-14 (>= 1.50.0), libpsl5t64 (>= 0.16.0), librtmp1 (>= 2.3), libssh2-1t64 (>= 1.11.1), libssl3t64 (>= 3.2.0), libzstd1 (>= 1.5.5), zlib1g (>= 1:1.2.3.4)
+Conflicts: libcurl3
+Breaks: libcurl4 (<< 8.18.0-1ubuntu2)
+Filename: pool/main/c/curl/libcurl4t64_8.18.0-1ubuntu2_amd64.deb
+Size: 424360
+MD5sum: 80881eb1b767cb7576a0bc8a660ca2b8
+SHA1: 2b5d24418c7e9968fb9fefde21cf48f9c2d09ca6
+SHA256: 858a1ddd299cff3932bcc7085d16535f5b5140d15f6d84bd1b94b4a2a6c456b2
+SHA512: 05a3a3c87261751a6e3e78455e2b27dba0a585b6ff0abb81a24c68abc614f42ad72290f77ddb4b80746ddbce66241129df786074cef1e7e206dce9eea3396753
+Homepage: https://curl.se/
+Description: easy-to-use client-side URL transfer library (OpenSSL flavour)
+Description-md5: f1c7f18aba2d8ab7a7e32acea1dc61e7
+Multi-Arch: same
+Original-Maintainer: Debian Curl Maintainers <team+curl@tracker.debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: cloud-minimal, ubuntu-desktop-minimal, ubuntu-desktop, cloud-image, cloud-image, server-minimal, ubuntu-wsl, server, ubuntu-server-raspi, print-server, lamp-server, ubuntu-desktop-raspi, kubuntu-desktop, xubuntu-minimal, xubuntu-desktop, lubuntu-desktop-minimal, lubuntu-desktop, lubuntu-desktop, ubuntustudio-desktop, ubuntustudio-desktop-core, ubuntukylin-desktop, ubuntukylin-desktop-minimal, ubuntu-mate-core, ubuntu-mate-desktop, ubuntu-budgie-desktop-minimal, ubuntu-budgie-desktop, ubuntu-budgie-desktop-raspi, ubuntu-unity-desktop, edubuntu-desktop-gnome-minimal, edubuntu-desktop-gnome-raspi, ubuntucinnamon-desktop-minimal, ubuntucinnamon-desktop-raspi
+
+Package: zlib1g
+Source: zlib
+Priority: required
+Section: libs
+Installed-Size: 171
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 1:1.3.dfsg+really1.3.1-1ubuntu3
+Provides: libz1
+Depends: libc6 (>= 2.14)
+Conflicts: zlib1 (<= 1:1.0.4-7)
+Breaks: libxml2 (<< 2.7.6.dfsg-2), texlive-binaries (<< 2023.20230311.66589-8)
+Filename: pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1ubuntu3_amd64.deb
+Size: 63922
+MD5sum: 325c87d5c7eaa739921a3e0a86287760
+SHA1: 149218f4d21de325c377ae77700babb5630140ea
+SHA256: c45bbbf9c87457d90b8ba38720c5f01b9388c380d40f303c26f5c4953932da26
+SHA512: ccf89f6a3bf55da45fbac4f99e022adf7ce20bc256dd4b1dadf61583dc6a9050a79cac4c020731a45153834f0be9f28b41425cbc273798b1a2b88702a9f12114
+Homepage: http://zlib.net/
+Description: compression library - runtime
+Description-md5: 567f396aeeb2b2b63295099aed237057
+Multi-Arch: same
+Original-Maintainer: Mark Brown <broonie@debian.org>
+Origin: Ubuntu
+Bugs: https://bugs.launchpad.net/ubuntu/+filebug
+Task: cloud-minimal, minimal, server-minimal

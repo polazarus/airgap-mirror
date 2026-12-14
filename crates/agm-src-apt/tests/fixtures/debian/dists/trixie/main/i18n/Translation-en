@@ -1,0 +1,327 @@
+Package: 0ad
+Description-md5: d943033bedada21853d2ae54a2578a7b
+Description-en: Real-time strategy game of ancient warfare
+ 0 A.D. (pronounced "zero ey-dee") is a free, open-source, cross-platform
+ real-time strategy (RTS) game of ancient warfare. In short, it is a
+ historically-based war/economy game that allows players to relive or rewrite
+ the history of Western civilizations, focusing on the years between 500 B.C.
+ and 500 A.D. The project is highly ambitious, involving state-of-the-art 3D
+ graphics, detailed artwork, sound, and a flexible and powerful custom-built
+ game engine.
+
+Package: 0ad-data
+Description-md5: 26581e685027d5ae84824362a4ba59ee
+Description-en: Real-time strategy game of ancient warfare (data files)
+ 0 A.D. (pronounced "zero ey-dee") is a free, open-source, cross-platform
+ real-time strategy (RTS) game of ancient warfare. In short, it is a
+ historically-based war/economy game that allows players to relive or rewrite
+ the history of Western civilizations, focusing on the years between 500 B.C.
+ and 500 A.D. The project is highly ambitious, involving state-of-the-art 3D
+ graphics, detailed artwork, sound, and a flexible and powerful custom-built
+ game engine.
+ .
+ This package contains the main data files required by 0 A.D.
+
+Package: 0ad-data-common
+Description-md5: 8d014b839c4c4e9b6f82c7512d7e3496
+Description-en: Real-time strategy game of ancient warfare (common data files)
+ 0 A.D. (pronounced "zero ey-dee") is a free, open-source, cross-platform
+ real-time strategy (RTS) game of ancient warfare. In short, it is a
+ historically-based war/economy game that allows players to relive or rewrite
+ the history of Western civilizations, focusing on the years between 500 B.C.
+ and 500 A.D. The project is highly ambitious, involving state-of-the-art 3D
+ graphics, detailed artwork, sound, and a flexible and powerful custom-built
+ game engine.
+ .
+ This package contains the data files (configuration and tools) required by
+ 0 A.D.
+
+Package: lib0install-solver-ocaml
+Description-md5: 465bf898bf589fe3d72bb78fc78e96d3
+Description-en: package dependency solver (runtime)
+ A package dependency resolver based on a SAT solver. This was
+ originally written for the 0install package manager, but is now
+ generic and is also used as a solver backend for opam. The SAT solver
+ is based on MiniSat (http://minisat.se/Papers.html) and the
+ application to package management is based on OPIUM (Optimal Package
+ Install/Uninstall Manager). 0install-solver uses a (novel?) strategy
+ to find the optimal solution extremely quickly (even for a SAT-based
+ solver).
+ .
+ This package contains runtime files.
+
+Package: lib0install-solver-ocaml-dev
+Description-md5: 6610aa5fde511cc6345bdd27fdf1efb3
+Description-en: package dependency solver (dev)
+ A package dependency resolver based on a SAT solver. This was
+ originally written for the 0install package manager, but is now
+ generic and is also used as a solver backend for opam. The SAT solver
+ is based on MiniSat (http://minisat.se/Papers.html) and the
+ application to package management is based on OPIUM (Optimal Package
+ Install/Uninstall Manager). 0install-solver uses a (novel?) strategy
+ to find the optimal solution extremely quickly (even for a SAT-based
+ solver).
+ .
+ This package contains development files.
+
+Package: 0xffff
+Description-md5: 183c49f6505eb3432d1b069800f1f5b6
+Description-en: Open Free Fiasco Firmware Flasher
+ The ‘Open Free Fiasco Firmware Flasher’ aka 0xFFFF utility implements
+ a free userspace handler for the NOLO bootloader and extended features
+ for flashing, dumping and getting information for the Nokia Internet
+ Tablets. Thus it's a free alternative to Nokia's closed source flashing
+ utility called flasher.
+ .
+ Supported operations currently include, but are not limited to:
+  * generating and unpacking FIASCO images on local device
+  * editing Maemo firmware packages
+  * flashing any kind image type to Maemo devices via USB
+  * "cold" flashing for devices with bricked bootloaders
+  * direct kernel boot without flashing it to NAND
+  * changing configuration of Maemo device (R&D flags, HW revision strings, ...)
+ .
+ Supported are the Nokia 770, N800, N810, N810w, N900, N950 and N9.
+
+Package: 2048
+Description-md5: 2d3a24661b5ec0391d6bd1aedf7c20b7
+Description-en: Slide and add puzzle game for text mode
+ The 2048 game is a mathematics based puzzle game where you have to
+ slide tiles in a 4x4 board in any of the four possible directions.
+ Touching tiles with the same value are then merged into tiles with the
+ added value of the merged ones. You start with a couple of 2-valued
+ tiles and new tiles appear randomly after sliding. The target of the
+ game is to reach a tile with a value of 2048 before the board is full.
+
+Package: 2048-qt
+Description-md5: 0f25c2ca95ceff4500fde9f651d74f2e
+Description-en: mathematics based puzzle game
+ 2048 puzzle is mathematics based puzzle game where you have to slide
+ tiles on a grid to combine them and create a tile with the number 2048.
+ You have to merge the similar number tiles (2n) by moving the arrow keys
+ in four different directions. When two tiles with the same number touch,
+ they will merge into one.
+
+Package: 2ping
+Description-md5: 2543c220a763445976d1348c5b593743
+Description-en: Ping utility to determine directional packet loss
+ 2ping is a bi-directional ping utility. It uses 3-way pings (akin to
+ TCP SYN, SYN/ACK, ACK) and after-the-fact state comparison between a
+ 2ping listener and a 2ping client to determine which direction packet
+ loss occurs.
+
+Package: 2vcard
+Description-md5: 772b42c5a35b82967966265253189059
+Description-en: convert an addressbook to VCARD file format
+ 2vcard converts address books and alias files into the widely-used
+ vCard format. Currently it can convert from abook, Eudora, Juno,
+ LDIF, mutt, mh and pine.
+ .
+ 2vcard was developed using Perl.
+
+Package: fonts-3270
+Description-md5: ee5f05e9172509d63dcb4f7ecb71ae03
+Description-en: monospaced font based on IBM 3270 terminals
+ This font is derived from the x3270 font, which, in turn, was translated
+ from the one in Georgia Tech's 3270tool, which was itself hand-copied
+ from a 3270 terminal.
+ .
+ While looking reasonably close to its bitmap ancestors, this is a vector
+ font that looks good at any size.  Its recommended use is, obviously, a
+ text terminal, same as nearly half a century ago.
+
+Package: 389-ds
+Description-md5: 72b0f037b5c7bab3e3a681a127817467
+Description-en: 389 Directory Server suite - metapackage
+ Based on the Lightweight Directory Access Protocol (LDAP), the 389
+ Directory Server is designed to manage large directories of users and
+ resources robustly and scalably.
+ .
+ This is a metapackage depending on the LDAPv3 server and a Cockpit UI plugin
+ for administration.
+
+Package: 389-ds-base
+Description-md5: 9c56eb26e44476f95f66b09921fcbf22
+Description-en: 389 Directory Server suite - server
+ Based on the Lightweight Directory Access Protocol (LDAP), the 389
+ Directory Server is designed to manage large directories of users and
+ resources robustly and scalably.
+ .
+ Its key features include:
+  * four-way multi-master replication;
+  * great scalability;
+  * extensive documentation;
+  * Active Directory user and group synchronization;
+  * secure authentication and transport;
+  * support for LDAPv3;
+  * graphical management console;
+  * on-line, zero downtime update of schema, configuration, and
+    in-tree Access Control Information.
+
+Package: 389-ds-base-dev
+Description-md5: 630be364e8b8b2a8f60ee17e872a2550
+Description-en: 389 Directory Server suite - development files
+ Based on the Lightweight Directory Access Protocol (LDAP), the 389
+ Directory Server is designed to manage large directories of users and
+ resources robustly and scalably.
+ .
+ This package contains development headers for the core libraries
+ of the 389 Directory Server, useful for developing plugins without
+ having to install the server itself.
+
+Package: 389-ds-base-libs
+Description-md5: d2ef365214ac1295f734f49594c9b579
+Description-en: 389 Directory Server suite - libraries
+ Based on the Lightweight Directory Access Protocol (LDAP), the 389
+ Directory Server is designed to manage large directories of users and
+ resources robustly and scalably.
+ .
+ This package contains core libraries for the 389 Directory Server.
+
+Package: cockpit-389-ds
+Description-md5: 29c953a4198b73567ac827862c4a3e0f
+Description-en: Cockpit user interface for 389 Directory Server
+ This package includes a Cockpit UI plugin for configuring and administering
+ the 389 Directory Server.
+
+Package: python3-lib389
+Description-md5: 312a10ddcf41c03aed17c8e2759b4410
+Description-en: Python3 module for accessing and configuring the 389 Directory Server
+ This Python3 module contains tools and libraries for accessing, testing,
+ and configuring the 389 Directory Server.
+
+Package: 3d-ascii-viewer
+Description-md5: 19b32e67880102a2d807ae5d7c416cd2
+Description-en: Viewer of 3D models in ASCII
+ This is a 3d object file viewer for the console/terminal.
+ Wavefront OBJ, and STL file formats are supported.
+
+Package: 3dchess
+Description-md5: 12d01b96d7645ee302ebc29cde999e92
+Description-en: Play chess across 3 boards!
+ There are three boards, stacked vertically; 96 pieces of which most are
+ the traditional chess pieces with just a couple of additions; 26
+ possible directions in which to move. Provides a challenging enough
+ game to all but the most highly skilled players.
+
+Package: 3depict
+Description-md5: 246db3da16c5305f24976464271087a5
+Description-en: visualisation and analysis for single valued point data
+ This program provides a graphical interface for the scientific analysis
+ of real valued point data (x,y,z,value). This is primarily targeted
+ towards Atom probe tomography applications, but may prove useful to
+ other applications as well.
+
+Package: 4g8
+Description-md5: 08a3e421414ebaacb3294625688dc573
+Description-en: Packet Capture and Interception for Switched Networks
+ 4G8 allows you to capture traffic from a third party in a switched
+ environment at the expense of a slight increase in latency to that
+ third party host. Utilizing ARP cache poisoning, packet capture and
+ packet reconstruction techniques, 4G8 works with nearly all TCP, ICMP
+ and UDP IPv4 traffic flows.
+
+Package: 4pane
+Description-md5: 0cbfd20b52fcad0147c132cddb630702
+Description-en: four-pane detailed-list file manager
+ 4pane is a dual twin-pane file manager: directories and files are displayed
+ in separate panes. By default two pairs of these twin-panes are displayed at
+ a time, allowing easy dragging or pasting.
+ .
+ As well as standard file manager functions, features include support for
+ nfs sshfs and samba, archive management including virtual browsing,
+ multiple renaming of files, user-defined tools, a terminal emulator, and
+ gui access to grep find and locate. Almost all actions, even deletions,
+ can be undone and redone.
+ .
+ 4pane aims to be highly configurable, fast and fully-featured without bloat.
+
+Package: 4ti2
+Description-md5: 492cca73dfb17534ab742175067b92b6
+Description-en: mathematical tool suite for problems on linear spaces -- tools
+ 4ti2 is a mathematical software package for algebraic, geometric
+ and combinatorial problems on linear spaces.
+ .
+ This package provides the 4ti2 tool suite.
+
+Package: 4ti2-doc
+Description-md5: 91b1a130272354c0655306a2fe0d9ca3
+Description-en: mathematical tool suite for problems on linear spaces -- user guide
+ 4ti2 is a mathematical software package for algebraic, geometric
+ and combinatorial problems on linear spaces.
+ .
+ This package provides the user guide for the 4ti2 tool suite;
+ it also contains examples.
+
+Package: lib4ti2-0t64
+Description-md5: df6e22ec8d67188d9443c53de63ed28a
+Description-en: mathematical tool suite for problems on linear spaces -- libs
+ 4ti2 is a mathematical software package for algebraic, geometric
+ and combinatorial problems on linear spaces.
+ .
+ This package provides the shared libraries required to run programs
+ compiled against the 4ti2 library. To compile your own programs you
+ also need to install the lib4ti2-dev package.
+
+Package: lib4ti2-dev
+Description-md5: 9591f83eb40df70772f95b13b795e47c
+Description-en: mathematical tool suite for problems on linear spaces -- dev
+ 4ti2 is a mathematical software package for algebraic, geometric
+ and combinatorial problems on linear spaces.
+ .
+ This package provides the header files, static libraries and symbolic links
+ that developers using the 4ti2 library will need.
+
+Package: 64tass
+Description-md5: 1ce7e76682d5e0d7bf8aaa4378da5ecb
+Description-en: cross (turbo) assembler targeting the MOS 65xx series of micro processors
+ Multi pass optimizing macro assembler for the 65xx series of processors.
+ Key features:
+  - Familiar syntax to Omicron TASS and TASM
+  - Supports 6502, 65C02, R65C02, W65C02, 65CE02, 65816, DTV, 65EL02, 4510
+  - Arbitrary-precision integers and bit strings, double precision floating
+    point numbers
+  - Character and byte strings, array arithmetic
+  - Handles UTF-8, UTF-16 and 8 bit RAW encoded source files, Unicode character
+    strings
+  - Supports Unicode identifiers with compatibility normalization and optional
+    case insensitivity
+  - Built-in `linker' with section support
+  - Various memory models, binary targets and text output formats (also Hex/
+    S-record)
+  - Assembly and label listings available for debugging or exporting
+  - Conditional compilation, macros, structures, unions, scopes
+
+Package: 6tunnel
+Description-md5: 860002e3477a2706be336a14451bba8e
+Description-en: TCP proxy for non-IPv6 applications
+ 6tunnel allows you to use services provided by IPv6 hosts
+ with IPv4-only applications and vice versa. It can bind to
+ any of your IPv4 or IPv6 addresses and forward all data to
+ IPv4 or IPv6 host.
+ .
+ Tunnelling for application that don't speak IPv6. It can be
+ used for example as an IPv6-capable IRC proxy in other network.
+
+Package: 7kaa
+Description-md5: 61bfeb9afb0e624a82aa1f8b706f6b8c
+Description-en: Seven Kingdoms: Ancient Adversaries - real-time strategy game
+ Seven Kingdoms, designed by Trevor Chan, brings a unique blend of real-time
+ strategy with the addition of trade, diplomacy, and espionage.
+ .
+ The game enables players to compete against up to six other kingdoms allowing
+ players to conquer opponents by defeating them in war (with troops or
+ machines), capturing their buildings with spies, or offering opponents money
+ for their kingdom.
+ .
+ In 2009, Enlight Software released the game under the GPL license.  7kfans
+ project is updating the game and provides a community for fans.  A free Seven
+ Kingdoms will help continue the legacy.
+
+Package: 7kaa-data
+Description-md5: d2c38d2cd63cff84979e509f902ba6c8
+Description-en: Seven Kingdoms: Ancient Adversaries - game data
+ Seven Kingdoms, designed by Trevor Chan, brings a unique blend of real-time
+ strategy with the addition of trade, diplomacy, and espionage.
+ .
+ This package contains the data files.

@@ -38,6 +38,19 @@ jobs:
           --features crypto-rust,sequoia-openpgp/allow-experimental-crypto,sequoia-openpgp/allow-variable-time-crypto
       - name: Use the cached sqv
         run: echo "AGM_SQV=$HOME/sqv/bin/sqv" >> "$GITHUB_ENV"
+      # One suite's complete apt metadata, pinned to a date (task B3), about
+      # 220 MB; the key names the script, whose DATE pins the content.
+      - name: Cache the apt fixtures
+        id: apt-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-fixtures
+          key: apt-fixtures-${{ hashFiles('crates/agm-src-apt/tests/fixtures/fetch.sh') }}
+      - name: Fetch the apt fixtures
+        if: steps.apt-cache.outputs.cache-hit != 'true'
+        run: crates/agm-src-apt/tests/fixtures/fetch.sh ~/apt-fixtures
+      - name: Use the apt fixtures
+        run: echo "AGM_APT_FIXTURES=$HOME/apt-fixtures" >> "$GITHUB_ENV"
       - run: cargo test --workspace
         env:
           AGM_REQUIRE_INTEROP: "1"

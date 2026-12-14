@@ -1,0 +1,168 @@
+//! The parsers on real archive metadata (task B3): the excerpts kept in
+//! `tests/fixtures/`, and, when `AGM_APT_FIXTURES` names the cache that
+//! `tests/fixtures/fetch.sh` fills, a suite's complete metadata.
+
+use std::path::{Path, PathBuf};
+
+use agm_core::store::Hash;
+use agm_src_apt::{ReleaseFile, parse_packages, parse_release};
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// The archive keyrings, kept with `agm-sign`'s fixtures.
+fn keyring(dir: &Path) -> Vec<u8> {
+    let name = if dir.to_string_lossy().contains("ubuntu") {
+        "ubuntu-archive-keyring.gpg"
+    } else {
+        "debian-archive-keyring.pgp"
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../agm-sign/tests/fixtures/upstream")
+        .join(name);
+    std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// A suite's `InRelease`, verified against its archive keyring, then parsed,
+/// as the sync does.
+fn release(dir: &Path) -> ReleaseFile {
+    let signed = std::fs::read(dir.join("InRelease"))
+        .unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+    let (text, _) = agm_sign::upstream::verify_cleartext(&signed, &keyring(dir))
+        .unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+    parse_release(&text).unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
+}
+
+#[test]
+fn a_signed_file_is_refused_unverified() {
+    let path = fixtures().join("debian/dists/trixie/InRelease");
+    assert_eq!(
+        parse_release(&read(&path)),
+        Err(agm_src_apt::Error::Signed { line: 1 })
+    );
+}
+
+#[test]
+fn the_real_inrelease_files_parse() {
+    let debian = release(&fixtures().join("debian/dists/trixie"));
+    assert_eq!(
+        (debian.suite.as_str(), debian.codename.as_str()),
+        ("stable", "trixie")
+    );
+    assert!(debian.architectures.iter().any(|arch| arch == "all"));
+    assert_eq!(
+        debian.components,
+        ["main", "contrib", "non-free-firmware", "non-free"]
+    );
+    let ubuntu = release(&fixtures().join("ubuntu/dists/resolute"));
+    assert_eq!(ubuntu.codename, "resolute");
+    assert!(ubuntu.architectures.iter().any(|arch| arch == "amd64v3"));
+    for (release, listed) in [
+        (&debian, "main/binary-amd64/Packages.xz"),
+        (&debian, "main/i18n/Translation-de.bz2"),
+        (&debian, "main/Contents-amd64.gz"),
+        (&ubuntu, "main/cnf/Commands-amd64.xz"),
+        (&ubuntu, "Contents-amd64.gz"),
+        (&ubuntu, "main/dep11/Components-amd64.yml.xz"),
+    ] {
+        assert!(
+            release.indexes.iter().any(|index| index.path == listed),
+            "{} lists {listed}",
+            release.codename
+        );
+    }
+}
+
+#[test]
+fn the_real_packages_excerpts_parse() {
+    for (dir, pool) in [
+        ("debian/dists/trixie", "pool/main/c/curl/curl_"),
+        ("ubuntu/dists/resolute", "pool/main/c/curl/curl_"),
+    ] {
+        let path = fixtures().join(dir).join("main/binary-amd64/Packages");
+        let packages = parse_packages(&read(&path))
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert!(packages.len() > 20, "{dir}");
+        let curl = packages
+            .iter()
+            .find(|entry| entry.package == "curl")
+            .unwrap_or_else(|| panic!("{dir}: no curl"));
+        assert!(curl.filename.starts_with(pool), "{dir}: {}", curl.filename);
+        assert_eq!(curl.architecture, "amd64");
+    }
+    let all = fixtures().join("debian/dists/trixie/main/binary-all/Packages");
+    let packages = parse_packages(&read(&all)).unwrap_or_else(|error| panic!("{error}"));
+    assert!(packages.iter().all(|entry| entry.architecture == "all"));
+}
+
+/// The complete metadata of the cache, when there is one: every file
+/// `fetch.sh` kept matches the size and SHA-256 its `InRelease` lists, and
+/// each kind of `docs/apt.md` §4 is there.
+#[test]
+fn the_complete_metadata_matches_its_inrelease() {
+    let Some(cache) = std::env::var_os("AGM_APT_FIXTURES") else {
+        eprintln!("skipped: AGM_APT_FIXTURES names no cache (tests/fixtures/fetch.sh)");
+        return;
+    };
+    let cache = PathBuf::from(cache);
+    for (dir, kinds) in [
+        (
+            "debian/dists/trixie",
+            &[
+                "main/binary-amd64/Packages.xz",
+                "main/binary-all/Packages.xz",
+                "main/i18n/Translation-en.xz",
+                "main/i18n/Translation-de.bz2",
+                "main/dep11/Components-amd64.yml.xz",
+                "main/Contents-amd64.gz",
+                "main/source/Sources.xz",
+            ][..],
+        ),
+        (
+            "debian-security/dists/trixie-security",
+            &["main/binary-amd64/Packages.xz"][..],
+        ),
+        (
+            "ubuntu/dists/resolute",
+            &[
+                "main/binary-amd64/Packages.xz",
+                "main/i18n/Translation-en.xz",
+                "main/dep11/Components-amd64.yml.xz",
+                "main/cnf/Commands-amd64.xz",
+                "Contents-amd64.gz",
+                "main/source/Sources.xz",
+            ][..],
+        ),
+        (
+            "ubuntu/dists/resolute-security",
+            &["main/binary-amd64/Packages.xz"][..],
+        ),
+    ] {
+        let dir = cache.join(dir);
+        let release = release(&dir);
+        let mut checked = 0;
+        for index in &release.indexes {
+            let path = dir.join(&index.path);
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            assert_eq!(bytes.len() as u64, index.size, "{}", path.display());
+            assert_eq!(
+                Hash::of(&bytes).to_hex(),
+                index.sha256,
+                "{}",
+                path.display()
+            );
+            checked += 1;
+        }
+        for kind in kinds {
+            assert!(dir.join(kind).is_file(), "{} lacks {kind}", dir.display());
+        }
+        assert!(checked >= kinds.len(), "{}", dir.display());
+    }
+}
