@@ -150,4 +150,3 @@ A fresh install has the distribution's own sources, perhaps not the release's po
 - `amd64v3` (Ubuntu 26.04): which apt versions fetch its indexes, and whether its `.deb` files share `pool/` names with amd64 (B4).
 - `Contents` of `-updates`: 35 MB a week for Ubuntu; whether `contents` should apply per suite.
 - Ubuntu's `signed/` and `dist-upgrader-all/` directories are not listed in `Release` and are out of scope until a deployment asks.
-- Whether third-party repositories are in the MVP (B16, the owner's decision).
