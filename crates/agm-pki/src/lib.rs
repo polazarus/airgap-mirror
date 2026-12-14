@@ -14,7 +14,7 @@
 //! and a signature from the CA.
 //!
 //! [`Ca::trust_setup`] prints the CA certificate PEM plus single line instructions
-//! for the common trust stores and for the `PIP_CERT`,
+//! for the common trust stores and for the `CARGO_HTTP_CAINFO`, `PIP_CERT`,
 //! `REQUESTS_CA_BUNDLE`, and `NODE_EXTRA_CA_CERTS` environment variables.
 //! [`Ca::fingerprint_sha256`] prints the lowercase hex `SHA-256` of the CA
 //! certificate DER.
@@ -258,8 +258,9 @@ impl Ca {
     /// The CA certificate PEM plus single line client trust setup instructions.
     ///
     /// The instructions cover `update-ca-certificates`, the macOS keychain, the
-    /// Windows certificate store, Firefox, and the `PIP_CERT`,
-    /// `REQUESTS_CA_BUNDLE`, and `NODE_EXTRA_CA_CERTS` environment variables.
+    /// Windows certificate store, Firefox, and the `CARGO_HTTP_CAINFO`,
+    /// `PIP_CERT`, `REQUESTS_CA_BUNDLE`, and `NODE_EXTRA_CA_CERTS`
+    /// environment variables.
     ///
     /// # Returns
     /// A multi-line report beginning with the CA certificate PEM.
@@ -278,7 +279,7 @@ impl Ca {
         setup.push_str("macOS: sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain agm-ca.crt\n");
         setup.push_str("Windows: certutil -addstore -f Root agm-ca.crt, or import agm-ca.crt into the Trusted Root Certification Authorities store\n");
         setup.push_str("Firefox: Settings > Privacy & Security > Certificates > View Certificates > Authorities > Import, and check \"Trust this CA to identify websites\"\n");
-        setup.push_str("Environment: export PIP_CERT=/path/to/agm-ca.crt; export REQUESTS_CA_BUNDLE=/path/to/agm-ca.crt; export NODE_EXTRA_CA_CERTS=/path/to/agm-ca.crt\n");
+        setup.push_str("Environment: export CARGO_HTTP_CAINFO=/path/to/agm-ca.crt; export PIP_CERT=/path/to/agm-ca.crt; export REQUESTS_CA_BUNDLE=/path/to/agm-ca.crt; export NODE_EXTRA_CA_CERTS=/path/to/agm-ca.crt\n");
         setup
     }
 
@@ -584,6 +585,7 @@ mod tests {
             "security add-trusted-cert",
             "certutil -addstore",
             "Firefox",
+            "CARGO_HTTP_CAINFO",
             "PIP_CERT",
             "REQUESTS_CA_BUNDLE",
             "NODE_EXTRA_CA_CERTS",

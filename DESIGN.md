@@ -244,7 +244,7 @@ The online side uses the same sha256-named blob store as the offline side.
 - The root CA is **generated on the offline side and its key never leaves it**.
 - The server picks a leaf certificate per hostname from the TLS SNI field, using rustls `ResolvesServerCert`. Leaf certificates are issued on demand and cached.
 - Optional: put **name constraints** on the CA, limiting it to the mirrored domains, so a leaked key can't impersonate anything else. The cost is that adding a new domain then needs an intermediate certificate.
-- `agm` generates client trust setup: `update-ca-certificates`, `PIP_CERT` / `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, the Java keystore, and so on.
+- `agm` generates client trust setup: `update-ca-certificates`, `CARGO_HTTP_CAINFO`, `PIP_CERT` / `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, the Java keystore, and so on.
 
 ### 5.2 DNS
 
@@ -915,6 +915,7 @@ Whichever phase first brings content a site wants (2a or 2b). The MVP is cargo a
 - packaging: systemd units (a timer for `sync` and `export`, a service for `serve`, stopped around each import since one process opens the store) and rotation of the wishlist and blocked logs;
 - a licence (§11.2);
 - a dry run by the guide, from a real lockfile online to `cargo fetch` on the site (D4).
+
 
 #### Phase 2c: planner
 
