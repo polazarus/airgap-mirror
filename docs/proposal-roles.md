@@ -103,7 +103,8 @@ DIR/
   - `410` for the listed holes, through a `map` on `$host$uri`;
   - the content types: protocol §12's table written out, since nginx's `mime.types` differs, and an exact location for each file whose node sets one;
   - the certificates of §7: those absent from `--certs` are issued by the site CA, `<host>.pem` and `<host>.key`, the own-mode part of `agm ca export`;
-  - the denial of `.agm-` names, reachable only by the index.
+  - the denial of `.agm-` names, reachable only by the index;
+  - with `--access-log FILE`, the access log in the `agm_vhost` format, for `agm wishlist --from-log`.
   - **It names one generation**, not `current`: the holes and types it holds belong to that generation's files. After each `agm static` it runs again and `nginx -s reload` is the switch; requests already running finish on the old generation, which `--keep` keeps.
   - *Not yet:* the cache headers of §6, which wait with them (DESIGN §11.3, "When a deployment asks"). The file sets `map_hash_bucket_size`, which an `http` block setting it too would duplicate.
 - **Other web servers** (Apache, Caddy, IIS) use the same `.agm/` lists, which are documented. `agm` writes one example, not a generator per server.
@@ -120,7 +121,7 @@ DIR/
 | git web viewer | cgit or gitweb on the same bare repositories (§4) |
 | `raw.githubusercontent.com` | *optional:* written at activation for each mirrored branch and tag tip; otherwise `agm serve` for that host only |
 | Git LFS batch API | `agm serve` for `…/info/lfs/objects/batch` only, or an off-the-shelf LFS server. The LFS objects themselves are static files |
-| the 404 wishlist | `agm wishlist --from-log FILE` reads the web server's access log in the common or combined format |
+| the 404 wishlist | `agm wishlist --from-log FILE [--host NAME]` reads the web server's access log in the common or combined format, the host first (`vhost_combined`, which `web-config --access-log FILE` sets for nginx) or given by `--host`, and records each `GET` or `HEAD` answered `404` as `agm serve` does. Holes are not carried to the blocked log |
 | certificates on demand by SNI | exported certificates (§7) |
 
 `agm serve` stays the default server: no copy of anything, `410` and hash `ETag`s natively, the dynamic endpoints included. It is one consumer of the same content, no longer the only one.

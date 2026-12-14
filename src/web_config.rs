@@ -33,6 +33,9 @@ pub(crate) struct Nginx<'a> {
     pub(crate) certs: &'a Path,
     /// nginx's `listen` parameter: a port, or an address and a port.
     pub(crate) listen: &'a str,
+    /// The access log every server writes, in the `agm_vhost` format that
+    /// `agm wishlist --from-log` reads.
+    pub(crate) access_log: Option<&'a Path>,
 }
 
 /// What one run produced.
@@ -75,24 +78,12 @@ pub(crate) fn nginx(input: &Nginx<'_>) -> Result<Config, String> {
          # `nginx -s reload`, which is the switch. Include it in nginx's http block.\n",
         to.display()
     );
-    // A directory URL's `.` entry is listed under its index name; the
-    // request names the directory.
-    let hole_urls: Vec<&str> = holes
-        .lines()
-        .map(|hole| hole.strip_suffix(INDEX_NAME).unwrap_or(hole))
-        .collect();
-    // A bucket holds a key and its value; nginx's default, 64 bytes, is
-    // too small for long paths.
-    let longest = hole_urls.iter().map(|url| url.len()).max().unwrap_or(0);
-    let _ = writeln!(
-        text,
-        "map_hash_bucket_size {};\nmap $host$uri $agm_hole {{\n    default 0;",
-        (longest + 32).next_power_of_two().max(64)
-    );
-    for url in hole_urls {
-        let _ = writeln!(text, "    {} 1;", quote(url)?);
-    }
-    text.push_str("}\n");
+    text.push_str(&preamble(&holes)?);
+    let access_log = match input.access_log {
+        Some(path) => format!("access_log {} agm_vhost;\n    ", quote_file(path)?),
+        None => String::new(),
+    };
+
     // A name the site does not serve has no certificate: the handshake is
     // refused, where `agm serve` issues one and answers `404`.
     let _ = writeln!(
@@ -115,6 +106,7 @@ pub(crate) fn nginx(input: &Nginx<'_>) -> Result<Config, String> {
              ssl_certificate {pem};\n    \
              ssl_certificate_key {key};\n    \
              root {root};\n    \
+             {access_log}\
              index {INDEX_NAME};\n    \
              # The types of protocol §12, which nginx's mime.types does not give.\n    \
              types {{\n{extensions}    }}\n    \
@@ -186,6 +178,36 @@ fn issue_missing(store: &Path, certs: &Path, hosts: &str) -> Result<Vec<String>,
     Ok(issued)
 }
 
+/// The `http`-level part: the access log format, and the map of holes.
+fn preamble(holes: &str) -> Result<String, String> {
+    let mut text = String::new();
+    // A directory URL's `.` entry is listed under its index name; the
+    // request names the directory.
+    let hole_urls: Vec<&str> = holes
+        .lines()
+        .map(|hole| hole.strip_suffix(INDEX_NAME).unwrap_or(hole))
+        .collect();
+    // A bucket holds a key and its value; nginx's default, 64 bytes, is
+    // too small for long paths.
+    let longest = hole_urls.iter().map(|url| url.len()).max().unwrap_or(0);
+    // The combined format with the host first, as Apache's
+    // vhost_combined: what `agm wishlist --from-log` reads (A18).
+    text.push_str(
+        "log_format agm_vhost '$host:$server_port $remote_addr - $remote_user [$time_local] \
+         \"$request\" $status $body_bytes_sent \"$http_referer\" \"$http_user_agent\"';\n",
+    );
+    let _ = writeln!(
+        text,
+        "map_hash_bucket_size {};\nmap $host$uri $agm_hole {{\n    default 0;",
+        (longest + 32).next_power_of_two().max(64)
+    );
+    for url in hole_urls {
+        let _ = writeln!(text, "    {} 1;", quote(url)?);
+    }
+    text.push_str("}\n");
+    Ok(text)
+}
+
 fn cert_paths(certs: &Path, host: &str) -> (PathBuf, PathBuf) {
     (
         certs.join(format!("{host}.pem")),
@@ -243,6 +265,7 @@ mod tests {
 # It names the generation: after each `agm static`, run it again, then
 # `nginx -s reload`, which is the switch. Include it in nginx's http block.
 
+log_format agm_vhost '$host:$server_port $remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent"';
 map_hash_bucket_size 64;
 map $host$uri $agm_hole {
     default 0;
@@ -324,6 +347,7 @@ server {
             to: &to,
             certs: &certs,
             listen: "443",
+            access_log: None,
         })
         .unwrap();
         assert_eq!(config.issued, Vec::<String>::new());

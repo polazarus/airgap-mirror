@@ -1917,6 +1917,8 @@ fn nginx_answers_as_serve(site: &Path, to: &Path, answers: &[(String, Answer)]) 
     };
     let work = to.with_extension("nginx");
     fs::create_dir_all(work.join("tmp")).unwrap();
+    // The log of this run only.
+    let _ = fs::remove_file(work.join("access.log"));
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -1927,6 +1929,7 @@ fn nginx_answers_as_serve(site: &Path, to: &Path, answers: &[(String, Answer)]) 
         to,
         certs: &work.join("certs"),
         listen: &format!("127.0.0.1:{port}"),
+        access_log: Some(&work.join("access.log")),
     })
     .unwrap();
     fs::write(work.join("agm.conf"), &config.text).unwrap();
@@ -1969,6 +1972,57 @@ fn nginx_answers_as_serve(site: &Path, to: &Path, answers: &[(String, Answer)]) 
         config.text,
         log()
     );
+    wishlist_from_nginx_log(site, &work.join("access.log"), &hosts, answers);
+}
+
+/// A18: `agm wishlist --from-log` on nginx's access log adds to the
+/// wishlist the lines `agm serve` would have written for the same
+/// requests: each `404` on a mirrored host.
+fn wishlist_from_nginx_log(site: &Path, log: &Path, hosts: &str, answers: &[(String, Answer)]) {
+    let wishlist = site.join(crate::site::LOGS_DIR).join("wishlist.log");
+    let before = fs::read_to_string(&wishlist).unwrap_or_default();
+    let read = crate::site::wishlist_from_log(site, log, None).unwrap();
+    let added = fs::read_to_string(&wishlist).unwrap()[before.len()..].to_string();
+    let expected: Vec<String> = answers
+        .iter()
+        .filter(|(url, (status, _, _))| {
+            *status == 404
+                && hosts
+                    .lines()
+                    .any(|host| url.starts_with(&format!("{host}/")))
+        })
+        .map(|(url, _)| {
+            let (host, path) = url.split_once('/').unwrap();
+            format!("https://{host}{}", request_target(path))
+        })
+        .collect();
+    assert!(!expected.is_empty(), "the requests include misses");
+    assert_eq!(
+        added.lines().collect::<Vec<_>>(),
+        expected,
+        "{}",
+        read.summary()
+    );
+    assert_eq!(
+        (read.unreadable, read.hostless),
+        (0, 0),
+        "{}",
+        read.summary()
+    );
+}
+
+/// The request target of the URL path `path`: a `/`, then the path with
+/// every byte but the unreserved ones and `/` percent-encoded.
+fn request_target(path: &str) -> String {
+    let mut target = String::from("/");
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            target.push(char::from(byte));
+        } else {
+            let _ = std::fmt::Write::write_fmt(&mut target, format_args!("%{byte:02X}"));
+        }
+    }
+    target
 }
 
 /// Start `nginx` on `port` with a main configuration in `work` that
@@ -2067,14 +2121,7 @@ fn https_get(
     let mut connection = rustls::ClientConnection::new(std::sync::Arc::clone(tls), name).unwrap();
     let mut tcp = std::net::TcpStream::connect(address).unwrap();
     let mut stream = rustls::Stream::new(&mut connection, &mut tcp);
-    let mut target = String::from("/");
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
-            target.push(char::from(byte));
-        } else {
-            let _ = std::fmt::Write::write_fmt(&mut target, format_args!("%{byte:02X}"));
-        }
-    }
+    let target = request_target(path);
     if stream.conn.complete_io(stream.sock).is_err() {
         return None;
     }

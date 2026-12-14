@@ -918,7 +918,7 @@ candidate-<id>/
   - its path is one the owning source recognises, and
   - the package name it names passes the name filter of §11.2. A request for an unknown name, such as an internal crate asked of crates.io by mistake, is never recorded.
 
-  Requests for other hosts are never recorded.
+  Requests for other hosts are never recorded. `agm wishlist --from-log` records the misses of another web server's access log by the same rule.
 - **Online:** each source type maps a URL to a request in the repository that serves that URL:
 
 | Source | URL pattern | Request |

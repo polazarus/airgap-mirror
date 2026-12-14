@@ -13,6 +13,7 @@ use agm_sign::{SigningKey, TrustStore, TrustedKey};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
+mod access_log;
 mod backup;
 #[cfg(test)]
 mod bench;
@@ -416,6 +417,21 @@ enum OfflineSubcommands {
         #[arg(long, value_name = "N", default_value_t = 2)]
         keep: usize,
     },
+    /// Record the misses of a web server's access log into the wishlist,
+    /// as `agm serve` records its own (proposal §5.3): each `GET` or
+    /// `HEAD` answered `404` on a mirrored host.
+    Wishlist {
+        /// Offline store directory.
+        #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
+        store: PathBuf,
+        /// The access log, in the common or combined format, optionally
+        /// with `host[:port]` first (`vhost_combined`).
+        #[arg(long, value_name = "FILE")]
+        from_log: PathBuf,
+        /// The host of lines that carry none: for a log of one host.
+        #[arg(long, value_name = "NAME")]
+        host: Option<String>,
+    },
     /// Serve the offline store over HTTPS.
     Serve {
         /// Offline store directory.
@@ -457,6 +473,10 @@ enum StaticCommands {
         /// nginx's listen parameter: a port, or an address and a port.
         #[arg(long, value_name = "ADDR", default_value = "443")]
         listen: String,
+        /// The access log every server writes, with the host first, for
+        /// `agm wishlist --from-log`.
+        #[arg(long, value_name = "FILE")]
+        access_log: Option<PathBuf>,
     },
 }
 
@@ -711,6 +731,14 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
         OfflineSubcommands::Verify { store, .. } => run_verify(store),
         OfflineSubcommands::Backup { store, to } => run_backup(store, to),
         OfflineSubcommands::Static { .. } => run_static(commands),
+        OfflineSubcommands::Wishlist {
+            store,
+            from_log,
+            host,
+        } => match site::wishlist_from_log(store, from_log, host.as_deref()) {
+            Ok(read) => finish(write_stdout(&read.summary())),
+            Err(message) => fail(&message),
+        },
         OfflineSubcommands::Serve {
             store,
             print_dns: Some(format),
@@ -742,6 +770,7 @@ fn run_static(commands: &OfflineSubcommands) -> ExitCode {
                     to,
                     certs,
                     listen,
+                    access_log,
                     ..
                 }),
             ..
@@ -750,6 +779,7 @@ fn run_static(commands: &OfflineSubcommands) -> ExitCode {
             to,
             certs,
             listen,
+            access_log: access_log.as_deref(),
         }) {
             Ok(config) => {
                 for host in &config.issued {

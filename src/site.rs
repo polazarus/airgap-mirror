@@ -200,6 +200,34 @@ impl RequestLog for FileLog {
     }
 }
 
+/// `agm wishlist --from-log`: record the misses of a web server's access
+/// log `file` into the site's wishlist, as `agm serve` records its own
+/// (A18); `host` names the host of lines that carry none.
+///
+/// # Errors
+/// Returns the message for stderr when the site or the log cannot be read.
+pub(crate) fn wishlist_from_log(
+    store_dir: &Path,
+    file: &Path,
+    host: Option<&str>,
+) -> Result<crate::access_log::Read, String> {
+    let (site, _, _) = open_site(store_dir)?;
+    let hosts: BTreeSet<String> = site
+        .hosts()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .collect();
+    drop(site);
+    let log = FileLog::open(store_dir, hosts.iter().cloned().collect())?;
+    let reader = fs::File::open(file)
+        .map(std::io::BufReader::new)
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    crate::access_log::read(reader, host, &|host: &str, path: &str| {
+        log.wish(host, path);
+        hosts.contains(host)
+    })
+}
+
 /// The site CA, which issues the certificates of the served names.
 ///
 /// # Errors
