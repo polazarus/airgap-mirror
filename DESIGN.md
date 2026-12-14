@@ -936,7 +936,11 @@ Whichever phase first brings content a site wants (2a or 2b). These were done fo
 
 #### Phase 2c: planner
 
-- deterministic planner (§6): popularity from the crates.io db-dump, version policies, budget, sticky selection, `plan --dry-run` and `--explain`.
+- deterministic planner (§6): popularity from the crates.io db-dump, version policies, budget, sticky selection, `plan --dry-run` and `--explain`;
+- `cargo` `mode = "full"`: every version upstream lists, yanked ones included (lockfiles may name them), the served index filtered as in phase 2a; 910 GB on 2026-12-14 and about 11 GB a week (decision 36). A full mirror is never run on a test machine (decision 28): its scale test uses the real index and db-dump with minimal `.crate` files, as B9 does for apt;
+- the revision of the closure rule for pins and roots (§7.3), which decides what a popularity selection costs.
+
+The cargo part of this phase is in the MVP (decision 36); what it needs for PyPI comes with phase 4.
 
 #### Phase 3: toolchains
 
@@ -1031,6 +1035,7 @@ Decided 2026-12-14:
 33. **apt on plain HTTP** (2026-12-14, the owner's decision; B13): the apt hosts are answered on port 80 as well as 443, by `agm serve` and by the static tree's web server, so the default `http://` sources of Debian and Ubuntu work unchanged ([`docs/apt.md`](docs/apt.md) §1.3, §4.5). Only the apt hosts, only GET and HEAD; apt's integrity comes from the upstream `InRelease`. Every other host stays HTTPS only.
 34. **A setup page** (2026-12-14, the owner's proposal; R52): a fresh client may not have the sources a site serves even where they are the standard ones (pockets, vendor repositories, PPAs), and the vendors' pages are out of reach. `agm serve` publishes, on plain HTTP and HTTPS, under `/.agm/` on every served name and at `/` on any name it does not serve (its own address), an `index.html` built from the live snapshots and the configuration: the site CA and its fingerprint, then per repository the client configuration (apt `.sources` files and keyrings) and what each needs, in the order to follow. `agm static` writes the same files, so a web server over the static tree serves them too. It extends the CA download of [`docs/proposal-roles.md`](docs/proposal-roles.md) (own mode). See [`docs/apt.md`](docs/apt.md) §7.
 35. **Third-party apt repositories are in the MVP** (2026-12-14, the owner's decision; it widens decision 32): vendor repositories (Docker, Microsoft, VirtualBox, …) and Launchpad PPAs, in phase 2b, with a newest-N mode for those that keep every version, and their keyrings handed to clients by the setup page (decision 34; [`docs/apt.md`](docs/apt.md) §6, B15, B16).
+36. **crates.io full and by popularity are in the MVP** (2026-12-14, the owner's decision; it widens decision 32): a `cargo` repository may mirror every crate version (`mode = "full"`), or select by popularity under a budget (§6: `roots`, `versions`, `budget`, `stick`, `exclude`). So the cargo part of phase 2c comes into the MVP, after phase 2b; its PyPI part stays with phase 4, after the MVP. Sizes from the db-dump of 2026-12-14: 4,058,256 versions of 408,921 crates, 910 GB (32.5 GB of it yanked); the newest version of each crate 67 GB; 566 GB published in the last year, about 11 GB a week, which is what a weekly release of a full mirror carries.
 
 ## 13. Open questions
 

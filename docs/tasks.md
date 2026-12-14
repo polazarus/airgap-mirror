@@ -2,7 +2,7 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a is done (DESIGN §11.3), and cargo alone has passed its dry run (D4); R35 runs CI with the first push, and R51 comes before a site that runs an older glibc. The MVP is cargo, apt (third-party repositories and PPAs included, decision 35), rustup and git (decision 32), with the setup page (R52, decision 34): phase 2b, starting with B2 (B1, the study, is `docs/apt.md`); then phase 3 without `uv` (`github-release`, `rustup`) and phase 5 (git), each broken into tasks when it starts; then D5. PyPI, `uv` and the planner (phase 2c) come after. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
+**Order.** Phase 2a is done (DESIGN §11.3), and cargo alone has passed its dry run (D4); R35 runs CI with the first push, and R51 comes before a site that runs an older glibc. The MVP is cargo, apt (third-party repositories and PPAs included, decision 35), rustup and git (decision 32), with the setup page (R52, decision 34): phase 2b, starting with B2 (B1, the study, is `docs/apt.md`); then the cargo part of phase 2c, full and by popularity (decision 36); then phase 3 without `uv` (`github-release`, `rustup`) and phase 5 (git), each broken into tasks when it starts; then D5. PyPI, `uv` and the PyPI part of phase 2c come after. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
 
 ## Open
 
