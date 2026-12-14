@@ -641,12 +641,15 @@ fn staged_files(
 }
 
 /// Whether the repository is at one of the transition's bases: the same
-/// sequence number and root for a `Some` base, or nothing at all for a
-/// `null` base (protocol §6.3).
+/// sequence number and root for a `Some` base. A `null` base, a full
+/// transition such as a seed, matches any state: it carries everything its
+/// result needs, so it starts a new site and catches up one that fell
+/// behind (protocol §5.6, §6.3). The caller has already refused a result
+/// that is not above the current sequence, so it never rolls back.
 fn matches(document: &Document, bases: &[Option<Base>]) -> bool {
     bases.iter().any(|base| match base {
         Some(base) => document.seq == base.seq && document.root == Some(base.root),
-        None => document.seq == 0 && document.root.is_none(),
+        None => true,
     })
 }
 
@@ -1267,6 +1270,40 @@ mod tests {
             fixture.store.live_root("git-rust").expect("live"),
             Some(root)
         );
+    }
+
+    #[test]
+    fn a_seed_catches_up_a_site_that_fell_behind() {
+        // A site at #1 missed the releases that build on it; a later seed
+        // (a full transition) brings it to #5. An older seed is ignored.
+        let fixture = Fixture::open("seed-catch-up");
+        let first = hash(0x61);
+        let fifth = hash(0x65);
+        let seed = |seq: u64, root: Hash| {
+            transition_with(
+                "pypi",
+                vec![None],
+                Base { seq, root },
+                vec![root],
+                Vec::new(),
+            )
+        };
+        let one = seed(1, first);
+        fixture
+            .store
+            .apply(&volume(std::slice::from_ref(&one)), &one)
+            .expect("first seed");
+        let five = seed(5, fifth);
+        fixture
+            .store
+            .apply(&volume(std::slice::from_ref(&five)), &five)
+            .expect("a later seed applies on top of #1");
+        assert_eq!(fixture.store.live_root("pypi").expect("live"), Some(fifth));
+        fixture
+            .store
+            .apply(&volume(std::slice::from_ref(&one)), &one)
+            .expect("an older seed is ignored, not an error");
+        assert_eq!(fixture.store.live_root("pypi").expect("live"), Some(fifth));
     }
 
     #[test]

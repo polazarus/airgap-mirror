@@ -674,7 +674,7 @@ A candidate matches a `files` element of any transition when the candidate's pat
 **Subscriptions:** a site applies transitions only for the repositories it subscribes to (`agm subscribe <repository>`). Other transitions are ignored and their staged blobs dropped. Subscribing starts at `0`, so the next transition with `bases = [null]` (a seed) applies.
 
 After staging, the importer repeatedly looks for a staged transition `T` of a subscribed repository with:
-- one of `T.bases` equal to the repository's current state: the same `seq` and root, or `null` when the state is `0`, and
+- one of `T.bases` equal to the repository's current state: the same `seq` and root; a `null` base (a full transition, such as a seed) matches any state, since it carries everything its result needs, so it starts a new site and catches up one that fell behind (§5.6), and
 - all of `T.needs` staged.
 
 If several match (from different channels, a seed, or a catch-up), it takes the one with the **highest `result.seq`**; if that one can't complete (step 4), it stays staged and the next candidate is tried. It then **applies** `T`:
