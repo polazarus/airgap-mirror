@@ -2,7 +2,7 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a is done (DESIGN §11.3). First the MVP, cargo across the gap (decision 29): D4's second run, and R35 with the first push; R51 before a site that runs an older glibc. Then phase 2b, starting with B1, a written study. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
+**Order.** Phase 2a is done (DESIGN §11.3). The MVP, cargo across the gap (decision 29), has passed its dry run (D4); R35 runs CI with the first push, and R51 comes before a site that runs an older glibc. Then phase 2b, starting with B1, a written study. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
 
 ## Open
 
@@ -42,7 +42,6 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 ### Before the first deployment (DESIGN §11.3)
 
 - [ ] **R51. A static binary.** The binary needs glibc 2.39, which rules out RHEL 9 (2.34) and Debian 12 (2.36). Build for `x86_64-unknown-linux-musl` (ring builds its C with a musl compiler), check the binary has no dynamic section, make it what `agm bootstrap` ships, and run the e2e tests against it in CI. *Done when* `file` says statically linked, and the bootstrap of a release build carries it.
-- [ ] **D4. A dry run of the MVP, by the guide.** *First run done (DESIGN §11.3): nine findings, four fixed in the guide, R48–R51.* Follow D1 as written, step by step, with no step taken that it does not say: one online side and one site, as two Unix users sharing nothing but the medium (or two machines), a cargo repository from a real lockfile, the seed on an ISO, a second release carrying only what changed, and the real `cargo fetch` on the site through `agm serve`, then through the static tree and nginx. Every step the guide gets wrong or leaves out is fixed in the guide, or becomes a task. *Done when* a second run by the corrected guide goes through without a fix, and DESIGN §11.3 records it.
 
 ### Store at scale
 
@@ -151,3 +150,4 @@ Each line is one commit; `git log` has the details.
 
 - **D1** the operator guide, `docs/operator.md`: machines, the online host (configuration, key, each release, media), a new site from the bootstrap medium, each release on the site, clients (names and the CA), `agm serve` and the static tree behind nginx, the wishlist in mode 0, health, updating `agm`, disk. Written from the rehearsal (DESIGN §11.3); D4 checks it.
 - **D3** the licence, `MIT OR Apache-2.0` (decision 31): `LICENSE-MIT`, `LICENSE-APACHE`, the `license` field of every crate, and `cargo deny` checks agm's own crates.
+- **D4** a dry run of the MVP by the guide, in three Debian 13 root filesystems in their own namespaces (online, site, client), sharing only media and a LAN of their own: the first run found nine faults (four fixed in the guide, then R48–R50, and R51 opened), the second went through without a fix. D2 was dropped from the MVP (decision 29).
