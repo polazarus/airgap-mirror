@@ -14,13 +14,17 @@ How to run `agm`: what to run on which machine, and in what order. It covers wha
 - **Small deployment:** one online host, which also signs and writes media, and one offline machine that is the site and the server. `agm` is the site's CA.
 - **Larger deployment:** the server is its own machine, run by whoever runs web servers, serving the static tree (§6.2). A media station and a scanner can sit between the media and the site (`docs/modes.md` §3.3). Splitting signing from fetching (protocol §9.5) comes in phase 7.
 
-Every machine runs the same `agm` binary. It is one static file; nothing else is installed, apart from `git` (phase 5) and, for ISO images, `xorriso`.
+Every machine runs the same `agm` binary: one file, linked only to the C library, glibc 2.39 or later (Debian 13, Ubuntu 24.04; R51 makes it static). Nothing else is installed, apart from `git` (phase 5) and, for ISO images, `xorriso`. Every command below runs as root, or as the user that owns `/srv/agm-*`.
 
 ## 2. The online host
 
 ### 2.1 Set it up
 
+No release is published yet: build `agm` from its source, with a current stable Rust (tested with 1.100), and install it:
+
 ```sh
+cargo build --release --locked --bin agm
+install -m 0755 target/release/agm /usr/local/bin/agm
 mkdir -p /srv/agm-online/inputs && cd /srv/agm-online
 ```
 
@@ -45,6 +49,7 @@ seed    = "quarterly"
 The signing key. It signs every volume, so it decides what every site accepts:
 
 ```sh
+mkdir -m 0700 /srv/agm-keys
 agm keygen --user-id "Mirror signing <ops@example.org>" \
     --secret /srv/agm-keys/signer.key --certificate /srv/agm-keys/signer.pgp
 ```
@@ -95,7 +100,10 @@ It holds the `agm` binary (`--binary x86_64-linux=<path>` for other platforms), 
 
 ### 3.2 On the site
 
+From the root of the first medium, mounted at `/media/in` (a disc may be mounted elsewhere, such as `/media/cdrom`):
+
 ```sh
+cd /media/in
 sha256sum bootstrap/agm-x86_64-linux          # must be the value received out of band
 install -m 0755 bootstrap/agm-x86_64-linux /usr/local/bin/agm
 agm init  --site lab --store /srv/agm-store
