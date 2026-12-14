@@ -243,11 +243,12 @@ impl From<crate::store::Error> for Error {
 /// for the content of the directory URL itself, so it is allowed here.
 #[must_use]
 pub fn is_valid_name(name: &str) -> bool {
+    // One pass over the bytes: `/` and NUL are ASCII, so no byte of a
+    // longer UTF-8 sequence can match them.
     !name.is_empty()
         && name.len() <= MAX_NAME
         && name != ".."
-        && !name.contains('/')
-        && !name.contains('\0')
+        && !name.bytes().any(|byte| byte == b'/' || byte == 0)
 }
 
 /// The hash prefix of `name` at `depth`, as bucket nodes use it.
@@ -393,6 +394,33 @@ impl Node {
     /// reserved bytes, unknown or duplicate attribute tags, unsorted or
     /// invalid entries, and trailing bytes.
     pub fn decode(blob: &[u8]) -> Result<Self, Error> {
+        let layout = Layout::of(blob)?;
+        Ok(materialize(blob, &layout))
+    }
+}
+
+/// Where the parts of a validated node are (R38): what [`NodeView`] reads
+/// in place and [`Node::decode`] copies out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Layout {
+    /// The offset of each entry from the start of the blob, in entry order.
+    Directory(Box<[u32]>),
+    /// A bucket's depth and child count; the children are fixed records
+    /// from [`BUCKET_HEADER`] on.
+    Bucket { depth: u8, count: u16 },
+}
+
+/// The bytes before a bucket's children: magic, version, type, depth,
+/// reserved, count.
+const BUCKET_HEADER: usize = 10;
+
+/// One bucket child: prefix, hash, bytes.
+const BUCKET_CHILD: usize = 1 + 32 + 8;
+
+impl Layout {
+    /// Check `blob` against protocol §3.2, allocating only the offsets:
+    /// the one validator of both [`Node::decode`] and [`NodeView::parse`].
+    fn of(blob: &[u8]) -> Result<Self, Error> {
         let mut reader = Reader { blob, at: 0 };
         if reader.take(4)? != MAGIC {
             return Err(Error::BadMagic);
@@ -402,7 +430,7 @@ impl Node {
             return Err(Error::BadVersion(version));
         }
         let node_type = reader.u8()?;
-        let node = match node_type {
+        let layout = match node_type {
             0 => {
                 if reader.u16()? != 0 {
                     return Err(Error::ReservedNotZero);
@@ -412,40 +440,37 @@ impl Node {
                 if count > BUCKET_THRESHOLD {
                     return Err(Error::TooManyEntries(count));
                 }
-                let mut entries = Vec::with_capacity(count);
-                let mut previous: Option<Vec<u8>> = None;
+                let mut offsets = Vec::with_capacity(count);
+                let mut previous: Option<&[u8]> = None;
                 for _ in 0..count {
+                    let start = u32::try_from(reader.at).map_err(|_| Error::UnexpectedEnd)?;
                     let name_len = usize::from(reader.u16()?);
                     if name_len == 0 || name_len > MAX_NAME {
                         return Err(Error::InvalidName(format!("name of {name_len} bytes")));
                     }
-                    let name = String::from_utf8(reader.take(name_len)?.to_vec())
-                        .map_err(|_| Error::NameNotUtf8)?;
-                    if !is_valid_name(&name) {
-                        return Err(Error::InvalidName(name));
+                    let name_bytes = reader.take(name_len)?;
+                    let name = std::str::from_utf8(name_bytes).map_err(|_| Error::NameNotUtf8)?;
+                    if !is_valid_name(name) {
+                        return Err(Error::InvalidName(name.to_string()));
                     }
-                    if previous.as_deref().is_some_and(|p| p >= name.as_bytes()) {
+                    if previous.is_some_and(|p| p >= name_bytes) {
                         return Err(Error::EntriesNotSorted);
                     }
-                    previous = Some(name.clone().into_bytes());
-                    let kind = match reader.u8()? {
-                        0 => EntryKind::File,
-                        1 => EntryKind::Tree,
+                    previous = Some(name_bytes);
+                    // The fixed part, in one bounds check: kind, hash,
+                    // size and the attributes' length.
+                    let fixed = reader.take(1 + 32 + 8 + 2)?;
+                    match fixed[0] {
+                        0 | 1 => {}
                         other => return Err(Error::BadNodeType(other)),
-                    };
-                    let mut hash = [0u8; 32];
-                    hash.copy_from_slice(reader.take(32)?);
-                    let size = reader.u64()?;
-                    let attrs = decode_attrs(&mut reader)?;
-                    entries.push(Entry {
-                        name,
-                        kind,
-                        hash: Hash::from_bytes(hash),
-                        size,
-                        attrs,
-                    });
+                    }
+                    let attrs_len = usize::from(u16::from_be_bytes([fixed[41], fixed[42]]));
+                    if attrs_len > 0 {
+                        validate_attrs(reader.take(attrs_len)?)?;
+                    }
+                    offsets.push(start);
                 }
-                Node::Directory(entries)
+                Layout::Directory(offsets.into_boxed_slice())
             }
             1 => {
                 let depth = reader.u8()?;
@@ -453,7 +478,6 @@ impl Node {
                     return Err(Error::ReservedNotZero);
                 }
                 let count = reader.u16()?;
-                let mut children = Vec::with_capacity(usize::from(count));
                 let mut previous: Option<u8> = None;
                 for _ in 0..count {
                     let prefix = reader.u8()?;
@@ -461,23 +485,283 @@ impl Node {
                         return Err(Error::EntriesNotSorted);
                     }
                     previous = Some(prefix);
-                    let mut hash = [0u8; 32];
-                    hash.copy_from_slice(reader.take(32)?);
-                    let bytes = reader.u64()?;
-                    children.push(BucketChild {
-                        prefix,
-                        hash: Hash::from_bytes(hash),
-                        bytes,
-                    });
+                    reader.take(32)?;
+                    reader.u64()?;
                 }
-                Node::Bucket { depth, children }
+                Layout::Bucket { depth, count }
             }
             other => return Err(Error::BadNodeType(other)),
         };
         if reader.at != reader.blob.len() {
             return Err(Error::TrailingBytes);
         }
-        Ok(node)
+        Ok(layout)
+    }
+}
+
+/// The owned node of a validated `blob`.
+fn materialize(blob: &[u8], layout: &Layout) -> Node {
+    match layout {
+        Layout::Directory(offsets) => Node::Directory(
+            offsets
+                .iter()
+                .map(|offset| entry_at(blob, *offset).to_entry())
+                .collect(),
+        ),
+        Layout::Bucket { depth, count } => Node::Bucket {
+            depth: *depth,
+            children: (0..usize::from(*count))
+                .map(|index| child_at(blob, index))
+                .collect(),
+        },
+    }
+}
+
+/// A big-endian `u16` at `at` of a validated blob.
+fn be_u16(blob: &[u8], at: usize) -> u16 {
+    u16::from_be_bytes([blob[at], blob[at + 1]])
+}
+
+/// A big-endian `u64` at `at` of a validated blob.
+fn be_u64(blob: &[u8], at: usize) -> u64 {
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&blob[at..at + 8]);
+    u64::from_be_bytes(bytes)
+}
+
+/// A hash at `at` of a validated blob.
+fn hash_at(blob: &[u8], at: usize) -> Hash {
+    let mut bytes = [0u8; 32];
+    bytes.copy_from_slice(&blob[at..at + 32]);
+    Hash::from_bytes(bytes)
+}
+
+/// The name bytes of the entry at `offset` of a validated blob.
+fn name_at(blob: &[u8], offset: u32) -> &[u8] {
+    let at = offset as usize;
+    let len = usize::from(be_u16(blob, at));
+    &blob[at + 2..at + 2 + len]
+}
+
+/// The entry at `offset` of a validated blob, borrowed.
+fn entry_at(blob: &[u8], offset: u32) -> EntryRef<'_> {
+    let name = name_at(blob, offset);
+    let mut at = offset as usize + 2 + name.len();
+    let kind = if blob[at] == 0 {
+        EntryKind::File
+    } else {
+        EntryKind::Tree
+    };
+    at += 1;
+    let hash = hash_at(blob, at);
+    at += 32;
+    let size = be_u64(blob, at);
+    at += 8;
+    let attrs_len = usize::from(be_u16(blob, at));
+    at += 2;
+    EntryRef {
+        // Checked by `Layout::of`, so this never fails.
+        name: std::str::from_utf8(name).unwrap_or_default(),
+        kind,
+        hash,
+        size,
+        attrs: &blob[at..at + attrs_len],
+    }
+}
+
+/// The bucket child `index` of a validated blob.
+fn child_at(blob: &[u8], index: usize) -> BucketChild {
+    let at = BUCKET_HEADER + index * BUCKET_CHILD;
+    BucketChild {
+        prefix: blob[at],
+        hash: hash_at(blob, at + 1),
+        bytes: be_u64(blob, at + 33),
+    }
+}
+
+/// A validated tree node read in place (R38): the encoded bytes and the
+/// offset of each directory entry, nothing decoded. A name is found by a
+/// binary search over the bytes, and an entry is handed out borrowed, so
+/// a lookup allocates nothing and a node takes about its encoded size in
+/// memory. It accepts exactly the blobs [`Node::decode`] accepts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeView {
+    blob: Box<[u8]>,
+    layout: Layout,
+}
+
+impl NodeView {
+    /// Validate `blob` and keep it.
+    ///
+    /// # Errors
+    /// Returns the error [`Node::decode`] would return.
+    pub fn parse(blob: Vec<u8>) -> Result<Self, Error> {
+        let layout = Layout::of(&blob)?;
+        Ok(Self {
+            blob: blob.into_boxed_slice(),
+            layout,
+        })
+    }
+
+    /// The bytes the view holds: the blob and its entry offsets.
+    #[must_use]
+    pub fn memory(&self) -> usize {
+        self.blob.len()
+            + match &self.layout {
+                Layout::Directory(offsets) => offsets.len() * 4,
+                Layout::Bucket { .. } => 0,
+            }
+    }
+
+    /// The depth of a bucket node; `None` for a directory node.
+    #[must_use]
+    pub fn bucket_depth(&self) -> Option<u8> {
+        match &self.layout {
+            Layout::Directory(_) => None,
+            Layout::Bucket { depth, .. } => Some(*depth),
+        }
+    }
+
+    /// The entry named `name` of a directory node; `None` when it has no
+    /// such entry, or is a bucket.
+    #[must_use]
+    pub fn find(&self, name: &str) -> Option<EntryRef<'_>> {
+        let Layout::Directory(offsets) = &self.layout else {
+            return None;
+        };
+        offsets
+            .binary_search_by(|offset| name_at(&self.blob, *offset).cmp(name.as_bytes()))
+            .ok()
+            .map(|index| entry_at(&self.blob, offsets[index]))
+    }
+
+    /// The child of a bucket node collecting `prefix`; `None` when it has
+    /// none, or is a directory.
+    #[must_use]
+    pub fn child(&self, prefix: u8) -> Option<BucketChild> {
+        let Layout::Bucket { count, .. } = &self.layout else {
+            return None;
+        };
+        let (mut low, mut high) = (0, usize::from(*count));
+        while low < high {
+            let middle = low + (high - low) / 2;
+            match self.blob[BUCKET_HEADER + middle * BUCKET_CHILD].cmp(&prefix) {
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Greater => high = middle,
+                std::cmp::Ordering::Equal => return Some(child_at(&self.blob, middle)),
+            }
+        }
+        None
+    }
+
+    /// The entries of a directory node, in order; none for a bucket.
+    pub fn entries(&self) -> impl Iterator<Item = EntryRef<'_>> {
+        let offsets: &[u32] = match &self.layout {
+            Layout::Directory(offsets) => offsets,
+            Layout::Bucket { .. } => &[],
+        };
+        offsets.iter().map(|offset| entry_at(&self.blob, *offset))
+    }
+
+    /// The children of a bucket node, in order; none for a directory.
+    pub fn children(&self) -> impl Iterator<Item = BucketChild> + '_ {
+        let count = match &self.layout {
+            Layout::Directory(_) => 0,
+            Layout::Bucket { count, .. } => usize::from(*count),
+        };
+        (0..count).map(|index| child_at(&self.blob, index))
+    }
+
+    /// The owned node, as [`Node::decode`] gives it.
+    #[must_use]
+    pub fn to_node(&self) -> Node {
+        materialize(&self.blob, &self.layout)
+    }
+}
+
+/// A directory entry borrowed from its node's bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryRef<'a> {
+    /// The entry name.
+    pub name: &'a str,
+    /// Whether the entry is a file leaf or a tree node.
+    pub kind: EntryKind,
+    /// The hash of the leaf or of the child node.
+    pub hash: Hash,
+    /// The file's byte length, or the sum of the file bytes below a tree.
+    pub size: u64,
+    /// The attribute records, validated.
+    attrs: &'a [u8],
+}
+
+impl<'a> EntryRef<'a> {
+    /// The entry's attributes, sorted by tag, read in place.
+    #[must_use]
+    pub fn attrs(&self) -> Attrs<'a> {
+        Attrs {
+            body: self.attrs,
+            at: 0,
+        }
+    }
+
+    /// The owned entry.
+    #[must_use]
+    pub fn to_entry(&self) -> Entry {
+        Entry {
+            name: self.name.to_string(),
+            kind: self.kind,
+            hash: self.hash,
+            size: self.size,
+            attrs: self.attrs().map(AttrRef::to_attr).collect(),
+        }
+    }
+}
+
+/// An attribute borrowed from its node's bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttrRef<'a> {
+    /// Tag 1: see [`Attr::ContentType`].
+    ContentType(&'a str),
+    /// Tag 2: see [`Attr::LastModified`].
+    LastModified(&'a str),
+}
+
+impl AttrRef<'_> {
+    /// The owned attribute.
+    #[must_use]
+    pub fn to_attr(self) -> Attr {
+        match self {
+            AttrRef::ContentType(value) => Attr::ContentType(value.to_string()),
+            AttrRef::LastModified(value) => Attr::LastModified(value.to_string()),
+        }
+    }
+}
+
+/// The attributes of an [`EntryRef`], read in place.
+#[derive(Clone, Debug)]
+pub struct Attrs<'a> {
+    body: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Iterator for Attrs<'a> {
+    type Item = AttrRef<'a>;
+
+    fn next(&mut self) -> Option<AttrRef<'a>> {
+        if self.at >= self.body.len() {
+            return None;
+        }
+        let tag = self.body[self.at];
+        let len = usize::from(be_u16(self.body, self.at + 1));
+        let value = &self.body[self.at + 3..self.at + 3 + len];
+        self.at += 3 + len;
+        // Checked by `validate_attrs`: UTF-8, and only these two tags.
+        let value = std::str::from_utf8(value).unwrap_or_default();
+        Some(if tag == ATTR_CONTENT_TYPE {
+            AttrRef::ContentType(value)
+        } else {
+            AttrRef::LastModified(value)
+        })
     }
 }
 
@@ -513,11 +797,10 @@ fn encode_attrs(attrs: &[Attr], out: &mut Vec<u8>) -> Result<(), Error> {
     Ok(())
 }
 
-fn decode_attrs(reader: &mut Reader<'_>) -> Result<Vec<Attr>, Error> {
-    let total = usize::from(reader.u16()?);
-    let body = reader.take(total)?;
+/// Check the attribute records `body` (protocol §3.2), allocating only
+/// for an error.
+fn validate_attrs(body: &[u8]) -> Result<(), Error> {
     let mut inner = Reader { blob: body, at: 0 };
-    let mut attrs = Vec::new();
     let mut previous: Option<u8> = None;
     while inner.at < body.len() {
         let tag = inner.u8()?;
@@ -527,26 +810,22 @@ fn decode_attrs(reader: &mut Reader<'_>) -> Result<Vec<Attr>, Error> {
         previous = Some(tag);
         let len = usize::from(inner.u16()?);
         let value = std::str::from_utf8(inner.take(len)?)
-            .map_err(|_| Error::InvalidContentType(String::new()))?
-            .to_string();
-        let attr = match tag {
+            .map_err(|_| Error::InvalidContentType(String::new()))?;
+        match tag {
             ATTR_CONTENT_TYPE => {
                 if value.len() > MAX_CONTENT_TYPE || !value.is_ascii() {
-                    return Err(Error::InvalidContentType(value));
+                    return Err(Error::InvalidContentType(value.to_string()));
                 }
-                Attr::ContentType(value)
             }
             ATTR_LAST_MODIFIED => {
-                if !crate::root::is_rfc3339_utc(&value) {
-                    return Err(Error::InvalidTimestamp(value));
+                if !crate::root::is_rfc3339_utc(value) {
+                    return Err(Error::InvalidTimestamp(value.to_string()));
                 }
-                Attr::LastModified(value)
             }
             _ => return Err(Error::ReservedNotZero),
-        };
-        attrs.push(attr);
+        }
     }
-    Ok(attrs)
+    Ok(())
 }
 
 struct Reader<'a> {
@@ -595,6 +874,112 @@ mod tests {
 
     fn entry(name: &str, size: u64) -> Entry {
         Entry::file(name, hash_of(name), size)
+    }
+
+    /// A directory whose entries carry each kind of attribute.
+    fn directory_with_attrs() -> Node {
+        let mut typed = entry("b.json", 2);
+        typed.attrs = vec![Attr::ContentType("text/plain".to_string())];
+        let mut dated = Entry::tree("c", hash_of("c"), 30);
+        dated.attrs = vec![
+            Attr::ContentType("text/html".to_string()),
+            Attr::LastModified("2026-12-14T08:00:00Z".to_string()),
+        ];
+        Node::Directory(vec![
+            entry(".", 1),
+            entry("a", 5),
+            typed,
+            dated,
+            entry("zz", 9),
+        ])
+    }
+
+    #[test]
+    fn a_view_finds_every_entry_in_place_as_decode_gives_it() {
+        let node = directory_with_attrs();
+        let blob = node.encode().unwrap();
+        let view = NodeView::parse(blob.clone()).unwrap();
+        assert_eq!(view.to_node(), Node::decode(&blob).unwrap());
+        assert_eq!(view.to_node(), node);
+        let Node::Directory(entries) = &node else {
+            unreachable!()
+        };
+        for expected in entries {
+            assert_eq!(&view.find(&expected.name).unwrap().to_entry(), expected);
+        }
+        for absent in ["", "0", "b", "b.jso", "zzz", "\u{ff}"] {
+            assert_eq!(view.find(absent), None, "{absent:?}");
+        }
+        assert_eq!(
+            view.entries().map(|entry| entry.name).collect::<Vec<_>>(),
+            [".", "a", "b.json", "c", "zz"]
+        );
+        assert_eq!(view.memory(), blob.len() + 5 * 4);
+        assert_eq!((view.bucket_depth(), view.child(0)), (None, None));
+        assert_eq!(view.children().count(), 0);
+    }
+
+    #[test]
+    fn a_bucket_view_finds_its_children_by_prefix() {
+        let child = |prefix: u8| BucketChild {
+            prefix,
+            hash: hash_of(&prefix.to_string()),
+            bytes: u64::from(prefix) * 10,
+        };
+        let node = Node::Bucket {
+            depth: 2,
+            children: vec![child(0), child(3), child(7), child(200), child(255)],
+        };
+        let blob = node.encode().unwrap();
+        let view = NodeView::parse(blob.clone()).unwrap();
+        assert_eq!(view.to_node(), Node::decode(&blob).unwrap());
+        assert_eq!(view.bucket_depth(), Some(2));
+        for prefix in 0..=255u8 {
+            let expected = [0, 3, 7, 200, 255].contains(&prefix).then(|| child(prefix));
+            assert_eq!(view.child(prefix), expected, "{prefix}");
+        }
+        assert_eq!(view.children().count(), 5);
+        assert_eq!((view.find("a"), view.entries().count()), (None, 0));
+        assert_eq!(view.memory(), blob.len());
+    }
+
+    /// The view and the decoder share one validator: for every one-byte
+    /// change of valid nodes, both accept and give the same node, or both
+    /// refuse with the same error.
+    #[test]
+    fn a_view_accepts_and_refuses_exactly_what_decode_does() {
+        let bucket = Node::Bucket {
+            depth: 0,
+            children: vec![BucketChild {
+                prefix: 4,
+                hash: hash_of("x"),
+                bytes: 1,
+            }],
+        };
+        for node in [directory_with_attrs(), bucket] {
+            let blob = node.encode().unwrap();
+            for at in 0..blob.len() {
+                for value in [0u8, 1, 0x2f, 0x7f, 0xff] {
+                    let mut changed = blob.clone();
+                    changed[at] = value;
+                    let decoded = Node::decode(&changed);
+                    let viewed = NodeView::parse(changed.clone());
+                    match (decoded, viewed) {
+                        (Ok(decoded), Ok(viewed)) => assert_eq!(viewed.to_node(), decoded),
+                        (Err(decoded), Err(viewed)) => {
+                            assert_eq!(format!("{decoded:?}"), format!("{viewed:?}"));
+                        }
+                        (decoded, viewed) => {
+                            panic!("byte {at} = {value}: {decoded:?} / {viewed:?}")
+                        }
+                    }
+                }
+            }
+            let mut longer = blob.clone();
+            longer.push(0);
+            assert!(NodeView::parse(longer).is_err());
+            assert!(NodeView::parse(blob[..blob.len() - 1].to_vec()).is_err());
+        }
     }
 
     fn temp_store(_tag: &str) -> ((), Store) {

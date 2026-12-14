@@ -859,6 +859,16 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 
   **Site GC** marked each file by a probe of the database in tree order, a random read each once the database outgrows its cache. It now collects the files it reaches and checks them against the store's sorted key list, which the sweep reads anyway: **14.5 s before, 4.4 s after**, on the same build and data (4.4 µs a blob, against 8 µs at 300,000 files). `bench_serve` with the new default: 28,754 small files a second (28,738 in R34), 1,465 MB/s, 1,156 handshakes a second. The million registry-like files (R31a's 42.8 s GC, 184.7 µs lookups, the same tree shape) were not run again: the site alone takes 13.7 GB.
 
+  *R38 (2026-12-14), nodes read in place.* A lookup used to decode a node whole: a `String` per name, a `Vec` per entry's attributes, and a clone of the entry found. `NodeView` (`agm-core::tree`) keeps the encoded bytes and one `u32` offset per entry, found by one validation pass shared with `Node::decode` (the same blobs accepted, the same errors); a name is found by a binary search over the bytes, and an entry is handed out borrowed. The encoded format is unchanged and no crate was added: `zerocopy` would only read the fixed fields, which plain `from_be_bytes` already reads without copying. The serve cache holds views, so a node costs its encoded size and 4 bytes an entry. On one node of 1,000 entries (57 KB): store read 18–23 µs, old decode 223–234 µs, view 114–121 µs, then 64 µs once the validation read each entry's fixed part in one bounds check and scanned a name once (`Node::decode` 161 µs). At a million tiny files, warm lookups:
+
+  | Node cache | R36, owned nodes | R38, views |
+  |---|---|---|
+  | none | — | 118.8 µs |
+  | 64 MiB | 182.6 µs | 68.4 µs |
+  | 256 MiB | 4.0 µs | 3.1 µs |
+
+  A miss now costs about a third of what it did; a tree larger than the cache's hot half still misses, so the 256 MiB default stays. Site GC 3.8 s, verify 9.6 s (they decode, which got cheaper).
+
 #### Phase 2a: cargo, explicit
 
 - the cargo source from explicit lists, pins and lockfiles (no popularity yet); closure (§7.3); `drop`;

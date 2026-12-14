@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use agm_core::root::{Kind, Root};
 use agm_core::store::{BlobReader, Hash, Store};
-use agm_core::tree::{Attr, Entry, EntryKind, Node, is_valid_name, name_prefix};
+use agm_core::tree::{Attr, AttrRef, EntryKind, NodeView, is_valid_name, name_prefix};
 
 pub use cache::NodeCache;
 
@@ -200,7 +200,7 @@ impl TreeView {
         self
     }
 
-    /// Use `cache` for decoded tree nodes instead of the view's own, so that
+    /// Use `cache` for tree nodes instead of the view's own, so that
     /// every view of a server shares one bounded cache, and a new view after
     /// an update finds the nodes it shares with the old one already decoded.
     #[must_use]
@@ -313,7 +313,7 @@ impl TreeView {
 
     /// The response for the file leaf `entry`, for a request path whose
     /// extension names the default content type.
-    fn leaf(&self, entry: &Entry, path: &str) -> Response {
+    fn leaf(&self, entry: &Found, path: &str) -> Response {
         if self.missing.contains(&entry.hash) {
             return Response::Gone(entry.hash);
         }
@@ -374,27 +374,23 @@ impl TreeView {
         let mut hosts = Vec::new();
         let mut stack = vec![self.root.tree];
         while let Some(node) = stack.pop() {
-            match &*self.node(node)? {
-                Node::Directory(entries) => {
-                    hosts.extend(entries.iter().map(|entry| entry.name.clone()));
-                }
-                Node::Bucket { children, .. } => {
-                    stack.extend(children.iter().map(|child| child.hash));
-                }
-            }
+            let view = self.node(node)?;
+            hosts.extend(view.entries().map(|entry| entry.name.to_string()));
+            stack.extend(view.children().map(|child| child.hash));
         }
         hosts.sort();
         Ok(hosts)
     }
 
-    /// The decoded node `hash`, from the cache or else from the store.
-    fn node(&self, hash: Hash) -> Result<Arc<Node>, Error> {
+    /// The node `hash`, validated and read in place (R38), from the cache
+    /// or else from the store.
+    fn node(&self, hash: Hash) -> Result<Arc<NodeView>, Error> {
         if let Some(node) = self.cache.get(&hash) {
             return Ok(node);
         }
         let blob = self.store.get(&hash)?.ok_or(Error::MissingTree(hash))?;
-        let node = Arc::new(Node::decode(&blob)?);
-        self.cache.insert(hash, Arc::clone(&node), blob.len());
+        let node = Arc::new(NodeView::parse(blob)?);
+        self.cache.insert(hash, Arc::clone(&node), node.memory());
         Ok(node)
     }
 
@@ -403,30 +399,38 @@ impl TreeView {
     /// Directory entries are sorted by name bytes and bucket children by
     /// prefix (protocol §3.2, checked when a node is decoded), so each step
     /// is a binary search.
-    fn find(&self, node: Hash, name: &str) -> Result<Option<Entry>, Error> {
+    fn find(&self, node: Hash, name: &str) -> Result<Option<Found>, Error> {
         let mut node = node;
         loop {
-            let decoded = self.node(node)?;
-            match &*decoded {
-                Node::Directory(entries) => {
-                    return Ok(entries
-                        .binary_search_by(|entry| entry.name.as_bytes().cmp(name.as_bytes()))
-                        .ok()
-                        .map(|index| entries[index].clone()));
-                }
-                Node::Bucket { depth, children } => {
-                    if usize::from(*depth) >= HASH_LEN {
-                        return Err(Error::BucketDepth(*depth));
-                    }
-                    let prefix = name_prefix(name, usize::from(*depth));
-                    match children.binary_search_by_key(&prefix, |child| child.prefix) {
-                        Ok(index) => node = children[index].hash,
-                        Err(_) => return Ok(None),
-                    }
-                }
+            let view = self.node(node)?;
+            let Some(depth) = view.bucket_depth() else {
+                // The name is compared in place; only what the answer needs
+                // is copied out, and attributes only when there are some.
+                return Ok(view.find(name).map(|entry| Found {
+                    kind: entry.kind,
+                    hash: entry.hash,
+                    size: entry.size,
+                    attrs: entry.attrs().map(AttrRef::to_attr).collect(),
+                }));
+            };
+            if usize::from(depth) >= HASH_LEN {
+                return Err(Error::BucketDepth(depth));
+            }
+            match view.child(name_prefix(name, usize::from(depth))) {
+                Some(child) => node = child.hash,
+                None => return Ok(None),
             }
         }
     }
+}
+
+/// What a lookup step found: an entry without its name, which the
+/// request already holds.
+struct Found {
+    kind: EntryKind,
+    hash: Hash,
+    size: u64,
+    attrs: Vec<Attr>,
 }
 
 /// The default content type of a path, from its extension (protocol §12).
@@ -702,6 +706,7 @@ impl Lookup for SiteView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agm_core::tree::{Entry, Node};
     use std::path::PathBuf;
 
     const CARGO_REPOSITORY: &str = "crates-top5000";

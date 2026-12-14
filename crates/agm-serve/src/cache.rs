@@ -1,4 +1,4 @@
-//! A bounded cache of decoded tree nodes (DESIGN §5.3, protocol §12).
+//! A bounded cache of tree nodes, validated and read in place (DESIGN §5.3, protocol §12).
 //!
 //! Nodes are named by their hash and never change, so the cache needs no
 //! invalidation: a new snapshot simply reaches other hashes, and what it
@@ -16,11 +16,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use agm_core::store::Hash;
-use agm_core::tree::Node;
+use agm_core::tree::NodeView;
 
-/// The default budget: 256 MiB of encoded nodes. Decoded nodes take about
-/// twice their encoded size, so the cache holds up to about 512 MiB, and
-/// only a site with that much tree fills it.
+/// The default budget: 256 MiB of nodes. Nodes are kept encoded and read
+/// in place ([`NodeView`], R38), so a node costs its encoded size and 4
+/// bytes an entry, and only a site with that much tree fills the cache.
 ///
 /// The hot generation holds half the budget, so the budget must be about
 /// twice the tree a server walks: at a million index-like files the tree
@@ -29,7 +29,7 @@ use agm_core::tree::Node;
 /// 4.2 µs with 128 MiB and 3.5 µs with 256; R36, DESIGN §11.3).
 pub const DEFAULT_BUDGET: usize = 256 * 1024 * 1024;
 
-/// Decoded tree nodes by hash, shared by every view of a server.
+/// Tree nodes by hash, shared by every view of a server.
 pub struct NodeCache {
     budget: usize,
     generations: Mutex<Generations>,
@@ -39,14 +39,14 @@ pub struct NodeCache {
 
 #[derive(Default)]
 struct Generations {
-    hot: HashMap<Hash, (Arc<Node>, usize)>,
+    hot: HashMap<Hash, (Arc<NodeView>, usize)>,
     hot_bytes: usize,
-    cold: HashMap<Hash, (Arc<Node>, usize)>,
+    cold: HashMap<Hash, (Arc<NodeView>, usize)>,
     cold_bytes: usize,
 }
 
 impl Generations {
-    fn insert(&mut self, half: usize, hash: Hash, node: Arc<Node>, bytes: usize) {
+    fn insert(&mut self, half: usize, hash: Hash, node: Arc<NodeView>, bytes: usize) {
         if self.hot_bytes + bytes > half && !self.hot.is_empty() {
             self.cold = std::mem::take(&mut self.hot);
             self.cold_bytes = std::mem::take(&mut self.hot_bytes);
@@ -62,9 +62,9 @@ impl Generations {
 pub struct Stats {
     /// Lookups answered from the cache.
     pub hits: u64,
-    /// Lookups that read and decoded the node from the store.
+    /// Lookups that read and validated the node from the store.
     pub misses: u64,
-    /// The encoded bytes of the nodes held now.
+    /// The memory of the nodes held now: their encoded bytes and offsets.
     pub bytes: usize,
     /// The nodes held now.
     pub nodes: usize,
@@ -85,7 +85,7 @@ impl NodeCache {
 
     /// The node `hash`, if it is cached: a hit in the cold generation moves
     /// it back to the hot one.
-    pub fn get(&self, hash: &Hash) -> Option<Arc<Node>> {
+    pub fn get(&self, hash: &Hash) -> Option<Arc<NodeView>> {
         let mut generations = self.lock();
         if let Some((node, _)) = generations.hot.get(hash) {
             let node = Arc::clone(node);
@@ -105,8 +105,8 @@ impl NodeCache {
         None
     }
 
-    /// Keep `node`, decoded from `bytes` encoded bytes.
-    pub fn insert(&self, hash: Hash, node: Arc<Node>, bytes: usize) {
+    /// Keep `node`, which takes `bytes` of memory ([`NodeView::memory`]).
+    pub fn insert(&self, hash: Hash, node: Arc<NodeView>, bytes: usize) {
         self.lock().insert(self.budget / 2, hash, node, bytes);
     }
 
@@ -141,8 +141,11 @@ impl Default for NodeCache {
 mod tests {
     use super::*;
 
-    fn node(n: u8) -> (Hash, Arc<Node>) {
-        (Hash::of(&[n]), Arc::new(Node::Directory(Vec::new())))
+    fn node(n: u8) -> (Hash, Arc<NodeView>) {
+        let blob = agm_core::tree::Node::Directory(Vec::new())
+            .encode()
+            .unwrap();
+        (Hash::of(&[n]), Arc::new(NodeView::parse(blob).unwrap()))
     }
 
     #[test]
