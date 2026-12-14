@@ -694,13 +694,16 @@ fn run_serve(
 fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
     match commands {
         OfflineSubcommands::Init { site, store } => match site::init(store, site) {
-            Ok(paths) => {
+            Ok((paths, fingerprint)) => {
                 for path in paths {
                     writeln!(io::stdout(), "wrote {}", path.display()).ok();
                 }
+                // Client administrators check the trust file against it.
+                writeln!(io::stdout(), "ca sha256 {fingerprint}").ok();
                 writeln!(
                     io::stdout(),
-                    "next: `agm trust add` the signer's certificate, and install ca.pem on clients"
+                    "next: `agm trust add` the signer's certificate, and give clients {} with this fingerprint",
+                    site::TRUST_SETUP_FILE
                 )
                 .ok();
                 ExitCode::SUCCESS

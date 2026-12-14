@@ -20,6 +20,10 @@ pub(crate) const CA_DIR: &str = "ca";
 /// The request logs directory below the store.
 pub(crate) const LOGS_DIR: &str = "logs";
 
+/// The client trust file below the CA directory: the certificate and one
+/// line per platform, to read, not to run.
+pub(crate) const TRUST_SETUP_FILE: &str = "trust-setup.txt";
+
 /// How long the CA is valid, in days: ten years.
 const CA_DAYS: u32 = 3650;
 
@@ -27,12 +31,13 @@ const CA_DAYS: u32 = 3650;
 pub(crate) const LEAF_DAYS: u32 = 397;
 
 /// Create the store, the trust store and the local CA (protocol §9.4).
-/// Returns the paths written.
+/// Returns the paths written and the CA's SHA-256 fingerprint, which
+/// client administrators check the trust file against.
 ///
 /// # Errors
 /// Returns the message for stderr when the store already has a CA, or a
 /// file cannot be written.
-pub(crate) fn init(store_dir: &Path, label: &str) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn init(store_dir: &Path, label: &str) -> Result<(Vec<PathBuf>, String), String> {
     if label.is_empty() || label.chars().any(char::is_control) {
         return Err("--site needs a printable label".to_string());
     }
@@ -56,10 +61,10 @@ pub(crate) fn init(store_dir: &Path, label: &str) -> Result<Vec<PathBuf>, String
     write_private(&key, ca.key_pem().as_bytes())?;
     crate::write_atomic(&ca_pem, ca.certificate_pem().as_bytes())
         .map_err(|error| format!("writing {}: {error}", ca_pem.display()))?;
-    let setup = ca_dir.join("trust-setup.sh");
+    let setup = ca_dir.join(TRUST_SETUP_FILE);
     crate::write_atomic(&setup, ca.trust_setup().as_bytes())
         .map_err(|error| format!("writing {}: {error}", setup.display()))?;
-    Ok(vec![ca_pem, key, setup])
+    Ok((vec![ca_pem, key, setup], ca.fingerprint_sha256()))
 }
 
 /// Write `bytes` to a new file only its owner can read.
@@ -304,6 +309,21 @@ pub(crate) fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn init_prints_the_fingerprint_the_trust_file_holds() {
+        let dir = agm_testutil::TestDir::new("site-init");
+        let (paths, fingerprint) = init(dir.path(), "lab").unwrap();
+        let setup = dir.path().join(CA_DIR).join(TRUST_SETUP_FILE);
+        assert!(paths.contains(&setup), "{paths:?}");
+        let text = fs::read_to_string(&setup).unwrap();
+        assert_eq!(fingerprint.len(), 64);
+        assert!(text.contains(&fingerprint), "{text}");
+        assert_eq!(
+            site_ca(dir.path()).unwrap().fingerprint_sha256(),
+            fingerprint
+        );
+    }
 
     #[test]
     fn the_wishlist_is_recorded_only_when_asked() {

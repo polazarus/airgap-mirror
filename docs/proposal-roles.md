@@ -153,9 +153,9 @@ ca/root.pem                    own mode only: the root clients install
 ### Own mode (the small shape's default)
 
 - `agm init` makes the root, and the root is the issuer, as today.
-- **The server provides the CA:** plain HTTP on port 80 answers `/.agm/ca.pem`, `/.agm/trust-setup.sh` and the per-tool snippets under every served name, and redirects everything else to HTTPS.
+- **The server provides the CA:** plain HTTP on port 80 answers `/.agm/ca.pem`, `/.agm/trust-setup.txt` and the per-tool snippets under every served name, and redirects everything else to HTTPS.
   - That download is unauthenticated, which is acceptable on an offline network.
-  - `agm init`, `agm status` and `trust-setup.sh` all show the root's SHA-256 fingerprint for an out-of-band comparison.
+  - `agm init`, `agm status` and `trust-setup.txt` all show the root's SHA-256 fingerprint for an out-of-band comparison.
 - **Optional:** `agm ca split` makes an issuing intermediate, so the root key can leave the machine.
 
 ### Provided mode

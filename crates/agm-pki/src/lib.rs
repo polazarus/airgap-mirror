@@ -274,7 +274,7 @@ impl Ca {
         setup.push_str("\nOffline CA trust setup (SHA-256 fingerprint: ");
         setup.push_str(&self.fingerprint_sha256());
         setup.push_str(").\n");
-        setup.push_str("Save it as agm-ca.crt, then run one of these:\n\n");
+        setup.push_str("Save the certificate above, from BEGIN to END, as agm-ca.crt, then run one of these:\n\n");
         setup.push_str("Debian/Ubuntu: sudo cp agm-ca.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates\n");
         setup.push_str("macOS: sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain agm-ca.crt\n");
         setup.push_str("Windows: certutil -addstore -f Root agm-ca.crt, or import agm-ca.crt into the Trusted Root Certification Authorities store\n");

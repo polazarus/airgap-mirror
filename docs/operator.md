@@ -113,7 +113,7 @@ agm import --store /srv/agm-store /media/in
 agm status --store /srv/agm-store
 ```
 
-- `init` creates the store and the site's CA, in `<store>/ca/`: `ca.pem`, `ca.key` (never leaves the site) and `trust-setup.sh`, the client instructions (§5).
+- `init` creates the store and the site's CA, in `<store>/ca/`: `ca.pem`, `ca.key` (never leaves the site) and `trust-setup.txt`, the client instructions (§5). It prints the CA's fingerprint (`ca sha256 …`): write it down for the clients' administrators.
 - The first volume subscribes the site to its repositories; `agm subscribe` and `agm unsubscribe` change that later.
 - `import` checks the signatures against the trust policy, stages the files, and applies every transition whose base the site has. One that waits for another (`waiting 1`) applies when that one arrives; `status` shows each repository's sequence number and live root.
 - With an `sqv` that knows ML-DSA (1.6 or later), the rest of `bootstrap/` can be checked too: `sqv --keyring signer.pgp SHA256SUMS.sig SHA256SUMS && sha256sum -c SHA256SUMS`.
@@ -135,7 +135,7 @@ agm import --store /srv/agm-store /media/in
 Clients use their default configuration. They need two things:
 
 - **Names:** the mirrored hosts (`index.crates.io`, `static.crates.io`) resolve to the server. `agm serve --store /srv/agm-store --print-dns <hosts|dnsmasq|unbound|bind> --address <server-ip>` prints them for an existing DNS server, or for `/etc/hosts`.
-- **Trust:** the site CA. `<store>/ca/trust-setup.sh` holds the certificate and one line per platform: `update-ca-certificates` on Debian and Ubuntu, the macOS keychain, the Windows store, Firefox, and the variables of tools that keep their own list (`CARGO_HTTP_CAINFO`, `PIP_CERT`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`). Check its fingerprint against the one `agm init` printed.
+- **Trust:** the site CA. `<store>/ca/trust-setup.txt` holds the certificate and one line per platform, to follow by hand: `update-ca-certificates` on Debian and Ubuntu, the macOS keychain, the Windows store, Firefox, and the variables of tools that keep their own list (`CARGO_HTTP_CAINFO`, `PIP_CERT`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`). Check the fingerprint it states against the one `agm init` printed, received out of band.
 
 Then `cargo fetch` and `cargo build` work unchanged. A crate that is not mirrored fails with Cargo's own "no matching package named …".
 
