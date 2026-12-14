@@ -24,6 +24,7 @@
 //! clock, and the same inputs give the same selection.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -117,9 +118,11 @@ pub(crate) fn sync(
 
     // The index files, to a fixed point over the requirements the
     // selection reaches. `wanted` keeps every (crate, requirement) still to
-    // follow; `entries` holds what was fetched.
+    // follow, and `followed` the ones already followed: two requirements on
+    // one crate can resolve to different versions, whose dependencies both
+    // count. `entries` holds each index file, fetched once.
     let mut entries: BTreeMap<String, Vec<CrateEntry>> = BTreeMap::new();
-    let mut done: BTreeSet<String> = BTreeSet::new();
+    let mut followed: BTreeSet<(String, String)> = BTreeSet::new();
     let mut wanted: Vec<(String, String)> = mandatory
         .iter()
         .map(|dep| (dep.name.clone(), dep.req_text()))
@@ -129,41 +132,47 @@ pub(crate) fn sync(
             report.failed.push(format!("{name:?} is not a crate name"));
             continue;
         }
-        if done.insert(name.clone()) {
+        if !followed.insert((name.clone(), req.clone())) {
+            continue;
+        }
+        if !entries.contains_key(&name) {
             let layout = index_path(&name).map_err(|error| error.to_string())?;
             let url = format!("{INDEX_BASE}/{layout}");
             fetch(online, fetcher, &mut index, &url, &mut report)?;
             let text = stored(online, &index, &url)?;
             let parsed = parse_index_file(&text).map_err(|error| format!("{url}: {error}"))?;
-            // The dependencies of the version this requirement resolves to,
-            // under the repository's own rules (drop and holds included).
-            let req = Cargo::parse_req(&req)
-                .ok_or_else(|| format!("{name}: {req:?} is not a Cargo requirement"))?;
-            let hold = repository.hold.iter().find(|hold| hold.name == name);
-            if let Some(entry) = resolve(&parsed, &req, hold, &repository.drop) {
-                for dep in &entry.deps {
-                    if dep.kind.as_deref() == Some("dev") && !repository.dev_deps {
-                        continue;
-                    }
-                    let target = dep.package.clone().unwrap_or_else(|| dep.name.clone());
-                    if !done.contains(&target) {
-                        wanted.push((target, dep.req.clone()));
-                    }
+            entries.insert(name.clone(), parsed);
+        }
+        // The dependencies of the version this requirement resolves to,
+        // under the repository's own rules (drop and holds included).
+        let parsed = &entries[&name];
+        let req_parsed = Cargo::parse_req(&req)
+            .ok_or_else(|| format!("{name}: {req:?} is not a Cargo requirement"))?;
+        let hold = repository.hold.iter().find(|hold| hold.name == name);
+        if let Some(entry) = resolve(parsed, &req_parsed, hold, &repository.drop) {
+            for dep in &entry.deps {
+                if dep.kind.as_deref() == Some("dev") && !repository.dev_deps {
+                    continue;
                 }
-            } else {
-                report.failed.push(format!(
-                    "{name}: no version matches {}",
-                    Cargo::req_text(&req)
-                ));
+                let target = dep.package.clone().unwrap_or_else(|| dep.name.clone());
+                if !followed.contains(&(target.clone(), dep.req.clone())) {
+                    wanted.push((target, dep.req.clone()));
+                }
             }
-            entries.insert(name, parsed);
+        } else {
+            // A note: the planner fails the sync if a pin or lockfile entry
+            // is the one left without a version.
+            report.notes.push(format!(
+                "{name}: no version matches {}",
+                Cargo::req_text(&req_parsed)
+            ));
         }
     }
 
     let mut selected = select(
         online,
         repository,
-        mandatory,
+        &mandatory,
         &entries,
         fetcher,
         &mut index,
@@ -188,7 +197,7 @@ pub(crate) fn sync(
 fn select(
     online: &Online,
     repository: &CargoRepository,
-    mandatory: Vec<Dep<Cargo>>,
+    mandatory: &[Dep<Cargo>],
     entries: &BTreeMap<String, Vec<CrateEntry>>,
     fetcher: &mut impl Fetcher,
     index: &mut FetchIndex,
@@ -209,18 +218,42 @@ fn select(
     let outcome = run_plan(&PlanInput {
         registry,
         roots: Vec::new(),
-        mandatory,
+        mandatory: mandatory.to_vec(),
         previous: Vec::new(),
         drop: dropped,
         config: PlanConfig::default(),
         reference_time: 0,
     });
-    if !outcome.unresolved.is_empty() {
-        for unresolved in &outcome.unresolved {
-            report.failed.push(format!("unresolved: {unresolved}"));
-        }
+    // A pin or lockfile entry left out is fatal. An unresolvable dependency
+    // deeper in the closure is not: the planner left out the version that
+    // needs it (often an old one, behind a yanked dependency) and its
+    // dependents moved to another, so it is a note.
+    let missing: Vec<String> = mandatory
+        .iter()
+        .filter(|dep| {
+            !outcome
+                .selected
+                .keys()
+                .any(|ver| ver.name == dep.name && Cargo::req_matches(&dep.req, &ver.version))
+        })
+        .map(|dep| format!("{} {}", dep.name, dep.req_text()))
+        .collect();
+    if !missing.is_empty() {
+        // The report is not returned with the error, so the error names
+        // what is missing and why: the first few, and how many in all.
         return Err(format!(
-            "repository {}: the closure is incomplete; nothing was saved",
+            "repository {}: the closure is incomplete; nothing was saved.\n\
+             Not selected ({}):\n  {}\nUnresolved ({}):\n  {}",
+            repository.id,
+            missing.len(),
+            first_few(&missing),
+            outcome.unresolved.len(),
+            first_few(&outcome.unresolved.iter().cloned().collect::<Vec<_>>()),
+        ));
+    }
+    for unresolved in &outcome.unresolved {
+        report.notes.push(format!(
+            "{}: left out, unresolvable: {unresolved}",
             repository.id
         ));
     }
@@ -256,6 +289,21 @@ fn select(
         });
     }
     Ok(selected)
+}
+
+/// The first 20 lines of `lines`, one per line, and how many more.
+fn first_few(lines: &[String]) -> String {
+    const SHOWN: usize = 20;
+    let mut text = lines
+        .iter()
+        .take(SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n  ");
+    if lines.len() > SHOWN {
+        let _ = write!(text, "\n  … and {} more", lines.len() - SHOWN);
+    }
+    text
 }
 
 /// Plan the next snapshot of a `cargo` repository from its selection

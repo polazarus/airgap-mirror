@@ -997,11 +997,18 @@ fn closure_set<E: Ecosystem>(
 /// Grow `selected` to its closure and settle it: a version whose
 /// dependency cannot be resolved is removed, which can remove its
 /// dependents too, so the loop repeats until nothing changes.
+///
+/// A removed version is skipped by resolution from then on, as a dropped
+/// one is (DESIGN §7.1): a dependent moves to an older complete version,
+/// or is removed in turn. Without that, a dependent would add it back on
+/// every pass and the loop would never end. Every version is removed at
+/// most once and the set of versions is finite, so the loop ends.
 fn settle_closure<E: Ecosystem>(
     input: &PlanInput<E>,
     selected: &mut BTreeSet<PkgVer<E>>,
     unresolved: &mut BTreeSet<String>,
 ) {
+    let mut skip: Vec<PkgVer<E>> = input.drop.clone();
     loop {
         let mut changed = false;
         let mut work: Vec<PkgVer<E>> = selected.iter().cloned().collect();
@@ -1017,7 +1024,7 @@ fn settle_closure<E: Ecosystem>(
             };
             let mut complete = true;
             for dep in &info.deps {
-                if let Some(next) = input.registry.resolve_skipping(dep, &input.drop) {
+                if let Some(next) = input.registry.resolve_skipping(dep, &skip) {
                     if selected.insert(next.ver.clone()) {
                         work.push(next.ver.clone());
                         changed = true;
@@ -1030,6 +1037,7 @@ fn settle_closure<E: Ecosystem>(
             }
             if !complete {
                 selected.remove(&ver);
+                skip.push(ver);
                 changed = true;
             }
         }
@@ -1511,6 +1519,29 @@ mod tests {
         let outcome = plan(&input);
         assert!(!outcome.selected.contains_key(&pv("a", "1.0.0")));
         assert!(outcome.unresolved.contains("dependency missing of ^3"));
+        assert_closure_complete(&input, &outcome);
+    }
+
+    #[test]
+    fn a_dependent_of_an_incomplete_version_settles() {
+        // b 1.1.0 needs a crate that is missing, b 1.0.0 does not. a falls
+        // back to b 1.0.0; c has no complete b and goes. This looped for
+        // ever when b 1.1.0 was added back on every pass.
+        let mut registry = Registry::new();
+        registry.insert(info(pv("a", "1.0.0"), vec![dep("b", "^1")], 1));
+        registry.insert(info(pv("b", "1.0.0"), vec![], 1));
+        registry.insert(info(pv("b", "1.1.0"), vec![dep("missing", "^1")], 1));
+        registry.insert(info(pv("c", "1.0.0"), vec![dep("b", "^1.1")], 1));
+        let input = input(
+            registry,
+            vec![],
+            vec![dep("a", "*"), dep("b", "^1.1"), dep("c", "*")],
+        );
+        let outcome = plan(&input);
+        let selected: Vec<_> = outcome.selected.keys().cloned().collect();
+        assert_eq!(selected, [pv("a", "1.0.0"), pv("b", "1.0.0")]);
+        assert!(outcome.unresolved.contains("dependency missing of ^1"));
+        assert!(outcome.unresolved.contains("dependency b of ^1.1"));
         assert_closure_complete(&input, &outcome);
     }
 

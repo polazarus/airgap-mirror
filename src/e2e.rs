@@ -1303,6 +1303,107 @@ const CARGO_PATHS: [&str; 10] = [
     "static.crates.io/crates/unicode-ident/1.0.27/download",
 ];
 
+/// A small upstream for the closure rules: `a` needs `b ^1`; `b 1.1.0`
+/// needs `gone`, whose only version is yanked, and `b 1.0.0` needs nothing.
+fn cargo_closure_upstream() -> Vec<(String, Vec<u8>)> {
+    let krate = |name: &str, version: &str| format!("{name} {version} crate").into_bytes();
+    let line = |name: &str, version: &str, deps: &str, yanked: bool| {
+        format!(
+            "{{\"name\":\"{name}\",\"vers\":\"{version}\",\"deps\":[{deps}],\"cksum\":\"{}\",\"features\":{{}},\"yanked\":{yanked}}}\n",
+            Hash::of(&krate(name, version)).to_hex()
+        )
+    };
+    let dep = |name: &str, req: &str| {
+        format!(
+            "{{\"name\":\"{name}\",\"req\":\"{req}\",\"features\":[],\"optional\":false,\"default_features\":true,\"target\":null,\"kind\":\"normal\"}}"
+        )
+    };
+    let mut files = vec![
+        (
+            "index.crates.io/config.json".to_string(),
+            cargo_fixture("config.json"),
+        ),
+        (
+            "index.crates.io/1/a".to_string(),
+            line("a", "1.0.0", &dep("b", "^1"), false).into_bytes(),
+        ),
+        (
+            "index.crates.io/1/b".to_string(),
+            (line("b", "1.0.0", "", false) + &line("b", "1.1.0", &dep("gone", "^1"), false))
+                .into_bytes(),
+        ),
+        (
+            "index.crates.io/go/ne/gone".to_string(),
+            line("gone", "1.0.0", "", true).into_bytes(),
+        ),
+    ];
+    for (name, version) in [("a", "1.0.0"), ("b", "1.0.0"), ("b", "1.1.0")] {
+        files.push((
+            format!("static.crates.io/crates/{name}/{version}/download"),
+            krate(name, version),
+        ));
+    }
+    files
+}
+
+#[test]
+fn a_cargo_sync_leaves_out_what_a_yanked_dependency_breaks() {
+    // b 1.1.0 cannot be served (its dependency is yanked), so a takes
+    // b 1.0.0 and the sync says what it left out. A pin on b 1.1.0 itself
+    // fails, naming it. This looped for ever before R42.
+    let dir = agm_testutil::TestDir::new("e2e-cargo-yanked");
+    let files = cargo_closure_upstream();
+    let upstream = Upstream::start_paths(&dir, 1, &files);
+    let sync = |tag: &str, pins: &str| {
+        let online_dir = dir.join(tag);
+        fs::create_dir_all(&online_dir).unwrap();
+        fs::write(
+            online_dir.join(CONFIG_FILE),
+            format!("[repository.crates-io]\nkind = \"cargo\"\npins = [{pins}]\n"),
+        )
+        .unwrap();
+        let online = Online::open(&online_dir).unwrap();
+        let repository = online.config.repositories["crates-io"]
+            .cargo()
+            .unwrap()
+            .clone();
+        let result = crate::cargo_sync::sync(
+            &online,
+            &repository,
+            SYNC_TIME.parse().unwrap(),
+            &mut upstream.fetcher(),
+        );
+        let selection = fs::read_to_string(online.selection_path("crates-io")).ok();
+        (result, selection)
+    };
+
+    let (report, selection) = sync("a", "\"a@1\"");
+    let report = report.expect("the closure settles without b 1.1.0");
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("left out") && note.contains("gone")),
+        "{:?}",
+        report.notes
+    );
+    let selection = selection.unwrap();
+    assert!(
+        selection.contains("\"name\":\"b\",\"version\":\"1.0.0\""),
+        "{selection}"
+    );
+    assert!(!selection.contains("1.1.0"), "{selection}");
+
+    let (error, selection) = sync("b", "\"b@=1.1.0\"");
+    let error = error.expect_err("a pin that cannot be served fails");
+    assert!(
+        error.contains("Not selected (1)") && error.contains("b =1.1.0"),
+        "{error}"
+    );
+    assert!(selection.is_none(), "nothing is saved");
+}
+
 #[test]
 fn a_cargo_sync_fetches_the_closure_then_only_asks() {
     // A5 end to end: the A1 index files and the four real `.crate` files of
