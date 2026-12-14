@@ -49,6 +49,7 @@ agm-sign = { path = "crates/agm-sign" }
 agm-export = { path = "crates/agm-export" }
 agm-pki = { path = "crates/agm-pki" }
 agm-serve = { path = "crates/agm-serve" }
+agm-src-apt = { path = "crates/agm-src-apt" }
 agm-src-cargo = { path = "crates/agm-src-cargo" }
 agm-src-http = { path = "crates/agm-src-http" }
 bytes = "1"

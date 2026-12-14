@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 
 use agm_core::store::Hash;
-use agm_src_apt::{ReleaseFile, parse_packages, parse_release};
+use agm_src_apt::{
+    Kind, OptionalKinds, ReleaseFile, parse_packages, parse_release, select_indexes,
+};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -164,5 +166,67 @@ fn the_complete_metadata_matches_its_inrelease() {
             assert!(dir.join(kind).is_file(), "{} lacks {kind}", dir.display());
         }
         assert!(checked >= kinds.len(), "{}", dir.display());
+    }
+}
+
+/// What a sync of `main` for amd64 fetches from the real suites, by kind
+/// (`docs/apt.md` §4.2): the defaults, then every optional kind.
+#[test]
+fn the_real_suites_select_the_kinds_of_the_study() {
+    let count = |release: &ReleaseFile, optional| {
+        let mut kinds = std::collections::BTreeMap::new();
+        for choice in select_indexes(
+            release,
+            &["main".to_string()],
+            &["amd64".to_string()],
+            optional,
+        ) {
+            *kinds.entry(choice.kind).or_insert(0) += 1;
+        }
+        kinds.into_iter().collect::<Vec<_>>()
+    };
+    let every = OptionalKinds {
+        sources: true,
+        contents: true,
+        icons: true,
+        installer: true,
+    };
+    let debian = release(&fixtures().join("debian/dists/trixie"));
+    assert_eq!(
+        count(&debian, OptionalKinds::default()),
+        [
+            (Kind::Packages, 2),
+            (Kind::Translation, 39),
+            (Kind::Dep11, 1)
+        ]
+    );
+    eprintln!("debian, every kind: {:?}", count(&debian, every));
+    let ubuntu = release(&fixtures().join("ubuntu/dists/resolute"));
+    assert_eq!(
+        count(&ubuntu, OptionalKinds::default()),
+        [
+            (Kind::Packages, 1),
+            (Kind::Translation, 1),
+            (Kind::Dep11, 1),
+            (Kind::Cnf, 1)
+        ]
+    );
+    eprintln!("ubuntu, every kind: {:?}", count(&ubuntu, every));
+    // The variants: Debian's translations other than English are bz2 only,
+    // `Contents` gz only, everything else xz first.
+    for choice in select_indexes(
+        &debian,
+        &["main".to_string()],
+        &["amd64".to_string()],
+        every,
+    ) {
+        let first = &choice.variants[0].path;
+        let expected = match choice.kind {
+            Kind::Translation if !choice.base.ends_with("-en") => ".bz2",
+            Kind::Contents | Kind::Icons => ".gz",
+            Kind::Installer if !first.contains("debian-installer") => "",
+            _ => ".xz",
+        };
+        assert!(first.ends_with(expected), "{first}");
     }
 }

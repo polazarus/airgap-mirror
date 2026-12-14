@@ -560,3 +560,25 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod cleartext_round_trip {
+    use super::*;
+
+    #[test]
+    fn a_v6_key_signs_what_verify_cleartext_reads() {
+        let key = crate::SigningKey::generate("Test archive <test@example.org>")
+            .unwrap_or_else(|error| panic!("{error}"));
+        let text = "Origin: Test\nSuite: stable\n- dash\n";
+        let signed = key
+            .sign_cleartext(text)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let certificate = key
+            .certificate_armored()
+            .unwrap_or_else(|error| panic!("{error}"));
+        let (read, upstream) = verify_cleartext(signed.as_bytes(), certificate.as_bytes())
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(read, text);
+        assert_eq!(upstream.signers.len(), 1);
+    }
+}

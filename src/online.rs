@@ -59,6 +59,51 @@ pub(crate) struct CargoRepository {
     pub names_refresh: String,
 }
 
+/// One `[repository.<id>]` of kind `apt` (DESIGN §7.3, §10; `docs/apt.md`
+/// §4; phase 2b).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AptRepository {
+    /// The repository id.
+    pub id: String,
+    /// `full` or `subset`.
+    pub mode: AptMode,
+    /// The archives of the dist set, each with its suites.
+    pub archives: Vec<AptArchive>,
+    /// The components mirrored, as the paths below `dists/<suite>/` name
+    /// them (`main`, not Debian security's `updates/main`).
+    pub components: Vec<String>,
+    /// The architectures mirrored; `all` is always added.
+    pub arch: Vec<String>,
+    /// The optional index kinds carried beyond the defaults.
+    pub indexes: agm_src_apt::OptionalKinds,
+    /// The keyring that signs every suite: a path below the online
+    /// directory, or absolute.
+    pub keyring: PathBuf,
+    /// The packages a subset carries with their closure (B5).
+    pub pins: Vec<String>,
+}
+
+/// How much of a suite an apt repository carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AptMode {
+    /// Every package the configured indexes list.
+    Full,
+    /// The closure of `pins` (B5).
+    Subset,
+}
+
+/// One archive of an apt dist set: a base URL and the suites below it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AptArchive {
+    /// The base URL, `https://`, without a trailing `/`: the parent of
+    /// `dists/` and `pool/`.
+    pub url: String,
+    /// The suites, as `dists/<suite>/` names them.
+    pub suites: Vec<String>,
+    /// The other base URLs this archive is served under (`docs/apt.md` §4.7).
+    pub also: Vec<String>,
+}
+
 /// A repository this build can configure, by its source kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Repository {
@@ -66,6 +111,8 @@ pub(crate) enum Repository {
     Http(HttpRepository),
     /// A `cargo` repository: crates.io, from explicit lists.
     Cargo(CargoRepository),
+    /// An `apt` repository: a Debian or Ubuntu dist set, or a vendor's.
+    Apt(AptRepository),
 }
 
 impl Repository {
@@ -74,6 +121,7 @@ impl Repository {
         match self {
             Self::Http(repository) => &repository.id,
             Self::Cargo(repository) => &repository.id,
+            Self::Apt(repository) => &repository.id,
         }
     }
 
@@ -81,7 +129,15 @@ impl Repository {
     pub(crate) fn http(&self) -> Option<&HttpRepository> {
         match self {
             Self::Http(repository) => Some(repository),
-            Self::Cargo(_) => None,
+            Self::Cargo(_) | Self::Apt(_) => None,
+        }
+    }
+
+    /// The `apt` repository, when this is one.
+    pub(crate) fn apt(&self) -> Option<&AptRepository> {
+        match self {
+            Self::Apt(repository) => Some(repository),
+            Self::Http(_) | Self::Cargo(_) => None,
         }
     }
 
@@ -92,7 +148,7 @@ impl Repository {
     pub(crate) fn cargo(&self) -> Option<&CargoRepository> {
         match self {
             Self::Cargo(repository) => Some(repository),
-            Self::Http(_) => None,
+            Self::Http(_) | Self::Apt(_) => None,
         }
     }
 }
@@ -182,6 +238,170 @@ struct CargoFields {
     base_url: Option<String>,
     #[serde(default)]
     names_refresh: Option<String>,
+}
+
+/// The fields of an `apt` repository (`docs/apt.md` §4; phase 2b).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AptFields {
+    #[allow(
+        dead_code,
+        reason = "read to be refused when unknown, and checked by the caller"
+    )]
+    kind: String,
+    mode: String,
+    archives: Vec<AptArchiveFields>,
+    components: Vec<String>,
+    arch: Vec<String>,
+    #[serde(default)]
+    indexes: Vec<String>,
+    keyring: String,
+    #[serde(default)]
+    pins: Vec<String>,
+}
+
+/// One entry of an apt repository's `archives`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AptArchiveFields {
+    url: String,
+    suites: Vec<String>,
+    #[serde(default)]
+    also: Vec<String>,
+}
+
+/// An `apt` repository from its table (`docs/apt.md` §4; phase 2b).
+fn apt_repository(id: &str, table: toml::Table) -> Result<AptRepository, String> {
+    for field in PHASE_2C_FIELDS {
+        if table.contains_key(field) {
+            return Err(format!(
+                "repository {id}: `{field}` comes in phase 2c; phase 2b mirrors suites in full \
+                 or from pins"
+            ));
+        }
+    }
+    let fields: AptFields = toml::Value::Table(table)
+        .try_into()
+        .map_err(|error| format!("repository {id}: {error}"))?;
+    let mode = match fields.mode.as_str() {
+        "full" => AptMode::Full,
+        "subset" => AptMode::Subset,
+        "newest" => {
+            return Err(format!(
+                "repository {id}: mode \"newest\" comes with task B16; use \"full\" or \"subset\""
+            ));
+        }
+        other => {
+            return Err(format!(
+                "repository {id}: mode {other:?} is not \"full\" or \"subset\""
+            ));
+        }
+    };
+    if fields.archives.is_empty() {
+        return Err(format!("repository {id}: `archives` is empty"));
+    }
+    let mut archives = Vec::with_capacity(fields.archives.len());
+    let mut bases: BTreeSet<String> = BTreeSet::new();
+    for archive in fields.archives {
+        let url = archive_url(&archive.url).map_err(|error| format!("repository {id}: {error}"))?;
+        if archive.suites.is_empty() {
+            return Err(format!("repository {id}: archive {url} has no suites"));
+        }
+        for suite in &archive.suites {
+            if !is_path_word(suite, true) {
+                return Err(format!("repository {id}: {suite:?} is not a suite name"));
+            }
+        }
+        let mut also = Vec::with_capacity(archive.also.len());
+        for other in &archive.also {
+            also.push(archive_url(other).map_err(|error| format!("repository {id}: {error}"))?);
+        }
+        for base in std::iter::once(&url).chain(&also) {
+            if !bases.insert(base.clone()) {
+                return Err(format!("repository {id}: {base} is named twice"));
+            }
+        }
+        archives.push(AptArchive {
+            url,
+            suites: archive.suites,
+            also,
+        });
+    }
+    if fields.components.is_empty() || fields.arch.is_empty() {
+        return Err(format!(
+            "repository {id}: `components` and `arch` name at least one each"
+        ));
+    }
+    for component in &fields.components {
+        if !is_path_word(component, true) {
+            return Err(format!("repository {id}: {component:?} is not a component"));
+        }
+    }
+    for arch in &fields.arch {
+        if !is_path_word(arch, false) || arch == "all" {
+            return Err(format!(
+                "repository {id}: {arch:?} is not an architecture (`all` is always added)"
+            ));
+        }
+    }
+    let mut indexes = agm_src_apt::OptionalKinds::default();
+    for name in &fields.indexes {
+        if !indexes.enable(name) {
+            return Err(format!(
+                "repository {id}: index kind {name:?} is not one of {}",
+                agm_src_apt::OptionalKinds::NAMES.join(", ")
+            ));
+        }
+    }
+    if mode == AptMode::Full && !fields.pins.is_empty() {
+        return Err(format!(
+            "repository {id}: `pins` select a subset; mode \"full\" carries every package"
+        ));
+    }
+    if fields.keyring.is_empty() {
+        return Err(format!("repository {id}: `keyring` is empty"));
+    }
+    Ok(AptRepository {
+        id: id.to_string(),
+        mode,
+        archives,
+        components: fields.components,
+        arch: fields.arch,
+        indexes,
+        keyring: PathBuf::from(fields.keyring),
+        pins: fields.pins,
+    })
+}
+
+/// An archive's base URL: `https://host[/path]`, without a trailing `/`.
+fn archive_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim_end_matches('/');
+    let rest = trimmed.strip_prefix("https://").ok_or_else(|| {
+        format!("{url}: an archive is fetched over https:// (clients may still use http://)")
+    })?;
+    if rest.contains(['?', '#', '@', ':', ' ']) || rest.is_empty() || rest.starts_with('/') {
+        return Err(format!("{url}: not a plain https:// base URL"));
+    }
+    if rest
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(format!("{url}: not a plain https:// base URL"));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Whether `word` is a suite, component or architecture name: letters,
+/// digits, `-`, `.`, `_`, `+`, and `/` inside when `slash` allows it.
+fn is_path_word(word: &str, slash: bool) -> bool {
+    !word.is_empty()
+        && !word.starts_with(['/', '.'])
+        && !word.ends_with('/')
+        && !word.contains("..")
+        && !word.contains("//")
+        && word.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || b"-._+".contains(&byte) || (slash && byte == b'/')
+        })
 }
 
 /// The selection fields phase 2c brings, refused by name (DESIGN §11.3).
@@ -363,7 +583,6 @@ fn phase_of(kind: &str) -> Option<&'static str> {
         "cargo" => "phase 2a",
         "rustup" | "uv" | "github-release" => "phase 3",
         "pypi" => "phase 4",
-        "apt" => "phase 2b",
         "git" => "phase 5",
         _ => return None,
     })
@@ -402,6 +621,7 @@ impl Config {
                     })
                 }
                 "cargo" => Repository::Cargo(cargo_repository(&id, table)?),
+                "apt" => Repository::Apt(apt_repository(&id, table)?),
                 _ => {
                     return Err(match phase_of(&kind) {
                         Some(phase) => format!(
@@ -949,6 +1169,87 @@ base_url  = "https://static.crates.io"
         }
     }
 
+    /// The apt repository of DESIGN §10, as an operator writes it.
+    const APT: &str = "[repository.debian]\nkind = \"apt\"\nmode = \"full\"\n\
+        archives = [\n\
+          { url = \"https://deb.debian.org/debian/\", suites = [\"trixie\", \"trixie-updates\"] },\n\
+          { url = \"https://deb.debian.org/debian-security\", suites = [\"trixie-security\"],\n\
+            also = [\"https://security.debian.org/debian-security\"] },\n\
+        ]\ncomponents = [\"main\"]\narch = [\"amd64\"]\nindexes = [\"contents\"]\n\
+        keyring = \"/usr/share/keyrings/debian-archive-keyring.pgp\"\n";
+
+    #[test]
+    fn an_apt_configuration_parses() {
+        let config = Config::parse(APT).expect("parse");
+        let apt = config.repositories["debian"]
+            .apt()
+            .expect("an apt repository");
+        assert_eq!(apt.mode, AptMode::Full);
+        assert_eq!(apt.archives[0].url, "https://deb.debian.org/debian");
+        assert_eq!(apt.archives[0].suites, ["trixie", "trixie-updates"]);
+        assert_eq!(
+            apt.archives[1].also,
+            ["https://security.debian.org/debian-security"]
+        );
+        assert!(apt.indexes.contents && !apt.indexes.sources);
+        assert!(config.repositories["debian"].cargo().is_none());
+    }
+
+    #[test]
+    fn an_apt_configuration_is_checked() {
+        for (from, to, expected) in [
+            ("mode = \"full\"", "mode = \"newest\"", "B16"),
+            (
+                "mode = \"full\"",
+                "mode = \"some\"",
+                "not \"full\" or \"subset\"",
+            ),
+            (
+                "https://deb.debian.org/debian/",
+                "http://deb.debian.org/debian",
+                "https://",
+            ),
+            (
+                "https://deb.debian.org/debian/",
+                "https://deb.debian.org/../x",
+                "plain",
+            ),
+            ("\"trixie\", ", "\"../trixie\", ", "not a suite name"),
+            (
+                "indexes = [\"contents\"]",
+                "indexes = [\"pdiffs\"]",
+                "is not one of",
+            ),
+            ("arch = [\"amd64\"]", "arch = [\"all\"]", "always added"),
+            ("arch = [\"amd64\"]", "arch = []", "at least one"),
+            (
+                "mode = \"full\"",
+                "mode = \"full\"\npins = [\"curl\"]",
+                "subset",
+            ),
+            (
+                "mode = \"full\"",
+                "mode = \"full\"\nbudget = \"1GiB\"",
+                "phase 2c",
+            ),
+            (
+                "mode = \"full\"",
+                "mode = \"full\"\nhosts = []",
+                "unknown field",
+            ),
+            (
+                "https://security.debian.org/debian-security",
+                "https://deb.debian.org/debian",
+                "named twice",
+            ),
+        ] {
+            assert!(APT.contains(from), "{from}");
+            let text = APT.replacen(from, to, 1);
+            let error = Config::parse(&text).expect_err(to);
+            assert!(error.contains(expected), "{to}: {error}");
+        }
+    }
+
     #[test]
     fn a_pin_is_name_at_requirement() {
         for (entries, expected) in [
@@ -1090,11 +1391,12 @@ base_url  = "https://static.crates.io"
 
     #[test]
     fn other_kinds_name_their_phase() {
-        // cargo parses now (A2); the kinds after it name their phase.
+        // cargo (A2) and apt (B4) parse now; the kinds after them name
+        // their phase. An apt table without its fields names the first.
         let error = Config::parse("[repository.c]\nkind = \"rustup\"\n").expect_err("rustup");
         assert!(error.contains("phase 3"), "{error}");
         let error = Config::parse("[repository.c]\nkind = \"apt\"\n").expect_err("apt");
-        assert!(error.contains("phase 2b"), "{error}");
+        assert!(error.contains("missing field"), "{error}");
         let error = Config::parse("[repository.c]\nkind = \"ftp\"\n").expect_err("unknown kind");
         assert!(error.contains("unknown kind"), "{error}");
     }

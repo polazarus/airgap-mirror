@@ -49,6 +49,20 @@ pub(crate) fn sync(
 ) -> Result<SyncReport, String> {
     let mut report = SyncReport::default();
     for repository in online.config.repositories.values() {
+        if let Some(apt) = repository.apt() {
+            match crate::apt_sync::sync(online, apt, fetcher) {
+                Ok(apt_report) => {
+                    report.fetched += apt_report.fetched;
+                    report.unchanged += apt_report.unchanged;
+                    report
+                        .notes
+                        .push(format!("{}: {}", repository.id(), apt_report.summary()));
+                    report.failed.extend(apt_report.failed);
+                }
+                Err(error) => report.failed.push(error),
+            }
+            continue;
+        }
         let Some(http) = repository.http() else {
             // A cargo repository fetches its index files and crates (A5).
             let Some(cargo) = repository.cargo() else {
@@ -99,17 +113,29 @@ pub(crate) fn sync_url(
     previous: Option<&IndexEntry>,
     url: &str,
 ) -> Result<Option<IndexEntry>, String> {
+    sync_url_status(online, fetcher, previous, url).map_err(|(_, message)| message)
+}
+
+/// [`sync_url`], with the HTTP status of a failure that had one, so a
+/// caller can tell a `404` from other failures (the apt sync tries the
+/// next listed compression on a `404`, `docs/apt.md` §4.3).
+pub(crate) fn sync_url_status(
+    online: &Online,
+    fetcher: &mut impl Fetcher,
+    previous: Option<&IndexEntry>,
+    url: &str,
+) -> Result<Option<IndexEntry>, (Option<u16>, String)> {
     // The validators are only worth sending when the blob they stand for
     // is still in the store.
     let known = match previous {
         Some(entry) => online
             .store
             .contains(&entry.sha256)
-            .map_err(|error| error.to_string())?
+            .map_err(|error| (None, error.to_string()))?
             .then_some(entry),
         None => None,
     };
-    let partial = Partial::of(online, url)?;
+    let partial = Partial::of(online, url).map_err(|error| (None, error))?;
     let resume = partial.held();
     let result = match attempt(online, fetcher, known, url, &partial, resume) {
         Err(Failure::Fetch(FetchError::RangeIgnored)) => {
@@ -123,12 +149,15 @@ pub(crate) fn sync_url(
             Ok(entry)
         }
         // A transfer that broke off is continued by the next sync.
-        Err(Failure::Fetch(error @ FetchError::Io(_))) => Err(error.to_string()),
+        Err(Failure::Fetch(error @ FetchError::Io(_))) => Err((None, error.to_string())),
         Err(failure) => {
             partial.discard();
             Err(match failure {
-                Failure::Fetch(error) => error.to_string(),
-                Failure::Local(message) => message,
+                Failure::Fetch(FetchError::Status { status }) => {
+                    (Some(status), FetchError::Status { status }.to_string())
+                }
+                Failure::Fetch(error) => (None, error.to_string()),
+                Failure::Local(message) => (None, message),
             })
         }
     }
@@ -302,6 +331,10 @@ pub(crate) fn plan(online: &Online, reference_time: &str) -> Result<Vec<String>,
         let built = match repository {
             Repository::Http(http) => plan_http(online, http)?,
             Repository::Cargo(cargo) => crate::cargo_sync::plan(online, cargo)?,
+            Repository::Apt(apt) => Built::Skip(format!(
+                "{}: apt snapshots come with task B7; `agm sync` fetches the metadata",
+                apt.id
+            )),
         };
         let planned = match built {
             Built::Skip(line) => {

@@ -528,21 +528,23 @@ requirements = ["inputs/**/requirements*.txt", "inputs/**/uv.lock"]
 kind       = "apt"
 mode       = "full"                    # recommended; or "subset"
 archives   = [
-  { url = "http://deb.debian.org/debian", suites = ["trixie", "trixie-updates"] },
-  { url = "http://deb.debian.org/debian-security", suites = ["trixie-security"],
-    also = ["http://security.debian.org/debian-security"] },
+  { url = "https://deb.debian.org/debian", suites = ["trixie", "trixie-updates"] },
+  { url = "https://deb.debian.org/debian-security", suites = ["trixie-security"],
+    also = ["https://security.debian.org/debian-security"] },
 ]
 components = ["main"]
 arch       = ["amd64"]
 indexes    = []                        # beyond the defaults: "sources", "contents", "icons", "installer"
-keyring    = "/usr/share/keyrings/debian-archive-keyring.pgp"
+keyring    = "/usr/share/keyrings/debian-archive-keyring.pgp"   # verifies every suite on the fetch host
+# Archives are fetched over https://; clients keep their http:// sources (decision 33).
+# `mode = "full"` takes no `pins`; `arch` never names `all`, which is always added.
 
 [repository.ubuntu-resolute]
 kind       = "apt"
 mode       = "subset"
 archives   = [
-  { url = "http://archive.ubuntu.com/ubuntu", suites = ["resolute", "resolute-updates", "resolute-security"],
-    also = ["http://security.ubuntu.com/ubuntu"] },
+  { url = "https://archive.ubuntu.com/ubuntu", suites = ["resolute", "resolute-updates", "resolute-security"],
+    also = ["https://security.ubuntu.com/ubuntu"] },
 ]
 components = ["main", "universe"]
 arch       = ["amd64"]

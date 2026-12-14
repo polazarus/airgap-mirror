@@ -446,6 +446,25 @@ impl SigningKey {
         self.key.fingerprint().to_string()
     }
 
+    /// Sign `text` as a cleartext-signed message, the form of apt's
+    /// `InRelease`, with the primary key only.
+    ///
+    /// For test archives (B4's synthetic suite, B9's shrunk suite): what
+    /// [`upstream::verify_cleartext`] reads back.
+    ///
+    /// # Errors
+    /// [`Error::Signing`] when signing or armoring fails.
+    pub fn sign_cleartext(&self, text: &str) -> Result<String, Error> {
+        pgp::composed::CleartextSignedMessage::sign(
+            rand::thread_rng(),
+            text,
+            &self.key.primary_key,
+            &Password::empty(),
+        )
+        .and_then(|message| message.to_armored_string(ArmorOptions::default()))
+        .map_err(|error| Error::Signing(format!("signing the text: {error}")))
+    }
+
     /// Sign the exact bytes with a binary detached signature.
     ///
     /// The result is the binary `OpenPGP` signature packet that `volume.json.sig`

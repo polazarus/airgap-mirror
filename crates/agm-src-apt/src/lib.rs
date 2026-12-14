@@ -25,6 +25,10 @@ use std::fmt;
 
 use agm_core::store::Hash;
 
+pub mod select;
+
+pub use select::{IndexChoice, Kind, OptionalKinds, select_indexes};
+
 /// The checksum section this crate reads. `Release` may carry others, for
 /// older digests; they are ignored.
 const SHA256_SECTION: &str = "SHA256";

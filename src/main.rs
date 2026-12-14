@@ -14,6 +14,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
 mod access_log;
+mod apt_sync;
 mod backup;
 #[cfg(test)]
 mod bench;
