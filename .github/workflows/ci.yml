@@ -20,10 +20,24 @@ jobs:
       # AGM_REQUIRE_INTEROP set, a test fails instead of skipping without them.
       - name: Install xorriso and nginx
         run: sudo apt-get update && sudo apt-get install -y xorriso nginx
-      - name: Install sqv 1.6
+      # sqv is built from source (no package has ML-DSA), once per version
+      # and runner image: its own root, so rust-cache never touches it.
+      - name: Runner image
+        id: image
+        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+      - name: Cache sqv 1.6
+        id: sqv-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/sqv
+          key: sqv-1.6.0-crypto-rust-${{ steps.image.outputs.os }}-${{ runner.arch }}
+      - name: Build sqv 1.6
+        if: steps.sqv-cache.outputs.cache-hit != 'true'
         run: >-
-          cargo install sequoia-sqv@1.6.0 --no-default-features
+          cargo install --locked --root ~/sqv sequoia-sqv@1.6.0 --no-default-features
           --features crypto-rust,sequoia-openpgp/allow-experimental-crypto,sequoia-openpgp/allow-variable-time-crypto
+      - name: Use the cached sqv
+        run: echo "AGM_SQV=$HOME/sqv/bin/sqv" >> "$GITHUB_ENV"
       - run: cargo test --workspace
         env:
           AGM_REQUIRE_INTEROP: "1"

@@ -2,7 +2,7 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a is done (DESIGN §11.3). Next: phase 2b, starting with B1, a written study. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28). D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
+**Order.** Phase 2a is done (DESIGN §11.3). First the MVP, cargo across the gap (decision 29): D1, D2, D4, with D3 when the owner chooses the licence and R35 with the first push. Then phase 2b, starting with B1, a written study. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
 
 ## Open
 
@@ -43,6 +43,7 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 
 - [ ] **D1. Operator guide** (`docs/operator.md`): what to run on which machine, in what order, for the small and the larger deployment of proposal §2: setting up the online side and a site, the disk each needs (a full apt suite's, computed as B11 says), the first seed, regular releases, transport, holes and repairs, backup, and updating `agm`. Importing on a site that serves: stop `agm serve`, import, start it (one process opens the store), or serve the static tree (A12). `agm import` should say so when it finds the store open, instead of redb's "Database already open".
 - [ ] **D2. Packaging:** systemd units (a timer for `sync`, `plan` and `export`; a service for `serve`, stopped around each import, since one process opens the store), log rotation for the wishlist and blocked logs, and the files' modes and owners. Document them in D1.
+- [ ] **D4. A dry run of the MVP, by the guide.** Follow D1 as written, step by step, with no step taken that it does not say: one online side and one site, as two Unix users sharing nothing but the medium (or two machines), a cargo repository from a real lockfile, the seed on an ISO, a second release carrying only what changed, and the real `cargo fetch` on the site through `agm serve`, then through the static tree and nginx. Every step the guide gets wrong or leaves out is fixed in the guide, or becomes a task. *Done when* a second run by the corrected guide goes through without a fix, and DESIGN §11.3 records it.
 - [ ] **D3. A licence.** *Needs the owner's decision.* Then add the `LICENSE` file, the `license` field of every crate, and its line in `deny.toml`.
 
 ### Store at scale
@@ -55,7 +56,7 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 
 ### With the first push
 
-- [ ] **R35. Check the CI workflow on GitHub.** `.github/workflows/ci.yml` has never run, because nothing has been pushed. It installs `xorriso` through apt, builds `sqv` 1.6 with `cargo install`, and runs the tests with `AGM_REQUIRE_INTEROP=1`, so a missing tool fails the run. *Done when* the workflow passes on GitHub, with the ISO round trip and the ML-DSA `sqv` checks run, not skipped. Cache the `sqv` build if it dominates the run time.
+- [ ] **R35. Check the CI workflow on GitHub.** `.github/workflows/ci.yml` has never run, because nothing has been pushed. It installs `xorriso` through apt, builds `sqv` 1.6 with `cargo install`, and runs the tests with `AGM_REQUIRE_INTEROP=1`, so a missing tool fails the run. *Done when* the workflow passes on GitHub, with the ISO round trip and the ML-DSA `sqv` checks run, not skipped. The `sqv` build is cached, keyed on its version and the runner image, and found through `AGM_SQV`: check that a second run restores it instead of building.
 
 ## Done
 

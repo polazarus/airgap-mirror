@@ -905,11 +905,12 @@ The phase:
 
 #### Before the first deployment
 
-Whichever phase first brings content a site wants (2a or 2b):
+Whichever phase first brings content a site wants (2a or 2b). The MVP is cargo across the gap (decision 29), so these come after phase 2a:
 
 - an operator guide: what to run on which machine, in what order, for the small and the larger deployment (proposal §2);
 - packaging: systemd units (a timer for `sync` and `export`, a service for `serve`, stopped around each import since one process opens the store) and rotation of the wishlist and blocked logs;
-- a licence (§11.2).
+- a licence (§11.2);
+- a dry run by the guide, from a real lockfile online to `cargo fetch` on the site (D4).
 
 #### Phase 2c: planner
 
@@ -1000,6 +1001,7 @@ Decided 2026-12-11, after the plan review ([`docs/review-plan.md`](docs/review-p
 Decided 2026-12-14:
 
 28. **No full mirror on a test machine:** no test machine will have the disk for a full apt suite or C5's 100 GB of large blobs. Full size is checked at the real count with tiny payloads (the shrunk suite) and at the real blob size with fewer blobs (R40), and extrapolated from both. The first site that mirrors a full suite measures it on its own hardware. CI runs on GitHub's free runners, which hold the build and the test suite but no scale test.
+29. **The MVP is cargo across the gap:** phase 2a's content, deployable. The operator guide, packaging, licence and a dry run by the guide (D1–D4), and CI run once on GitHub (R35), come before phase 2b.
 
 ## 13. Open questions
 
