@@ -2,15 +2,13 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a is done (DESIGN §11.3). Next: R36, then phase 2b, starting with B1, a written study. R31b, on a machine with the disk, comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
+**Order.** Phase 2a is done (DESIGN §11.3). Next: R36, then phase 2b, starting with B1, a written study. R31b, which needs a large disk, waits at the end, until such a machine is at hand; it comes before a site mirrors a full apt suite. D1–D3 come before the first deployment, whichever phase brings it. R35 goes with the first push.
 
 ## Open
 
 ### Before phase 2b: the store at scale
 
-Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.3, check C5). Only R31b needs more disk than this machine has.
-
-- [ ] **R31b. C5's large half and the real apt suite, on a named disk.** 100 GB of large blobs (about 100 GB online, 100 GB volume, 200 GB site, so ~400 GB even sequenced) and B11's real full suite (100–150 GB, three copies) do not fit here. Run them on a machine whose free space the task states, or on a USB HDD — capacity and correctness are valid there, timings are not, and the figures say so. State the suite: the smallest real one with apt's full index set (an Ubuntu LTS `main`-only suite before Debian `main`), with its `pool/` size measured first. *Done when* the large half's figures and the real suite's disk and times are in DESIGN §11.3.
+Phase 2b mirrors whole apt suites, the first content at C5's scale (DESIGN §11.3, check C5). What needs more disk than this machine has (8.6 GB free on 2026-12-14) waits at the end of the list.
 
 - [ ] **R36. The caches at a million files.** C5's small half (R31a) found the one step that breaks: a warm lookup costs 175.9 µs at a million tiny files against 2.7 µs at 300,000, and 184.7 µs at a million registry-like files against 2.3 µs at 100,000 — the cold pass is no worse than the warm one, so the cache is thrashing rather than cold. Site GC pays the same price twice over (21× the 100,000-file time for ten times the files, about 42 µs a blob against 20). The tree's nodes and the store's pages no longer fit the 64 MiB node cache (R21) and the 64 MiB `redb` cache (R29), and each lookup and each size check goes back to the store through a read transaction of its own. Measure with larger budgets and with one transaction per lookup, then choose: raise the defaults (a site with millions of files has the RAM), size them by store size, keep a compact index of the last tree level, or read a lookup's nodes in one transaction. *Done when* a warm lookup at a million files is within twice the 300,000-file figure, site GC is within twice its per-blob cost, the figures are in DESIGN §11.3, and `bench_serve` confirms them.
 
@@ -44,7 +42,7 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
   - a `-security`-like `InRelease` past its `Valid-Until`, with the behaviour B1 chose.
 
   Skip what is not installed; fail instead under `AGM_REQUIRE_INTEROP`.
-- [ ] **B11. Scale, at the real package count:** the shrunk Debian suite through sync, plan, export, import, serve, GC and verify on this machine, timed beside C5's figures in DESIGN §11.3. The real full suite goes to R31b's machine: there, record its disk and times, and that is the condition for a site mirroring a full suite.
+- [ ] **B11. Scale, at the real package count:** the shrunk Debian suite through sync, plan, export, import, serve, GC and verify on this machine (the metadata and minimal `.deb` files are about 1 GB, three copies through the pipeline; state the space used), timed beside C5's figures in DESIGN §11.3. The real full suite goes to R31b's machine: there, record its disk and times, and that is the condition for a site mirroring a full suite.
 - [ ] **B12. Close phase 2b**, as A14.
 
 ### Before the first deployment (DESIGN §11.3)
@@ -60,6 +58,12 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 ### With the first push
 
 - [ ] **R35. Check the CI workflow on GitHub.** `.github/workflows/ci.yml` has never run, because nothing has been pushed. It installs `xorriso` through apt, builds `sqv` 1.6 with `cargo install`, and runs the tests with `AGM_REQUIRE_INTEROP=1`, so a missing tool fails the run. *Done when* the workflow passes on GitHub, with the ISO round trip and the ML-DSA `sqv` checks run, not skipped. Cache the `sqv` build if it dominates the run time.
+
+### Later: needs a large disk
+
+Not on this machine. The real full suite is the condition for a site mirroring one (B11); until then, phase 2b is checked at the real package count with the shrunk suite.
+
+- [ ] **R31b. C5's large half and the real apt suite, on a named disk.** 100 GB of large blobs (about 100 GB online, 100 GB volume, 200 GB site, so ~400 GB even sequenced) and B11's real full suite (100–150 GB, three copies) do not fit here. Run them on a machine whose free space the task states, or on a USB HDD — capacity and correctness are valid there, timings are not, and the figures say so. State the suite: the smallest real one with apt's full index set (an Ubuntu LTS `main`-only suite before Debian `main`), with its `pool/` size measured first. *Done when* the large half's figures and the real suite's disk and times are in DESIGN §11.3.
 
 ## Done
 
