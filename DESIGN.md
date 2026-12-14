@@ -700,7 +700,7 @@ Written ahead of their phases: the parsers of `agm-src-pypi`, `-apt`, `-git`, `-
 
 **Check C1, before `agm-sign`:** rPGP's security status. Read its `docs/SECURITY_STATUS.md` (it mentions an audit by Radically Open Security), and run `cargo deny check advisories` on the workspace, in particular for the `ml-dsa` advisory rPGP once ignored. Record the result in §4. If it is not acceptable, re-evaluate `sequoia-openpgp` (§11.1).
 
-- **Workspace:** crates of §11.2, clippy `pedantic`, `cargo deny` in CI.
+- **Workspace:** crates of §11.2, clippy `pedantic`, `unsafe_code` forbidden, `cargo deny` in CI.
 - **`agm-core`:**
   - hybrid blob store (§3.1): `redb` for blobs under `inline_max` and all metadata, files for large blobs, verification on write, one transaction per applied transition;
   - CJSON; snapshot root and tree-node encoding, including bucket nodes;

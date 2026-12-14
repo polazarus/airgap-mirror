@@ -59,7 +59,6 @@
 //! the chain that applies them.
 
 #![deny(missing_docs)]
-#![forbid(unsafe_code)]
 
 pub mod policy;
 pub mod statement;

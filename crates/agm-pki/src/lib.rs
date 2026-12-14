@@ -36,7 +36,6 @@
 //! use `rustls` or `OpenSSL` when a trust decision matters.
 
 #![deny(missing_docs)]
-#![forbid(unsafe_code)]
 
 use std::fmt;
 
