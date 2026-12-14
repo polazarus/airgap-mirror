@@ -2,7 +2,8 @@
 name = "agm-testutil"
 version = "0.1.0"
 edition = "2024"
-# Not published; the license is chosen by the operator. Test support only:
+license = "MIT OR Apache-2.0"
+# Not published. Test support only:
 # every crate takes it as a dev-dependency, so no binary links it.
 publish = false
 

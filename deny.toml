@@ -20,8 +20,7 @@ ignore = [
 
 [licenses]
 version = 2
-# The workspace crates have no license chosen yet; they are not published.
-private = { ignore = true, registries = [] }
+# The workspace crates are MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE) and checked like the rest.
 allow = [
     "MIT",
     "Apache-2.0",

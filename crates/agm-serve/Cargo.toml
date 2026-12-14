@@ -2,7 +2,8 @@
 name = "agm-serve"
 version = "0.1.0"
 edition = "2024"
-# Not published; the license is chosen by the operator.
+license = "MIT OR Apache-2.0"
+# Not published.
 publish = false
 
 [lints]

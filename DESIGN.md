@@ -641,7 +641,7 @@ crates/
   agm/            CLI binary
 ```
 
-The crates are not published (`publish = false`), and no license has been chosen yet; `cargo deny` therefore checks licenses only for third-party code.
+The crates are not published (`publish = false`). They are dual-licensed `MIT OR Apache-2.0`, like Rust itself (decision 31): `LICENSE-MIT` and `LICENSE-APACHE` at the root, the `license` field of every crate, and `cargo deny` checks them like third-party code.
 
 ### 11.3 Phases
 
@@ -913,7 +913,7 @@ Whichever phase first brings content a site wants (2a or 2b). The MVP is cargo a
 
 - an operator guide: what to run on which machine, in what order, for the small and the larger deployment (proposal §2): [`docs/operator.md`](docs/operator.md) (D1);
 - packaging: systemd units (a timer for `sync` and `export`, a service for `serve`, stopped around each import since one process opens the store) and rotation of the wishlist and blocked logs;
-- a licence (§11.2);
+- a licence: `MIT OR Apache-2.0` (§11.2, decision 31, D3);
 - a dry run by the guide, from a real lockfile online to `cargo fetch` on the site (D4).
 
 **Rehearsal (2026-12-14), before the guide.** One online directory and one site on this machine, the site in a user, mount and network namespace with nothing but loopback, a hosts file from `agm serve --print-dns` and the site CA in the system bundle. A real lockfile (anyhow, itoa, cfg-if, memchr) went through `sync`, `plan`, `export`, `sign` and `bootstrap`, then the site followed the bootstrap README (`sha256sum`, `sqv` 1.6, `init`, `trust add`, `import`), and the real `cargo fetch` and `cargo build` ran through `agm serve` and then through the static tree behind nginx, whose access log fed `agm wishlist --from-log`. A seed, the channel's first (full) release and a release carrying one new crate (99 KB) were imported in turn. It found four defects, fixed as R41–R44: the real db-dump did not parse, the planner looped on a real closure, a lockfile of 5 crates closed to 2,262 versions (decision 30), and a seeded site could not take its channel's first release.
@@ -1009,10 +1009,11 @@ Decided 2026-12-14:
 28. **No full mirror on a test machine:** no test machine will have the disk for a full apt suite or C5's 100 GB of large blobs. Full size is checked at the real count with tiny payloads (the shrunk suite) and at the real blob size with fewer blobs (R40), and extrapolated from both. The first site that mirrors a full suite measures it on its own hardware. CI runs on GitHub's free runners, which hold the build and the test suite but no scale test.
 29. **The MVP is cargo across the gap:** phase 2a's content, deployable. The operator guide, packaging, licence and a dry run by the guide (D1–D4), and CI run once on GitHub (R35), come before phase 2b.
 30. **Cargo lockfiles are taken exactly** (2026-12-14, the owner's decision): a lockfile entry is selected as it is named, without a closure, and only required dependencies (normal and build, not optional) count for the closure rule, the served index filter and `agm verify` (§7.1, §7.3). Pins keep the conservative closure. The conservative rule made a 5-crate lockfile 2,262 versions (R43).
+31. **Licence: `MIT OR Apache-2.0`** (2026-12-14, the owner's decision), the usual dual licence of the Rust ecosystem. Both are already allowed for dependencies, so `cargo deny` checks agm's own crates with the same list (D3).
 
 ## 13. Open questions
 
-No design decision is open, apart from the licence (§11.2) and the store engine (below). Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1, C2 and C5 are done, C5 except its large half (R40):
+No design decision is open, apart from the store engine (below). Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1, C2 and C5 are done, C5 except its large half (R40):
 
 | Check | Question | Phase |
 |---|---|---|
