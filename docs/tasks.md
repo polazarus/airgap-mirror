@@ -41,7 +41,7 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 
 ### Before the first deployment (DESIGN §11.3)
 
-- [ ] **D1. Operator guide** (`docs/operator.md`): what to run on which machine, in what order, for the small and the larger deployment of proposal §2: setting up the online side and a site, the disk each needs (a full apt suite's, computed as B11 says), the first seed, regular releases, transport, holes and repairs, backup, and updating `agm`. Importing on a site that serves: stop `agm serve`, import, start it (one process opens the store), or serve the static tree (A12). `agm import` should say so when it finds the store open, instead of redb's "Database already open". From the rehearsal (DESIGN §11.3): configure the channel before the first `export --channel`; a new site starts from the channel's first release or a seed, either works (R44); `agm sign --at` takes the signing time (`date -u +%FT%TZ`); the first sync downloads the 2.5 GB db-dump (streamed, no disk; again every `names_refresh`); the site's `agm` comes from `bootstrap/` and later from `agm self-update`; clients need the hosts lines and the CA (`trust-setup.sh`, or `CARGO_HTTP_CAINFO`); and an nginx example whose `http` block turns off the default access log (`access_log off;`, the generated servers log their own) and, when nginx runs as root without a `nobody` user, sets `user`.
+- [ ] **D1. Operator guide** (`docs/operator.md`): what to run on which machine, in what order, for the small and the larger deployment of proposal §2: setting up the online side and a site, the disk each needs (a full apt suite's, computed as B11 says), the first seed, regular releases, transport, holes and repairs, backup, and updating `agm`. Importing on a site that serves: stop `agm serve`, import, start it (one process opens the store), or serve the static tree (A12). From the rehearsal (DESIGN §11.3): configure the channel before the first `export --channel`; a new site starts from the channel's first release or a seed, either works (R44); `agm sign --at` takes the signing time (`date -u +%FT%TZ`); the first sync downloads the 2.5 GB db-dump (streamed, no disk; again every `names_refresh`); the site's `agm` comes from `bootstrap/` and later from `agm self-update`; clients need the hosts lines and the CA (`trust-setup.sh`, or `CARGO_HTTP_CAINFO`); and an nginx example whose `http` block turns off the default access log (`access_log off;`, the generated servers log their own) and, when nginx runs as root without a `nobody` user, sets `user`.
 - [ ] **D2. Packaging:** systemd units (a timer for `sync`, `plan` and `export`; a service for `serve`, stopped around each import, since one process opens the store), log rotation for the wishlist and blocked logs, and the files' modes and owners. Document them in D1.
 - [ ] **D4. A dry run of the MVP, by the guide.** Follow D1 as written, step by step, with no step taken that it does not say: one online side and one site, as two Unix users sharing nothing but the medium (or two machines), a cargo repository from a real lockfile, the seed on an ISO, a second release carrying only what changed, and the real `cargo fetch` on the site through `agm serve`, then through the static tree and nginx. Every step the guide gets wrong or leaves out is fixed in the guide, or becomes a task. *Done when* a second run by the corrected guide goes through without a fix, and DESIGN §11.3 records it.
 - [ ] **D3. A licence.** *Needs the owner's decision.* Then add the `LICENSE` file, the `license` field of every crate, and its line in `deny.toml`.
@@ -62,7 +62,7 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 
 Each line is one commit; `git log` has the details.
 
-### Review of 2026-12-11 and the store at scale (R1–R45)
+### Review of 2026-12-11 and the store at scale (R1–R46)
 
 - **R1** import verifies signatures and the trust store before reading anything.
 - **R2** export computes the carried set (protocol §5.1).
@@ -106,6 +106,7 @@ Each line is one commit; `git log` has the details.
 - **R43** cargo lockfiles taken exactly (decision 30): lockfile entries are selected as named, with no closure and no index fetch beyond their own; optional dependencies no longer count for the overlay filter or `agm verify`. Pins keep the conservative closure. A 5-crate lockfile had closed to 2,262 versions.
 - **R44** a seed catches up a site that fell behind: a `null` base matched only an empty site, against protocol §5.1 and §5.6, so a site started from a seed could never take its channel's first (full) release. Protocol §6.3 corrected. Found by the MVP rehearsal.
 - **R45** the client trust setup names `CARGO_HTTP_CAINFO` beside pip's, requests' and Node's variables. Found by the MVP rehearsal.
+- **R46** a store open in another process says so, names `agm serve` and the static tree, instead of redb's "Database already open". Out of D1.
 
 ### Phase 1 (P1–P14)
 

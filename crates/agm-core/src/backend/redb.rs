@@ -77,7 +77,12 @@ pub(crate) fn open(root: &Path, cache_bytes: usize) -> Result<Redb, Error> {
     let db = Database::builder()
         .set_cache_size(cache_bytes)
         .create(root.join(crate::store::DB_FILE))
-        .map_err(err)?;
+        .map_err(|error| match error {
+            redb::DatabaseError::DatabaseAlreadyOpen => Error::InUse {
+                path: root.to_path_buf(),
+            },
+            other => err(other),
+        })?;
     Ok(Redb { db })
 }
 

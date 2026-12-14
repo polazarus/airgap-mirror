@@ -206,6 +206,12 @@ pub enum Error {
     Io(std::io::Error),
     /// The storage backend failed.
     Backend(Box<dyn std::error::Error + Send + Sync>),
+    /// Another process has the store open: one process opens a store at a
+    /// time.
+    InUse {
+        /// The store's directory.
+        path: std::path::PathBuf,
+    },
     /// A transition record was staged for a repository with no history.
     NoHistory {
         /// The repository id.
@@ -246,6 +252,13 @@ impl fmt::Display for Error {
             }
             Error::Io(e) => write!(f, "io error: {e}"),
             Error::Backend(e) => write!(f, "storage backend: {e}"),
+            Error::InUse { path } => write!(
+                f,
+                "{} is open in another agm process, such as `agm serve` or an import: \
+                 one process opens a store at a time. Stop it and run this again, \
+                 or serve the static tree (`agm static`) instead",
+                path.display()
+            ),
             Error::NoHistory { repository } => {
                 write!(f, "{repository}: no history to record a transition in")
             }
@@ -273,6 +286,7 @@ impl std::error::Error for Error {
             | Error::SizeMismatch { .. }
             | Error::DifferentBackend { .. }
             | Error::NoHistory { .. }
+            | Error::InUse { .. }
             | Error::UnsupportedFormat { .. } => None,
         }
     }
@@ -1262,6 +1276,19 @@ mod tests {
 
     fn set_format(root: &Path, format: Option<u64>) {
         crate::backend::test_set_format(root, format);
+    }
+
+    #[test]
+    fn a_store_open_elsewhere_says_so() {
+        let root = temp_root("in-use");
+        let _first = Store::open(&root).expect("open");
+        let error = Store::open(&root).err().expect("a second open is refused");
+        assert!(matches!(error, Error::InUse { .. }), "{error}");
+        let text = error.to_string();
+        assert!(
+            text.contains("agm serve") && text.contains("agm static"),
+            "{text}"
+        );
     }
 
     #[test]
