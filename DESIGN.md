@@ -916,6 +916,7 @@ Whichever phase first brings content a site wants (2a or 2b). The MVP is cargo a
 - a licence (§11.2);
 - a dry run by the guide, from a real lockfile online to `cargo fetch` on the site (D4).
 
+**Rehearsal (2026-12-14), before the guide.** One online directory and one site on this machine, the site in a user, mount and network namespace with nothing but loopback, a hosts file from `agm serve --print-dns` and the site CA in the system bundle. A real lockfile (anyhow, itoa, cfg-if, memchr) went through `sync`, `plan`, `export`, `sign` and `bootstrap`, then the site followed the bootstrap README (`sha256sum`, `sqv` 1.6, `init`, `trust add`, `import`), and the real `cargo fetch` and `cargo build` ran through `agm serve` and then through the static tree behind nginx, whose access log fed `agm wishlist --from-log`. A seed, the channel's first (full) release and a release carrying one new crate (99 KB) were imported in turn. It found four defects, fixed as R41–R44: the real db-dump did not parse, the planner looped on a real closure, a lockfile of 5 crates closed to 2,262 versions (decision 30), and a seeded site could not take its channel's first release.
 
 #### Phase 2c: planner
 
