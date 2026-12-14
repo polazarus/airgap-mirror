@@ -1,0 +1,123 @@
+# The Debian and Ubuntu archives, for `agm`
+
+*Study B1 (2026-12-14), before any apt code. It states what the archives publish, what apt and its companions fetch, what other mirror tools carry, and what `agm` does about it. Every claim cites its source: the archive as fetched on 2026-12-14, apt 3.0.4's code and documentation (the Debian 13 version, read from `apt_3.0.4.tar.xz` in the Debian archive, SHA-256 `e853aec4…752443c6`), the configuration files of the packages that add index targets, the mirror tools' code, and bug reports.*
+
+Releases studied: **Debian 13 "trixie"** (13.8) with `trixie-updates`, `trixie-security` and `trixie-backports`; **Ubuntu 26.04 LTS "resolute"** with `resolute-updates`, `resolute-security` and `resolute-backports`; `ports.ubuntu.com`. Ubuntu 24.04 "noble" is cited where it differs.
+
+## 1. What the archive publishes
+
+### 1.1 The `Release` file
+
+Each suite has `dists/<suite>/InRelease` (signed inline), and `Release` with the detached `Release.gpg`; all three are served (`200` on `deb.debian.org/debian/dists/trixie/` and `archive.ubuntu.com/ubuntu/dists/resolute/`).
+
+| Field | Debian 13 | Ubuntu 26.04 |
+|---|---|---|
+| Hash sections | `MD5Sum`, `SHA256` | `MD5Sum`, `SHA1`, `SHA256` |
+| `Acquire-By-Hash: yes` | every suite | every suite |
+| `Valid-Until` | `-updates`, `-backports`, `-security`: `Date` + 7 days; none on `trixie` | none, on any pocket |
+| `No-Support-for-Architecture-all: Packages` | every suite but `-security` | absent |
+| `NotAutomatic`, `ButAutomaticUpgrades` | `-backports` | `-backports` |
+| Architectures | all amd64 arm64 armel armhf i386 ppc64el riscv64 s390x | amd64 **amd64v3** arm64 armhf i386 ppc64el riscv64 s390x |
+| Components | main contrib non-free-firmware non-free (security: `updates/main` …) | main restricted universe multiverse |
+| Signed by | the automatic key (RSA 4096) and, on `trixie`, the stable release key (Ed25519) | RSA 4096 keys |
+
+Sources: the `InRelease` files of the nine suites, fetched 2026-12-14; the keyrings `debian-archive-trixie-{stable,automatic,security-automatic}.pgp` (Debian 13 image) and `ubuntu-archive-keyring.gpg` (Ubuntu 26.04 image), read with `gpg --show-keys`.
+
+**`Release` lists files that are not served.** Every index is listed uncompressed and compressed, so apt can check what it decompresses, but the uncompressed file is `404` (`trixie/main/binary-amd64/Packages`, `resolute/main/binary-amd64/Packages`, `resolute/Contents-amd64`). A mirror cannot treat "listed in `Release`" as "served upstream". `i18n/Index`, which older tools read, is no longer published (`404` on both). `by-hash/` paths are served (`trixie/main/binary-amd64/by-hash/SHA256/<hash>` is `200`) but never listed.
+
+### 1.2 Index kinds
+
+Per suite, for amd64 and `all`, the smallest compressed variant of each index (the one a client downloads) and the compressions offered (`release_kinds.py` over each `InRelease`):
+
+| Kind | Path | Debian `trixie` | Ubuntu `resolute` | Compressions |
+|---|---|---|---|---|
+| `Packages` | `<comp>/binary-<arch>/Packages` | 14.4 MB | 17.9 MB | xz, gz (Debian `-updates`/`-security`: xz only) |
+| `Translation-<lang>` | `<comp>/i18n/` | 29.7 MB, 39 languages in main | 7.0 MB, English only | Debian: `en` xz only, the other languages bz2 only; Ubuntu: xz, gz |
+| `Sources` | `<comp>/source/Sources` | 10.7 MB | 14.6 MB | xz, gz |
+| `Contents-<arch>` | Debian `<comp>/Contents-<arch>`, Ubuntu `Contents-<arch>` at the suite's top | 52.2 MB | 56.9 MB | gz |
+| DEP-11 `Components-<arch>.yml` | `<comp>/dep11/` | 5.2 MB | 5.0 MB | xz, gz |
+| DEP-11 icon tarballs | `<comp>/dep11/icons-*.tar` | 22.9 MB | 24.2 MB | gz |
+| command-not-found `Commands-<arch>` | `<comp>/cnf/` | — | 0.4 MB | xz |
+| installer | `<comp>/debian-installer/`, `<comp>/installer-<arch>/` | 0.5 MB of indexes | indexes only | xz, gz |
+| pdiffs | `<index>.diff/Index` | `-updates`, `-backports` | — | — |
+
+The update pockets are small: `trixie-security` 0.5 MB of `Packages`, `resolute-updates` 2.2 MB, against 35.4 MB of `Contents` for `resolute-updates`, so `Contents` dominates a pocket's metadata.
+
+**The pool.** `trixie` main amd64 lists 68,829 `.deb` files, 120.0 GB (`Filename` and `Size` summed from `Packages`, arch `all` included); `resolute` main amd64 6,487 files, 9.6 GB, and universe 66,741 files, 139.3 GB.
+
+### 1.3 Hosts
+
+- **Debian:** `deb.debian.org/debian` and `deb.debian.org/debian-security`; `security.debian.org/debian-security` serves the same security suite. The Debian 13 image's `/etc/apt/sources.list.d/debian.sources` uses `http://deb.debian.org/debian` for `trixie trixie-updates` and `http://deb.debian.org/debian-security` for `trixie-security`, `Components: main`.
+- **Ubuntu:** `archive.ubuntu.com/ubuntu` and `security.ubuntu.com/ubuntu`. The Ubuntu 26.04 image's `ubuntu.sources` uses `http://archive.ubuntu.com/ubuntu/` for `resolute resolute-updates resolute-backports` and `http://security.ubuntu.com/ubuntu/` for `resolute-security`, all four components.
+- **Both defaults are plain `http://`.** apt's integrity comes from `InRelease`, not the transport.
+- **arm64 moved from ports to the archive with 26.04.** `archive.ubuntu.com` serves `resolute/main/binary-arm64/Packages.xz` and arm64 `.deb` files (`200`); for `noble` both are `404` there and live on `ports.ubuntu.com/ubuntu-ports` only. `ports.ubuntu.com` still serves `resolute` arm64, with an `InRelease` byte-identical to `archive.ubuntu.com`'s, but not amd64 (`404`). Canonical: [Ubuntu on ARM: summer '26 update](https://discourse.ubuntu.com/t/ubuntu-on-arm-summer-26-update/84872), [LP #2147101](https://lists.snapcraft.io/archives/foundations-bugs/2026-April/548012.html), which also says the move is being backported to 24.04. So which host serves an architecture is a fact of the suite, not of the distribution.
+
+## 2. What clients fetch
+
+### 2.1 Targets
+
+- **By default** apt fetches `Packages` (`Optional "no"`) and `Translation-<lang>` for every `deb` source, and `Sources` for `deb-src` (`apt-config dump`, `Acquire::IndexTargets`; `doc/acquire-additional-files.md`). Languages come from `Acquire::Languages`, `environment,en` by default (`doc/examples/configure-index`): a machine with `LANG=de_DE` asks for `Translation-de`.
+- **Packages add targets** through `/etc/apt/apt.conf.d/`:
+  - `appstream` (`50appstream`): `<comp>/dep11/Components-$(NATIVE_ARCHITECTURE).yml`, and five icon tarballs, all `DefaultEnabled "false"`;
+  - `apt-file` (`50apt-file.conf`): `<comp>/Contents-$(ARCHITECTURE)`, with `Contents-$(ARCHITECTURE)` at the suite's top as `Fallback-Of` (Ubuntu's layout); `Contents-udeb` and `Contents-source` off by default;
+  - `command-not-found` (`50command-not-found`, Ubuntu): `<comp>/cnf/Commands-$(NATIVE_ARCHITECTURE)`.
+- **Who has them:** on Ubuntu, `appstream` is in the `server`, `cloud-image` and every desktop task, and `command-not-found` is `Priority: standard` (`resolute` main `Packages`), so a default Ubuntu machine asks for DEP-11 and cnf on every update. On Debian both `appstream` and `apt-file` are `Priority: optional`: desktops pull in `appstream`.
+- **A client may turn a target off per source:** the `Targets` option, or `<Identifier>: no` in a `.sources` stanza (`sources.list(5)`, `Targets`).
+
+### 2.2 What a missing file does
+
+- **A target `Release` does not list is skipped** when it is optional, which is the default (`acquire-item.cc`, `QueueIndexes`: "optional targets that we do not have in the Release file are skipped"). A required one (`Packages`, `Sources`) that is missing fails.
+- **A target `Release` lists must be served.** "Failures while downloading (e.g. 404 or hash verification errors) are failures, regardless of this setting" (`doc/acquire-additional-files.md`, `Optional`). On failure apt tries the next compression `Release` lists (`pkgAcqIndex::CommonFailed`); when none is left, it aborts the transaction (`pkgAcqIndex::Failed`), and `apt update` keeps the old lists of that source and reports an error. So **a mirror that serves the upstream `InRelease` must serve every listed index its clients ask for**, in at least one listed compression.
+- **Compression order:** `Acquire::CompressionTypes` lists xz, bz2, lzma, gz, lz4, zst (`apt-config dump`), filtered to what `Release` lists (`acquire-item.cc` around line 1706); the uncompressed file comes last. Any one listed compressed variant is enough, because apt falls through the others.
+- **`by-hash`:** with `Acquire-By-Hash: yes`, apt asks for `…/by-hash/SHA256/<hash>` first and the plain path as "our last resort" (`pkgAcqIndex` alternatives, `acquire-item.cc` around line 440). Serving either works.
+- **pdiffs:** if `<index>.diff/Index` or a patch fails, apt fetches the whole index instead (`pkgAcqDiffIndex::Failed`, `pkgAcqIndexDiffs::Failed`: "Falling back to normal index file acquire"). A mirror can leave pdiffs out.
+
+### 2.3 Time checks
+
+- **`Valid-Until`:** past it, `apt update` fails for that source ("expired"). The Debian pockets expire 7 days after signing (§1.1). An offline site serves a snapshot that is typically older than that.
+- **The fix offline:** `Valid-Until-Min` (`valid-until-min`) per source "can be used to increase the valid time on seldom updated (local) mirrors of a more frequently updated but less accessible archive … instead of disabling the check entirely" (`sources.list(5)`); apt takes `max(Valid-Until, Date + Min)` (`debmetaindex.cc`, `MinAge`). `Check-Valid-Until: no` turns the check off. `Acquire::Min-ValidTime` sets it globally (`apt.conf(5)`).
+- **`Date`:** a `Release` dated more than 10 s in the future is refused (`Acquire::Max-FutureTime`, `apt.conf(5)`), so a site whose clients' clocks run slow sees "not valid yet". `Check-Date: no` disables all time checks.
+
+### 2.4 Other client behaviour
+
+- **Signed-By:** both default sources name their keyring (`/usr/share/keyrings/debian-archive-keyring.pgp`, `/usr/share/keyrings/ubuntu-archive-keyring.gpg`). Served under the original names, unchanged `InRelease` files verify with the keyring the client already has.
+- **Phased updates** (Ubuntu's `Phased-Update-Percentage`): a machine not in the phase keeps the version from another pocket ("the version is pinned to 1, and thus held back", `apt_preferences(5)`). Nothing to do for a mirror beyond mirroring the release and `-security` pockets too. `resolute-updates` main amd64 had no phased package on 2026-12-14.
+- **`amd64v3`** is listed by Ubuntu 26.04; which clients fetch it is for B4 to settle with apt 3.1, which Debian 13's apt 3.0 cannot show.
+
+## 3. What other tools do
+
+| Tool | How | Carries | Misses | Source |
+|---|---|---|---|---|
+| **apt-mirror** 0.5.4 (2017, last release) | copies upstream files unchanged | `Packages`, `Sources`, `Contents`, `dep11` (icons included), `Translation-*.bz2` | `cnf` (fixed only in Ubuntu's 0.5.4-2), `by-hash`, pdiffs, and every translation not in `.bz2`: with no `i18n/Index` upstream it falls back to a `.bz2`-only rule, so it misses Debian's `Translation-en` (xz only) and all of Ubuntu's | `apt-mirror/apt-mirror` lines 435–715 (`process_translation_index`, `find_translation_files_in_release`); [LP #1825755](https://launchpad.net/bugs/1825755): `apt update` failed on `cnf/Commands-amd64` `404` |
+| **debmirror** 2.50 | copies upstream (rsync or HTTP) | `Packages`, `Sources`, `dep11`, `cnf`, pdiffs (`--diff=use`); `--i18n` (English by default) and `--getcontents` optional | `by-hash`; translations other than English unless asked | `debmirror` POD (`--i18n`, `--getcontents`, `--diff`), `dep11_from_release`, `cnf_from_release`; [LP #1821251](https://answers.launchpad.net/bugs/1821251): cnf added after the same `404`s |
+| **aptly** 1.6.2 | mirrors, then **publishes and signs its own** `Release` | `Packages`, `Sources`, installer and udebs on request, `Contents` it generates, optional `by-hash` | `Translation`, `dep11`, `cnf`, `Valid-Until`: absent from its `Release`, so clients skip them | `deb/publish.go` (`AcquireByHash`, Release fields); no `dep11`, `cnf` or `Translation` in `deb/` |
+| **reprepro** 5.5.1 | builds and signs its own repository | `Packages`, `Sources`, `Contents` (optional), `Valid-Until` (`ValidFor`) | `Translation`, `dep11` except through by-hand hooks | `docs/reprepro.1` (`DebIndices`, `Contents`, `ValidFor`) |
+| **ftpsync** | rsync of the whole archive, Debian's official mirror tool | everything, all architectures unless `ARCH_EXCLUDE`/`ARCH_INCLUDE` | nothing; needs the full disk | [ftpsync.conf(5)](https://manpages.ubuntu.com/manpages/resolute/man5/ftpsync.conf.5.html), [Setting up a Debian archive mirror](https://www.debian.org/mirror/ftpmirror) |
+| **apt-cacher-ng** | caching proxy | what clients ask for | not offline: a miss needs upstream | — |
+
+Two families. Tools that **copy upstream** keep its signature and must carry every index kind clients ask for; each of apt-mirror and debmirror broke `apt update` for years on a kind they did not know (`cnf`). Tools that **re-sign** choose what to publish and clients skip the rest, at the cost of a key every client must trust and of the archive's own signature end to end.
+
+## 4. Consequences for `agm`
+
+1. **Keep the upstream `InRelease`** (DESIGN §7.2, decision 3): end-to-end verification with the keyring clients already have. Re-signed indexes stay "when a deployment asks" (decision 26).
+2. **So carry every index kind the site's clients ask for.** Configuration field `indexes`, with these defaults:
+   - always: `InRelease`, `Release`, `Release.gpg`, `Packages` for each configured architecture (and `all` where `Release` lists it and `No-Support-for-Architecture-all` does not say `Packages`);
+   - **on by default:** `Translation-*` for every language `Release` lists in the configured components (Debian main: 39 languages, 30 MB a suite; Ubuntu: English only); DEP-11 `Components-<arch>.yml` (default Ubuntu installs and Debian desktops ask for it); `cnf` where listed (default Ubuntu installs ask for it);
+   - **off by default, each a value of `indexes`:** `sources` (no default source has `deb-src`), `contents` (apt-file only; about 55 MB a suite and arch, the largest kind), `icons` (DEP-11 icons are `DefaultEnabled "false"`), `installer` (`debian-installer`, `installer-<arch>`);
+   - **never:** pdiffs (apt falls back to the whole index), the uncompressed variants (not served upstream).
+
+   A client that asks for a kind left out fails `apt update` for that source: the guide says which kinds to turn off on such clients (`Contents-deb: no`), and `agm serve` is to log those requests, naming the kind, so an operator sees which kind to add.
+3. **One compressed variant per index:** the first of xz, gz that `Release` lists. Sizes in §1.2 are of that variant. Unlisted variants are never fetched; listed ones that upstream does not serve (`404`) are not an error.
+4. **`by-hash`:** the snapshot serves `…/by-hash/<Hash>/<hex>` for every index it carries, from the same blob (SHA256 and, for Ubuntu, SHA1 and MD5Sum names are lookups in `Release`, no extra space). A snapshot switch is atomic, so `by-hash` is not needed for consistency, but clients ask for it first.
+5. **Plain HTTP.** Both distributions' default sources use `http://`. Serving apt hosts on HTTPS only means editing every client's sources and trusting the site CA in apt; serving them on port 80 keeps clients on their default configuration (DESIGN §1). Proposed: `agm serve` answers the apt hosts on plain HTTP as well, apt's integrity coming from `InRelease`; the static tree's nginx configuration does the same. *Needs the owner's decision* (B13).
+6. **`Valid-Until` offline:** the site's apt sources set `Valid-Until-Min` to the release cadence plus the overlap window (e.g. `Valid-Until-Min: 2678400`, 31 days, for a weekly channel with `overlap = 4`), never `Check-Valid-Until: no`. `agm status` shows, per suite, the `Valid-Until` and `Date` of the live `InRelease`, and the guide gives the client lines (D5). A site whose clock runs behind upstream's `Date` sees "not valid yet": the guide says to keep clocks right.
+7. **Archives, not hosts.** A dist set is a list of archive base URLs with their suites, and each archive may be served under several names: `deb.debian.org/debian-security` is also `security.debian.org/debian-security`; Ubuntu's `-security` pocket is served by `security.ubuntu.com/ubuntu` and `archive.ubuntu.com/ubuntu`. Which host serves arm64 is configured, not assumed (§1.3).
+8. **Subset mode** serves upstream's `Packages` unchanged, so clients see every package; one not carried fails at download (`404`), as protocol §7.1.1 says. Contents and DEP-11 also list packages not carried: harmless, since they only describe. Popcon ranking stays in phase 2c.
+9. **Budgets:** a suite's metadata with the default kinds is about 50 MB (Debian `trixie`, amd64) and 30 MB (Ubuntu `resolute`, amd64), 75–80 MB more with `contents` and `icons`; a full pool is 120 GB (Debian main amd64) to 150 GB (Ubuntu main and universe amd64). Update pockets are a few MB of metadata a week, `Contents` excepted.
+10. **Signatures:** Debian's automatic keys and Ubuntu's keys are RSA 4096, and Debian 13's stable key is Ed25519, so rPGP must verify RSA (check C4, B2).
+
+## 5. Open points
+
+- `amd64v3` (Ubuntu 26.04): which apt versions fetch its indexes, and whether its `.deb` files share `pool/` names with amd64 (B4).
+- `Contents` of `-updates`: 35 MB a week for Ubuntu; whether `contents` should apply per suite.
+- Ubuntu's `signed/` and `dist-upgrader-all/` directories are not listed in `Release` and are out of scope until a deployment asks.

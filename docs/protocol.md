@@ -177,7 +177,7 @@ count × entry, sorted by name bytes, strictly increasing:
 
 | Kind | Top-level hosts | Notes |
 |---|---|---|
-| `apt` | the archive hosts of its dist set, e.g. `deb.debian.org` and `security.debian.org` | `dists/<suite>/…` (InRelease, Release, indexes, by-hash) and `pool/…` on each host |
+| `apt` | the hosts of its archives and the other names each is served under, e.g. `deb.debian.org` and `security.debian.org` | `dists/<suite>/…`: `InRelease`, `Release`, `Release.gpg`, one compressed variant of each configured index kind (`docs/apt.md` §4), and their `by-hash/<Hash>/<hex>` names; and `pool/…` |
 | `cargo` | `index.crates.io`, `static.crates.io` | sparse index files (`config.json` included), `.crate` files, and `index.crates.io/.agm-names` |
 | `pypi` | `pypi.org`, `files.pythonhosted.org` | the JSON API pages (`/pypi/<p>/json`) as raw metadata, `simple/<p>/.` pages, distribution files, `.metadata` files, and `pypi.org/.agm-names` |
 | `rustup` | `static.rust-lang.org`, `sh.rustup.rs` | manifests with `.sha256` and `.asc`, components, rustup binaries |
@@ -190,7 +190,8 @@ count × entry, sorted by name bytes, strictly increasing:
 - **Structural leaves:** besides every `.agm-` leaf, a source declares which raw upstream files are structural (§2). They travel in `meta/` with the tree (§5.2), so a scanner that removes payload files leaves holes, never a snapshot that cannot be read.
   - `cargo`: every leaf under `index.crates.io` (`config.json` and the index files). The `.crate` files are payload, on whichever host `base_url` names;
   - `http`: none;
-  - the other source types declare theirs with their phase (apt: `InRelease` and the indexes under `dists/`).
+  - `apt`: every leaf under `dists/` (`InRelease`, `Release`, `Release.gpg` and the indexes); the `pool/` files are payload;
+  - the other source types declare theirs with their phase.
 - **Filtered paths:** a source declares the paths whose served content is derived offline. Only the overlay answers there; the raw upstream file is never served (§12).
   - `cargo`: everything under `index.crates.io` except `config.json`;
   - `pypi`: `pypi.org/simple/` and `pypi.org/pypi/`.

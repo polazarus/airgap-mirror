@@ -9,7 +9,7 @@ Status: **draft**. Decisions are listed in [§12](#12-decisions), open questions
   - Rust toolchains through rustup, and Python toolchains through uv (plus the `uv` binary itself);
   - Git repositories from GitHub and GitLab, with full history and Git LFS: clone/fetch plus browsing through cgit or gitweb, nothing more.
 - Cross the gap **incrementally**, usually with nothing going back: sites subscribe to weekly or monthly releases of every repository. When a site needs something, a few lines on paper (or a reviewed report) go back, and the next disk carries **only what is missing**.
-- On the air-gapped side, serve everything **under the original domain names over HTTPS**. Clients use their default configuration: `cargo`, `pip`, `apt` and `git clone https://github.com/...` work unchanged.
+- On the air-gapped side, serve everything **under the original domain names over HTTPS**. Clients use their default configuration: `cargo`, `pip`, `apt` and `git clone https://github.com/...` work unchanged. apt's default sources are plain `http://`, on Debian and Ubuntu alike ([`docs/apt.md`](docs/apt.md) §1.3), so the apt hosts are to be answered on port 80 as well (B13, the owner's decision).
 - With a limited budget, get the best coverage: choose by popularity, follow dependencies conservatively, and support pins.
 - Keep dependencies to a minimum: one Rust core does what only it can do (deciding what crosses the gap, crossing it verifiably, applying it), and does it well.
 - **Lean, with open seams:** every other job (transport, scanning, signing tools, TLS termination, load balancing, serving, storage, monitoring, git browsing) sits behind a documented format or interface, so a tool that does it better, in general or in one organisation, can take it over. Deployment parameters that are unknown in advance are options with simple defaults, never requirements. Full static serving is one such seam ([`docs/proposal-roles.md`](docs/proposal-roles.md)).
@@ -88,7 +88,7 @@ What one snapshot covers, per source type (a repository has one source type):
 
 | Source | One snapshot | Coherence point |
 |---|---|---|
-| apt | one dist set across its archive hosts (e.g. `deb.debian.org` + `security.debian.org`): `dists/<suite>/…` (InRelease, Release, indexes, by-hash) + the `pool/` files shipped | `InRelease` → `Release` → index hashes all match |
+| apt | one dist set: its archives (base URLs such as `deb.debian.org/debian` and `deb.debian.org/debian-security`, each with the other names it is served under) and their suites: `dists/<suite>/…` (InRelease, Release, the index kinds of [`docs/apt.md`](docs/apt.md) §4, by-hash) + the `pool/` files shipped | `InRelease` → `Release` → index hashes all match |
 | crates.io | raw sparse index files + `.crate` files shipped | db-dump or index fetch time; published crates never change, so this point is weak |
 | PyPI | raw project pages (JSON) + files shipped | fetch time |
 | rustup | channel manifests + their component files | each manifest with its `dist/<date>/` files |
@@ -377,12 +377,14 @@ Limit: if two pinned roots genuinely conflict (pip allows one version per packag
 
 **apt**
 
-- **Recommended mode: `full`.** Mirror an entire suite × component × arch. The served index is upstream's signed index unchanged, so a full mirror means every package apt lists is actually installable. Debian main amd64 is roughly 100–150 GB per release.
+- **Recommended mode: `full`.** Mirror an entire suite × component × arch. The served index is upstream's signed index unchanged, so a full mirror means every package apt lists is actually installable. Debian 13 main amd64 is 120 GB, Ubuntu 26.04 main and universe amd64 150 GB ([`docs/apt.md`](docs/apt.md) §1.2).
+- **Every index kind clients ask for is carried**, because the upstream `InRelease` is kept and apt fails a source when a listed index it wants is missing (study B1, [`docs/apt.md`](docs/apt.md) §2.2): `Packages`, translations, DEP-11 and `cnf` by default; `Sources`, `Contents`, DEP-11 icons and installer indexes on request (`indexes`); never pdiffs. One compressed variant of each, and its `by-hash` names.
 - **`subset` mode** (for tight budgets) selects roots by popcon and follows dependencies. apt then lists packages that aren't present, and only those fail.
 - Relationships followed in `subset` mode: `Pre-Depends`, `Depends` and `Recommends` (apt installs Recommends by default).
 - For `a | b`: every alternative. For a virtual package: every provider.
 - Always included: `Essential: yes` and `Priority: required`.
-- A **dist set** (for example `bookworm + bookworm-updates + bookworm-security`) is resolved as one universe.
+- A **dist set** (for example `trixie + trixie-updates + trixie-security`) is resolved as one universe.
+- **Offline validity:** Debian's `-updates`, `-backports` and `-security` expire 7 days after signing. Sites keep the check and widen it with `Valid-Until-Min` in their sources, by the cadence and overlap ([`docs/apt.md`](docs/apt.md) §4.6).
 - Optional: source packages and `Build-Depends`.
 
 ## 8. Git
@@ -444,6 +446,8 @@ Each source is a plugin implementing one trait:
 | `http` | any explicit URL list |
 
 ### 9.1 apt
+
+Study B1, [`docs/apt.md`](docs/apt.md), is the reference for what the archives publish and what clients fetch; its §4 is what `agm` does about it.
 
 Pinning an old apt version uses `snapshot.debian.org`. The `.deb` is fetched online and shipped as a payload file. The offline side generates a small extra apt repository for it (`Packages`, `Release`) as an overlay, signed with an offline key that clients trust.
 
@@ -515,19 +519,26 @@ extras       = { default = "all", deny = ["all", "dev", "test", "docs"] }
 pins         = ["numpy==1.26.4", "django>=4.2,<5"]
 requirements = ["inputs/**/requirements*.txt", "inputs/**/uv.lock"]
 
-[repository.debian-bookworm]
+[repository.debian-trixie]
 kind       = "apt"
 mode       = "full"                    # recommended; or "subset"
-hosts      = ["deb.debian.org", "security.debian.org"]
-dists      = ["bookworm", "bookworm-updates", "bookworm-security"]
+archives   = [
+  { url = "http://deb.debian.org/debian", suites = ["trixie", "trixie-updates"] },
+  { url = "http://deb.debian.org/debian-security", suites = ["trixie-security"],
+    also = ["http://security.debian.org/debian-security"] },
+]
 components = ["main"]
 arch       = ["amd64"]
+indexes    = []                        # beyond the defaults: "sources", "contents", "icons", "installer"
+keyring    = "/usr/share/keyrings/debian-archive-keyring.pgp"
 
-[repository.ubuntu-noble]
+[repository.ubuntu-resolute]
 kind       = "apt"
 mode       = "subset"
-hosts      = ["archive.ubuntu.com", "security.ubuntu.com"]
-dists      = ["noble", "noble-updates", "noble-security"]
+archives   = [
+  { url = "http://archive.ubuntu.com/ubuntu", suites = ["resolute", "resolute-updates", "resolute-security"],
+    also = ["http://security.ubuntu.com/ubuntu"] },
+]
 components = ["main", "universe"]
 arch       = ["amd64"]
 roots      = [{ component = "main" }, { rank = "popcon-inst", top = 8000 }]
@@ -892,6 +903,8 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 #### Phase 2b: apt, full and explicit subset
 
 **A study of the archives, first.** A Debian or Ubuntu suite is much more than `InRelease`, `Packages` and `pool/`: translations, Contents, AppStream (DEP-11) metadata and icons, Ubuntu's command-not-found indexes, `by-hash`, pdiffs, installer files, `Valid-Until`. What the mirror must carry is whatever clients ask for, and a mirror missing a file clients request breaks `apt update` (other mirror tools have shipped with exactly that gap). So the phase starts with a written study, `docs/apt.md`: what each archive publishes, what apt and its companions (apt-file, AppStream, command-not-found, the installer) fetch, and what other mirror tools carry and miss. Its conclusions update protocol §3.3, §7.3 and §9.1 before any code.
+
+*Study done (2026-12-14): [`docs/apt.md`](docs/apt.md), on Debian 13 and Ubuntu 26.04 with apt 3.0.4. The upstream `InRelease` is kept, so every index kind clients ask for is carried (translations, DEP-11 and `cnf` by default), one compressed variant each with its `by-hash` names, never pdiffs; archives are base URLs with the other names they are served under; offline validity is widened on clients with `Valid-Until-Min`; plain HTTP for apt waits for the owner (B13).*
 
 **Check C4:** rPGP with `default-features = false, features = ["pqc"]` verifies RSA signatures: Debian and Ubuntu `InRelease` and rustup's `.asc`. Test against the real archive keyrings. If not, enable the needed rPGP feature, or verify those with `sqv`, and update §11.1.
 
