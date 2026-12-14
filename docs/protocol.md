@@ -958,7 +958,7 @@ candidate-<id>/
 - **`Content-Type`** comes from the file extension, unless the tree node overrides it. Examples:
   - `.json` → `application/json`
   - `.deb` → `application/vnd.debian.binary-package`
-  - `.crate` → `application/x-tar`
+  - `.crate` → `application/x-tar` (a crate at its download path, `…/<n>/<v>/download`, has no extension, so it gets the default)
   - PyPI `.`-entries → `text/html`
   - anything else → `application/octet-stream`
 - **`ETag`** is the quoted leaf hash, a strong validator: it names the bytes.
