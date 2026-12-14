@@ -116,8 +116,38 @@ Two families. Tools that **copy upstream** keep its signature and must carry eve
 9. **Budgets:** a suite's metadata with the default kinds is about 50 MB (Debian `trixie`, amd64) and 30 MB (Ubuntu `resolute`, amd64), 75–80 MB more with `contents` and `icons`; a full pool is 120 GB (Debian main amd64) to 150 GB (Ubuntu main and universe amd64). Update pockets are a few MB of metadata a week, `Contents` excepted.
 10. **Signatures:** Debian's automatic keys and Ubuntu's keys are RSA 4096, and Debian 13's stable key is Ed25519, so rPGP must verify RSA (check C4, B2).
 
-## 5. Open points
+## 6. Third-party repositories
+
+Checked 2026-12-14: a Launchpad PPA (`ppa.launchpadcontent.net/deadsnakes/ppa/ubuntu`, `noble`), Docker (`download.docker.com/linux/debian`, `trixie`), VS Code (`packages.microsoft.com/repos/code`, `stable`), Microsoft's Debian 13 repository (`packages.microsoft.com/debian/13/prod`), VirtualBox (`download.virtualbox.org/virtualbox/debian`, `trixie`), Chrome (`dl.google.com/linux/chrome/deb`, `stable`), NodeSource (`deb.nodesource.com/node_22.x`, `nodistro`) and PostgreSQL (`apt.postgresql.org/pub/repos/apt`, `trixie-pgdg`). Source: each one's `InRelease`, `binary-amd64/Packages` and the status of its variants, fetched that day.
+
+**Like the main archives:** a signed `InRelease` (with `Release` and `Release.gpg`), `Packages` per architecture and `.deb` files, so the same mechanism carries them.
+
+**Different:**
+
+| | What we saw | Consequence |
+|---|---|---|
+| **Old versions kept** | `Packages` (amd64) lists every release ever made: VS Code 368 `.deb`, 63.5 GB; Microsoft 686, 31.3 GB; Docker 327, 4.4 GB; PostgreSQL 6,240, 4.4 GB; NodeSource 71, 2.6 GB; the PPA 184, 1.0 GB; Chrome 5, 0.6 GB; VirtualBox 2, 0.2 GB | "full" is the wrong default. apt installs the newest version unless pinned, so a **newest-N** mode (the newest N versions of each package; the upstream `Packages` unchanged, an older version a `404`) carries what clients use: VS Code at N = 3 is about 0.5 GB |
+| **Fields** | VirtualBox has no `Suite`, Docker no `Codename`; only `Origin`, `Label`, `Date`, `Architectures`, `Components` and `SHA256` are in all eight | the `Release` parser needs one of `Suite` and `Codename`, not both (apt needs one); `agm-src-apt` requires both today |
+| **Pool** | Docker's `Filename` is `dists/trixie/pool/stable/amd64/…` | a `.deb` path is whatever `Filename` says, below the archive's base URL, not necessarily `pool/` |
+| **Compressions** | gz on all, bz2 on four, xz only on the PPA; the uncompressed `Packages` is served by all but the PPA | the rule of §4.3 holds (the first of xz, gz, bz2 listed) |
+| **`by-hash`** | declared by the PPA, VS Code and Microsoft only | served when declared, as §4.4 |
+| **Other kinds** | `Contents` on Docker, NodeSource, VirtualBox and PostgreSQL; `Sources` on Microsoft, VS Code, the PPA and PostgreSQL; translations and installer indexes on the PPA | the defaults of §4.2 |
+| **`Valid-Until`** | none | nothing to do |
+| **Keys** | RSA on all, 2048 bits (VS Code, NodeSource) to 4096; SHA-256 or SHA-512 | check C4 covers them |
+| **Transport** | `https://` in every vendor's instructions | served on HTTPS with the site CA, like cargo; plain HTTP (§4.5) does not concern them |
+| **Client setup** | the user downloads the vendor's key and writes a sources entry from the vendor's web page; `add-apt-repository ppa:…` asks Launchpad for the key | offline, neither works: the site must hand out the key and the sources entry itself (§7) |
+
+## 7. Setting clients up
+
+A fresh install has the distribution's own sources, perhaps not the release's pockets the site carries, never a vendor's, and not the site CA. The vendor's and Launchpad's pages are out of reach. So the server publishes what a client needs (DESIGN decision 34, R52):
+
+- the site CA and its fingerprint (`trust-setup.txt`);
+- for each apt repository: a deb822 `.sources` file with its archives, suites, components, `Signed-By` and, for suites with `Valid-Until`, `Valid-Until-Min` (§4.6), and the keyring it was verified against, so vendor and PPA keys reach clients from the same snapshot;
+- for the other sources, what clients need, if anything (cargo, rustup and git need nothing but names and the CA).
+
+## 8. Open points
 
 - `amd64v3` (Ubuntu 26.04): which apt versions fetch its indexes, and whether its `.deb` files share `pool/` names with amd64 (B4).
 - `Contents` of `-updates`: 35 MB a week for Ubuntu; whether `contents` should apply per suite.
 - Ubuntu's `signed/` and `dist-upgrader-all/` directories are not listed in `Release` and are out of scope until a deployment asks.
+- Whether third-party repositories are in the MVP (B16, the owner's decision).

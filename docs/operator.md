@@ -135,7 +135,7 @@ agm import --store /srv/agm-store /media/in
 Clients use their default configuration. They need two things:
 
 - **Names:** the mirrored hosts (`index.crates.io`, `static.crates.io`) resolve to the server. `agm serve --store /srv/agm-store --print-dns <hosts|dnsmasq|unbound|bind> --address <server-ip>` prints them for an existing DNS server, or for `/etc/hosts`.
-- **Trust:** the site CA. `<store>/ca/trust-setup.txt` holds the certificate and one line per platform, to follow by hand: `update-ca-certificates` on Debian and Ubuntu, the macOS keychain, the Windows store, Firefox, and the variables of tools that keep their own list (`CARGO_HTTP_CAINFO`, `PIP_CERT`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`). Check the fingerprint it states against the one `agm init` printed, received out of band.
+- **Trust:** the site CA. (A setup page served by `agm serve` is planned to replace these steps: decision 34, R52.) `<store>/ca/trust-setup.txt` holds the certificate and one line per platform, to follow by hand: `update-ca-certificates` on Debian and Ubuntu, the macOS keychain, the Windows store, Firefox, and the variables of tools that keep their own list (`CARGO_HTTP_CAINFO`, `PIP_CERT`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`). Check the fingerprint it states against the one `agm init` printed, received out of band.
 
 Then `cargo fetch` and `cargo build` work unchanged. A crate that is not mirrored fails with Cargo's own "no matching package named …".
 
