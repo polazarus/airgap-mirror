@@ -2,7 +2,7 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a is done (DESIGN §11.3), and cargo alone has passed its dry run (D4); R35 runs CI with the first push, and R51 comes before a site that runs an older glibc. The MVP is cargo, apt (third-party repositories and PPAs included, decision 35), rustup and git (decision 32), with the setup page (R52, decision 34): phase 2b, starting with B2 (B1, the study, is `docs/apt.md`); then the cargo part of phase 2c, full and by popularity (decision 36); then phase 3 without `uv` (`github-release`, `rustup`) and phase 5 (git), each broken into tasks when it starts; then D5. PyPI, `uv` and the PyPI part of phase 2c come after. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
+**Order.** Phase 2a is done (DESIGN §11.3), and cargo alone has passed its dry run (D4); R35 runs CI with the first push, and R51 comes before a site that runs an older glibc. The MVP is cargo, apt (third-party repositories and PPAs included, decision 35), rustup and git (decision 32), with the setup page (R52, decision 34): phase 2b, from B3 (B1, the study, is `docs/apt.md`; B2 passed check C4); then the cargo part of phase 2c, full and by popularity (decision 36); then phase 3 without `uv` (`github-release`, `rustup`) and phase 5 (git), each broken into tasks when it starts; then D5. PyPI, `uv` and the PyPI part of phase 2c come after. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
 
 ## Open
 
@@ -10,7 +10,6 @@ The plan's next steps, broken into tasks, and other open work. The phases are pl
 
 Two constraints shape this phase. A suite is much more than `Packages` and `pool/`, so it starts with a study, and code follows what it finds. And a full suite does not fit this machine (100–150 GB, stored three times, against 9 GB free), so tests use real metadata with few packages (subset), or a real suite's metadata with tiny payloads (the shrunk suite). No test machine will ever hold a full suite (decision 28). The steps below follow study B1, [`docs/apt.md`](apt.md), whose §4 they implement.
 
-- [ ] **B2. Check C4:** rPGP without default features verifies Debian's and Ubuntu's `InRelease`, and rustup's `.asc`, with the real archive keyrings. If not, enable the rPGP feature it needs or verify with `sqv`, and update DESIGN §11.1.
 - [ ] **B3. Real upstream fixtures, in two sizes.**
   - **In the repository:** excerpts of each index kind of `docs/apt.md` §4 (`Packages`, `Translation-*`, DEP-11 `Components`, `cnf`, `Contents`, `Sources`), with the real `InRelease` they hang from, for Debian 13 and Ubuntu 26.04, small enough for git. The parsers run on them.
   - **Fetched on demand:** a script downloading one suite's complete metadata (Debian `trixie` main amd64, Ubuntu `resolute` main amd64) pinned to a date from `snapshot.debian.org` and `snapshot.ubuntu.com`, into a cache outside the repository. Tests needing it skip unless `AGM_APT_FIXTURES` names the cache, and CI sets it.
@@ -35,6 +34,7 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 - [ ] **B14. Validity on the site** (`docs/apt.md` §4.6). `agm status` shows, for each apt suite, the live `InRelease`'s `Date` and `Valid-Until`, and warns when `Valid-Until` has passed; the guide gives the clients' `Valid-Until-Min` from the channel's cadence and overlap. *Done when* a test's status of an expired suite says so.
 - [ ] **B15. `Release` from other publishers** (`docs/apt.md` §6). The parser needs one of `Suite` and `Codename`, not both, and a `.deb` path is the `Filename` below the archive's base URL, wherever it points (Docker's are under `dists/`). *Done when* the `InRelease` and `Packages` of Docker, VirtualBox and a PPA, as fixtures, parse and plan.
 - [ ] **B16. Third-party repositories** (decision 35). `mode = "newest"` with `versions = N`: the newest N versions of each package, the upstream `Packages` unchanged (`docs/apt.md` §6); the configured keyring travels in the snapshot as a structural `.agm-keyring`, for the setup page (R52). *Done when* a VS Code-like fixture with 300 versions plans the newest N of each package and its keyring is in the snapshot.
+- [ ] **B17. Rust's SHA-1 key.** *Needs the owner's decision* (DESIGN, check C4). Rust's signing key has only SHA-1 self-signatures, which `agm` refuses as `sqv` does. Either accept SHA-1 self-signatures for a key the configuration names, with data signatures still SHA-2, or check rustup by HTTPS and the manifests' SHA-256 alone. Phase 3 needs the answer.
 - [ ] **B12. Close phase 2b**, as A14.
 
 ### Before the first deployment (DESIGN §11.3)
@@ -149,6 +149,7 @@ Each line is one commit; `git log` has the details.
 ### Phase 2b (B1)
 
 - **B1** the study of the Debian and Ubuntu archives, `docs/apt.md`: what Debian 13 and Ubuntu 26.04 publish, what apt 3.0 and its companions fetch and how a missing file fails, five mirror tools compared, and what `agm` does (§4). DESIGN §1, §3, §7.3, §9.1, §10 and protocol §3.3 updated; B3–B14 revised from it.
+- **B2** check C4 passed for apt: `agm_sign::upstream` (`verify_cleartext`, `verify_detached_upstream`) verifies Debian, Ubuntu and vendor `InRelease` and `Release.gpg` with rPGP as it is, and adds `sqv`'s hash policy, self-signature checks and the removal of GnuPG trust packets; Rust's SHA-1 key opened B17.
 
 ### Before the first deployment (D1–D4)
 

@@ -62,6 +62,7 @@
 
 pub mod policy;
 pub mod statement;
+pub mod upstream;
 
 pub use policy::{Accept, Clause, Groups, Policy};
 pub use statement::{Action, Chain, Statement, TrustState, apply_chain, parse_statements};
@@ -1199,7 +1200,7 @@ impl TrustStore {
 }
 
 /// Reject an input above `limit` bytes.
-fn check_size(what: &'static str, found: usize, limit: usize) -> Result<(), Error> {
+pub(crate) fn check_size(what: &'static str, found: usize, limit: usize) -> Result<(), Error> {
     if found > limit {
         return Err(Error::TooLarge { what, limit, found });
     }

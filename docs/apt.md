@@ -114,7 +114,7 @@ Two families. Tools that **copy upstream** keep its signature and must carry eve
 7. **Archives, not hosts.** A dist set is a list of archive base URLs with their suites, and each archive may be served under several names: `deb.debian.org/debian-security` is also `security.debian.org/debian-security`; Ubuntu's `-security` pocket is served by `security.ubuntu.com/ubuntu` and `archive.ubuntu.com/ubuntu`. Which host serves arm64 is configured, not assumed (§1.3).
 8. **Subset mode** serves upstream's `Packages` unchanged, so clients see every package; one not carried fails at download (`404`), as protocol §7.1.1 says. Contents and DEP-11 also list packages not carried: harmless, since they only describe. Popcon ranking stays in phase 2c.
 9. **Budgets:** a suite's metadata with the default kinds is about 50 MB (Debian `trixie`, amd64) and 30 MB (Ubuntu `resolute`, amd64), 75–80 MB more with `contents` and `icons`; a full pool is 120 GB (Debian main amd64) to 150 GB (Ubuntu main and universe amd64). Update pockets are a few MB of metadata a week, `Contents` excepted.
-10. **Signatures:** Debian's automatic keys and Ubuntu's keys are RSA 4096, and Debian 13's stable key is Ed25519, so rPGP must verify RSA (check C4, B2).
+10. **Signatures:** Debian's automatic keys and Ubuntu's keys are RSA 4096, and Debian 13's stable key is Ed25519, so rPGP must verify RSA. Check C4 (B2) passed: `agm_sign::upstream` verifies all of them, and the vendors' keys of §6, against the keyrings clients ship, with `sqv`'s policy (DESIGN §11.3, phase 2b).
 
 ## 6. Third-party repositories
 

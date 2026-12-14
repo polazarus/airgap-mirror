@@ -617,7 +617,7 @@ keep_catchups      = false    # protocol §4.0
 | certificates | `rcgen` | |
 | hashing | `sha2` | |
 | dates and times | `jiff` with `default-features = false, features = ["std"]` (2 crates) | every timestamp and duration: RFC 3339 parsing and printing, signature age, certificate validity. `time` stays only because `rcgen` takes `time` values; `agm-pki` converts at that call. No hand-rolled calendar code. |
-| bundle signatures | `pgp` (rPGP) with `default-features = false, features = ["pqc"]` | OpenPGP v6, ML-DSA-65+Ed25519 (§4). About 157 crates in total, no C. Chosen over `sequoia-openpgp` (about 172 crates), whose pure-Rust backend Sequoia itself still calls "not production ready" |
+| bundle and upstream signatures | `pgp` (rPGP) with `default-features = false, features = ["pqc"]`; upstream RSA and EdDSA need no other feature (check C4) | OpenPGP v6, ML-DSA-65+Ed25519 (§4). About 157 crates in total, no C. Chosen over `sequoia-openpgp` (about 172 crates), whose pure-Rust backend Sequoia itself still calls "not production ready" |
 | formats | `serde_json` for CJSON (§1 of the protocol); `serde`, `toml` when the first document types land | CJSON is written and parsed by `agm-core` itself, so no document is ever hashed in a non-canonical form |
 | version requirements | `semver` (no dependencies) | the Cargo rules of §6; other ecosystems plug in through the planner's `Ecosystem` trait |
 | decompression | `flate2` (miniz_oxide backend) | Debian ships `.gz` indexes; rustup `.tar.xz` and Python archives are stored as-is, never unpacked |
@@ -913,6 +913,13 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 
 **Check C4:** rPGP with `default-features = false, features = ["pqc"]` verifies RSA signatures: Debian and Ubuntu `InRelease` and rustup's `.asc`. Test against the real archive keyrings. If not, enable the needed rPGP feature, or verify those with `sqv`, and update §11.1.
 
+*Outcome (2026-12-14): passed for apt; rustup's key needs the owner's decision.* RSA is always built into rPGP 0.22 (its only default feature is `bzip2`), so no feature is added. `agm_sign::upstream` verifies, against the real keyrings, Debian 13's `trixie` `InRelease` (two RSA 4096 automatic keys and the Ed25519 stable key, SHA-256), `trixie-security` inline and as `Release` with `Release.gpg`, Ubuntu 26.04's `resolute-security` (RSA 4096, SHA-512), and the VS Code (RSA 2048) and Docker (RSA 4096) repositories; the signed text it returns is the `Release` file byte for byte. Three things rPGP does not do, which `agm` does, following `sqv`, apt's verifier on Debian 13:
+- **a hash policy:** rPGP accepts MD5 and SHA-1 on RSA and EdDSA signatures. `agm` refuses them, on data signatures and on the self-signatures a key relies on;
+- **self-signatures only:** rPGP's `verify_bindings` fails a whole key on any certification it cannot check, and Debian's keys carry certifications by other Debian keys. `agm` checks the newest self-certification, the subkey bindings with their back-signatures, revocations and expiry at the signature's time;
+- **GnuPG trust packets:** Ubuntu's `ubuntu-archive-keyring.gpg` has a trust packet (tag 12) after each packet, and rPGP's grouping drops the user ids at the first one. `agm` removes them before parsing.
+
+**Rust's signing key** (`108F 6620 5EAE B0AA A8DD 5E1C 85AB 96E6 FA1B E5FE`, as `static.rust-lang.org` and keys.openpgp.org publish it) has only SHA-1 self-signatures, from 2013 and 2014. `sqv` refuses it ("SHA1 is not considered secure since 2023-02-01"), and so does `agm`. The manifest signatures themselves use SHA-512. Rustup removed its own signature check in 1.26 (2023, PR #3277), so an online check by `agm` would be the only one. Whether `agm` accepts SHA-1 self-signatures for this one configured key, or checks rustup by HTTPS and the manifests' SHA-256 alone, is for phase 3 and the owner (B17).
+
 **Disk.** A full suite (Debian main amd64: 100–150 GB) is stored three times on one test machine (the online store, the volume, the site), and the development machine has 9 GB free. So the phase is tested without a full suite:
 
 - **real metadata, few packages:** subset mode with explicit package lists moves into this phase (popcon ranking stays in 2c). A suite's complete real metadata, pinned at a date through `snapshot.debian.org` and `snapshot.ubuntu.com`, and only the payload of a few packages and their closure;
@@ -1062,7 +1069,7 @@ No design decision is open, apart from the store engine (below). Five checks are
 | C1 | rPGP security status and the `ml-dsa` advisory | 1a, before `agm-sign` |
 | C2 | concatenated multi-signer signatures with rPGP and `sqv --signatures N` | 1b, first |
 | C3 | uv's Python download metadata: embedded or fetched at run time | 3, before `agm-src-uv` |
-| C4 | rPGP without default features verifies RSA (`InRelease`, rustup `.asc`) | 2b, after the study (B2) |
+| C4 | rPGP without default features verifies RSA (`InRelease`, rustup `.asc`) | 2b, after the study (B2); passed for apt, rustup's SHA-1 key open (B17) |
 | C5 | the store at scale: a million small blobs and 100 GB of large ones | before phase 2; the small half at full size (R31a, R36), the large half at this disk's size and extrapolated (R40, decision 28) |
 
 One follow-up is recorded from C1: rPGP 0.22's crypto stack carries four advisories with no fixed release. They are ignored with reasons in `deny.toml` and analysed in §4; re-run C1 when rPGP 0.23 appears, and treat a cryptography fix in `ml-dsa` or `curve25519-dalek` as a reason to patch the dependency tree even without a new rPGP release.
