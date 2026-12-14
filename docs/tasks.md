@@ -34,7 +34,6 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 - [ ] **B14. Validity on the site** (`docs/apt.md` §4.6). `agm status` shows, for each apt suite, the live `InRelease`'s `Date` and `Valid-Until`, and warns when `Valid-Until` has passed; the guide gives the clients' `Valid-Until-Min` from the channel's cadence and overlap. *Done when* a test's status of an expired suite says so.
 - [ ] **B15. `Release` from other publishers** (`docs/apt.md` §6). The parser needs one of `Suite` and `Codename`, not both, and a `.deb` path is the `Filename` below the archive's base URL, wherever it points (Docker's are under `dists/`). *Done when* the `InRelease` and `Packages` of Docker, VirtualBox and a PPA, as fixtures, parse and plan.
 - [ ] **B16. Third-party repositories** (decision 35). `mode = "newest"` with `versions = N`: the newest N versions of each package, the upstream `Packages` unchanged (`docs/apt.md` §6); the configured keyring travels in the snapshot as a structural `.agm-keyring`, for the setup page (R52). *Done when* a VS Code-like fixture with 300 versions plans the newest N of each package and its keyring is in the snapshot.
-- [ ] **B17. Rust's SHA-1 key.** *Needs the owner's decision* (DESIGN, check C4). Rust's signing key has only SHA-1 self-signatures, which `agm` refuses as `sqv` does. Either accept SHA-1 self-signatures for a key the configuration names, with data signatures still SHA-2, or check rustup by HTTPS and the manifests' SHA-256 alone. Phase 3 needs the answer.
 - [ ] **B12. Close phase 2b**, as A14.
 
 ### Before the first deployment (DESIGN §11.3)
@@ -149,7 +148,7 @@ Each line is one commit; `git log` has the details.
 ### Phase 2b (B1)
 
 - **B1** the study of the Debian and Ubuntu archives, `docs/apt.md`: what Debian 13 and Ubuntu 26.04 publish, what apt 3.0 and its companions fetch and how a missing file fails, five mirror tools compared, and what `agm` does (§4). DESIGN §1, §3, §7.3, §9.1, §10 and protocol §3.3 updated; B3–B14 revised from it.
-- **B2** check C4 passed for apt: `agm_sign::upstream` (`verify_cleartext`, `verify_detached_upstream`) verifies Debian, Ubuntu and vendor `InRelease` and `Release.gpg` with rPGP as it is, and adds `sqv`'s hash policy, self-signature checks and the removal of GnuPG trust packets; Rust's SHA-1 key opened B17.
+- **B2** check C4 passed for apt: `agm_sign::upstream` (`verify_cleartext`, `verify_detached_upstream`) verifies Debian, Ubuntu and vendor `InRelease` and `Release.gpg` with rPGP as it is, and adds `sqv`'s hash policy, self-signature checks and the removal of GnuPG trust packets; Rust's SHA-1 key led to decision 37.
 
 ### Before the first deployment (D1–D4)
 

@@ -3,9 +3,9 @@
 //!
 //! A rustup channel is described by a channel manifest: a TOML file that
 //! names the packages of a release, and for each one its archive URL and
-//! SHA-256 ([`parse_manifest`]). rustup checks the manifest against its
-//! `.sha256` sidecar ([`parse_sha256`]) and its `.asc` signature
-//! ([`is_asc`]).
+//! SHA-256 ([`parse_manifest`]). The manifest is checked against its
+//! `.sha256` sidecar ([`parse_sha256`]); its `.asc` signature ([`is_asc`])
+//! is carried and served but not checked (DESIGN decision 37).
 //!
 //! [`plan_snapshot`] turns a manifest into the raw files a snapshot of a
 //! rustup repository carries (protocol §3.3): the manifest and its

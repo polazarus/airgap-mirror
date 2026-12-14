@@ -897,7 +897,7 @@ candidate-<id>/
 1. **Same configuration:** the candidate's config digest equals the sign host's own.
 2. **Upstream authenticity,** wherever upstream signs:
    - apt: `InRelease` signature against the archive keyring, then `Release` → index hashes → package hashes;
-   - rustup: the manifest `.asc` signature, then component hashes;
+   - rustup: the manifest against its `.sha256`, both fetched over HTTPS, then component hashes; the `.asc` is carried but not checked, since Rust's key has only SHA-1 self-signatures (DESIGN decision 37);
    - other sources (crates.io index, PyPI JSON, git refs, release assets) carry no upstream signature. For them, check **consistency**: every file matches the hash its own index states. Optionally, add **independent fetches** below.
 3. **Rebuild the selection:** run the planner itself on `inputs/`. Planning is deterministic: the same inputs and configuration give the same snapshots, with sorted iteration, no clock, no randomness. It must produce exactly the proposed `result` roots, byte for byte.
 4. **Rebuild every transition:** check that each `bases` root is one it signed before, and compute the carried set (§5.1) itself.
