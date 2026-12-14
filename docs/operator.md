@@ -76,7 +76,7 @@ A seed, for a new site or one that fell further behind than the overlap, is the 
 ### 2.3 Media
 
 - **Copy to a filesystem:** `agm copy <volume-dir> <medium>` copies and checks the copy.
-- **An ISO image:** `agm iso <volume-dir>` writes `<volume-dir>.iso` through `xorriso`, to burn on write-once media. A file of 4 GiB or more is cut into parts on ISO; import joins them, and `agm join` does it beforehand for a scanner that wants whole files.
+- **An ISO image:** `agm iso <volume-dir>` writes `<volume-dir>.iso` through `xorriso`, to burn on write-once media; one image per volume. `--bootstrap <dir>` puts a bootstrap directory beside the volume, for a new site's first disc (§3.1). A file of 4 GiB or more is cut into parts on ISO; import joins them, and `agm join` does it beforehand for a scanner that wants whole files.
 
 In mode 0, media travel one way: a medium that comes back is an outbound channel. Burn write-once discs, or use media that never return.
 
@@ -96,7 +96,7 @@ The first medium carries a bootstrap directory beside the volumes:
 agm bootstrap --to /media/out --key /srv/agm-keys/signer.key
 ```
 
-It holds the `agm` binary (`--binary x86_64-linux=<path>` for other platforms), the signer's certificate, their `SHA256SUMS`, signed, and a `README.txt` with the steps below. It prints the binary's SHA-256 and the fingerprint. **Send both to the site out of band**, by phone or on paper: the medium alone proves nothing.
+On a disc, put it on the image of the first volume: `agm iso /media/out/agm-<…>-v1 --bootstrap /media/out/bootstrap`. It holds the `agm` binary (`--binary x86_64-linux=<path>` for other platforms), the signer's certificate, their `SHA256SUMS`, signed, and a `README.txt` with the steps below. It prints the binary's SHA-256 and the fingerprint. **Send both to the site out of band**, by phone or on paper: the medium alone proves nothing.
 
 ### 3.2 On the site
 

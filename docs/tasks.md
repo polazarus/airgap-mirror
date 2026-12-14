@@ -2,7 +2,7 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a is done (DESIGN §11.3). First the MVP, cargo across the gap (decision 29): R50, found by D4's first run, then D4's second run, and R35 with the first push; R51 before a site that runs an older glibc. Then phase 2b, starting with B1, a written study. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
+**Order.** Phase 2a is done (DESIGN §11.3). First the MVP, cargo across the gap (decision 29): D4's second run, and R35 with the first push; R51 before a site that runs an older glibc. Then phase 2b, starting with B1, a written study. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
 
 ## Open
 
@@ -41,7 +41,6 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 
 ### Before the first deployment (DESIGN §11.3)
 
-- [ ] **R50. The bootstrap directory on the ISO.** `agm iso --bootstrap <DIR>` puts a bootstrap directory beside the volume on the image, so a seed on a disc starts a site alone (guide §3.1). *Done when* the ISO test extracts both, and the bootstrap's sums check.
 - [ ] **R51. A static binary.** The binary needs glibc 2.39, which rules out RHEL 9 (2.34) and Debian 12 (2.36). Build for `x86_64-unknown-linux-musl` (ring builds its C with a musl compiler), check the binary has no dynamic section, make it what `agm bootstrap` ships, and run the e2e tests against it in CI. *Done when* `file` says statically linked, and the bootstrap of a release build carries it.
 - [ ] **D4. A dry run of the MVP, by the guide.** *First run done (DESIGN §11.3): nine findings, four fixed in the guide, R48–R51.* Follow D1 as written, step by step, with no step taken that it does not say: one online side and one site, as two Unix users sharing nothing but the medium (or two machines), a cargo repository from a real lockfile, the seed on an ISO, a second release carrying only what changed, and the real `cargo fetch` on the site through `agm serve`, then through the static tree and nginx. Every step the guide gets wrong or leaves out is fixed in the guide, or becomes a task. *Done when* a second run by the corrected guide goes through without a fix, and DESIGN §11.3 records it.
 
@@ -61,7 +60,7 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 
 Each line is one commit; `git log` has the details.
 
-### Review of 2026-12-11 and the store at scale (R1–R49)
+### Review of 2026-12-11 and the store at scale (R1–R50)
 
 - **R1** import verifies signatures and the trust store before reading anything.
 - **R2** export computes the carried set (protocol §5.1).
@@ -109,6 +108,7 @@ Each line is one commit; `git log` has the details.
 - **R47** the wishlist is off by default: `agm serve --wishlist` records it; the blocked log is always kept (protocol §10).
 - **R48** `import`, `sign` and `cosign` take several paths, and a directory that is not a volume stands for the volumes inside it, as protocol §6 always said: the guide names the medium. Import goes on past a volume that fails; `--expect-digest` takes one volume. Found by D4.
 - **R49** `agm init` prints the CA's SHA-256 fingerprint (`ca sha256 …`), and the client trust file is `trust-setup.txt`, since it is read, not run; it says which part to save as `agm-ca.crt`. Found by D4.
+- **R50** `agm iso --bootstrap <dir>` puts the bootstrap directory beside the volume on the image, so a seed on a disc starts a site alone; the ISO test extracts both and checks the bootstrap's sums. Found by D4.
 
 ### Phase 1 (P1–P14)
 

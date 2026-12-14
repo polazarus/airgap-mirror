@@ -1009,16 +1009,33 @@ fn an_export_for_a_medium_is_sized_and_checked_for_it() {
     .unwrap();
     assert_eq!(on_exfat.len(), 1);
 
-    // `agm iso`: through xorriso when it is installed.
+    iso_round_trip(&dir, &on_cd[0].path);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `agm iso` of the volume in `volume_dir`, with a bootstrap directory
+/// beside it, extracted again and imported into a new site below `dir`.
+fn iso_round_trip(dir: &Path, volume_dir: &Path) {
+    // Through xorriso when it is installed, with the bootstrap
+    // directory of a new site beside the volume.
     let error =
-        crate::media_cmds::iso(&on_cd[0].path, None, "agm-test-no-such-xorriso").unwrap_err();
+        crate::media_cmds::iso(volume_dir, None, None, "agm-test-no-such-xorriso").unwrap_err();
     assert!(error.contains("is not installed"), "{error}");
+    let error = crate::media_cmds::iso(volume_dir, None, Some(dir), "xorriso").unwrap_err();
+    assert!(error.contains("is not a bootstrap directory"), "{error}");
+    let platform = crate::bootstrap::platform();
+    let binary = crate::bootstrap::binary_name(&platform);
+    let agm = dir.join("agm-binary");
+    fs::write(&agm, b"#!/bin/sh\necho agm\n").unwrap();
+    let written =
+        crate::bootstrap::write(dir, crate::test_signing::key(), &[(platform, agm)]).unwrap();
+    let boot = dir.join(crate::bootstrap::BOOTSTRAP_DIR);
     let installed = std::process::Command::new("xorriso")
         .arg("-version")
         .output()
         .is_ok();
     if installed {
-        let image = crate::media_cmds::iso(&on_cd[0].path, None, "xorriso").unwrap();
+        let image = crate::media_cmds::iso(volume_dir, None, Some(&boot), "xorriso").unwrap();
         let image_bytes = fs::metadata(&image).unwrap().len();
         assert!(
             image_bytes > 0 && image_bytes < 737_280_000,
@@ -1038,14 +1055,18 @@ fn an_export_for_a_medium_is_sized_and_checked_for_it() {
             "{}",
             String::from_utf8_lossy(&status.stderr)
         );
-        let volume = extracted.join(on_cd[0].path.file_name().unwrap());
-        let from_iso = crate::e2e::site(&dir, "from-iso");
+        check_bootstrap_dir(
+            &extracted.join(crate::bootstrap::BOOTSTRAP_DIR),
+            &written,
+            &binary,
+        );
+        let volume = extracted.join(volume_dir.file_name().unwrap());
+        let from_iso = crate::e2e::site(dir, "from-iso");
         import(&volume, &from_iso);
         assert_eq!((seq(&from_iso), missing(&from_iso)), (1, 0));
     } else {
         interop_skipped("xorriso is not installed: the ISO image is not made");
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Report an interop check skipped for a missing or too old tool, or fail
@@ -1062,7 +1083,7 @@ fn interop_skipped(reason: &str) {
 /// and with `sqv` when one that knows ML-DSA is at hand.
 fn check_bootstrap_dir(boot: &Path, written: &crate::bootstrap::Written, binary: &str) {
     let sums = fs::read_to_string(boot.join("SHA256SUMS")).unwrap();
-    assert_eq!(sums.lines().count(), 3, "{sums}");
+    assert_eq!(sums.lines().count(), written.sums.len(), "{sums}");
     assert!(sums.contains(&format!("  {binary}\n")), "{sums}");
     for (name, hash) in &written.sums {
         let (actual, _) = Hash::of_reader(fs::File::open(boot.join(name)).unwrap()).unwrap();

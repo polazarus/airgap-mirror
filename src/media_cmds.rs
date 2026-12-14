@@ -131,19 +131,38 @@ fn label(volume: &Volume) -> String {
 }
 
 /// Make the ISO image of a volume with `program` (`xorriso`), at `output`
-/// or beside the volume directory as `<volume dir>.iso`, and return the
-/// image's path.
+/// or beside the volume directory as `<volume dir>.iso`, with `bootstrap`
+/// beside the volume as `bootstrap/` when given, and return the image's
+/// path.
 ///
 /// # Errors
 /// Returns the message for stderr when the manifest cannot be read, a file
-/// is too big for ISO 9660 (cut it with `agm export --media iso:…`), the
-/// program is not installed, or it fails.
+/// is too big for ISO 9660 (cut it with `agm export --media iso:…`),
+/// `bootstrap` is not a bootstrap directory, the program is not installed,
+/// or it fails.
 pub(crate) fn iso(
     volume_dir: &Path,
     output: Option<&Path>,
+    bootstrap: Option<&Path>,
     program: &str,
 ) -> Result<PathBuf, String> {
     let volume = read_volume(volume_dir)?;
+    // A bootstrap directory goes beside the volume, as `bootstrap/`, so a
+    // seed on a disc starts a site alone (protocol §9.4).
+    let bootstrap = bootstrap
+        .map(|dir| {
+            if dir.join(crate::bootstrap::SUMS_FILE).is_file() {
+                dir.canonicalize()
+                    .map_err(|error| format!("reading {}: {error}", dir.display()))
+            } else {
+                Err(format!(
+                    "{} is not a bootstrap directory: it has no {}; write one with `agm bootstrap`",
+                    dir.display(),
+                    crate::bootstrap::SUMS_FILE
+                ))
+            }
+        })
+        .transpose()?;
     media::check_written(volume_dir, Media::Iso { capacity: u64::MAX })
         .map_err(|error| format!("{error}; export with --media iso:<capacity> to cut it"))?;
     let name = volume_dir
@@ -164,6 +183,9 @@ pub(crate) fn iso(
         .arg(&output)
         .arg("-graft-points")
         .arg(format!("/{dir_name}={}", name.display()))
+        .args(
+            bootstrap.map(|dir| format!("/{}={}", crate::bootstrap::BOOTSTRAP_DIR, dir.display())),
+        )
         .output();
     match status {
         Err(error) if error.kind() == ErrorKind::NotFound => Err(format!(

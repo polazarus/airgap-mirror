@@ -579,6 +579,10 @@ enum BothSubcommands {
         /// The image to write; <VOLUME-DIR>.iso beside it when absent.
         #[arg(long, short, value_name = "PATH")]
         output: Option<PathBuf>,
+        /// A bootstrap directory to put beside the volume, as bootstrap/:
+        /// the first disc of a new site.
+        #[arg(long, value_name = "DIR")]
+        bootstrap: Option<PathBuf>,
     },
     /// Print shell completions for agm.
     Completions {
@@ -874,12 +878,14 @@ fn run_both(commands: &BothSubcommands) -> ExitCode {
             }
             Err(message) => fail(&message),
         },
-        BothSubcommands::Iso { volume, output } => {
-            match media_cmds::iso(volume, output.as_deref(), "xorriso") {
-                Ok(path) => finish(write_stdout(&format!("wrote {}", path.display()))),
-                Err(message) => fail(&message),
-            }
-        }
+        BothSubcommands::Iso {
+            volume,
+            output,
+            bootstrap,
+        } => match media_cmds::iso(volume, output.as_deref(), bootstrap.as_deref(), "xorriso") {
+            Ok(path) => finish(write_stdout(&format!("wrote {}", path.display()))),
+            Err(message) => fail(&message),
+        },
         BothSubcommands::Completions { shell } => match shell {
             Some(shell) => print_completions(*shell),
             // The shell of `$SHELL`, when it is one clap knows.

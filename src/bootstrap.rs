@@ -25,7 +25,7 @@ use agm_sign::SigningKey;
 pub(crate) const BOOTSTRAP_DIR: &str = "bootstrap";
 
 /// The signed list of hashes, in `sha256sum` format.
-const SUMS_FILE: &str = "SHA256SUMS";
+pub(crate) const SUMS_FILE: &str = "SHA256SUMS";
 
 /// Its detached signature.
 const SUMS_SIGNATURE: &str = "SHA256SUMS.sig";

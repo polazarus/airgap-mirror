@@ -635,7 +635,7 @@ Volumes are written for **exFAT**, **NTFS** and **ISO 9660 images** (optical med
 
 **ISO images:**
 - `agm export --media iso` writes one directory per volume, laid out to fit the image.
-- `agm iso <volume dir> [-o <image>]` produces the image (ISO 9660 level 3 + Joliet + Rock Ridge, volume label `AGM_<bundle>_V<k>`, the volume directory at the image's root) through `xorriso` when it is installed; the image goes beside the volume directory as `<volume dir>.iso` by default. It refuses a volume with a file of 4 GiB or more. `agm` itself does not write ISO images in v1, to keep dependencies down.
+- `agm iso <volume dir> [-o <image>] [--bootstrap <dir>]` produces the image (ISO 9660 level 3 + Joliet + Rock Ridge, volume label `AGM_<bundle>_V<k>`, the volume directory at the image's root, and with `--bootstrap` the bootstrap directory of §9.4 beside it as `bootstrap/`) through `xorriso` when it is installed; the image goes beside the volume directory as `<volume dir>.iso` by default. It refuses a volume with a file of 4 GiB or more. `agm` itself does not write ISO images in v1, to keep dependencies down.
 - Any other ISO tool works too, because the content already satisfies the constraints above.
 
 ## 6. Import
