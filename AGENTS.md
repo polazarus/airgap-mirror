@@ -7,6 +7,7 @@
 - `docs/protocol.md`: normative spec for everything that crosses the gap. It wins over `DESIGN.md` on details.
 - `DESIGN.md`: model, reasons, phases (§11.3), decisions (§12), open questions (§13).
 - `docs/modes.md`: operating modes by security level.
+- `docs/operator.md`: how to run it, machine by machine. A change to a command's use goes there too.
 - `docs/tasks.md`: the work, as tasks (below).
 
 ## Rules

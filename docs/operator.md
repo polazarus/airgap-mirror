@@ -1,0 +1,187 @@
+# Operator guide
+
+How to run `agm`: what to run on which machine, and in what order. It covers what `agm` does today, crates.io from lockfiles and pins (DESIGN §11.3, the MVP of decision 29), in mode 0: channels, nothing sent back (`docs/modes.md`). Each command's `--help` has the details. Where this guide and a command disagree, the command is right and this guide has a bug.
+
+## 1. Machines
+
+| Machine | Network | Runs |
+|---|---|---|
+| **Online host** | internet | `sync`, `plan`, `export`, `sign`, `bootstrap`, `gc --online`, `verify --online` |
+| **Media station** | none, or the online side's LAN | `copy`, `iso`, `join`: writing and checking transfer media |
+| **Site** | air-gapped | `init`, `trust`, `import`, `status`, `holes`, `verify`, `gc`, `backup`, `static` |
+| **Server** | air-gapped, near the clients | `agm serve`, or a web server over the static tree |
+
+- **Small deployment:** one online host, which also signs and writes media, and one offline machine that is the site and the server. `agm` is the site's CA.
+- **Larger deployment:** the server is its own machine, run by whoever runs web servers, serving the static tree (§6.2). A media station and a scanner can sit between the media and the site (`docs/modes.md` §3.3). Splitting signing from fetching (protocol §9.5) comes in phase 7.
+
+Every machine runs the same `agm` binary. It is one static file; nothing else is installed, apart from `git` (phase 5) and, for ISO images, `xorriso`.
+
+## 2. The online host
+
+### 2.1 Set it up
+
+```sh
+mkdir -p /srv/agm-online/inputs && cd /srv/agm-online
+```
+
+`agm.toml`, in the online directory (`--online`, default `./agm-online`):
+
+```toml
+[repository.crates-io]
+kind      = "cargo"
+lockfiles = ["inputs/**/Cargo.lock"]   # the projects to support, exactly
+pins      = []                         # crates to carry with their whole closure
+
+[channel.weekly]
+cadence = "weekly"
+overlap = 4            # a site up to 3 releases behind still applies the next one
+seed    = "quarterly"
+```
+
+- **Lockfiles** are the way to say what a site needs. Copy each project's `Cargo.lock` under `inputs/`. Each entry is mirrored exactly as named; nothing else is added (decision 30). A project the site later changes needs its new lockfile here.
+- **Pins** (`"tokio@1.40"`, `"serde@=1.0.210"`) carry a crate with every dependency it could need, optional ones included. That is large: one pin can bring hundreds of crates (DESIGN §7.3). Prefer lockfiles.
+- **Configure the channel before the first export.** Releases are numbered per channel; the first one carries everything.
+
+The signing key. It signs every volume, so it decides what every site accepts:
+
+```sh
+agm keygen --user-id "Mirror signing <ops@example.org>" \
+    --secret /srv/agm-keys/signer.key --certificate /srv/agm-keys/signer.pgp
+```
+
+It prints the key's fingerprint. Write it down: each site confirms it on paper (§3.1). Keep `signer.key` readable only by the operator (`agm` writes it mode 0600), and keep a copy offline, in a safe. A lost key means new trust on every site; a stolen key means revoking it on every site (`agm trust revoke`).
+
+### 2.2 Each release
+
+```sh
+agm sync   --online /srv/agm-online
+agm plan   --online /srv/agm-online
+agm export --online /srv/agm-online --channel weekly --to /media/out --media iso:dvd
+agm sign   --key /srv/agm-keys/signer.key --at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" /media/out/agm-*-v1
+```
+
+- **`sync`** fetches what the selection needs: the index files, the `.crate` files and, once every `names_refresh` (7 days), the crates.io database dump for the list of crate names. The dump is a 2.5 GB download, read as it streams and never stored. Later syncs ask only for what changed.
+  - It fails, and saves nothing, when a lockfile entry or a pin cannot be selected, and lists what is missing. A dependency deeper in a pin's closure that cannot be met (usually behind a yanked crate) is left out with a note.
+- **`plan`** builds the snapshot. It prints `unchanged` when nothing moved.
+- **`export`** writes one or more volumes, `agm-<time>-<id>-v<n>`. `--media` checks them against the medium (`exfat`, `ntfs`, `iso:cd`, `iso:dvd`, `iso:bd25`, …); `--volume-size` splits a large export. It writes nothing when nothing changed since the channel's last release.
+- **`sign`** signs one volume; run it for each. `--at` is the signing time, which every site checks against its trust policy. It prints a digest (`TMJYX-M7TNG-CTFTA-8KAEM`): a site that checks digests on paper (`docs/modes.md` §3.1) imports with `--expect-digest`.
+
+A seed, for a new site or one that fell further behind than the overlap, is the same with `--seed` instead of `--channel weekly`. A site can start from a seed or from the channel's first release.
+
+### 2.3 Media
+
+- **Copy to a filesystem:** `agm copy <volume-dir> <medium>` copies and checks the copy.
+- **An ISO image:** `agm iso <volume-dir>` writes `<volume-dir>.iso` through `xorriso`, to burn on write-once media. A file of 4 GiB or more is cut into parts on ISO; import joins them, and `agm join` does it beforehand for a scanner that wants whole files.
+
+In mode 0, media travel one way: a medium that comes back is an outbound channel. Burn write-once discs, or use media that never return.
+
+### 2.4 Keep it healthy
+
+- `agm verify --online /srv/agm-online` re-hashes every blob and fetches damaged ones again.
+- `agm gc --online /srv/agm-online` applies the `[history]` retention and removes what nothing needs.
+- Back up the online directory and the key. The online side keeps no site state, but its history numbers the snapshots every site follows, and a site ignores a snapshot numbered below its own: an online directory started afresh would begin again at #1, which no existing site applies.
+
+## 3. A new site
+
+### 3.1 The first medium
+
+The first medium carries a bootstrap directory beside the volumes:
+
+```sh
+agm bootstrap --to /media/out --key /srv/agm-keys/signer.key
+```
+
+It holds the `agm` binary (`--binary x86_64-linux=<path>` for other platforms), the signer's certificate, their `SHA256SUMS`, signed, and a `README.txt` with the steps below. It prints the binary's SHA-256 and the fingerprint. **Send both to the site out of band**, by phone or on paper: the medium alone proves nothing.
+
+### 3.2 On the site
+
+```sh
+sha256sum bootstrap/agm-x86_64-linux          # must be the value received out of band
+install -m 0755 bootstrap/agm-x86_64-linux /usr/local/bin/agm
+agm init  --site lab --store /srv/agm-store
+agm trust add --store /srv/agm-store --label signer \
+    --at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" bootstrap/signer.pgp   # confirm the printed fingerprint
+agm import --store /srv/agm-store /media/in/agm-*-v1
+agm status --store /srv/agm-store
+```
+
+- `init` creates the store and the site's CA, in `<store>/ca/`: `ca.pem`, `ca.key` (never leaves the site) and `trust-setup.sh`, the client instructions (§5).
+- The first volume subscribes the site to its repositories; `agm subscribe` and `agm unsubscribe` change that later.
+- `import` checks the signatures against the trust policy, stages the files, and applies every transition whose base the site has. One that waits for another (`waiting 1`) applies when that one arrives; `status` shows each repository's sequence number and live root.
+- With an `sqv` that knows ML-DSA (1.6 or later), the rest of `bootstrap/` can be checked too: `sqv --keyring signer.pgp SHA256SUMS.sig SHA256SUMS && sha256sum -c SHA256SUMS`.
+
+## 4. Each release, on the site
+
+```sh
+agm import --store /srv/agm-store /media/in/agm-*
+```
+
+- Import the volumes in any order: each waits for its base. A volume the site already has, or an older one, is ignored, never rolled back to.
+- **One process opens the store at a time.** Stop `agm serve` around an import and start it again: seconds of downtime. A site that cannot afford them serves the static tree (§6.2), which does not hold the store.
+- `agm import --watch <dir>` imports volumes as they land, from a one-way link (`--once` for a timer).
+- **Holes:** a file a scanner removed, or a damaged one, becomes a hole. The snapshot still goes live; cargo's index hides the versions that need a hole, and a request for one gets `410 Gone`. `agm holes` lists them. A late, intact copy of the same volume, imported again, fills them.
+- Then refresh what serves: restart `agm serve`, or write a new static generation (§6.2).
+
+## 5. Clients
+
+Clients use their default configuration. They need two things:
+
+- **Names:** the mirrored hosts (`index.crates.io`, `static.crates.io`) resolve to the server. `agm serve --store /srv/agm-store --print-dns <hosts|dnsmasq|unbound|bind> --address <server-ip>` prints them for an existing DNS server, or for `/etc/hosts`.
+- **Trust:** the site CA. `<store>/ca/trust-setup.sh` holds the certificate and one line per platform: `update-ca-certificates` on Debian and Ubuntu, the macOS keychain, the Windows store, Firefox, and the variables of tools that keep their own list (`CARGO_HTTP_CAINFO`, `PIP_CERT`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`). Check its fingerprint against the one `agm init` printed.
+
+Then `cargo fetch` and `cargo build` work unchanged. A crate that is not mirrored fails with Cargo's own "no matching package named …".
+
+## 6. Serving
+
+### 6.1 `agm serve`
+
+```sh
+agm serve --store /srv/agm-store --listen 0.0.0.0:443
+```
+
+It answers every mirrored host over HTTPS, issuing each host's certificate from the site CA, and records what clients asked for and did not find in `<store>/logs/wishlist.log`, and requests for holes in `<store>/logs/blocked.log`.
+
+### 6.2 The static tree and a web server
+
+```sh
+agm static --store /srv/agm-store --to /srv/agm-www --keep 2
+agm static web-config --nginx --store /srv/agm-store --to /srv/agm-www \
+    --certs /etc/agm/certs --access-log /var/log/nginx/agm-access.log > /etc/nginx/agm.conf
+nginx -s reload
+```
+
+- `agm static` writes what `agm serve` answers as plain files: a new generation, then `current` switched to it. Run it after each import; `--keep` removes older generations.
+- `web-config --nginx` writes the server blocks for nginx's `http` block, one per host, naming the generation, so `nginx -s reload` is the switch. A host without `<host>.pem` and `<host>.key` in `--certs` gets them issued by the site CA. Hosts the site does not mirror are refused at the TLS handshake.
+- Include it from nginx's `http` block. A minimal `nginx.conf` for a machine that serves only the mirror:
+
+```nginx
+events {}
+http {
+    access_log off;    # the generated servers log to --access-log
+    include /etc/nginx/agm.conf;
+}
+```
+
+- Misses go to the wishlist from the web server's log: `agm wishlist --store /srv/agm-store --from-log /var/log/nginx/agm-access.log`.
+
+## 7. What a site wants
+
+In mode 0 nothing goes back digitally. `<store>/logs/wishlist.log` lists the URLs clients missed; a person reads it and decides, and the request reaches the online side the way the organisation allows (on paper, for instance): a lockfile to add under `inputs/`, or a pin. The next release carries it. The feedback mode, with paper state lines and `report.json`, is phase 6.
+
+## 8. Keeping the site healthy
+
+- `agm verify --store /srv/agm-store` checks the store's invariant and the closure rule of each served index.
+- `agm gc --store /srv/agm-store` removes what no kept snapshot needs; import runs it too.
+- `agm backup --store /srv/agm-store --to <dir>` makes a consistent copy while nothing else has the store open.
+- Keep the site's clock roughly right: the certificates it issues depend on it.
+
+## 9. Updating `agm`
+
+- **Online:** replace the binary; the stores carry a format version, and a newer store is refused by an older `agm` rather than misread.
+- **On a site:** a new `agm` travels as an ordinary `http` repository named `agm` that mirrors the release binaries (`agm-<arch>-<os>`); `agm self-update --store /srv/agm-store` installs the one for its platform from the live snapshot. Without that repository, a new bootstrap medium does the same, checked the same way (§3.1).
+
+## 10. Disk
+
+- **Online:** the store holds every blob of the kept history. For a lockfile-driven repository, that is the `.crate` files the lockfiles name plus their index files: tens to hundreds of MB for a project of a few hundred crates. Pins can add far more (§2.1).
+- **A volume:** what changed since the oldest release of the overlap window; the first release and seeds carry everything.
+- **A site:** its store, plus staging while an import runs. The static tree, if used, adds a second copy of the served files in its pool; generations link to the pool (`--link hardlink`), so each new generation costs little.

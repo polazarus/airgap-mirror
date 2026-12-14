@@ -911,7 +911,7 @@ The phase:
 
 Whichever phase first brings content a site wants (2a or 2b). The MVP is cargo across the gap (decision 29), so these come after phase 2a:
 
-- an operator guide: what to run on which machine, in what order, for the small and the larger deployment (proposal §2);
+- an operator guide: what to run on which machine, in what order, for the small and the larger deployment (proposal §2): [`docs/operator.md`](docs/operator.md) (D1);
 - packaging: systemd units (a timer for `sync` and `export`, a service for `serve`, stopped around each import since one process opens the store) and rotation of the wishlist and blocked logs;
 - a licence (§11.2);
 - a dry run by the guide, from a real lockfile online to `cargo fetch` on the site (D4).

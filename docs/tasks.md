@@ -2,7 +2,7 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a is done (DESIGN §11.3). First the MVP, cargo across the gap (decision 29): D1, D2, D4, with D3 when the owner chooses the licence and R35 with the first push. Then phase 2b, starting with B1, a written study. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
+**Order.** Phase 2a is done (DESIGN §11.3). First the MVP, cargo across the gap (decision 29): D2, D4, with D3 when the owner chooses the licence and R35 with the first push. Then phase 2b, starting with B1, a written study. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
 
 ## Open
 
@@ -41,7 +41,6 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 
 ### Before the first deployment (DESIGN §11.3)
 
-- [ ] **D1. Operator guide** (`docs/operator.md`): what to run on which machine, in what order, for the small and the larger deployment of proposal §2: setting up the online side and a site, the disk each needs (a full apt suite's, computed as B11 says), the first seed, regular releases, transport, holes and repairs, backup, and updating `agm`. Importing on a site that serves: stop `agm serve`, import, start it (one process opens the store), or serve the static tree (A12). From the rehearsal (DESIGN §11.3): configure the channel before the first `export --channel`; a new site starts from the channel's first release or a seed, either works (R44); `agm sign --at` takes the signing time (`date -u +%FT%TZ`); the first sync downloads the 2.5 GB db-dump (streamed, no disk; again every `names_refresh`); the site's `agm` comes from `bootstrap/` and later from `agm self-update`; clients need the hosts lines and the CA (`trust-setup.sh`, or `CARGO_HTTP_CAINFO`); and an nginx example whose `http` block turns off the default access log (`access_log off;`, the generated servers log their own) and, when nginx runs as root without a `nobody` user, sets `user`.
 - [ ] **D2. Packaging:** systemd units (a timer for `sync`, `plan` and `export`; a service for `serve`, stopped around each import, since one process opens the store), log rotation for the wishlist and blocked logs, and the files' modes and owners. Document them in D1.
 - [ ] **D4. A dry run of the MVP, by the guide.** Follow D1 as written, step by step, with no step taken that it does not say: one online side and one site, as two Unix users sharing nothing but the medium (or two machines), a cargo repository from a real lockfile, the seed on an ISO, a second release carrying only what changed, and the real `cargo fetch` on the site through `agm serve`, then through the static tree and nginx. Every step the guide gets wrong or leaves out is fixed in the guide, or becomes a task. *Done when* a second run by the corrected guide goes through without a fix, and DESIGN §11.3 records it.
 - [ ] **D3. A licence.** *Needs the owner's decision.* Then add the `LICENSE` file, the `license` field of every crate, and its line in `deny.toml`.
@@ -144,3 +143,7 @@ Each line is one commit; `git log` has the details.
 - **A18** `agm wishlist --from-log FILE [--host NAME]` (`src/access_log.rs`): common and combined lines, with `host[:port]` first or `--host`; each `GET`/`HEAD` `404` goes through `agm serve`'s own `FileLog` filter. `web-config --access-log FILE` writes that format from nginx. Tested: the parser on each form and each kind of bad line; after the nginx equivalence run, the wishlist gains exactly the lines `agm serve` would have written for the same requests.
 - **A14** phase 2a closed: docs read against the code, protocol §12 corrected for crates at their download path, the status and what is not yet done recorded in DESIGN §11.3, CI checked to run the fixtures, determinism and client tests, with nginx.
 - **A16** cargo downloads are served where Cargo asks for them: with the published `config.json` (`"dl": "https://static.crates.io/crates"`, no markers) Cargo requests `crates/<n>/<v>/download`, so `crate_url` builds that URL and the snapshot serves the file there; a volume still names it `<n>-<v>.crate` (protocol §5.2). Found by A11's real client, whose downloads got `404`s from the `<n>-<v>.crate` paths.
+
+### Before the first deployment (D1–D4)
+
+- **D1** the operator guide, `docs/operator.md`: machines, the online host (configuration, key, each release, media), a new site from the bootstrap medium, each release on the site, clients (names and the CA), `agm serve` and the static tree behind nginx, the wishlist in mode 0, health, updating `agm`, disk. Written from the rehearsal (DESIGN §11.3); D4 checks it.
