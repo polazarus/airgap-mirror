@@ -62,14 +62,14 @@ It prints the key's fingerprint. Write it down: each site confirms it on paper (
 agm sync   --online /srv/agm-online
 agm plan   --online /srv/agm-online
 agm export --online /srv/agm-online --channel weekly --to /media/out --media iso:dvd
-agm sign   --key /srv/agm-keys/signer.key --at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" /media/out/agm-*-v1
+agm sign   --key /srv/agm-keys/signer.key --at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" /media/out
 ```
 
 - **`sync`** fetches what the selection needs: the index files, the `.crate` files and, once every `names_refresh` (7 days), the crates.io database dump for the list of crate names. The dump is a 2.5 GB download, read as it streams and never stored. Later syncs ask only for what changed.
   - It fails, and saves nothing, when a lockfile entry or a pin cannot be selected, and lists what is missing. A dependency deeper in a pin's closure that cannot be met (usually behind a yanked crate) is left out with a note.
 - **`plan`** builds the snapshot. It prints `unchanged` when nothing moved.
 - **`export`** writes one or more volumes, `agm-<time>-<id>-v<n>`. `--media` checks them against the medium (`exfat`, `ntfs`, `iso:cd`, `iso:dvd`, `iso:bd25`, …); `--volume-size` splits a large export. It writes nothing when nothing changed since the channel's last release.
-- **`sign`** signs one volume; run it for each. `--at` is the signing time, which every site checks against its trust policy. It prints a digest (`TMJYX-M7TNG-CTFTA-8KAEM`): a site that checks digests on paper (`docs/modes.md` §3.1) imports with `--expect-digest`.
+- **`sign`** signs each volume it is given; a directory, such as the medium, stands for the volumes in it. Export each release to an empty medium, so only its volumes are signed. `--at` is the signing time, which every site checks against its trust policy. It prints a digest (`TMJYX-M7TNG-CTFTA-8KAEM`): a site that checks digests on paper (`docs/modes.md` §3.1) imports with `--expect-digest`, one volume at a time.
 
 A seed, for a new site or one that fell further behind than the overlap, is the same with `--seed` instead of `--channel weekly`. A site can start from a seed or from the channel's first release.
 
@@ -109,7 +109,7 @@ install -m 0755 bootstrap/agm-x86_64-linux /usr/local/bin/agm
 agm init  --site lab --store /srv/agm-store
 agm trust add --store /srv/agm-store --label signer \
     --at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" bootstrap/signer.pgp   # confirm the printed fingerprint
-agm import --store /srv/agm-store /media/in/agm-*-v1
+agm import --store /srv/agm-store /media/in
 agm status --store /srv/agm-store
 ```
 
@@ -121,10 +121,10 @@ agm status --store /srv/agm-store
 ## 4. Each release, on the site
 
 ```sh
-agm import --store /srv/agm-store /media/in/agm-*
+agm import --store /srv/agm-store /media/in
 ```
 
-- Import the volumes in any order: each waits for its base. A volume the site already has, or an older one, is ignored, never rolled back to.
+- `import` takes volume directories, or directories that hold them, such as the medium. Import the volumes in any order, in one run or several: each waits for its base. One that fails does not stop the others. A volume the site already has, or an older one, is ignored, never rolled back to.
 - **One process opens the store at a time.** Stop `agm serve` around an import and start it again: seconds of downtime. A site that cannot afford them serves the static tree (§6.2), which does not hold the store.
 - `agm import --watch <dir>` imports volumes as they land, from a one-way link (`--once` for a timer).
 - **Holes:** a file a scanner removed, or a damaged one, becomes a hole. The snapshot still goes live; cargo's index hides the versions that need a hole, and a request for one gets `410 Gone`. `agm holes` lists them. A late, intact copy of the same volume, imported again, fills them.

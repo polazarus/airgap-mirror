@@ -170,11 +170,11 @@ enum OnlineSubcommands {
         #[arg(long)]
         hedge: bool,
     },
-    /// Add a signature to a signed volume (protocol §9.1).
+    /// Add a signature to signed volumes (protocol §9.1).
     Cosign {
-        /// Volume directory that holds volume.json and volume.json.sig.
-        #[arg(value_name = "VOLUME-DIR")]
-        volume: PathBuf,
+        /// Volume directories that hold volume.json and volume.json.sig.
+        #[arg(value_name = "VOLUME-DIR", required = true)]
+        volumes: Vec<PathBuf>,
         /// Armored secret key file.
         #[arg(long, value_name = "PATH")]
         key: PathBuf,
@@ -182,11 +182,12 @@ enum OnlineSubcommands {
         #[arg(long, value_name = "TIME")]
         at: String,
     },
-    /// Sign an exported volume.
+    /// Sign exported volumes, each with the same signing time.
     Sign {
-        /// Volume directory that holds volume.json.
-        #[arg(value_name = "VOLUME-DIR")]
-        volume: PathBuf,
+        /// Volume directories that hold volume.json, or directories that
+        /// hold volumes, such as the medium of an export.
+        #[arg(value_name = "VOLUME-DIR", required = true)]
+        volumes: Vec<PathBuf>,
         /// Armored secret key file.
         #[arg(long, value_name = "PATH")]
         key: PathBuf,
@@ -286,14 +287,16 @@ enum OfflineSubcommands {
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
         store: PathBuf,
     },
-    /// Verify and import a volume from a transfer medium.
+    /// Verify and import volumes from a transfer medium.
     Import {
-        /// Volume directory that holds volume.json.
+        /// Volume directories that hold volume.json, or directories that
+        /// hold volumes, such as a medium, in any order: one that waits for
+        /// another applies when it arrives.
         #[arg(
             value_name = "VOLUME-DIR",
             required_unless_present_any = ["drop_pending", "watch"]
         )]
-        volume: Option<PathBuf>,
+        volumes: Vec<PathBuf>,
         /// Offline store directory.
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
         store: PathBuf,
@@ -301,11 +304,11 @@ enum OfflineSubcommands {
         #[arg(long)]
         no_verify: bool,
         /// Drop every staged volume that is still waiting, and its files.
-        #[arg(long, conflicts_with_all = ["volume", "watch"])]
+        #[arg(long, conflicts_with_all = ["volumes", "watch"])]
         drop_pending: bool,
         /// Import volumes as they land in this directory, from a one-way
         /// link: each once it has settled, again when late files arrive.
-        #[arg(long, value_name = "DIR", conflicts_with = "volume")]
+        #[arg(long, value_name = "DIR", conflicts_with = "volumes")]
         watch: Option<PathBuf>,
         /// With --watch: how long to wait for a volume's missing files
         /// before importing it with holes, such as "1 day".
@@ -318,7 +321,7 @@ enum OfflineSubcommands {
         #[arg(long, requires = "watch")]
         once: bool,
         /// The digest `agm sign` printed, copied by hand: the import is
-        /// refused unless volume.json matches it.
+        /// refused unless volume.json matches it. One volume only.
         #[arg(long, value_name = "DIGEST")]
         expect_digest: Option<String>,
         /// How long a staged volume may wait for its base, such as
@@ -650,8 +653,8 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
                 reference_time.as_deref(),
             )
         }
-        OnlineSubcommands::Sign { volume, key, at } => run_sign(volume, key, at, false),
-        OnlineSubcommands::Cosign { volume, key, at } => run_sign(volume, key, at, true),
+        OnlineSubcommands::Sign { volumes, key, at } => run_sign(volumes, key, at, false),
+        OnlineSubcommands::Cosign { volumes, key, at } => run_sign(volumes, key, at, true),
         OnlineSubcommands::Statement(command) => run_statement(command),
         OnlineSubcommands::Bootstrap { to, key, binaries } => run_bootstrap(to, key, binaries),
         OnlineSubcommands::Keygen {
@@ -713,29 +716,33 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
         OfflineSubcommands::Subscribe { repository, store } => run_subscribe(repository, store),
         OfflineSubcommands::Unsubscribe { repository, store } => run_unsubscribe(repository, store),
         OfflineSubcommands::Import {
-            volume,
+            volumes,
             store,
             no_verify,
-            drop_pending,
+            // Clap keeps it apart from volumes and --watch.
+            drop_pending: _,
             pending_retention,
             expect_digest,
             watch,
             settle,
             interval,
             once,
-        } => match volume {
-            Some(volume) if !drop_pending => match check_digest(volume, expect_digest.as_deref()) {
-                Ok(()) => run_import(volume, store, !no_verify, *pending_retention),
-                Err(message) => fail(&message),
-            },
-            None if watch.is_some() => run_watch(
+        } => match volumes.as_slice() {
+            [] if watch.is_some() => run_watch(
                 watch.as_deref().unwrap_or(Path::new(".")),
                 store,
                 *settle,
                 *interval,
                 *once,
             ),
-            _ => run_drop_pending(store),
+            [] => run_drop_pending(store),
+            _ => run_import(
+                volumes,
+                store,
+                !no_verify,
+                *pending_retention,
+                expect_digest.as_deref(),
+            ),
         },
         OfflineSubcommands::Status { repository, store } => {
             run_status(repository.as_deref(), store)
@@ -961,15 +968,39 @@ fn run_drop_pending(store_dir: &Path) -> ExitCode {
 }
 
 fn run_import(
-    volume_dir: &Path,
+    paths: &[PathBuf],
     store_dir: &Path,
     verify: bool,
     pending_retention: jiff::SignedDuration,
+    expect_digest: Option<&str>,
 ) -> ExitCode {
-    let report = match import::run(volume_dir, store_dir, verify) {
-        Ok(report) => report,
+    let volume_dirs = match volume_dirs(paths) {
+        Ok(dirs) => dirs,
         Err(message) => return fail(&message),
     };
+    if volume_dirs.len() > 1 && expect_digest.is_some() {
+        return fail(&"--expect-digest names one volume; import the others in their own run");
+    }
+    // Each volume in turn; one that fails does not stop the others, which
+    // may not need it.
+    let mut status = ExitCode::SUCCESS;
+    for volume_dir in &volume_dirs {
+        if volume_dirs.len() > 1 && !write_stdout(&volume_dir.display().to_string()) {
+            return ExitCode::FAILURE;
+        }
+        let imported = check_digest(volume_dir, expect_digest)
+            .and_then(|()| import::run(volume_dir, store_dir, verify));
+        let ok = match imported {
+            Ok(report) => print_import(&report),
+            Err(message) => {
+                write_stderr(&message);
+                false
+            }
+        };
+        if !ok {
+            status = ExitCode::FAILURE;
+        }
+    }
     // Staged copies of what applied, and volumes that waited too long, go
     // (protocol §6.3 step 8, §6.4).
     match ImportStore::open(store_dir)
@@ -982,9 +1013,15 @@ fn run_import(
         Ok(_) => {}
         Err(error) => return fail(&error),
     }
+    status
+}
+
+/// Print what one import did; `false` when it failed, or its lines could
+/// not be written.
+fn print_import(report: &import::Report) -> bool {
     for line in &report.lines {
         if !write_stdout(line) {
-            return ExitCode::FAILURE;
+            return false;
         }
     }
     if let Some(signer) = &report.signer {
@@ -993,14 +1030,7 @@ fn run_import(
     for note in &report.notes {
         write_stderr(note);
     }
-    if !write_stdout(&report.summary()) {
-        return ExitCode::FAILURE;
-    }
-    if report.ok() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    write_stdout(&report.summary()) && report.ok()
 }
 
 /// Print `ok: <n> repositories, <m> roots, <k> blobs`, or every problem
@@ -1683,10 +1713,45 @@ fn write_new(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Sign `volume.json`, replacing `volume.json.sig`, or with `cosign`
-/// append to it: the existing file must hold a signature, and none by
-/// this key.
-fn run_sign(volume_dir: &Path, key: &Path, at: &str, cosign: bool) -> ExitCode {
+/// The volume directories `paths` name, in the order given: a path that
+/// holds `volume.json` is one; any other stands for the volumes directly
+/// inside it, in name order (protocol §6).
+///
+/// # Errors
+/// Returns the message for stderr when a path cannot be read or holds no
+/// volume.
+fn volume_dirs(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let mut dirs = Vec::new();
+    for path in paths {
+        if path.join(VOLUME_FILE).is_file() {
+            dirs.push(path.clone());
+            continue;
+        }
+        let entries =
+            fs::read_dir(path).map_err(|error| format!("reading {}: {error}", path.display()))?;
+        let mut inside = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("reading {}: {error}", path.display()))?;
+            if entry.path().join(VOLUME_FILE).is_file() {
+                inside.push(entry.path());
+            }
+        }
+        if inside.is_empty() {
+            return Err(format!(
+                "{} holds no {VOLUME_FILE}, and no volume directory",
+                path.display()
+            ));
+        }
+        inside.sort();
+        dirs.extend(inside);
+    }
+    Ok(dirs)
+}
+
+/// Sign each volume's `volume.json`, replacing `volume.json.sig`, or with
+/// `cosign` append to it: the existing file must hold a signature, and none
+/// by this key. Stops at the first volume that fails.
+fn run_sign(paths: &[PathBuf], key: &Path, at: &str, cosign: bool) -> ExitCode {
     // The signature is over the exact bytes of `volume.json`, and `rPGP`
     // stamps it with its own clock; the CLI reads none. `--at` is checked
     // here so a mistyped time fails before a signature exists.
@@ -1701,63 +1766,77 @@ fn run_sign(volume_dir: &Path, key: &Path, at: &str, cosign: bool) -> ExitCode {
         Ok(key) => key,
         Err(error) => return fail(&error),
     };
-    let manifest = volume_dir.join(VOLUME_FILE);
-    let bytes = match fs::read(&manifest) {
-        Ok(bytes) => bytes,
-        Err(error) => return fail(&format!("reading {}: {error}", manifest.display())),
+    let volumes = match volume_dirs(paths) {
+        Ok(volumes) => volumes,
+        Err(message) => return fail(&message),
     };
+    for volume_dir in &volumes {
+        let printed = match sign_volume(volume_dir, &key, cosign) {
+            // Several volumes: each one's lines under its name.
+            Ok(text) if volumes.len() > 1 => format!("{}\n{text}", volume_dir.display()),
+            Ok(text) => text,
+            Err(message) => return fail(&message),
+        };
+        if !write_stdout(&printed) {
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Sign, or with `cosign` add a signature to, the volume in `volume_dir`,
+/// and return what to print: the signature's size, the signer and the
+/// digest.
+fn sign_volume(volume_dir: &Path, key: &SigningKey, cosign: bool) -> Result<String, String> {
+    let manifest = volume_dir.join(VOLUME_FILE);
+    let bytes =
+        fs::read(&manifest).map_err(|error| format!("reading {}: {error}", manifest.display()))?;
     let path = volume_dir.join(SIGNATURE_FILE);
     let mut file = Vec::new();
     if cosign {
-        file = match fs::read(&path) {
-            Ok(existing) => existing,
-            Err(error) => {
-                return fail(&format!(
-                    "reading {}: {error}; `agm sign` the volume first",
-                    path.display()
-                ));
-            }
-        };
-        let certificate = match key.certificate_armored() {
-            Ok(certificate) => certificate,
-            Err(error) => return fail(&error),
-        };
+        file = fs::read(&path).map_err(|error| {
+            format!(
+                "reading {}: {error}; `agm sign` the volume first",
+                path.display()
+            )
+        })?;
+        let certificate = key
+            .certificate_armored()
+            .map_err(|error| error.to_string())?;
         match agm_sign::verify_detached(&file, &bytes, &certificate, &[]) {
             Ok(_) => {
-                return fail(&format!(
+                return Err(format!(
                     "{} already holds a signature by {}",
                     path.display(),
                     key.fingerprint()
                 ));
             }
             Err(agm_sign::Error::NotSignedByCertificate) => {}
-            Err(error) => return fail(&format!("{}: {error}", path.display())),
+            Err(error) => return Err(format!("{}: {error}", path.display())),
         }
     }
-    let signature = match key.sign_detached(&bytes) {
-        Ok(signature) => signature,
-        Err(error) => return fail(&error),
-    };
-    file.extend(signature);
+    file.extend(
+        key.sign_detached(&bytes)
+            .map_err(|error| error.to_string())?,
+    );
     if file.len() > agm_sign::MAX_SIGNATURE {
-        return fail(&format!(
+        return Err(format!(
             "{} would exceed {} bytes",
             path.display(),
             agm_sign::MAX_SIGNATURE
         ));
     }
     let signature = file;
-    if let Err(error) = write_atomic(&path, &signature) {
-        return fail(&format!("writing {}: {error}", path.display()));
-    }
+    write_atomic(&path, &signature)
+        .map_err(|error| format!("writing {}: {error}", path.display()))?;
     // The digest an operator may carry to the offline side on paper
     // (modes.md §3.1, `agm import --expect-digest`).
-    finish(write_stdout(&format!(
+    Ok(format!(
         "signed {} bytes as {}\ndigest {}",
         signature.len(),
         key.fingerprint(),
         volume_digest(&bytes)
-    )))
+    ))
 }
 
 /// The state document of `repository` below the store directory, refusing a
@@ -2100,7 +2179,7 @@ mod tests {
                 Ok(Cli {
                     offline: OfflineCommands {
                         command: Some(OfflineSubcommands::Import {
-                            volume: Some(volume),
+                            volumes,
                             store,
                             no_verify: false,
                             drop_pending: false,
@@ -2110,7 +2189,7 @@ mod tests {
                         }),
                     },
                     ..
-                }) if volume == std::path::Path::new("/media/x")
+                }) if volumes == [std::path::Path::new("/media/x")]
                     && pending_retention == jiff::SignedDuration::from_hours(90 * 24)
                     && store == std::path::Path::new(DEFAULT_STORE)
             ),
@@ -2129,14 +2208,14 @@ mod tests {
                 Ok(Cli {
                     offline: OfflineCommands {
                         command: Some(OfflineSubcommands::Import {
-                            volume: Some(volume),
+                            volumes,
                             store,
                             no_verify: true,
                             ..
                         }),
                     },
                     ..
-                }) if volume == std::path::Path::new("/media/x")
+                }) if volumes == [std::path::Path::new("/media/x")]
                     && store == std::path::Path::new("/srv/agm")
             ),
             "`agm import <volume-dir> --store <dir> --no-verify` should parse"
@@ -2146,15 +2225,17 @@ mod tests {
         assert!(matches!(
             Cli::try_parse_from(["agm", "import", "--drop-pending"]),
             Ok(Cli {
-                offline: OfflineCommands {
-                    command: Some(OfflineSubcommands::Import {
-                        volume: None,
-                        drop_pending: true,
-                        ..
-                    }),
-                },
+                offline:
+                    OfflineCommands {
+                        command:
+                            Some(OfflineSubcommands::Import {
+                                ref volumes,
+                                drop_pending: true,
+                                ..
+                            }),
+                    },
                 ..
-            })
+            }) if volumes.is_empty()
         ));
         assert!(Cli::try_parse_from(["agm", "import", "x", "--drop-pending"]).is_err());
         assert!(
@@ -2487,10 +2568,10 @@ mod tests {
                 ]),
                 Ok(Cli {
                     online: OnlineCommands {
-                        command: Some(OnlineSubcommands::Sign { volume, key, at }),
+                        command: Some(OnlineSubcommands::Sign { volumes, key, at }),
                     },
                     ..
-                }) if volume == std::path::Path::new("/media/agm-bundle-v1")
+                }) if volumes == [std::path::Path::new("/media/agm-bundle-v1")]
                     && key == std::path::Path::new("signer.pgp")
                     && at == ADDED_AT
             ),
@@ -2797,7 +2878,7 @@ mod tests {
         fs::create_dir_all(&volume).expect("create");
         fs::write(volume.join(VOLUME_FILE), b"{}").expect("write");
         assert_eq!(
-            run_sign(&volume, &secret, ADDED_AT, false),
+            run_sign(std::slice::from_ref(&volume), &secret, ADDED_AT, false),
             ExitCode::SUCCESS
         );
         let file = fs::read(volume.join(SIGNATURE_FILE)).expect("read");
@@ -2832,7 +2913,7 @@ mod tests {
             .expect("write the key");
 
         assert_eq!(
-            run_sign(&volume, &key_path, ADDED_AT, false),
+            run_sign(std::slice::from_ref(&volume), &key_path, ADDED_AT, false),
             ExitCode::SUCCESS
         );
         let signature = fs::read(volume.join(SIGNATURE_FILE)).expect("read the signature");
@@ -2852,14 +2933,38 @@ mod tests {
             temporary.display()
         );
 
+        // Several volumes at once, each signed: a directory that holds
+        // volumes stands for them (protocol §6).
+        let medium = root.join("medium");
+        let others = [medium.join("agm-x-v1"), medium.join("agm-x-v2")];
+        for (n, other) in others.iter().enumerate() {
+            fs::create_dir_all(other).expect("create");
+            fs::write(other.join(VOLUME_FILE), format!("{{\"n\":{n}}}")).expect("write");
+        }
+        assert_eq!(
+            run_sign(&[medium], &key_path, ADDED_AT, false),
+            ExitCode::SUCCESS
+        );
+        for (n, other) in others.iter().enumerate() {
+            let signature = fs::read(other.join(SIGNATURE_FILE)).expect("read");
+            let certificate = key.certificate_armored().expect("armor");
+            agm_sign::verify_detached(
+                &signature,
+                format!("{{\"n\":{n}}}").as_bytes(),
+                &certificate,
+                &[],
+            )
+            .expect("verify");
+        }
+
         // A volume that is not there and a time that is not RFC 3339 UTC are
         // refused.
         assert_eq!(
-            run_sign(&root.join("absent"), &key_path, ADDED_AT, false),
+            run_sign(&[root.join("absent")], &key_path, ADDED_AT, false),
             ExitCode::FAILURE
         );
         assert_eq!(
-            run_sign(&volume, &key_path, "tomorrow", false),
+            run_sign(std::slice::from_ref(&volume), &key_path, "tomorrow", false),
             ExitCode::FAILURE
         );
 
@@ -2868,15 +2973,15 @@ mod tests {
         let other_path = root.join("cosigner.pgp");
         fs::write(&other_path, other.to_armored().expect("armor")).expect("write the key");
         assert_eq!(
-            run_sign(&volume, &key_path, ADDED_AT, true),
+            run_sign(std::slice::from_ref(&volume), &key_path, ADDED_AT, true),
             ExitCode::FAILURE
         );
         assert_eq!(
-            run_sign(&volume, &other_path, ADDED_AT, true),
+            run_sign(std::slice::from_ref(&volume), &other_path, ADDED_AT, true),
             ExitCode::SUCCESS
         );
         assert_eq!(
-            run_sign(&volume, &other_path, ADDED_AT, true),
+            run_sign(std::slice::from_ref(&volume), &other_path, ADDED_AT, true),
             ExitCode::FAILURE
         );
         let file = fs::read(volume.join(SIGNATURE_FILE)).expect("read the signatures");
@@ -2887,7 +2992,7 @@ mod tests {
         // `agm cosign` needs a signature to add to.
         fs::remove_file(volume.join(SIGNATURE_FILE)).expect("remove");
         assert_eq!(
-            run_sign(&volume, &other_path, ADDED_AT, true),
+            run_sign(std::slice::from_ref(&volume), &other_path, ADDED_AT, true),
             ExitCode::FAILURE
         );
         let _ = fs::remove_dir_all(&root);

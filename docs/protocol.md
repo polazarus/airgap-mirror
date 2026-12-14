@@ -640,7 +640,7 @@ Volumes are written for **exFAT**, **NTFS** and **ISO 9660 images** (optical med
 
 ## 6. Import
 
-`agm import <path>` processes every volume directory found under `<path>`. Volumes may arrive in any order.
+`agm import <path>...` processes each volume directory given, and every volume directory directly inside a `<path>` that is not one itself, in name order. Volumes may arrive in any order. `agm sign` reads its paths the same way.
 
 ### 6.1 Volume checks
 

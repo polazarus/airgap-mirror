@@ -283,6 +283,40 @@ fn weekly_releases_reach_two_sites_and_a_seeded_one() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Site C: the volumes of two releases in one `agm import`, backwards;
+/// returns the site. Site D: the same with a digest, which names one
+/// volume, so nothing is imported.
+fn import_backwards(dir: &Path, week1: &[PathBuf], week2: &[PathBuf]) -> PathBuf {
+    let backwards: Vec<PathBuf> = week1.iter().chain(week2).rev().cloned().collect();
+    let volumes = backwards.as_slice();
+    let site_c = site(dir, "c");
+    assert_eq!(
+        crate::run_import(
+            volumes,
+            &site_c,
+            true,
+            jiff::SignedDuration::from_hours(24),
+            None
+        ),
+        std::process::ExitCode::SUCCESS
+    );
+    assert_eq!(seq(&site_c), 2);
+    // A digest names one volume: with several, nothing is imported.
+    let site_d = site(dir, "d");
+    assert_eq!(
+        crate::run_import(
+            volumes,
+            &site_d,
+            true,
+            jiff::SignedDuration::from_hours(24),
+            Some("6AVP5-YA34C-KY7AK-V6NGQ")
+        ),
+        std::process::ExitCode::FAILURE
+    );
+    assert_eq!(seq(&site_d), 0);
+    site_c
+}
+
 #[test]
 fn a_release_split_across_volumes_applies_in_any_order() {
     let dir = std::env::temp_dir().join(format!("agm-e2e-split-{}", std::process::id()));
@@ -386,7 +420,9 @@ fn a_release_split_across_volumes_applies_in_any_order() {
     assert_eq!(report.applied, 2, "{report:?}");
     assert_eq!(seq(&site_b), 2);
 
-    for site in [&site_a, &site_b] {
+    let site_c = import_backwards(&dir, &week1, &week2);
+
+    for site in [&site_a, &site_b, &site_c] {
         let store = ImportStore::open(site).unwrap();
         let state = store.state("misc").unwrap().unwrap();
         assert!(state.missing.is_empty(), "{:?}", state.missing);
