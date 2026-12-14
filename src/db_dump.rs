@@ -18,8 +18,12 @@ use std::io::{BufRead, BufReader, Read};
 /// Where the dump is published.
 pub(crate) const DUMP_URL: &str = "https://static.crates.io/db-dump.tar.gz";
 
-/// How much of `crates.csv` is read before the dump is refused.
-const MAX_CSV_BYTES: u64 = 256 * 1024 * 1024;
+/// How much of `crates.csv` is read before the dump is refused. The real
+/// one was 1.6 GB on 2026-12-14, most of it readmes, and grows.
+const MAX_CSV_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+/// The longest one record may be: a crate's row holds its whole readme.
+const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
 
 /// How many rows one dump may carry.
 const MAX_ROWS: usize = 2_000_000;
@@ -70,10 +74,7 @@ fn rows(reader: &mut impl Read, visit: &mut dyn FnMut(&str)) -> Result<usize, St
     let mut line = String::new();
     loop {
         line.clear();
-        let read = reader
-            .read_line(&mut line)
-            .map_err(|error| format!("reading {CRATES_CSV}: {error}"))?;
-        if read == 0 {
+        if !record(&mut reader, &mut line)? {
             return Ok(visited);
         }
         if line.trim().is_empty() {
@@ -86,6 +87,32 @@ fn rows(reader: &mut impl Read, visit: &mut dyn FnMut(&str)) -> Result<usize, St
         visited += 1;
         if visited > MAX_ROWS {
             return Err(format!("{CRATES_CSV} has more than {MAX_ROWS} rows"));
+        }
+    }
+}
+
+/// Read one CSV record into `record`: one line, or several when a quoted
+/// field holds newlines, as descriptions and readmes do. Returns `false` at
+/// the end of the stream.
+fn record(reader: &mut impl BufRead, record: &mut String) -> Result<bool, String> {
+    let mut quotes = 0usize;
+    loop {
+        let start = record.len();
+        let read = reader
+            .read_line(record)
+            .map_err(|error| format!("reading {CRATES_CSV}: {error}"))?;
+        if read == 0 {
+            // A quoted field still open at the end is left to `field`.
+            return Ok(start > 0);
+        }
+        quotes += record[start..].bytes().filter(|&b| b == b'"').count();
+        if quotes.is_multiple_of(2) {
+            return Ok(true);
+        }
+        if record.len() > MAX_RECORD_BYTES {
+            return Err(format!(
+                "{CRATES_CSV}: a record longer than {MAX_RECORD_BYTES} bytes"
+            ));
         }
     }
 }
@@ -199,6 +226,24 @@ mod tests {
         );
         assert_eq!(field("1,only", 2).unwrap(), None);
         assert!(field("1,\"unterminated", 1).is_err());
+    }
+
+    #[test]
+    fn a_quoted_field_may_span_lines() {
+        // As the real crates.csv does: a readme over several lines, with a
+        // doubled quote and a comma, before and after the name.
+        let csv = "created_at,description,name,readme\n\
+                   2020,\"one\nline, two\",serde,\"# Serde\n\n\"\"quoted\"\"\n\"\n\
+                   2021,plain,tokio,\n";
+        let mut names = Vec::new();
+        let visited = rows(&mut csv.as_bytes(), &mut |name| {
+            names.push(name.to_string());
+        })
+        .expect("reads");
+        assert_eq!(names, ["serde", "tokio"]);
+        assert_eq!(visited, 2);
+        let error = rows(&mut "name\n\"open\n".as_bytes(), &mut |_| {}).expect_err("open");
+        assert!(error.contains("unterminated"), "{error}");
     }
 
     #[test]

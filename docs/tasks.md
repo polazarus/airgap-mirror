@@ -62,7 +62,7 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 
 Each line is one commit; `git log` has the details.
 
-### Review of 2026-12-11 and the store at scale (R1–R39)
+### Review of 2026-12-11 and the store at scale (R1–R41)
 
 - **R1** import verifies signatures and the trust store before reading anything.
 - **R2** export computes the carried set (protocol §5.1).
@@ -101,6 +101,7 @@ Each line is one commit; `git log` has the details.
 - **R36** the caches at a million files: the tree (1,012 nodes, 54 MiB) never fit the hot half of the 64 MiB node cache, so warm lookups took 182.6 µs; the default budget is now 256 MiB (4.4 µs). Site GC checks reached files against the sorted key list instead of a probe each, 14.5 s to 4.4 s. `scale_check` gained `AGM_SCALE_DB_CACHE_MIB`, `AGM_SCALE_NODE_CACHE_MIB` and the tree's size. Figures in DESIGN §11.3.
 - **R38** tree nodes read in place: `NodeView` (encoded bytes and an offset per entry, one validator shared with `Node::decode`), borrowed `EntryRef` and `AttrRef`; the serve cache and lookup use views. No new crate. Warm lookup at a million files with a 64 MiB cache 182.6 to 68.4 µs, with 256 MiB 4.0 to 3.1 µs. Figures in DESIGN §11.3.
 - **R39** `unsafe_code = "forbid"` for the whole workspace, in `[workspace.lints.rust]`; the per-crate attributes of `agm-sign` and `agm-pki` go. The code had no `unsafe`; now a crate cannot add any.
+- **R41** the real crates.io db-dump read: a `crates.csv` record may span lines (quoted readmes), and the cap rose from 256 MiB to 16 GiB (the real file is 1.6 GB), with 64 MiB per record. Found by the first sync against crates.io; the fixture had neither.
 
 ### Phase 1 (P1–P14)
 
