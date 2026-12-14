@@ -139,7 +139,7 @@ Then `cargo fetch` and `cargo build` work unchanged. A crate that is not mirrore
 agm serve --store /srv/agm-store --listen 0.0.0.0:443
 ```
 
-It answers every mirrored host over HTTPS, issuing each host's certificate from the site CA, and records what clients asked for and did not find in `<store>/logs/wishlist.log`, and requests for holes in `<store>/logs/blocked.log`.
+It answers every mirrored host over HTTPS, issuing each host's certificate from the site CA, and records requests for holes in `<store>/logs/blocked.log`. With `--wishlist`, it also records what clients asked for on a mirrored host and did not find, in `<store>/logs/wishlist.log` (§7); without it, no wishlist is kept.
 
 ### 6.2 The static tree and a web server
 
@@ -162,11 +162,11 @@ http {
 }
 ```
 
-- Misses go to the wishlist from the web server's log: `agm wishlist --store /srv/agm-store --from-log /var/log/nginx/agm-access.log`.
+- For a wishlist (§7), feed it the web server's log: `agm wishlist --store /srv/agm-store --from-log /var/log/nginx/agm-access.log`. Without `--access-log`, and without this, none is kept.
 
 ## 7. What a site wants
 
-In mode 0 nothing goes back digitally. `<store>/logs/wishlist.log` lists the URLs clients missed; a person reads it and decides, and the request reaches the online side the way the organisation allows (on paper, for instance): a lockfile to add under `inputs/`, or a pin. The next release carries it. The feedback mode, with paper state lines and `report.json`, is phase 6.
+In mode 0 nothing goes back digitally. The wishlist is optional and off by default: it records which public packages the site's users looked for, so keep one only if someone will read it (`agm serve --wishlist`, or `agm wishlist --from-log`). `<store>/logs/wishlist.log` then lists the URLs clients missed; a person reads it and decides, and the request reaches the online side the way the organisation allows (on paper, for instance): a lockfile to add under `inputs/`, or a pin. The next release carries it. The feedback mode, with paper state lines and `report.json`, is phase 6.
 
 ## 8. Keeping the site healthy
 
@@ -174,7 +174,7 @@ In mode 0 nothing goes back digitally. `<store>/logs/wishlist.log` lists the URL
 - `agm gc --store /srv/agm-store` removes what no kept snapshot needs; import runs it too.
 - `agm backup --store /srv/agm-store --to <dir>` makes a consistent copy while nothing else has the store open.
 - Keep the site's clock roughly right: the certificates it issues depend on it.
-- `<store>/logs/wishlist.log` and `blocked.log` only grow. Read them, then empty them (`: > <file>`, which works while `agm serve` holds them open), or rotate them with `logrotate`'s `copytruncate`.
+- `<store>/logs/blocked.log` and, if kept, `wishlist.log` only grow. Read them, then empty them (`: > <file>`, which works while `agm serve` holds them open), or rotate them with `logrotate`'s `copytruncate`.
 
 ## 9. Updating `agm`
 

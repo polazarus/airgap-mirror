@@ -913,7 +913,7 @@ candidate-<id>/
 
 ## 10. Wishlist
 
-- **Recording offline:** `agm serve` records a request that ends in 404 only if:
+- **Recording offline** is optional, and off by default: `agm serve --wishlist` turns it on. It records a request that ends in 404 only if:
   - its host is a **mirrored host**,
   - its path is one the owning source recognises, and
   - the package name it names passes the name filter of §11.2. A request for an unknown name, such as an internal crate asked of crates.io by mistake, is never recorded.

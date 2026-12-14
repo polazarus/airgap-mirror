@@ -447,6 +447,10 @@ enum OfflineSubcommands {
         /// With --print-dns: the address clients reach the mirror at.
         #[arg(long, value_name = "IP", requires = "print_dns")]
         address: Option<std::net::IpAddr>,
+        /// Record what clients asked for on a mirrored host and did not
+        /// find, in logs/wishlist.log (off by default).
+        #[arg(long)]
+        wishlist: bool,
     },
 }
 
@@ -659,6 +663,31 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
     }
 }
 
+/// `agm serve`: print the DNS names, or serve.
+fn run_serve(
+    store: &Path,
+    listen: std::net::SocketAddr,
+    print_dns: Option<agm_serve::dns::DnsFormat>,
+    address: Option<std::net::IpAddr>,
+    wishlist: bool,
+) -> ExitCode {
+    if let (Some(format), Some(address)) = (print_dns, address) {
+        return match site::dns(store, format, address) {
+            Ok((text, skipped)) => {
+                for name in skipped {
+                    write_stderr(&format!("skipped {name:?}: not a DNS host name"));
+                }
+                finish(write_stdout(text.trim_end()))
+            }
+            Err(message) => fail(&message),
+        };
+    }
+    match site::serve(store, listen, wishlist) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => fail(&error),
+    }
+}
+
 fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
     match commands {
         OfflineSubcommands::Init { site, store } => match site::init(store, site) {
@@ -741,22 +770,11 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
         },
         OfflineSubcommands::Serve {
             store,
-            print_dns: Some(format),
-            address: Some(address),
-            ..
-        } => match site::dns(store, *format, *address) {
-            Ok((text, skipped)) => {
-                for name in skipped {
-                    write_stderr(&format!("skipped {name:?}: not a DNS host name"));
-                }
-                finish(write_stdout(text.trim_end()))
-            }
-            Err(message) => fail(&message),
-        },
-        OfflineSubcommands::Serve { store, listen, .. } => match site::serve(store, *listen) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => fail(&error),
-        },
+            listen,
+            print_dns,
+            address,
+            wishlist,
+        } => run_serve(store, *listen, *print_dns, *address, *wishlist),
     }
 }
 

@@ -59,7 +59,7 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 
 Each line is one commit; `git log` has the details.
 
-### Review of 2026-12-11 and the store at scale (R1–R46)
+### Review of 2026-12-11 and the store at scale (R1–R47)
 
 - **R1** import verifies signatures and the trust store before reading anything.
 - **R2** export computes the carried set (protocol §5.1).
@@ -104,6 +104,7 @@ Each line is one commit; `git log` has the details.
 - **R44** a seed catches up a site that fell behind: a `null` base matched only an empty site, against protocol §5.1 and §5.6, so a site started from a seed could never take its channel's first (full) release. Protocol §6.3 corrected. Found by the MVP rehearsal.
 - **R45** the client trust setup names `CARGO_HTTP_CAINFO` beside pip's, requests' and Node's variables. Found by the MVP rehearsal.
 - **R46** a store open in another process says so, names `agm serve` and the static tree, instead of redb's "Database already open". Out of D1.
+- **R47** the wishlist is off by default: `agm serve --wishlist` records it; the blocked log is always kept (protocol §10).
 
 ### Phase 1 (P1–P14)
 

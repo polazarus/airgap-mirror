@@ -142,18 +142,24 @@ pub(crate) fn open_site(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec
 pub(crate) struct FileLog {
     /// The hosts the site mirrors: only their misses go to the wishlist.
     hosts: BTreeSet<String>,
-    /// `logs/wishlist.log`.
-    wishlist: Mutex<fs::File>,
+    /// `logs/wishlist.log`, when the wishlist is recorded: `agm serve`
+    /// records it only with `--wishlist` (protocol §10).
+    wishlist: Option<Mutex<fs::File>>,
     /// `logs/blocked.log`.
     blocked: Mutex<fs::File>,
 }
 
 impl FileLog {
-    /// Open, for appending, the logs below `store_dir`.
+    /// Open, for appending, the logs below `store_dir`: the blocked log
+    /// always, the wishlist only if `wishlist` is set.
     ///
     /// # Errors
     /// Returns the message for stderr when a file cannot be opened.
-    pub(crate) fn open(store_dir: &Path, hosts: Vec<String>) -> Result<Self, String> {
+    pub(crate) fn open(
+        store_dir: &Path,
+        hosts: Vec<String>,
+        wishlist: bool,
+    ) -> Result<Self, String> {
         let dir = store_dir.join(LOGS_DIR);
         fs::create_dir_all(&dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
         let open = |name: &str| {
@@ -167,7 +173,11 @@ impl FileLog {
         };
         Ok(Self {
             hosts: hosts.into_iter().collect(),
-            wishlist: open("wishlist.log")?,
+            wishlist: if wishlist {
+                Some(open("wishlist.log")?)
+            } else {
+                None
+            },
             blocked: open("blocked.log")?,
         })
     }
@@ -188,8 +198,11 @@ impl RequestLog for FileLog {
     fn wish(&self, host: &str, path: &str) {
         // Only a miss on a mirrored host is recorded (protocol §10); the
         // path is printable, because the lookup decoded it.
-        if self.hosts.contains(host) && !path.chars().any(char::is_control) {
-            Self::append(&self.wishlist, &format!("https://{host}{path}"));
+        if let Some(wishlist) = &self.wishlist
+            && self.hosts.contains(host)
+            && !path.chars().any(char::is_control)
+        {
+            Self::append(wishlist, &format!("https://{host}{path}"));
         }
     }
 
@@ -218,7 +231,7 @@ pub(crate) fn wishlist_from_log(
         .into_iter()
         .collect();
     drop(site);
-    let log = FileLog::open(store_dir, hosts.iter().cloned().collect())?;
+    let log = FileLog::open(store_dir, hosts.iter().cloned().collect(), true)?;
     let reader = fs::File::open(file)
         .map(std::io::BufReader::new)
         .map_err(|error| format!("{}: {error}", file.display()))?;
@@ -258,14 +271,20 @@ pub(crate) fn dns(
     Ok(agm_serve::dns::snippet(format, &hosts, address))
 }
 
-/// Serve the site in `store_dir` on `listen` until the listener fails.
+/// Serve the site in `store_dir` on `listen` until the listener fails,
+/// recording the wishlist only if `wishlist` is set.
 ///
 /// # Errors
 /// Returns the message for stderr when the site cannot be opened, the
 /// address cannot be bound, or the server stops.
-pub(crate) fn serve(store_dir: &Path, listen: std::net::SocketAddr) -> Result<(), String> {
+pub(crate) fn serve(
+    store_dir: &Path,
+    listen: std::net::SocketAddr,
+    wishlist: bool,
+) -> Result<(), String> {
     let (site, resolver, names) = open_site(store_dir)?;
-    let log = FileLog::open(store_dir, site.hosts().map_err(|error| error.to_string())?)?;
+    let hosts = site.hosts().map_err(|error| error.to_string())?;
+    let log = FileLog::open(store_dir, hosts, wishlist)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -280,4 +299,37 @@ pub(crate) fn serve(store_dir: &Path, listen: std::net::SocketAddr) -> Result<()
             .await
             .map_err(|error| error.to_string())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wishlist_is_recorded_only_when_asked() {
+        let dir = agm_testutil::TestDir::new("site-wishlist");
+        let hosts = vec!["static.crates.io".to_string()];
+        let logs = dir.path().join(LOGS_DIR);
+        let hash = Hash::of(b"removed");
+
+        let log = FileLog::open(dir.path(), hosts.clone(), false).unwrap();
+        log.wish("static.crates.io", "/crates/serde/1.0.0/download");
+        log.blocked("static.crates.io", "/crates/a/1.0.0/download", &hash);
+        drop(log);
+        // Off by default: no wishlist file at all; the blocked log still is.
+        assert!(!logs.join("wishlist.log").exists());
+        assert_eq!(
+            fs::read_to_string(logs.join("blocked.log")).unwrap(),
+            format!("https://static.crates.io/crates/a/1.0.0/download {hash}\n")
+        );
+
+        let log = FileLog::open(dir.path(), hosts, true).unwrap();
+        log.wish("static.crates.io", "/crates/serde/1.0.0/download");
+        log.wish("example.com", "/other");
+        drop(log);
+        assert_eq!(
+            fs::read_to_string(logs.join("wishlist.log")).unwrap(),
+            "https://static.crates.io/crates/serde/1.0.0/download\n"
+        );
+    }
 }

@@ -413,7 +413,7 @@ fn serve_and_fetch(site_b: &Path) {
     assert_eq!(skipped, Vec::<String>::new());
     let (view, resolver, names) = crate::site::open_site(site_b).unwrap();
     assert_eq!(names, vec!["misc".to_string()]);
-    let log = crate::site::FileLog::open(site_b, view.hosts().unwrap()).unwrap();
+    let log = crate::site::FileLog::open(site_b, view.hosts().unwrap(), true).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
