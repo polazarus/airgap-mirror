@@ -909,7 +909,7 @@ The phase:
 
 #### Before the first deployment
 
-Whichever phase first brings content a site wants (2a or 2b). The MVP is cargo across the gap (decision 29), so these come after phase 2a:
+Whichever phase first brings content a site wants (2a or 2b). These were done for cargo after phase 2a (decision 29); the MVP is now cargo, apt, rustup and git (decision 32), so the guide and the dry run are done again once phase 5 is (D5):
 
 - an operator guide: what to run on which machine, in what order, for the small and the larger deployment (proposal §2): [`docs/operator.md`](docs/operator.md) (D1);
 - a licence: `MIT OR Apache-2.0` (§11.2, decision 31, D3);
@@ -1014,6 +1014,7 @@ Decided 2026-12-14:
 29. **The MVP is cargo across the gap:** phase 2a's content, deployable. The operator guide, licence and a dry run by the guide (D1, D3, D4), and CI run once on GitHub (R35), come before phase 2b. Packaging is not in it (the owner's decision, 2026-12-14): the operator runs each step by hand, the import included, as the guide says; systemd units and log rotation wait for a deployment that asks.
 30. **Cargo lockfiles are taken exactly** (2026-12-14, the owner's decision): a lockfile entry is selected as it is named, without a closure, and only required dependencies (normal and build, not optional) count for the closure rule, the served index filter and `agm verify` (§7.1, §7.3). Pins keep the conservative closure. The conservative rule made a 5-crate lockfile 2,262 versions (R43).
 31. **Licence: `MIT OR Apache-2.0`** (2026-12-14, the owner's decision), the usual dual licence of the Rust ecosystem. Both are already allowed for dependencies, so `cargo deny` checks agm's own crates with the same list (D3).
+32. **The MVP has more than cargo** (2026-12-14, the owner's decision; it widens decision 29): cargo, apt, Rust toolchains through rustup (with `github-release`, which phase 3 builds first) and git. In that order: phase 2b (apt), phase 3 without `uv` (`github-release`, `rustup`), phase 5 (git). PyPI (phase 4), `uv` and the planner (phase 2c) come after the MVP. What D1–D4 did for cargo is done again for the whole: the guide gains each kind, and a dry run by the guide covers them all (D5). Cargo alone stays deployable meanwhile.
 
 ## 13. Open questions
 

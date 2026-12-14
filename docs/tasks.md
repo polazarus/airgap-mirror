@@ -2,7 +2,7 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a is done (DESIGN §11.3). The MVP, cargo across the gap (decision 29), has passed its dry run (D4); R35 runs CI with the first push, and R51 comes before a site that runs an older glibc. Then phase 2b, starting with B1, a written study. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
+**Order.** Phase 2a is done (DESIGN §11.3), and cargo alone has passed its dry run (D4); R35 runs CI with the first push, and R51 comes before a site that runs an older glibc. The MVP is cargo, apt, rustup and git (decision 32): phase 2b, starting with B1, a written study; then phase 3 without `uv` (`github-release`, `rustup`) and phase 5 (git), each broken into tasks when it starts; then D5. PyPI, `uv` and the planner (phase 2c) come after. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
 
 ## Open
 
@@ -41,6 +41,7 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 
 ### Before the first deployment (DESIGN §11.3)
 
+- [ ] **D5. The guide and a dry run for the whole MVP** (decision 32). Add apt, rustup and git to `docs/operator.md` as their phases land, then dry-run the guide as D4 did: an apt subset with `apt-get install`, `rustup toolchain install` and `git clone` on the client, beside cargo. *Done when* a second run by the corrected guide goes through without a fix, and DESIGN §11.3 records it.
 - [ ] **R51. A static binary.** The binary needs glibc 2.39, which rules out RHEL 9 (2.34) and Debian 12 (2.36). Build for `x86_64-unknown-linux-musl` (ring builds its C with a musl compiler), check the binary has no dynamic section, make it what `agm bootstrap` ships, and run the e2e tests against it in CI. *Done when* `file` says statically linked, and the bootstrap of a release build carries it.
 
 ### Store at scale
