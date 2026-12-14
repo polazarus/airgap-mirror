@@ -2,7 +2,7 @@
 
 The plan's next steps, broken into tasks, and other open work. The phases are planned in DESIGN §11.3; the tasks here are how they get done. Each task is one commit, with its tests and its docs, and moves to the Done log in that commit. Work that waits for a deployment stays in DESIGN §11.3, "When a deployment asks".
 
-**Order.** Phase 2a is done (DESIGN §11.3). First the MVP, cargo across the gap (decision 29): D2, D4, and R35 with the first push. Then phase 2b, starting with B1, a written study. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
+**Order.** Phase 2a is done (DESIGN §11.3). First the MVP, cargo across the gap (decision 29): D4, and R35 with the first push. Then phase 2b, starting with B1, a written study. R40 measures large blobs at the size this disk allows; no test machine will hold a full mirror (decision 28).
 
 ## Open
 
@@ -41,7 +41,6 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 
 ### Before the first deployment (DESIGN §11.3)
 
-- [ ] **D2. Packaging:** systemd units (a timer for `sync`, `plan` and `export`; a service for `serve`, stopped around each import, since one process opens the store), log rotation for the wishlist and blocked logs, and the files' modes and owners. Document them in D1.
 - [ ] **D4. A dry run of the MVP, by the guide.** Follow D1 as written, step by step, with no step taken that it does not say: one online side and one site, as two Unix users sharing nothing but the medium (or two machines), a cargo repository from a real lockfile, the seed on an ISO, a second release carrying only what changed, and the real `cargo fetch` on the site through `agm serve`, then through the static tree and nginx. Every step the guide gets wrong or leaves out is fixed in the guide, or becomes a task. *Done when* a second run by the corrected guide goes through without a fix, and DESIGN §11.3 records it.
 
 ### Store at scale

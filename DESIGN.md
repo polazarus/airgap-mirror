@@ -912,7 +912,6 @@ The phase:
 Whichever phase first brings content a site wants (2a or 2b). The MVP is cargo across the gap (decision 29), so these come after phase 2a:
 
 - an operator guide: what to run on which machine, in what order, for the small and the larger deployment (proposal §2): [`docs/operator.md`](docs/operator.md) (D1);
-- packaging: systemd units (a timer for `sync` and `export`, a service for `serve`, stopped around each import since one process opens the store) and rotation of the wishlist and blocked logs;
 - a licence: `MIT OR Apache-2.0` (§11.2, decision 31, D3);
 - a dry run by the guide, from a real lockfile online to `cargo fetch` on the site (D4).
 
@@ -964,6 +963,7 @@ Built when a deployment needs them, not before:
 - the `dir` source, `agm ca split`;
 - `agm site run`: import and serving in one process, swapping the served view after each import, so a site with `agm serve` updates without a restart (proposal §8); `/.agm/health`, `/.agm/metrics` and `Cache-Control` for a load balancer or a caching proxy in front (proposal §6);
 - a media station on Windows: free space is read through `statvfs`, Unix only;
+- packaging: systemd units (a timer for `sync`, `plan` and `export`, a service for `serve` stopped around each import, a timed `import --watch --once` where the static tree serves), rotation of the wishlist and blocked logs, the files' modes and owners (D2, moved out of the MVP by decision 29);
 - a single file bigger than a whole volume, travelling in parts across volumes; it is refused now (protocol §5.3), and would need the parts listed in `volume.json`.
 
 ## 12. Decisions
@@ -1007,7 +1007,7 @@ Decided 2026-12-11, after the plan review ([`docs/review-plan.md`](docs/review-p
 Decided 2026-12-14:
 
 28. **No full mirror on a test machine:** no test machine will have the disk for a full apt suite or C5's 100 GB of large blobs. Full size is checked at the real count with tiny payloads (the shrunk suite) and at the real blob size with fewer blobs (R40), and extrapolated from both. The first site that mirrors a full suite measures it on its own hardware. CI runs on GitHub's free runners, which hold the build and the test suite but no scale test.
-29. **The MVP is cargo across the gap:** phase 2a's content, deployable. The operator guide, packaging, licence and a dry run by the guide (D1–D4), and CI run once on GitHub (R35), come before phase 2b.
+29. **The MVP is cargo across the gap:** phase 2a's content, deployable. The operator guide, licence and a dry run by the guide (D1, D3, D4), and CI run once on GitHub (R35), come before phase 2b. Packaging is not in it (the owner's decision, 2026-12-14): the operator runs each step by hand, the import included, as the guide says; systemd units and log rotation wait for a deployment that asks.
 30. **Cargo lockfiles are taken exactly** (2026-12-14, the owner's decision): a lockfile entry is selected as it is named, without a closure, and only required dependencies (normal and build, not optional) count for the closure rule, the served index filter and `agm verify` (§7.1, §7.3). Pins keep the conservative closure. The conservative rule made a 5-crate lockfile 2,262 versions (R43).
 31. **Licence: `MIT OR Apache-2.0`** (2026-12-14, the owner's decision), the usual dual licence of the Rust ecosystem. Both are already allowed for dependencies, so `cargo deny` checks agm's own crates with the same list (D3).
 

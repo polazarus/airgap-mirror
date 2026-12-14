@@ -174,6 +174,7 @@ In mode 0 nothing goes back digitally. `<store>/logs/wishlist.log` lists the URL
 - `agm gc --store /srv/agm-store` removes what no kept snapshot needs; import runs it too.
 - `agm backup --store /srv/agm-store --to <dir>` makes a consistent copy while nothing else has the store open.
 - Keep the site's clock roughly right: the certificates it issues depend on it.
+- `<store>/logs/wishlist.log` and `blocked.log` only grow. Read them, then empty them (`: > <file>`, which works while `agm serve` holds them open), or rotate them with `logrotate`'s `copytruncate`.
 
 ## 9. Updating `agm`
 
