@@ -62,7 +62,7 @@ Two constraints shape this phase. A suite is much more than `Packages` and `pool
 
 Each line is one commit; `git log` has the details.
 
-### Review of 2026-12-11 and the store at scale (R1–R42)
+### Review of 2026-12-11 and the store at scale (R1–R43)
 
 - **R1** import verifies signatures and the trust store before reading anything.
 - **R2** export computes the carried set (protocol §5.1).
@@ -103,6 +103,7 @@ Each line is one commit; `git log` has the details.
 - **R39** `unsafe_code = "forbid"` for the whole workspace, in `[workspace.lints.rust]`; the per-crate attributes of `agm-sign` and `agm-pki` go. The code had no `unsafe`; now a crate cannot add any.
 - **R41** the real crates.io db-dump read: a `crates.csv` record may span lines (quoted readmes), and the cap rose from 256 MiB to 16 GiB (the real file is 1.6 GB), with 64 MiB per record. Found by the first sync against crates.io; the fixture had neither.
 - **R42** the closure on real crates.io: the planner's settle loop ran for ever when a dependent re-added a version it had just removed (removed versions are now skipped, as dropped ones are); the sync follows every requirement, not the first per crate; only a pin or lockfile entry left out fails the sync, naming it, and deeper ones are notes. Found by the MVP rehearsal.
+- **R43** cargo lockfiles taken exactly (decision 30): lockfile entries are selected as named, with no closure and no index fetch beyond their own; optional dependencies no longer count for the overlay filter or `agm verify`. Pins keep the conservative closure. A 5-crate lockfile had closed to 2,262 versions.
 
 ### Phase 1 (P1–P14)
 

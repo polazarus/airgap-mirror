@@ -7,11 +7,13 @@
 //! dependency no kept version meets. The kept lines stay byte-identical
 //! and in upstream order: only whole lines are dropped.
 //!
-//! The dependencies that count are those Cargo resolves for a registry
-//! crate: normal and build ones, optional ones included (the enabled
-//! features are unknown, as in DESIGN §7.3), on every target. Development
-//! dependencies of a registry crate are never resolved, so they never
-//! remove a version. A yanked version that is kept (a lockfile pinned it)
+//! The dependencies that count are those Cargo always resolves for a
+//! registry crate: normal and build ones that are not optional, on every
+//! target (DESIGN §7.1). An optional one counts only when a feature turns
+//! it on, and the features are unknown here, so a missing one does not
+//! remove a version: a lockfile carries only the optional dependencies its
+//! project enables (DESIGN §7.3). Development dependencies of a registry
+//! crate are never resolved, so they never remove a version either. A yanked version that is kept (a lockfile pinned it)
 //! meets a requirement, as it does for a lockfile that names it.
 //!
 //! A line this module cannot read (not UTF-8, not one index entry, a
@@ -216,7 +218,7 @@ fn read_line(file: usize, start: usize, end: usize, raw: &[u8]) -> Option<(Strin
     line.checksum = Hash::from_hex(&entry.checksum).ok();
     let mut readable = line.version.is_some() && line.checksum.is_some();
     for dep in &entry.deps {
-        if dep.kind.as_deref() == Some("dev") {
+        if dep.kind.as_deref() == Some("dev") || dep.optional {
             continue;
         }
         let name = dep.package.as_deref().unwrap_or(&dep.name).to_lowercase();
@@ -313,9 +315,10 @@ mod tests {
     }
 
     #[test]
-    fn dev_dependencies_and_renames_follow_cargo() {
-        // c needs d only for its tests: a missing d does not remove it.
-        // e depends on f under the alias g (`package = "f"`).
+    fn dev_and_optional_dependencies_and_renames_follow_cargo() {
+        // c needs d only for its tests, and h needs z only with a feature:
+        // a missing d or z removes neither. e depends on f under the alias
+        // g (`package = "f"`), for Windows only.
         let c = line(
             "c",
             "1.0.0",
@@ -323,27 +326,42 @@ mod tests {
             &[("d", "^1", "dev")],
         );
         let e = format!(
-            r#"{{"name":"e","vers":"1.0.0","deps":[{{"name":"g","req":"^1","features":[],"optional":true,"default_features":true,"target":"cfg(windows)","kind":"normal","package":"f"}}],"cksum":"{}","features":{{}},"yanked":false}}"#,
+            r#"{{"name":"e","vers":"1.0.0","deps":[{{"name":"g","req":"^1","features":[],"optional":false,"default_features":true,"target":"cfg(windows)","kind":"normal","package":"f"}}],"cksum":"{}","features":{{}},"yanked":false}}"#,
             crate_hash("e", "1.0.0").to_hex()
         ) + "\n";
         let f = line("f", "1.0.0", crate_hash("f", "1.0.0"), &[]);
+        let h = format!(
+            r#"{{"name":"h","vers":"1.0.0","deps":[{{"name":"z","req":"^1","features":[],"optional":true,"default_features":true,"target":null,"kind":"normal"}}],"cksum":"{}","features":{{"z":["dep:z"]}},"yanked":false}}"#,
+            crate_hash("h", "1.0.0").to_hex()
+        ) + "\n";
         let files = [
             file("index.crates.io/1/c", &[c]),
             file("index.crates.io/1/e", &[e]),
             file("index.crates.io/1/f", &[f]),
+            file("index.crates.io/1/h", &[h]),
         ];
         let present: BTreeSet<Hash> = [
             crate_hash("c", "1.0.0"),
             crate_hash("e", "1.0.0"),
             crate_hash("f", "1.0.0"),
+            crate_hash("h", "1.0.0"),
         ]
         .into();
         assert_eq!(filter_index(&files, &present), files);
-        // Without f, e goes: an optional dependency on another target
-        // still counts (DESIGN §7.3).
-        let without_f: BTreeSet<Hash> = [crate_hash("c", "1.0.0"), crate_hash("e", "1.0.0")].into();
+        assert_eq!(
+            closure_problems(&files, &|hash: &Hash| present.contains(hash)),
+            Vec::<String>::new()
+        );
+        // Without f, e goes: a dependency on another target still counts
+        // (DESIGN §7.1).
+        let without_f: BTreeSet<Hash> = [
+            crate_hash("c", "1.0.0"),
+            crate_hash("e", "1.0.0"),
+            crate_hash("h", "1.0.0"),
+        ]
+        .into();
         let filtered = filter_index(&files, &without_f);
-        assert_eq!(filtered, vec![files[0].clone()]);
+        assert_eq!(filtered, vec![files[0].clone(), files[3].clone()]);
     }
 
     #[test]

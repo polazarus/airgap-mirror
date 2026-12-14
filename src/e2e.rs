@@ -1303,8 +1303,9 @@ const CARGO_PATHS: [&str; 10] = [
     "static.crates.io/crates/unicode-ident/1.0.27/download",
 ];
 
-/// A small upstream for the closure rules: `a` needs `b ^1`; `b 1.1.0`
-/// needs `gone`, whose only version is yanked, and `b 1.0.0` needs nothing.
+/// A small upstream for the closure rules: `a` needs `b ^1`, and `big`
+/// with a feature; `b 1.1.0` needs `gone`, whose only version is yanked,
+/// and `b 1.0.0` needs nothing.
 fn cargo_closure_upstream() -> Vec<(String, Vec<u8>)> {
     let krate = |name: &str, version: &str| format!("{name} {version} crate").into_bytes();
     let line = |name: &str, version: &str, deps: &str, yanked: bool| {
@@ -1313,11 +1314,12 @@ fn cargo_closure_upstream() -> Vec<(String, Vec<u8>)> {
             Hash::of(&krate(name, version)).to_hex()
         )
     };
-    let dep = |name: &str, req: &str| {
+    let dep_of = |name: &str, req: &str, optional: bool| {
         format!(
-            "{{\"name\":\"{name}\",\"req\":\"{req}\",\"features\":[],\"optional\":false,\"default_features\":true,\"target\":null,\"kind\":\"normal\"}}"
+            "{{\"name\":\"{name}\",\"req\":\"{req}\",\"features\":[],\"optional\":{optional},\"default_features\":true,\"target\":null,\"kind\":\"normal\"}}"
         )
     };
+    let dep = |name: &str, req: &str| dep_of(name, req, false);
     let mut files = vec![
         (
             "index.crates.io/config.json".to_string(),
@@ -1325,7 +1327,13 @@ fn cargo_closure_upstream() -> Vec<(String, Vec<u8>)> {
         ),
         (
             "index.crates.io/1/a".to_string(),
-            line("a", "1.0.0", &dep("b", "^1"), false).into_bytes(),
+            line(
+                "a",
+                "1.0.0",
+                &format!("{},{}", dep("b", "^1"), dep_of("big", "^1", true)),
+                false,
+            )
+            .into_bytes(),
         ),
         (
             "index.crates.io/1/b".to_string(),
@@ -1333,11 +1341,20 @@ fn cargo_closure_upstream() -> Vec<(String, Vec<u8>)> {
                 .into_bytes(),
         ),
         (
+            "index.crates.io/3/b/big".to_string(),
+            line("big", "1.0.0", "", false).into_bytes(),
+        ),
+        (
             "index.crates.io/go/ne/gone".to_string(),
             line("gone", "1.0.0", "", true).into_bytes(),
         ),
     ];
-    for (name, version) in [("a", "1.0.0"), ("b", "1.0.0"), ("b", "1.1.0")] {
+    for (name, version) in [
+        ("a", "1.0.0"),
+        ("b", "1.0.0"),
+        ("b", "1.1.0"),
+        ("big", "1.0.0"),
+    ] {
         files.push((
             format!("static.crates.io/crates/{name}/{version}/download"),
             krate(name, version),
@@ -1350,16 +1367,32 @@ fn cargo_closure_upstream() -> Vec<(String, Vec<u8>)> {
 fn a_cargo_sync_leaves_out_what_a_yanked_dependency_breaks() {
     // b 1.1.0 cannot be served (its dependency is yanked), so a takes
     // b 1.0.0 and the sync says what it left out. A pin on b 1.1.0 itself
-    // fails, naming it. This looped for ever before R42.
+    // fails, naming it. This looped for ever before R42. A lockfile's
+    // entries are taken as they are, with no closure (R43).
     let dir = agm_testutil::TestDir::new("e2e-cargo-yanked");
     let files = cargo_closure_upstream();
     let upstream = Upstream::start_paths(&dir, 1, &files);
-    let sync = |tag: &str, pins: &str| {
+    let sync = |tag: &str, selection: &str| {
         let online_dir = dir.join(tag);
         fs::create_dir_all(&online_dir).unwrap();
         fs::write(
             online_dir.join(CONFIG_FILE),
-            format!("[repository.crates-io]\nkind = \"cargo\"\npins = [{pins}]\n"),
+            format!("[repository.crates-io]\nkind = \"cargo\"\n{selection}\n"),
+        )
+        .unwrap();
+        let mut lockfile = String::new();
+        for name in ["a", "b"] {
+            let _ = std::fmt::Write::write_fmt(
+                &mut lockfile,
+                format_args!(
+                    "[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{}\"\n\n",
+                    Hash::of(format!("{name} 1.0.0 crate").as_bytes()).to_hex()
+                ),
+            );
+        }
+        fs::write(
+            online_dir.join("Cargo.lock"),
+            format!("version = 4\n\n{lockfile}"),
         )
         .unwrap();
         let online = Online::open(&online_dir).unwrap();
@@ -1377,7 +1410,7 @@ fn a_cargo_sync_leaves_out_what_a_yanked_dependency_breaks() {
         (result, selection)
     };
 
-    let (report, selection) = sync("a", "\"a@1\"");
+    let (report, selection) = sync("a", "pins = [\"a@1\"]");
     let report = report.expect("the closure settles without b 1.1.0");
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(
@@ -1395,13 +1428,24 @@ fn a_cargo_sync_leaves_out_what_a_yanked_dependency_breaks() {
     );
     assert!(!selection.contains("1.1.0"), "{selection}");
 
-    let (error, selection) = sync("b", "\"b@=1.1.0\"");
+    // A pin is closed over its optional dependencies (DESIGN §7.3).
+    assert!(selection.contains("\"name\":\"big\""), "{selection}");
+
+    let (error, selection) = sync("b", "pins = [\"b@=1.1.0\"]");
     let error = error.expect_err("a pin that cannot be served fails");
     assert!(
         error.contains("Not selected (1)") && error.contains("b =1.1.0"),
         "{error}"
     );
     assert!(selection.is_none(), "nothing is saved");
+
+    // A lockfile is taken exactly: a and b 1.0.0, and not big, whose index
+    // file is never even fetched (config.json, a and b only).
+    let (report, selection) = sync("lock", "lockfiles = [\"Cargo.lock\"]");
+    let report = report.expect("the lockfile is selected");
+    assert_eq!((report.index_files, report.selected), (3, 2), "{report:?}");
+    let selection = selection.unwrap();
+    assert!(!selection.contains("big"), "{selection}");
 }
 
 #[test]
@@ -1791,8 +1835,9 @@ fn a_cargo_overlay_lists_what_the_site_can_install(
     assert!(overlay_files(b.store(), state.overlay.expect("an overlay")).is_empty());
     let raw_syn = leaf(a.store(), root, "index.crates.io/3/s/syn");
 
-    // Knock-on removal: without quote, syn goes too (it depends on quote,
-    // optionally, which counts); proc-macro2 and unicode-ident stay.
+    // Without quote, only quote goes: syn depends on it optionally, which
+    // does not count (DESIGN §7.1); a required dependency would take syn
+    // with it, as the filter's own tests check.
     let missing: BTreeSet<Hash> = [crate_hash("quote-1.0.47")].into();
     let without_quote = agm_import::overlay::build(a.store(), &root, &missing)
         .unwrap()
@@ -1803,6 +1848,7 @@ fn a_cargo_overlay_lists_what_the_site_can_install(
     assert_eq!(
         paths,
         [
+            "index.crates.io/3/s/syn",
             "index.crates.io/pr/oc/proc-macro2",
             "index.crates.io/un/ic/unicode-ident"
         ]

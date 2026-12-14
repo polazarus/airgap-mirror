@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 
 use agm_core::cjson;
 use agm_core::store::Hash;
-use agm_plan::{Cargo, Dep, Ecosystem, PlanConfig, PlanInput, plan as run_plan};
+use agm_plan::{Cargo, Dep, Ecosystem, PkgVer, PlanConfig, PlanInput, plan as run_plan};
 use agm_src_cargo::{
     CrateEntry, base_url_host, crate_url, drop_versions, index_path, is_valid_crate_name,
     lockfile_deps, parse_index_file, parse_lockfile, registry,
@@ -105,7 +105,7 @@ pub(crate) fn sync(
     let mut report = Report::default();
     refresh_names(online, repository, now, fetcher, &mut report)?;
     let mut index = online.fetch_index(&repository.id)?;
-    let mandatory = mandatory(online, repository)?;
+    let requested = mandatory(online, repository)?;
 
     // config.json first: it is part of every snapshot and cheap.
     fetch(
@@ -117,22 +117,31 @@ pub(crate) fn sync(
     )?;
 
     // The index files, to a fixed point over the requirements the
-    // selection reaches. `wanted` keeps every (crate, requirement) still to
-    // follow, and `followed` the ones already followed: two requirements on
-    // one crate can resolve to different versions, whose dependencies both
-    // count. `entries` holds each index file, fetched once.
+    // selection reaches. `wanted` keeps every (crate, requirement, whether
+    // to follow its dependencies) still to visit, and `followed` the ones
+    // visited: two requirements on one crate can resolve to different
+    // versions, whose dependencies both count. A lockfile entry is visited
+    // for its index file only. `entries` holds each index file, fetched
+    // once.
     let mut entries: BTreeMap<String, Vec<CrateEntry>> = BTreeMap::new();
-    let mut followed: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut wanted: Vec<(String, String)> = mandatory
+    let mut followed: BTreeSet<(String, String, bool)> = BTreeSet::new();
+    let mut wanted: Vec<(String, String, bool)> = requested
+        .locked
         .iter()
-        .map(|dep| (dep.name.clone(), dep.req_text()))
+        .map(|dep| (dep.name.clone(), dep.req_text(), false))
+        .chain(
+            requested
+                .pins
+                .iter()
+                .map(|dep| (dep.name.clone(), dep.req_text(), true)),
+        )
         .collect();
-    while let Some((name, req)) = wanted.pop() {
+    while let Some((name, req, follow)) = wanted.pop() {
         if !is_valid_crate_name(&name) {
             report.failed.push(format!("{name:?} is not a crate name"));
             continue;
         }
-        if !followed.insert((name.clone(), req.clone())) {
+        if !followed.insert((name.clone(), req.clone(), follow)) {
             continue;
         }
         if !entries.contains_key(&name) {
@@ -149,14 +158,17 @@ pub(crate) fn sync(
         let req_parsed = Cargo::parse_req(&req)
             .ok_or_else(|| format!("{name}: {req:?} is not a Cargo requirement"))?;
         let hold = repository.hold.iter().find(|hold| hold.name == name);
+        if !follow {
+            continue;
+        }
         if let Some(entry) = resolve(parsed, &req_parsed, hold, &repository.drop) {
             for dep in &entry.deps {
                 if dep.kind.as_deref() == Some("dev") && !repository.dev_deps {
                     continue;
                 }
                 let target = dep.package.clone().unwrap_or_else(|| dep.name.clone());
-                if !followed.contains(&(target.clone(), dep.req.clone())) {
-                    wanted.push((target, dep.req.clone()));
+                if !followed.contains(&(target.clone(), dep.req.clone(), true)) {
+                    wanted.push((target, dep.req.clone(), true));
                 }
             }
         } else {
@@ -172,7 +184,7 @@ pub(crate) fn sync(
     let mut selected = select(
         online,
         repository,
-        &mandatory,
+        &requested,
         &entries,
         fetcher,
         &mut index,
@@ -197,7 +209,7 @@ pub(crate) fn sync(
 fn select(
     online: &Online,
     repository: &CargoRepository,
-    mandatory: &[Dep<Cargo>],
+    requested: &Requested,
     entries: &BTreeMap<String, Vec<CrateEntry>>,
     fetcher: &mut impl Fetcher,
     index: &mut FetchIndex,
@@ -215,29 +227,48 @@ fn select(
         }
     }
     let dropped = drop_versions(&registry, &repository.drop);
+    // Lockfile entries, exactly: a yanked version too, as Cargo accepts it
+    // from a lockfile. `drop` still wins, and says so.
+    let mut versions: BTreeSet<PkgVer<Cargo>> = BTreeSet::new();
+    let mut missing: Vec<String> = Vec::new();
+    for dep in &requested.locked {
+        match registry.resolve_mandatory(dep) {
+            Some(info) if dropped.contains(&info.ver) => report.failed.push(format!(
+                "dropped, not selected: {} {}",
+                info.ver.name,
+                info.ver.version_text()
+            )),
+            Some(info) => {
+                versions.insert(info.ver.clone());
+            }
+            None => missing.push(format!("{} {}", dep.name, dep.req_text())),
+        }
+    }
     let outcome = run_plan(&PlanInput {
         registry,
         roots: Vec::new(),
-        mandatory: mandatory.to_vec(),
+        mandatory: requested.pins.clone(),
         previous: Vec::new(),
         drop: dropped,
         config: PlanConfig::default(),
         reference_time: 0,
     });
     // A pin or lockfile entry left out is fatal. An unresolvable dependency
-    // deeper in the closure is not: the planner left out the version that
-    // needs it (often an old one, behind a yanked dependency) and its
+    // deeper in a pin's closure is not: the planner left out the version
+    // that needs it (often an old one, behind a yanked dependency) and its
     // dependents moved to another, so it is a note.
-    let missing: Vec<String> = mandatory
-        .iter()
-        .filter(|dep| {
-            !outcome
-                .selected
-                .keys()
-                .any(|ver| ver.name == dep.name && Cargo::req_matches(&dep.req, &ver.version))
-        })
-        .map(|dep| format!("{} {}", dep.name, dep.req_text()))
-        .collect();
+    missing.extend(
+        requested
+            .pins
+            .iter()
+            .filter(|dep| {
+                !outcome
+                    .selected
+                    .keys()
+                    .any(|ver| ver.name == dep.name && Cargo::req_matches(&dep.req, &ver.version))
+            })
+            .map(|dep| format!("{} {}", dep.name, dep.req_text())),
+    );
     if !missing.is_empty() {
         // The report is not returned with the error, so the error names
         // what is missing and why: the first few, and how many in all.
@@ -265,8 +296,9 @@ fn select(
 
     // One `.crate` file per selected version, checked against its cksum.
     base_url_host(&repository.base_url).map_err(|error| error.to_string())?;
+    versions.extend(outcome.selected.into_keys());
     let mut selected = Vec::new();
-    for ver in outcome.selected.keys() {
+    for ver in &versions {
         report.selected += 1;
         let version = ver.version_text();
         let cksum = checksum(entries, &ver.name, &version)?;
@@ -585,20 +617,34 @@ fn checksum(
 }
 
 /// The pins and lockfile entries of a repository (A2, A3).
-fn mandatory(online: &Online, repository: &CargoRepository) -> Result<Vec<Dep<Cargo>>, String> {
-    let mut mandatory = repository.pins.clone();
+fn mandatory(online: &Online, repository: &CargoRepository) -> Result<Requested, String> {
+    let mut locked = Vec::new();
     for pattern in &repository.lockfiles {
         for path in expand(&online.dir, pattern)? {
             let text = fs::read_to_string(&path)
                 .map_err(|error| format!("reading {}: {error}", path.display()))?;
             let lockfile =
                 parse_lockfile(&text).map_err(|error| format!("{}: {error}", path.display()))?;
-            mandatory.extend(
+            locked.extend(
                 lockfile_deps(&lockfile).map_err(|error| format!("{}: {error}", path.display()))?,
             );
         }
     }
-    Ok(mandatory)
+    Ok(Requested {
+        pins: repository.pins.clone(),
+        locked,
+    })
+}
+
+/// What a repository asks for (DESIGN §7.3): pins, each with its closure,
+/// and lockfile entries, each exactly as named. A lockfile is already
+/// Cargo's resolution of its project, on every target and with the
+/// features it enables, so its entries need no closure of their own.
+struct Requested {
+    /// `name@requirement` pins, closed over all their dependencies.
+    pins: Vec<Dep<Cargo>>,
+    /// Lockfile entries, `=version` each, taken alone.
+    locked: Vec<Dep<Cargo>>,
 }
 
 /// The files below `dir` that `pattern` matches, sorted.

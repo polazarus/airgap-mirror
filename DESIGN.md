@@ -334,6 +334,8 @@ Sites without feedback can't say what they use, so the selection must not churn:
 
 > For every package version that is offline, every dependency it declares (for the configured targets) is met by at least one version that is also offline.
 
+For cargo, the dependencies that count are the required ones: normal and build, not optional, on every target. An optional dependency is needed only when a feature turns it on, which the mirror cannot know, so its absence does not break the rule (decision 30).
+
 `agm verify` checks this rule mechanically on the offline side.
 
 ### 7.2 Why served indexes must be filtered
@@ -356,11 +358,13 @@ Limit: if two pinned roots genuinely conflict (pip allows one version per packag
 
 **Cargo**
 
-- Dependencies followed: normal and build dependencies, plus **all optional dependencies** (enabled features are unknown).
-- Dev dependencies only if `dev_deps = true`.
-- For each requirement: the newest matching version that isn't yanked, plus any version that a pin or lockfile requires.
-- **Closures are large:** every optional dependency is followed, because the enabled features are unknown, and every target is followed, so the Windows and wasm subtrees come in. A pin on `tokio` 1.54 alone closes to about a hundred crates and 11 MB of index files against the real index (A4); `syn` closes to four. That is the price of the conservative rule; the size budget (phase 2c) and the phase 2b study are where it is revisited.
-- **Lockfiles:** formats 3 and 4 are read. A package whose `source` is crates.io (`registry+https://github.com/rust-lang/crates.io-index`, or `sparse+https://index.crates.io/`) is an exact `(name, version)` entry; a package from git (phase 5), from another registry or from the workspace itself is reported, not followed, and the lockfile is still accepted (A3). A lockfile entry pins exactly what it names, and the closure still takes the newest version for every other requirement, so two versions of one crate can be selected side by side — the same thing a real build can do.
+- **Lockfile entries are taken exactly**, with no closure of their own (decision 30): a `Cargo.lock` is already Cargo's resolution of its project, on every target and with the features it enables, so mirroring what it names is what `cargo fetch` and `cargo build` need. A client that later turns on a feature whose optional dependency is not mirrored gets Cargo's "no matching package" error, as for any crate that is not mirrored.
+- **Pins** are closed over their dependencies, conservatively:
+  - Dependencies followed: normal and build dependencies, plus **all optional dependencies** (enabled features are unknown).
+  - Dev dependencies only if `dev_deps = true`.
+  - For each requirement: the newest matching version that isn't yanked, plus any version that a pin requires.
+  - **Closures are large:** every optional dependency is followed, because the enabled features are unknown, and every target is followed, so the Windows and wasm subtrees come in. A pin on `tokio` 1.54 alone closes to about a hundred crates and 11 MB of index files against the real index (A4); `syn` closes to four. That is the price of the conservative rule, and why lockfiles no longer pay it: a real lockfile of 5 crates (anyhow, itoa, cfg-if, memchr) closed to 2,262 crate versions and 428 MB that way, through `memchr`'s optional `log` (R43). The size budget (phase 2c) and the phase 2b study are where the rule for pins is revisited.
+- **Lockfiles:** formats 3 and 4 are read. A package whose `source` is crates.io (`registry+https://github.com/rust-lang/crates.io-index`, or `sparse+https://index.crates.io/`) is an exact `(name, version)` entry; a package from git (phase 5), from another registry or from the workspace itself is reported, not followed, and the lockfile is still accepted (A3). A lockfile entry is selected exactly as it is named, a yanked version included, and its dependencies are not followed: the lockfile names them. A pin's closure still takes the newest version for each of its requirements, so two versions of one crate can be selected side by side — the same thing a real build can do.
 - Cargo allows several semver-incompatible versions side by side, so the rule is close to a full guarantee. The exceptions are `links` conflicts and exact `=` pins.
 
 **PyPI**
@@ -966,7 +970,7 @@ Decided 2026-12-08:
 
 1. **Filtered indexes for cargo and PyPI:** yes (§7.2).
 2. **apt index:** upstream unchanged. Full-suite mirroring (`mode = "full"`) is recommended for Debian and Ubuntu, and subset mode stays available (§7.3).
-3. **Dependency defaults:** all optional Cargo dependencies; all PyPI extras except a deny-list (§7.3).
+3. **Dependency defaults:** all optional Cargo dependencies of a pin, while lockfile entries are taken exactly (decision 30); all PyPI extras except a deny-list (§7.3).
 4. **Git implementation:** system `git` for transfer and serving; cgit or gitweb for browsing (decision 26). gix was ruled out: it has no server side, no bundle support and no delta compression (gitoxide `crate-status.md`, checked 2026-12).
 5. **Git history:** full history.
 6. **DNS:** generated configs for external DNS servers (§5.2); the built-in responder when a deployment asks for it (decision 26).
@@ -1002,6 +1006,7 @@ Decided 2026-12-14:
 
 28. **No full mirror on a test machine:** no test machine will have the disk for a full apt suite or C5's 100 GB of large blobs. Full size is checked at the real count with tiny payloads (the shrunk suite) and at the real blob size with fewer blobs (R40), and extrapolated from both. The first site that mirrors a full suite measures it on its own hardware. CI runs on GitHub's free runners, which hold the build and the test suite but no scale test.
 29. **The MVP is cargo across the gap:** phase 2a's content, deployable. The operator guide, packaging, licence and a dry run by the guide (D1–D4), and CI run once on GitHub (R35), come before phase 2b.
+30. **Cargo lockfiles are taken exactly** (2026-12-14, the owner's decision): a lockfile entry is selected as it is named, without a closure, and only required dependencies (normal and build, not optional) count for the closure rule, the served index filter and `agm verify` (§7.1, §7.3). Pins keep the conservative closure. The conservative rule made a 5-crate lockfile 2,262 versions (R43).
 
 ## 13. Open questions
 
