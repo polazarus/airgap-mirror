@@ -28,24 +28,15 @@ use agm_core::tree::{Attr, AttrRef, EntryKind, NodeView, is_valid_name, name_pre
 
 pub use cache::NodeCache;
 
-/// The name prefix of `agm`'s own tree entries, which are never served
-/// (protocol §3.3).
-pub const HIDDEN_PREFIX: &str = ".agm-";
+/// The per-kind rules of protocol §3.3, from `agm-core`, where serving,
+/// the static tree, export and the import overlay read them.
+pub use agm_core::served::{CARGO_INDEX_HOST, HIDDEN_PREFIX, PYPI_HOST};
 
 /// The entry name that holds the content of a directory URL (protocol §3.2).
 pub const DIRECTORY_ENTRY: &str = ".";
 
-/// The cargo sparse-index host (protocol §3.3).
-pub const CARGO_INDEX_HOST: &str = "index.crates.io";
-
 /// The one cargo sparse-index path served raw (protocol §3.3).
-pub const CARGO_CONFIG_PATH: &str = "config.json";
-
-/// The `PyPI` host (protocol §3.3).
-pub const PYPI_HOST: &str = "pypi.org";
-
-/// The first path segments of `PyPI` that are filtered (protocol §3.3).
-pub const PYPI_FILTERED_SEGMENTS: [&str; 2] = ["simple", "pypi"];
+pub const CARGO_CONFIG_PATH: &str = agm_core::served::CARGO_CONFIG;
 
 /// The length of a hash, in bytes, and so the deepest useful bucket.
 const HASH_LEN: usize = 32;
@@ -469,12 +460,7 @@ pub const DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
 /// Whether a source derives the served content of `host` and `path`
 /// offline, so that only an overlay may answer there (protocol §3.3).
 ///
-/// The rules are exactly the source's:
-/// - `cargo`: everything under [`CARGO_INDEX_HOST`] except
-///   [`CARGO_CONFIG_PATH`];
-/// - `pypi`: everything whose first path segment is one of
-///   [`PYPI_FILTERED_SEGMENTS`], under [`PYPI_HOST`];
-/// - every other kind: nothing.
+/// The rules are the kind's, [`Kind::is_filtered`].
 ///
 /// `path` is decoded like a request path, so `%73imple` is `simple`. A path
 /// that [`TreeView::lookup`] rejects as a bad request is not filtered.
@@ -496,19 +482,7 @@ pub fn is_filtered_names(kind: Kind, host: &str, names: &[String]) -> bool {
 
 /// [`is_filtered`], on already decoded path segments.
 fn is_filtered_segments(kind: Kind, host: &str, segments: &[String]) -> bool {
-    match kind {
-        Kind::Cargo => {
-            host == CARGO_INDEX_HOST && !matches!(segments, [only] if only == CARGO_CONFIG_PATH)
-        }
-        Kind::Pypi => {
-            host == PYPI_HOST
-                && matches!(
-                    segments.first().map(String::as_str),
-                    Some(segment) if PYPI_FILTERED_SEGMENTS.contains(&segment)
-                )
-        }
-        _ => false,
-    }
+    kind.is_filtered(host, segments)
 }
 
 /// A URL path, decoded into tree entry names (protocol §3.2, §12).
@@ -592,10 +566,10 @@ fn is_valid_host(host: &str) -> bool {
 /// §3.3): any segment, or the host itself, starting with
 /// [`HIDDEN_PREFIX`].
 fn is_hidden(host: &str, segments: &[String]) -> bool {
-    host.starts_with(HIDDEN_PREFIX)
+    agm_core::served::is_hidden(host)
         || segments
             .iter()
-            .any(|segment| segment.starts_with(HIDDEN_PREFIX))
+            .any(|segment| agm_core::served::is_hidden(segment))
 }
 
 /// Where to send a request for a directory named without its trailing

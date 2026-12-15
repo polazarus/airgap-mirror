@@ -680,7 +680,8 @@ The only external runtime dependency is `git`, plus `xorriso` if ISO images are 
 crates/
   agm-core/       blob store, CJSON, snapshot roots and tree nodes, repository histories, transitions,
                   volume.json, bundle ids, readable names, state and repair lines, refs and have
-                  lists, report.json
+                  lists, report.json; per-kind path rules (`served`), upstream URLs as paths
+                  (`url`), bounded reads and atomic writes (`fsio`)
   agm-archive/    ZIP transport writer (per-entry compression), bounded ZIP/tar/directory reader,
                   resume check
   agm-export/     channel releases and seeds: volume layout, archives, volume.json, read-back
@@ -690,7 +691,7 @@ crates/
   agm-serve/      HTTPS server, SNI certificates, tree lookup, overlays, git http, logs
   agm-plan/       deterministic planner, closure, budget, reports
   agm-src-http/   generic URL source, fetch index
-  agm-src-cargo/
+  agm-src-cargo/  index files, the overlay filter; lockfiles and the registry behind `online`
   agm-src-pypi/
   agm-src-apt/
   agm-src-git/    (incl. LFS)
@@ -700,6 +701,8 @@ crates/
   agm-testutil/   test support (temporary directories), a dev-dependency only
   agm/            CLI binary
 ```
+
+**One description per kind** (R57). What a kind declares about its paths is in `agm_core::served` alone: its fixed index host, the leaves that travel structural, the paths only an overlay answers, the overlay's input, and its files' readable names and extensions (protocol §3.3, §5.2). Serving, the static tree, export and the import overlay call it, and one test checks on a stored tree, for every kind, that the four agree. A site's import uses `agm-src-cargo` without its `online` feature: the overlay filter and the closure check, and the planner's version rules (`agm-plan`, which needs only `semver`), but not the lockfile parser, the registry or `toml`.
 
 The crates are not published (`publish = false`). They are dual-licensed `MIT OR Apache-2.0`, like Rust itself (decision 31): `LICENSE-MIT` and `LICENSE-APACHE` at the root, the `license` field of every crate, and `cargo deny` checks them like third-party code.
 

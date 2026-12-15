@@ -14,7 +14,7 @@ workspace = true
 jiff = { version = "1", default-features = false, features = ["std"] }
 agm-core = { path = "../agm-core" }
 # The filtered sparse index of a cargo overlay (A8, protocol §7.1.1).
-agm-src-cargo = { path = "../agm-src-cargo" }
+agm-src-cargo = { path = "../agm-src-cargo", default-features = false }
 serde_json = "1"
 
 [dev-dependencies]

@@ -1,0 +1,263 @@
+//! What each source kind declares about the paths of its snapshots
+//! (protocol §3.3): its fixed index host, the leaves that travel
+//! structural, the paths served only from an overlay, and the readable
+//! names of its files in a volume (protocol §5.2).
+//!
+//! Serving (`agm-serve`), the static tree, export (`agm-export`) and the
+//! import overlay (`agm-import`) all read these rules here, so they cannot
+//! disagree about a kind. A path is given as its host and its tree entry
+//! names below the host: percent-decoded, without a directory URL's `.`
+//! entry.
+
+use crate::root::Kind;
+
+/// The name prefix of `agm`'s own tree entries: structural, never served
+/// (protocol §3.3).
+pub const HIDDEN_PREFIX: &str = ".agm-";
+
+/// The crates.io sparse-index host (protocol §3.3).
+pub const CARGO_INDEX_HOST: &str = "index.crates.io";
+
+/// The one file of the cargo index host served raw, not filtered.
+pub const CARGO_CONFIG: &str = "config.json";
+
+/// The `PyPI` host of the JSON API and the simple index (protocol §3.3).
+pub const PYPI_HOST: &str = "pypi.org";
+
+/// The first path segments below [`PYPI_HOST`] that are filtered.
+pub const PYPI_FILTERED: [&str; 2] = ["simple", "pypi"];
+
+/// Whether an entry name is `agm`'s own, never served.
+#[must_use]
+pub fn is_hidden(name: &str) -> bool {
+    name.starts_with(HIDDEN_PREFIX)
+}
+
+impl Kind {
+    /// The one index host every repository of this kind serves, so a site
+    /// holds one repository of it (decision 38): cargo's sparse index and
+    /// `PyPI`. `None` for a kind whose hosts follow its configuration.
+    #[must_use]
+    pub fn index_host(self) -> Option<&'static str> {
+        match self {
+            Kind::Cargo => Some(CARGO_INDEX_HOST),
+            Kind::Pypi => Some(PYPI_HOST),
+            _ => None,
+        }
+    }
+
+    /// Whether the leaf at `host`/`names` is served only from an overlay,
+    /// derived offline, never raw (protocol §3.3, §12):
+    ///
+    /// - `cargo`: everything under [`CARGO_INDEX_HOST`] but [`CARGO_CONFIG`];
+    /// - `pypi`: the paths under [`PYPI_HOST`] whose first segment is one of
+    ///   [`PYPI_FILTERED`].
+    #[must_use]
+    pub fn is_filtered<S: AsRef<str>>(self, host: &str, names: &[S]) -> bool {
+        match self {
+            Kind::Cargo => {
+                host == CARGO_INDEX_HOST
+                    && !matches!(names, [only] if only.as_ref() == CARGO_CONFIG)
+            }
+            Kind::Pypi => {
+                host == PYPI_HOST
+                    && names
+                        .first()
+                        .is_some_and(|first| PYPI_FILTERED.contains(&first.as_ref()))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the leaf at `host`/`names` is structural (protocol §2,
+    /// §3.3): it travels in `meta/` with the tree, never as payload. Every
+    /// `.agm-` leaf is; for `cargo`, every leaf under [`CARGO_INDEX_HOST`].
+    /// apt brings its rule with B7; the other kinds with their phase.
+    #[must_use]
+    pub fn is_structural<S: AsRef<str>>(self, host: &str, names: &[S]) -> bool {
+        if is_hidden(host) || names.iter().any(|name| is_hidden(name.as_ref())) {
+            return true;
+        }
+        match self {
+            Kind::Cargo => host == CARGO_INDEX_HOST,
+            _ => false,
+        }
+    }
+
+    /// Whether the overlay of this kind is derived from the leaf at
+    /// `host`/`names`: the raw files at the filtered paths, `agm`'s own
+    /// leaves aside. Only cargo has an overlay builder yet.
+    #[must_use]
+    pub fn is_overlay_input<S: AsRef<str>>(self, host: &str, names: &[S]) -> bool {
+        self == Kind::Cargo
+            && self.is_filtered(host, names)
+            && !names.iter().any(|name| is_hidden(name.as_ref()))
+    }
+
+    /// The readable name of the payload file served at `path`, `host/…`
+    /// (protocol §5.2): its last segment, except where the kind serves
+    /// files under a fixed last segment. Cargo asks for
+    /// `crates/<name>/<version>/download`, named `<name>-<version>.crate`
+    /// as crates.io names the file.
+    #[must_use]
+    pub fn payload_name(self, path: &str) -> String {
+        let segments: Vec<&str> = path.split('/').collect();
+        if self == Kind::Cargo
+            && let [.., "crates", name, version, "download"] = segments.as_slice()
+        {
+            return format!("{name}-{version}.crate");
+        }
+        segments.last().copied().unwrap_or_default().to_string()
+    }
+
+    /// The extension of a structural upstream file of this kind whose
+    /// served name has none (protocol §5.2).
+    #[must_use]
+    pub fn index_extension(self, name: &str) -> &'static str {
+        match self {
+            // PyPI serves a page for the directory URL itself (`.`) and
+            // JSON metadata for every other file.
+            Kind::Pypi if name == "." => "html",
+            // crates.io index files and PyPI JSON.
+            Kind::Cargo | Kind::Pypi => "json",
+            _ => "txt",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [Kind; 8] = [
+        Kind::Apt,
+        Kind::Cargo,
+        Kind::Pypi,
+        Kind::Rustup,
+        Kind::Uv,
+        Kind::Git,
+        Kind::GithubRelease,
+        Kind::Http,
+    ];
+
+    /// Paths of every kind, as host and names.
+    fn paths() -> Vec<(&'static str, Vec<&'static str>)> {
+        vec![
+            (CARGO_INDEX_HOST, vec![CARGO_CONFIG]),
+            (CARGO_INDEX_HOST, vec!["se", "rd", "serde"]),
+            (CARGO_INDEX_HOST, vec!["3", "s", "syn"]),
+            (CARGO_INDEX_HOST, vec![".agm-names"]),
+            (CARGO_INDEX_HOST, vec![]),
+            (
+                "static.crates.io",
+                vec!["crates", "serde", "1.0.0", "download"],
+            ),
+            (PYPI_HOST, vec!["simple", "numpy"]),
+            (PYPI_HOST, vec!["simple"]),
+            (PYPI_HOST, vec!["pypi", "numpy", "json"]),
+            (PYPI_HOST, vec!["api", "x"]),
+            (PYPI_HOST, vec![".agm-names"]),
+            ("files.pythonhosted.org", vec!["packages", "aa", "a.tar.gz"]),
+            (
+                "deb.debian.org",
+                vec!["debian", "dists", "trixie", "InRelease"],
+            ),
+            (
+                "deb.debian.org",
+                vec!["debian", "pool", "main", "c", "curl", "c.deb"],
+            ),
+            (
+                "static.rust-lang.org",
+                vec!["dist", "channel-rust-stable.toml"],
+            ),
+            (
+                "github.com",
+                vec!["o", "r", "releases", "download", "v1", "a"],
+            ),
+        ]
+    }
+
+    #[test]
+    fn the_rules_of_each_kind_agree() {
+        for kind in ALL {
+            for (host, names) in paths() {
+                let hidden = names.iter().any(|name| is_hidden(name));
+                // `agm`'s own leaves always travel structural.
+                if hidden {
+                    assert!(
+                        kind.is_structural(host, &names),
+                        "{kind:?} {host} {names:?}"
+                    );
+                }
+                // The overlay is built from filtered raw files only, and
+                // those travel structural, so a site that lost its payload
+                // still has them to derive the overlay from.
+                if kind.is_overlay_input(host, &names) {
+                    assert!(kind.is_filtered(host, &names), "{kind:?} {host} {names:?}");
+                    assert!(
+                        kind.is_structural(host, &names),
+                        "{kind:?} {host} {names:?}"
+                    );
+                }
+                // A kind that filters has an overlay builder for every
+                // filtered raw file, or none at all yet (PyPI, phase 4).
+                if kind.is_filtered(host, &names) && !hidden && kind != Kind::Pypi {
+                    assert!(
+                        kind.is_overlay_input(host, &names),
+                        "{kind:?} {host} {names:?}"
+                    );
+                }
+                // Only a kind with a fixed index host filters, and only
+                // on that host.
+                if kind.is_filtered(host, &names) {
+                    assert_eq!(kind.index_host(), Some(host), "{kind:?} {names:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cargo_and_pypi_filter_their_index_hosts() {
+        let filtered = |kind: Kind, host, names: &[&str]| kind.is_filtered(host, names);
+        assert!(!filtered(Kind::Cargo, CARGO_INDEX_HOST, &[CARGO_CONFIG]));
+        assert!(filtered(
+            Kind::Cargo,
+            CARGO_INDEX_HOST,
+            &["se", "rd", "serde"]
+        ));
+        assert!(filtered(Kind::Cargo, CARGO_INDEX_HOST, &[]));
+        assert!(!filtered(Kind::Cargo, "static.crates.io", &["crates"]));
+        assert!(filtered(Kind::Pypi, PYPI_HOST, &["simple", "numpy"]));
+        assert!(filtered(Kind::Pypi, PYPI_HOST, &["pypi", "numpy", "json"]));
+        assert!(!filtered(Kind::Pypi, PYPI_HOST, &["api", "x"]));
+        assert!(!filtered(Kind::Pypi, PYPI_HOST, &[]));
+        for kind in [Kind::Apt, Kind::Rustup, Kind::Uv, Kind::Git, Kind::Http] {
+            assert!(!filtered(kind, CARGO_INDEX_HOST, &["se", "rd", "serde"]));
+            assert!(!filtered(kind, PYPI_HOST, &["simple", "numpy"]));
+        }
+        assert!(Kind::Cargo.is_structural(CARGO_INDEX_HOST, &[CARGO_CONFIG]));
+        assert!(!Kind::Cargo.is_structural("static.crates.io", &["crates"]));
+        assert!(!Kind::Http.is_structural(CARGO_INDEX_HOST, &[CARGO_CONFIG]));
+        assert!(Kind::Http.is_structural("x.org", &["a", ".agm-refs"]));
+    }
+
+    #[test]
+    fn payload_names_and_index_extensions() {
+        assert_eq!(
+            Kind::Cargo.payload_name("static.crates.io/crates/serde/1.0.0/download"),
+            "serde-1.0.0.crate"
+        );
+        assert_eq!(
+            Kind::Http.payload_name("x.org/crates/a/1/download"),
+            "download"
+        );
+        assert_eq!(
+            Kind::Apt.payload_name("deb.debian.org/debian/pool/c.deb"),
+            "c.deb"
+        );
+        assert_eq!(Kind::Pypi.index_extension("."), "html");
+        assert_eq!(Kind::Pypi.index_extension("numpy"), "json");
+        assert_eq!(Kind::Cargo.index_extension("serde"), "json");
+        assert_eq!(Kind::Apt.index_extension("Packages"), "txt");
+    }
+}

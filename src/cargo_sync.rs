@@ -46,11 +46,10 @@ use agm_src_http::{FetchIndex, FetchSpec, Fetcher};
 use crate::online::{CargoRepository, Online};
 use crate::online_cmds::{UrlJob, sync_url, sync_url_status, sync_urls};
 
-/// The sparse index's host, where the index files and `config.json` live.
-const INDEX_BASE: &str = "https://index.crates.io";
-
-/// The configuration file every crates.io snapshot carries (protocol §3.3).
-const CONFIG_FILE: &str = "config.json";
+// The sparse index's host, where the index files and `config.json` live,
+// and the configuration file every crates.io snapshot carries (protocol
+// §3.3).
+use agm_core::served::{CARGO_CONFIG as CONFIG_FILE, CARGO_INDEX_HOST};
 
 /// How deep below the online directory a `lockfiles` glob is followed.
 const MAX_DEPTH: usize = 16;
@@ -154,7 +153,7 @@ pub(crate) fn metadata(
         online,
         fetcher,
         &mut run,
-        &format!("{INDEX_BASE}/{CONFIG_FILE}"),
+        &format!("https://{CARGO_INDEX_HOST}/{CONFIG_FILE}"),
         &mut report,
     )
     .map(|()| {
@@ -348,7 +347,7 @@ fn prefetch(
         .iter()
         .filter(|(name, _, _)| !run.entries.contains_key(name))
         .filter_map(|(name, _, _)| index_path(name).ok())
-        .map(|layout| format!("{INDEX_BASE}/{layout}"))
+        .map(|layout| format!("https://{CARGO_INDEX_HOST}/{layout}"))
         .filter(|url| !run.asked.contains(url))
         .collect();
     urls.sort_unstable();
@@ -399,7 +398,7 @@ fn follow_one(
     if !entries.contains_key(&name) {
         if !run.entries.contains_key(&name) {
             let layout = index_path(&name).map_err(|error| error.to_string())?;
-            let url = format!("{INDEX_BASE}/{layout}");
+            let url = format!("https://{CARGO_INDEX_HOST}/{layout}");
             fetch(online, fetcher, run, &url, report)?;
             let text = stored(online, &run.index, &url)?;
             let parsed = parse_index_file(&text).map_err(|error| format!("{url}: {error}"))?;

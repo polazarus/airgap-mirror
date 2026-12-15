@@ -21,6 +21,7 @@ pub mod naming;
 pub mod refs;
 pub mod report;
 pub mod root;
+pub mod served;
 pub mod store;
 pub mod tree;
 pub mod url;

@@ -456,7 +456,7 @@ impl<'a> StructuralSet<'a> {
             Category::Structural,
             &hash,
             name,
-            Some(index_extension(kind, name)),
+            Some(kind.index_extension(name)),
             is_text,
         );
         insert_structural(&mut self.blobs, hash, path, bytes);
@@ -492,19 +492,6 @@ fn insert_structural(
         return;
     }
     structural.insert(hash, Structural { path, bytes });
-}
-
-/// The default extension of an upstream index file for `kind`, used when
-/// its served name has none (protocol §5.2).
-fn index_extension(kind: Kind, name: &str) -> &'static str {
-    match kind {
-        // PyPI serves a page for the directory URL itself (`.`) and JSON
-        // metadata for every other file.
-        Kind::Pypi if name == "." => "html",
-        // crates.io index files and PyPI JSON.
-        Kind::Cargo | Kind::Pypi => "json",
-        _ => "txt",
-    }
 }
 
 /// The logical path of a snapshot root (protocol §5.2).

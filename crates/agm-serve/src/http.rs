@@ -498,7 +498,7 @@ mod tests {
     use agm_core::tree::{Attr, Entry, write_node};
 
     const HOST: &str = "example.test";
-    const INDEX_HOST: &str = "index.crates.io";
+    const INDEX_HOST: &str = crate::CARGO_INDEX_HOST;
     const LAST_MODIFIED: &str = "2026-12-08T19:47:50Z";
     const PAGE: &str = "docs/page.html";
     const DATA: &str = "api/data";

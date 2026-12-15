@@ -22,9 +22,6 @@ use agm_src_cargo::{IndexFile, filter_index};
 
 use crate::error::Error;
 
-/// The host of the crates.io sparse index (protocol §3.3).
-const CARGO_INDEX_HOST: &str = "index.crates.io";
-
 /// Build the overlay of `root` for the missing set `missing`, store its
 /// blobs and nodes, and return its tree; `None` when the root's source
 /// type has no filtered path, or when the root is not in the store yet.
@@ -69,7 +66,7 @@ pub fn build(store: &Store, root: &Hash, missing: &BTreeSet<Hash>) -> Result<Opt
                     match entry.kind {
                         EntryKind::Tree => stack.push((entry.hash, path)),
                         EntryKind::File => {
-                            if is_index_file(&path, &entry.name) {
+                            if is_overlay_input(document.kind, &path) {
                                 // An index file that is a hole lists
                                 // nothing: the crate is not served.
                                 if let Some(bytes) = store.get(&entry.hash)? {
@@ -109,10 +106,12 @@ pub fn build(store: &Store, root: &Hash, missing: &BTreeSet<Hash>) -> Result<Opt
     Ok(Some(tree))
 }
 
-/// Whether the leaf at `path` is a raw index file the overlay filters:
-/// below the index host, and neither `config.json` nor an `.agm-` leaf.
-fn is_index_file(path: &str, name: &str) -> bool {
-    path.starts_with(&format!("{CARGO_INDEX_HOST}/"))
-        && name != "config.json"
-        && !name.starts_with(".agm-")
+/// Whether the leaf at `path` (`host/names…`) is a raw file the overlay
+/// of `kind` derives from (`Kind::is_overlay_input`): for cargo, an index
+/// file, neither `config.json` nor an `.agm-` leaf.
+fn is_overlay_input(kind: Kind, path: &str) -> bool {
+    let mut names = path.split('/');
+    let host = names.next().unwrap_or_default();
+    let names: Vec<&str> = names.collect();
+    kind.is_overlay_input(host, &names)
 }

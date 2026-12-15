@@ -374,9 +374,8 @@ impl Root {
                     .collect();
                 (!shared.is_empty()).then_some(shared)
             }
-            _ => (self.upstream() == other.upstream()
-                || matches!(self.kind, Kind::Cargo | Kind::Pypi))
-            .then(Vec::new),
+            _ => (self.upstream() == other.upstream() || self.kind.index_host().is_some())
+                .then(Vec::new),
         }
     }
 

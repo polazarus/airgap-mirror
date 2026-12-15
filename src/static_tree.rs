@@ -268,7 +268,9 @@ fn is_served_path(kind: Kind, path: &str, from_overlay: bool) -> bool {
     if names.last().map(String::as_str) == Some(INDEX_NAME) {
         names.pop();
     }
-    if names.iter().any(|name| name.starts_with(".agm-")) {
+    if agm_core::served::is_hidden(host)
+        || names.iter().any(|name| agm_core::served::is_hidden(name))
+    {
         return false;
     }
     is_filtered_names(kind, host, &names) == from_overlay
@@ -479,4 +481,137 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 fn io(path: &Path, error: &std::io::Error) -> String {
     format!("{}: {error}", path.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use agm_core::build::{SnapshotFile, build_tree};
+    use agm_core::root::{Kind, Root};
+    use agm_core::store::{Hash, Store};
+    use agm_serve::{Response, TreeView};
+
+    use super::is_served_path;
+
+    const ALL: [Kind; 8] = [
+        Kind::Apt,
+        Kind::Cargo,
+        Kind::Pypi,
+        Kind::Rustup,
+        Kind::Uv,
+        Kind::Git,
+        Kind::GithubRelease,
+        Kind::Http,
+    ];
+
+    /// R57: for every kind, on one tree with every kind's paths, the rules
+    /// of `agm_core::served` as serving, the static tree, export and the
+    /// import overlay apply them: a raw path is served by both servers
+    /// unless it is filtered or `agm`'s own; a filtered one only from the
+    /// overlay; the files the overlay derives from travel structural; and
+    /// cargo's overlay serves its index file filtered.
+    #[test]
+    fn serving_the_static_tree_export_and_the_overlay_agree_for_every_kind() {
+        let dir = agm_testutil::TestDir::new("served-rules");
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let crate_bytes = b"serde 1.0.0".to_vec();
+        let line = format!(
+            "{{\"name\":\"serde\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"{}\",\
+             \"features\":{{}},\"yanked\":false}}\n",
+            Hash::of(&crate_bytes)
+        );
+        let mut paths: Vec<(String, Vec<u8>)> = [
+            "index.crates.io/config.json",
+            "index.crates.io/.agm-names",
+            "pypi.org/simple/numpy/index.html",
+            "pypi.org/pypi/numpy/json",
+            "pypi.org/api/x",
+            "files.pythonhosted.org/packages/aa/a.tar.gz",
+            "deb.debian.org/debian/dists/trixie/InRelease",
+            "deb.debian.org/debian/pool/main/c/curl/c.deb",
+            "static.rust-lang.org/dist/channel-rust-stable.toml",
+            "github.com/o/r/releases/download/v1/a",
+        ]
+        .iter()
+        .map(|path| ((*path).to_string(), path.as_bytes().to_vec()))
+        .collect();
+        paths.push(("index.crates.io/se/rd/serde".to_string(), line.into_bytes()));
+        paths.push((
+            "static.crates.io/crates/serde/1.0.0/download".to_string(),
+            crate_bytes,
+        ));
+        let mut files = Vec::new();
+        for (path, bytes) in &paths {
+            let hash = store.insert(&Hash::of(bytes), bytes).unwrap();
+            files.push(SnapshotFile {
+                path: path.clone(),
+                hash,
+                size: bytes.len() as u64,
+            });
+        }
+        let tree = build_tree(&store, &files).unwrap();
+        for kind in ALL {
+            let text = Root {
+                repository: "r".to_string(),
+                kind,
+                seq: 1,
+                created: "2026-12-15T00:00:00Z".to_string(),
+                upstream_point: "test".to_string(),
+                parent: None,
+                tree,
+                files: 0,
+                bytes: 0,
+                view: None,
+            }
+            .to_cjson()
+            .unwrap();
+            let root = store
+                .insert(&Hash::of(text.as_bytes()), text.as_bytes())
+                .unwrap();
+            let raw = TreeView::open(Arc::clone(&store), root).unwrap();
+            let structural = agm_export::declared_structural(&*store, root).unwrap();
+            let overlay = agm_import::overlay::build(&store, &root, &BTreeSet::new()).unwrap();
+            assert_eq!(overlay.is_some(), kind == Kind::Cargo, "{kind:?}");
+            let filtered_view = overlay.map(|tree| {
+                TreeView::open(Arc::clone(&store), root)
+                    .unwrap()
+                    .with_overlay(tree)
+            });
+            for (path, bytes) in &paths {
+                let (host, rest) = path.split_once('/').unwrap();
+                let names: Vec<&str> = rest.split('/').collect();
+                let hidden = names.iter().any(|name| agm_core::served::is_hidden(name));
+                let filtered = kind.is_filtered(host, &names);
+                let at = format!("{kind:?} {path}");
+                // Raw: both servers answer, or neither.
+                let served = matches!(raw.lookup(host, rest).unwrap(), Response::File { .. });
+                assert_eq!(served, !filtered && !hidden, "{at}");
+                assert_eq!(is_served_path(kind, path, false), served, "{at}");
+                assert_eq!(
+                    is_served_path(kind, path, true),
+                    filtered && !hidden,
+                    "{at}"
+                );
+                // What the overlay derives from travels structural.
+                let hash = Hash::of(bytes);
+                if kind.is_overlay_input(host, &names) || hidden {
+                    assert!(structural.contains(&hash), "{at}");
+                }
+                assert_eq!(
+                    structural.contains(&hash),
+                    kind.is_structural(host, &names),
+                    "{at}"
+                );
+                // Through the overlay, a filtered path is the overlay's.
+                if let Some(view) = &filtered_view {
+                    let answer = view.lookup(host, rest).unwrap();
+                    if filtered && !hidden {
+                        assert!(matches!(answer, Response::File { .. }), "{at}: {answer:?}");
+                    }
+                }
+            }
+        }
+    }
 }

@@ -65,8 +65,8 @@ fn walk(source: &dyn BlobSource, root: Hash, leaves: bool) -> Result<BTreeSet<Ha
 }
 
 /// The leaves of `root` that its source declares structural (protocol §2,
-/// §3.3): every `.agm-` leaf (`.agm-names`, `.agm-refs`), and every leaf
-/// below a host [`declares_host`] names for the root's kind. They travel
+/// §3.3): every leaf the root's kind declares, `Kind::is_structural`
+/// (`agm_core::served`), `.agm-` leaves among them. They travel
 /// in `meta/` beside the tree, never as payload, so a scanner removing
 /// payload files makes holes and never breaks the snapshot.
 ///
@@ -76,25 +76,29 @@ fn walk(source: &dyn BlobSource, root: Hash, leaves: bool) -> Result<BTreeSet<Ha
 pub fn declared_structural(source: &dyn BlobSource, root: Hash) -> Result<BTreeSet<Hash>, Error> {
     let root = read_root(source, root)?;
     let mut declared = BTreeSet::new();
-    // (node, whether every leaf below it is declared)
-    let mut stack = vec![(root.tree, false)];
-    let mut seen = BTreeSet::new();
-    while let Some((hash, all)) = stack.pop() {
-        if !seen.insert((hash, all)) {
-            continue;
-        }
-        let top = hash == root.tree;
+    // (node, its path: the host first, then the names below it). A node is
+    // walked once per path, since the rule may differ by path.
+    let mut stack: Vec<(Hash, Vec<String>)> = vec![(root.tree, Vec::new())];
+    while let Some((hash, path)) = stack.pop() {
         for child in children(source, hash)? {
             match child {
-                Child::Bucket(hash) => stack.push((hash, all)),
+                Child::Bucket(hash) => stack.push((hash, path.clone())),
                 Child::Dir { hash, name } => {
-                    // The top level of a tree is the host names (§3.2); a
-                    // bucket at the top keeps `top` false, but hosts are
-                    // far fewer than a bucket's threshold.
-                    stack.push((hash, all || (top && declares_host(root.kind, &name))));
+                    let mut below = path.clone();
+                    below.push(name);
+                    stack.push((hash, below));
                 }
                 Child::Leaf { hash, name, .. } => {
-                    if all || name.starts_with(".agm-") {
+                    let structural = match path.split_first() {
+                        Some((host, names)) => {
+                            let mut names = names.to_vec();
+                            names.push(name);
+                            root.kind.is_structural(host, &names)
+                        }
+                        // A leaf at the top level: only `agm`'s own.
+                        None => agm_core::served::is_hidden(&name),
+                    };
+                    if structural {
                         declared.insert(hash);
                     }
                 }
@@ -102,20 +106,6 @@ pub fn declared_structural(source: &dyn BlobSource, root: Hash) -> Result<BTreeS
         }
     }
     Ok(declared)
-}
-
-/// Whether every leaf below `host` is a raw upstream index the source
-/// type declares structural (protocol §3.3). For `cargo`, the sparse
-/// index host: `config.json` and the index files. The `.crate` files are
-/// on the download host, which `base_url` may move, so the rule names the
-/// index host rather than the download one. apt brings its own rule
-/// (`dists/` on each host) in phase 2b.
-#[must_use]
-pub fn declares_host(kind: Kind, host: &str) -> bool {
-    match kind {
-        Kind::Cargo => host == "index.crates.io",
-        _ => false,
-    }
 }
 
 /// The blobs every allowed base already reaches: the intersection of
@@ -204,7 +194,7 @@ pub fn carried_files(
     }
     let mut files = Vec::with_capacity(leaves.len());
     for (hash, (path, size, kind)) in leaves {
-        let name = payload_name(kind, &path);
+        let name = kind.payload_name(&path);
         let name = name.as_str();
         let is_text = if name.contains('.') {
             false
@@ -224,21 +214,6 @@ pub fn carried_files(
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
-}
-
-/// The readable name of the payload file served at `path` (protocol §5.2):
-/// its last path segment, except where a source type serves files under
-/// a fixed last segment. For `cargo`, Cargo asks for
-/// `crates/<name>/<version>/download`, which is named `<name>-<version>.crate`,
-/// the name crates.io gives the file.
-fn payload_name(kind: Kind, path: &str) -> String {
-    let segments: Vec<&str> = path.split('/').collect();
-    if kind == Kind::Cargo
-        && let [.., "crates", name, version, "download"] = segments.as_slice()
-    {
-        return format!("{name}-{version}.crate");
-    }
-    segments.last().copied().unwrap_or_default().to_string()
 }
 
 /// One child of a tree node, as a walk sees it.

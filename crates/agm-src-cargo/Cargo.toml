@@ -9,12 +9,19 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# Lockfiles and the planner's registry, which only the fetch host needs.
+# A site's import builds without them (DESIGN §11.2).
+default = ["online"]
+online = ["dep:toml"]
+
 [dependencies]
 agm-core = { path = "../agm-core" }
 # The registry and the closure are the planner's (A4).
 agm-plan = { path = "../agm-plan" }
 # `Cargo.lock` (A3) is TOML; the same crate reads `agm.toml` (DESIGN §11.1).
-toml = "0.9"
+# Online only.
+toml = { version = "0.9", optional = true }
 # The index lines are JSON; `agm-core`'s CJSON hands back `serde_json::Value`.
 serde_json = "1"
 # Lockfile versions are Cargo versions: the same parser the planner uses

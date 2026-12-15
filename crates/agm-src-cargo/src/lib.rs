@@ -20,18 +20,22 @@ use agm_core::cjson;
 use agm_core::store::Hash;
 
 mod filter;
+// Lockfiles and the planner's registry are the fetch host's: a site reads
+// index files and filters them (`filter`), and builds without `online`.
+#[cfg(feature = "online")]
 mod lockfile;
+#[cfg(feature = "online")]
 mod registry;
 
 pub use filter::{IndexFile, closure_problems, filter_index};
+#[cfg(feature = "online")]
 pub use lockfile::{LockedPackage, Lockfile, OtherKind, OtherPackage, parse_lockfile};
+#[cfg(feature = "online")]
 pub use registry::{drop_versions, lockfile_deps, registry};
 
-/// The host of the crates.io sparse index (protocol §3.3).
-const INDEX_HOST: &str = "index.crates.io";
-
-/// The sparse index's configuration file, which every snapshot carries.
-const CONFIG_FILE: &str = "config.json";
+// The host of the crates.io sparse index and its configuration file,
+// which every snapshot carries (protocol §3.3).
+use agm_core::served::{CARGO_CONFIG as CONFIG_FILE, CARGO_INDEX_HOST as INDEX_HOST};
 
 /// The base URL of the `.crate` downloads, when the caller has no
 /// override.
@@ -792,6 +796,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "online")]
     fn the_real_lockfiles_give_the_expected_entries() {
         // A3: formats 3 and 4, crates.io packages as exact entries, the
         // workspace's own crates reported and not followed.
