@@ -1,4 +1,4 @@
-//! `agm sync` for an `apt` repository (B4; `docs/apt.md` §4; DESIGN §7.3).
+//! `agm sync` for an `apt` repository (B4; `docs/refs/apt.md` §4; DESIGN §7.3).
 //!
 //! For every suite of every archive, in configuration order:
 //!

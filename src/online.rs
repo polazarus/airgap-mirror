@@ -65,7 +65,7 @@ pub(crate) struct CargoRepository {
 }
 
 /// One `[repository.<id>]` of kind `apt`, resolved against its upstream
-/// (DESIGN §7.3, §10; `docs/apt.md` §4; decision 38).
+/// (DESIGN §7.3, §10; `docs/refs/apt.md` §4; decision 38).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AptRepository {
     /// The repository id.
@@ -101,7 +101,7 @@ pub(crate) struct AptArchive {
     pub url: String,
     /// The suites, as `dists/<suite>/` names them.
     pub suites: Vec<String>,
-    /// The other base URLs this archive is served under (`docs/apt.md` §4.7).
+    /// The other base URLs this archive is served under (`docs/refs/apt.md` §4.7).
     pub also: Vec<String>,
 }
 

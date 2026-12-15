@@ -8,11 +8,13 @@
 - `DESIGN.md`: model, reasons, phases (§11.3), decisions (§12), open questions (§13).
 - `docs/modes.md`: operating modes by security level.
 - `docs/operator.md`: how to run it, machine by machine. A change to a command's use goes there too.
+- `docs/refs/`: one reference per repository kind: what upstream publishes, what clients fetch, the official references, and how to check them against the real thing.
 - `docs/tasks.md`: the work, as tasks (below).
 
 ## Rules
 
 - **Docs first:** a design or format change goes into the docs, in the same change as the code. Plans and designs are written in the repository, not only in chat.
+- **References:** a change to how `agm` handles a kind updates its page in `docs/refs/` in the same change. A fact about an upstream or a client goes in with its source or its check, and a measurement with its date (`docs/refs/README.md`).
 - **Plan:** work follows the phases in `DESIGN.md` §11.3. Run each check (C1–C5, §13) when its phase says, and record the outcome there.
 - **Minimal dependencies:** pure Rust, no C, except `ring` (vendored C and assembly for TLS and certificates, DESIGN §11.1); no other crate that builds C or links a system library. Discuss every new crate (DESIGN §11.1). The only external binaries are `git` and, optionally, `xorriso`. Interop tests use `sqv` and real clients when installed; `AGM_REQUIRE_INTEROP=1` (CI) makes a missing one fail.
 - **Determinism:** online outputs depend only on inputs, configuration, histories and the reference time. No clock reads, no randomness, sorted iteration.

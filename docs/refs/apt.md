@@ -2,6 +2,8 @@
 
 *Study B1 (2026-12-14), before any apt code. It states what the archives publish, what apt and its companions fetch, what other mirror tools carry, and what `agm` does about it. Every claim cites its source: the archive as fetched on 2026-12-14, apt 3.0.4's code and documentation (the Debian 13 version, read from `apt_3.0.4.tar.xz` in the Debian archive, SHA-256 `e853aec4…752443c6`), the configuration files of the packages that add index targets, the mirror tools' code, and bug reports.*
 
+**Status:** used by phase 2b (B4–B16) and the setup page (R52). Last verified 2026-12-14 (§12); apt 3.0.4, Debian 13.8, Ubuntu 26.04. The template of [`README.md`](README.md) is followed with B1's numbering kept, since DESIGN and the code cite it: references, checks, watch and log are §9–§12.
+
 Releases studied: **Debian 13 "trixie"** (13.8) with `trixie-updates`, `trixie-security` and `trixie-backports`; **Ubuntu 26.04 LTS "resolute"** with `resolute-updates`, `resolute-security` and `resolute-backports`; `ports.ubuntu.com`. Ubuntu 24.04 "noble" is cited where it differs.
 
 ## 1. What the archive publishes
@@ -150,3 +152,42 @@ A fresh install has the distribution's own sources, perhaps not the release's po
 - *Settled (B4):* `amd64v3` (Ubuntu 26.04) is an architecture of its own in `Release` (`binary-amd64v3/Packages`, `Contents-amd64v3`), and the `ubuntu:26.04` image configures no architecture variant, so a default client never asks for it. A site that enables the variant adds `"amd64v3"` to `arch`; its `.deb` files are whatever its `Packages` names.
 - `Contents` of the pockets: Ubuntu's is one file per suite for every component (`resolute-security` 34.8 MB on 2026-12-14, `resolute-updates` 35 MB), so `contents` on a `main`-only mirror carries all components' in every pocket; whether `contents` should apply per suite (B4).
 - Ubuntu's `signed/` and `dist-upgrader-all/` directories are not listed in `Release` and are out of scope until a deployment asks.
+
+## 9. Official references
+
+- **Repository format:** [DebianRepository/Format](https://wiki.debian.org/DebianRepository/Format) (Debian wiki): `Release` fields, index paths, `Acquire-By-Hash`, `No-Support-for-Architecture-all`. Not normative; apt's code is, where they differ.
+- **apt:** [source](https://salsa.debian.org/apt-team/apt), read at **3.0.4** (`apt_3.0.4.tar.xz`, SHA-256 `e853aec4…752443c6`): `apt-pkg/acquire-item.cc` (index fetching, compressions, by-hash, pdiffs), `apt-pkg/deb/debmetaindex.cc` (`Valid-Until`, `MinAge`), `doc/acquire-additional-files.md` (targets, `Optional`), `doc/examples/configure-index` (defaults).
+- **Man pages:** [sources.list(5)](https://manpages.debian.org/trixie/apt/sources.list.5.en.html) (`Targets`, `valid-until-min`, `Signed-By`), [apt.conf(5)](https://manpages.debian.org/trixie/apt/apt.conf.5.en.html) (`Acquire::Max-FutureTime`, `Min-ValidTime`), `apt_preferences(5)` (phased updates).
+- **Package names:** [Debian Policy](https://www.debian.org/doc/debian-policy/) §5.6.7 (`Package`: the name syntax), §7 (relationships), used by the closure (B5); version order: `deb-version(7)`.
+- **The index targets packages add:** `/etc/apt/apt.conf.d/50appstream`, `50apt-file.conf`, `50command-not-found` as the packages of §2.1 install them.
+- **Mirror tools** (§3): [apt-mirror](https://github.com/apt-mirror/apt-mirror), [debmirror](https://salsa.debian.org/debian/debmirror), [aptly](https://github.com/aptly-dev/aptly), reprepro, ftpsync, as cited there.
+- **Dated archives:** [snapshot.debian.org](https://snapshot.debian.org/) and [snapshot.ubuntu.com](https://snapshot.ubuntu.com/), the sources of L2.
+- **Signatures:** [`openpgp.md`](openpgp.md).
+
+## 10. Checking against the real thing
+
+- **L1, in the repository** ([`crates/agm-src-apt/tests/fixtures/README.md`](../../crates/agm-src-apt/tests/fixtures/README.md)): the real `InRelease` of Debian `trixie` and Ubuntu `resolute`, verified against the real keyrings and parsed; excerpts of each index kind of §1.2; what apt installs for `curl` (§12, B5). The signature fixtures of check C4 are in `crates/agm-sign/tests/fixtures/upstream/` ([`openpgp.md`](openpgp.md)).
+- **L2, pinned at 2026-12-14T00:00:00Z:** `crates/agm-src-apt/tests/fixtures/fetch.sh <cache>` fetches the complete metadata of `trixie`, `trixie-security`, `resolute` and `resolute-security` (main, amd64 and `all`) from the snapshot services, each file checked against `InRelease`. `AGM_APT_FIXTURES=<cache> cargo test --workspace` then runs `real_metadata.rs` (every index parses; the closure of `curl` holds what apt installs) and `apt_sync::tests::the_real_suites_sync` (a subset sync of both distributions).
+- **Against apt itself:** the lists `apt-install-curl.txt` come from apt-get run on the L2 cache with nothing of the host's (the command is in the fixtures README); to check the closure against a newer apt, rerun it and compare.
+- **Facts read live** (§1, §6): `curl -sI` of the paths named (`200`/`404`), `gpg --show-keys` on the keyrings, the `InRelease` fields; the dates are in the text. Rerun them before relying on a fact older than a quarter.
+- **L3:** `apt-get update` and `install --simulate` on a client against `agm serve`, once B7 serves apt snapshots (R54).
+
+## 11. Watch
+
+- **Releases:** [Debian releases](https://www.debian.org/releases/) and [debian-devel-announce](https://lists.debian.org/debian-devel-announce/) (new suites, archive changes, key rotations: each release has its own stable and automatic keys, as `debian-archive-trixie-{stable,automatic,security-automatic}.pgp` show, §1.1); Ubuntu's [Foundations](https://discourse.ubuntu.com/c/project/foundations/) category on Discourse (archive layout, ports, architecture variants).
+- **apt:** its `debian/changelog` and NEWS on [salsa](https://salsa.debian.org/apt-team/apt): new targets, compressions, verification policy.
+- **Moving facts:**
+  - arm64 moving from `ports.ubuntu.com` to `archive.ubuntu.com`, being backported to 24.04 (§1.3);
+  - `amd64v3` and other architecture variants (§8);
+  - the `Valid-Until` windows of the Debian pockets (§1.1);
+  - `sqv`'s policy, which apt applies (`openpgp.md`);
+  - compressions: neither archive lists zstd today (§4.3).
+
+## 12. Verification log
+
+- 2026-12-14, live (B1): the archives of §1 and §6 read, apt 3.0.4's code read; this study.
+- 2026-12-14, L1 (B2, check C4): every `InRelease` of §1 and §6 verifies against the keyrings clients ship, with `sqv`'s policy.
+- 2026-12-14, L1 and L2 (B3): fixtures and `fetch.sh`, 110 files, 63 s.
+- 2026-12-14, B4: `amd64v3` is an architecture of its own in `resolute`'s `InRelease`, and the `ubuntu:26.04` image asks for none (§8).
+- 2026-12-14, L2 with apt 3.0.4 (B5): the closure of `curl` holds every package apt installs, 66 on Debian and 68 on Ubuntu (commit `3d02e5c`).
+

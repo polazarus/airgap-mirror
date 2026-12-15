@@ -6,7 +6,7 @@ use std::fmt;
 use std::io::Read;
 
 /// The most bytes one index may decompress to: Debian's and Ubuntu's
-/// largest `Packages` are under 100 MiB (`docs/apt.md` §1.2).
+/// largest `Packages` are under 100 MiB (`docs/refs/apt.md` §1.2).
 pub const MAX_INDEX: u64 = 1 << 30;
 
 /// Why an index could not be decompressed.

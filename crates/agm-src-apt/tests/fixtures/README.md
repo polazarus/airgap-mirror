@@ -7,7 +7,7 @@ Two sizes, both from the archives' snapshot services at **2026-12-14T00:00:00Z**
 Under `<distribution>/dists/<suite>/`, laid out as the archive is:
 
 - `InRelease`: the real file, whole, signed (Debian `trixie`, 140,420 bytes; Ubuntu `resolute`, 135,549 bytes). The tests verify it against the archive keyrings kept with `agm-sign`'s fixtures, then parse its text, as the sync does.
-- **excerpts**, uncompressed, of each index kind of `docs/apt.md` §4, cut from the files that `InRelease` lists, so their hashes are not the listed ones:
+- **excerpts**, uncompressed, of each index kind of `docs/refs/apt.md` §4, cut from the files that `InRelease` lists, so their hashes are not the listed ones:
 
 | Excerpt | Debian `trixie` | Ubuntu `resolute` |
 |---|---|---|

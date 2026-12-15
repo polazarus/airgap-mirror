@@ -71,7 +71,7 @@ pub(crate) struct ArchiveTemplate {
     pub url: String,
     /// The suite templates.
     pub suites: Vec<String>,
-    /// The other base URLs the archive is served under (`docs/apt.md` §4.7).
+    /// The other base URLs the archive is served under (`docs/refs/apt.md` §4.7).
     pub also: Vec<String>,
 }
 

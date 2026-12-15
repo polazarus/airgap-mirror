@@ -1,0 +1,72 @@
+# crates.io, for `agm`
+
+**Status:** used by phase 2a (A1–A18, done) and phase 2c (decision 36). Last verified 2026-12-14 (§9); cargo 1.100.1. The choices are in DESIGN §7.3 (selection), §9.5 and §11.3 (phase 2a); the formats in protocol §3.3.
+
+## 1. Official references
+
+- **The index:** [Registry index](https://doc.rust-lang.org/cargo/reference/registry-index.html) (the Cargo book): `config.json`, the file layout, the JSON lines of each version, the `v` schema version, sparse protocol caching and the status codes of nonexistent crates. [RFC 2789](https://rust-lang.github.io/rfcs/2789-sparse-index.html), the sparse protocol.
+- **Clients and mirrors:** [Registries](https://doc.rust-lang.org/cargo/reference/registries.html) and [Source replacement](https://doc.rust-lang.org/cargo/reference/source-replacement.html) (the Cargo book); the [web API](https://doc.rust-lang.org/cargo/reference/registry-web-api.html), which `agm` does not mirror.
+- **crates.io:** [its source](https://github.com/rust-lang/crates.io); [Data access](https://crates.io/data-access) (the database dump, and crawling rules) and [Policies](https://crates.io/policies).
+- **Lockfiles:** there is no written specification of `Cargo.lock`; formats 3 and 4 are as cargo writes them (the fixtures of §7 are real ones).
+- **Other tools** (§4): [panamax](https://github.com/panamax-rs/panamax), [romt](https://github.com/drmikehenry/romt).
+
+## 2. What upstream publishes
+
+- **`index.crates.io`, the sparse index** (the Registry index page):
+  - `config.json`: `{"dl": "https://static.crates.io/crates", "api": "https://crates.io"}` (fixture `config.json`, 2026-12-12). `dl` has none of the `{crate}`, `{version}`, `{prefix}`, `{lowerprefix}` or `{sha256-checksum}` markers, so cargo appends `/{crate}/{version}/download` to it.
+  - One file per crate, at `1/<name>`, `2/<name>`, `3/<first letter>/<name>` or `<first two>/<next two>/<name>`: one JSON object per line, one line per published version: `name`, `vers`, `deps` (with `package` when renamed, `target`, `optional`, `kind`), `cksum` (the SHA-256 of the `.crate`), `features`, `yanked`, and from schema `v: 2` `features2` (namespaced `dep:` and weak `?/` features, Rust 1.60 and newer).
+  - A file changes when a version is published or yanked or unyanked; nothing else changes it. Versions are not removed from it, except under crates.io's deletion rules ([RFC 3660](https://rust-lang.github.io/rfcs/3660-crates-io-crate-deletions.html)).
+- **`static.crates.io`:** the `.crate` files (gzipped tarballs), at `crates/<name>/<name>-<version>.crate`, also answered at `crates/<name>/<version>/download`; immutable once published. The database dump `db-dump.tar.gz` (Data access page). Both URL forms answered `200` for `syn` 3.0.10 on 2026-12-15.
+- **Sizes:**
+  - every version of every crate: 910 GB on 2026-12-14, about 11 GB a week (DESIGN decision 36);
+  - the dump: 2,490,677,261 bytes (2.3 GiB) gzipped on 2026-12-13, downloaded in 54 s on the online test machine; it holds `crates.csv`, `versions.csv`, `dependencies.csv`, `deleted_crates.csv` and SQL files, and reading both large CSVs took 65 s of CPU for 35.7 million rows;
+  - the index files of the fixtures: 76 B to 870 KiB.
+- **Integrity:** no signature anywhere; the `.crate` is checked against `cksum`, and the index files are trusted through TLS only (DESIGN §7.2).
+
+## 3. What clients fetch
+
+- **Resolution:** cargo fetches `config.json`, then the index file of each crate the resolution reaches, then the `.crate` of each version it locks, checked against `cksum` (Registry index page). With a lockfile, only the locked versions' `.crate` files are fetched, but the index files are still read for every crate named.
+- **Caching:** cargo keeps each index file with its `ETag` or `Last-Modified` and revalidates with `If-None-Match` or `If-Modified-Since` (Registry index page, "Caching"); the mirror answers `304` from the blob hash.
+- **Missing crates:** `404`, `410` or `451` on an index file means the crate does not exist (Registry index page, "Nonexistent Crates"). Any other failure is an error. So the offline index answers a crate it does not carry with `404`, and `.agm-names` tells the server which names exist upstream (DESIGN §9.5).
+- **Hosts:** cargo reads crates.io through `sparse+https://index.crates.io/` by default since 1.70 ([the 1.70 announcement](https://blog.rust-lang.org/2023/06/01/Rust-1.70.0/)), so a client needs no configuration once `index.crates.io` and `static.crates.io` resolve to the site server and its CA is trusted (the operator guide, §5). Lockfiles name the source as `registry+https://github.com/rust-lang/crates.io-index`, which cargo maps to the same registry.
+- **HTTP/2:** the sparse protocol makes one request per crate, multiplexed (DESIGN §5.3).
+
+## 4. What other tools do
+
+| Tool | What it says it does | Source |
+|---|---|---|
+| panamax | mirrors crates.io and rustup's toolchains "for offline usage of `rustup` and `cargo`", and serves them | its README |
+| romt | mirrors toolchains, rustup and crates.io "with sparse index support", downloads incrementally, transfers increments to the offline network | its README |
+
+Both mirror whole registries or explicit lists and serve them under a host of their own, so clients set up source replacement; `agm` serves the original names instead. A closer comparison (yanked versions, incremental transfer) is for phase 2c's study.
+
+## 5. Consequences for `agm`
+
+- The index files are served unchanged in the snapshot, structural; offline, the served index is filtered to the versions present (protocol §3.3, §7.1.1, DESIGN §5.3).
+- `.crate` files are payload, fetched once by `cksum` whatever their URL (DESIGN §3.5).
+- `.agm-names` from the dump, at most once per `names_refresh` (A7, DESIGN §9.5).
+- A yanked version is carried when a lockfile or a pin names it (DESIGN §7.3).
+
+## 6. Checking against the real thing
+
+- **L1** ([`tests/fixtures/cargo/README.md`](../../tests/fixtures/cargo/README.md)): real index files (yanked versions, `features2`, renames, the four path layouts), `config.json`, four real `.crate` files, two real lockfiles (formats 3 and 4) and a hand-cut slice of the dump, each with its URL and date. Every cargo test reads them. `e2e::a_real_cargo_resolves_and_fetches_from_the_site` runs the installed cargo against a site built from them (skipped without cargo, unless `AGM_REQUIRE_INTEROP=1`).
+- **L2:** none. crates.io has no dated archive; the fixtures are the pinned set, and the dump of a day can serve as one when phase 2c needs more.
+- **L3:** the D4 dry run (2026-12-14): a real lockfile synced from crates.io, carried to a site and built there with `cargo fetch` and `cargo build`, through `agm serve` and through nginx (DESIGN §11.3, "D4"). R54 turns it into a script.
+- **To refresh a fact:** fetch the URLs of the fixtures README again (the tests check shapes, not versions), and `curl -s https://index.crates.io/config.json`.
+
+## 7. Watch
+
+- [The Cargo CHANGELOG](https://github.com/rust-lang/cargo/blob/master/CHANGELOG.md) and [the Rust blog](https://blog.rust-lang.org/): index schema versions (`v`), new fields, lockfile versions (5 would need reading), the default protocol.
+- [crates.io's repository](https://github.com/rust-lang/crates.io): the dump's columns, the index layout, the download host.
+- **Moving facts:** the dump's size and columns; new index fields, which come with a new `v` schema version.
+
+## 8. Open points
+
+- Whether a crate deleted under RFC 3660 (its index file gone upstream) needs anything beyond the next snapshot: a site keeps what it has, and the filtered index follows the upstream file.
+
+## 9. Verification log
+
+- 2026-12-12, L1 (A1): index files, `config.json` and lockfiles fetched.
+- 2026-12-13, L1 (A4, A5, A7): `syn`'s closure and four `.crate` files; the dump measured (§2).
+- 2026-12-14, L3 (D4): a real lockfile from crates.io to `cargo build` on a site, twice.
+- 2026-12-15: the links of §1 resolve; the Registry index page read for §2 and §3.

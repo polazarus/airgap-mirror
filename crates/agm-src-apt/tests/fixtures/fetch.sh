@@ -1,6 +1,6 @@
 #!/bin/sh
 # Fetch one suite's complete metadata, pinned to a date, for the apt tests
-# that need it (task B3; docs/apt.md §1.2, §4.3). Tests read the cache that
+# that need it (task B3; docs/refs/apt.md §1.2, §4.3). Tests read the cache that
 # AGM_APT_FIXTURES names and skip without it.
 #
 #   fetch.sh <cache-dir> [debian|ubuntu|all]

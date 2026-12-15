@@ -9,7 +9,7 @@ Status: **draft**. Decisions are listed in [§12](#12-decisions), open questions
   - Rust toolchains through rustup, and Python toolchains through uv (plus the `uv` binary itself);
   - Git repositories from GitHub and GitLab, with full history and Git LFS: clone/fetch plus browsing through cgit or gitweb, nothing more.
 - Cross the gap **incrementally**, usually with nothing going back: sites subscribe to weekly or monthly releases of every repository. When a site needs something, a few lines on paper (or a reviewed report) go back, and the next disk carries **only what is missing**.
-- On the air-gapped side, serve everything **under the original domain names over HTTPS**. Clients use their default configuration: `cargo`, `pip`, `apt` and `git clone https://github.com/...` work unchanged. apt's default sources are plain `http://`, on Debian and Ubuntu alike ([`docs/apt.md`](docs/apt.md) §1.3), so the apt hosts are answered on port 80 as well (decision 33).
+- On the air-gapped side, serve everything **under the original domain names over HTTPS**. Clients use their default configuration: `cargo`, `pip`, `apt` and `git clone https://github.com/...` work unchanged. apt's default sources are plain `http://`, on Debian and Ubuntu alike ([`docs/refs/apt.md`](docs/refs/apt.md) §1.3), so the apt hosts are answered on port 80 as well (decision 33).
 - With a limited budget, get the best coverage: choose by popularity, follow dependencies conservatively, and support pins.
 - Keep dependencies to a minimum: one Rust core does what only it can do (deciding what crosses the gap, crossing it verifiably, applying it), and does it well.
 - **Lean, with open seams:** every other job (transport, scanning, signing tools, TLS termination, load balancing, serving, storage, monitoring, git browsing) sits behind a documented format or interface, so a tool that does it better, in general or in one organisation, can take it over. Deployment parameters that are unknown in advance are options with simple defaults, never requirements. Full static serving is one such seam ([`docs/proposal-roles.md`](docs/proposal-roles.md)).
@@ -88,7 +88,7 @@ What one snapshot covers, per source type (a repository has one source type):
 
 | Source | One snapshot | Coherence point |
 |---|---|---|
-| apt | one dist set: its archives (base URLs such as `deb.debian.org/debian` and `deb.debian.org/debian-security`, each with the other names it is served under) and their suites: `dists/<suite>/…` (InRelease, Release, the index kinds of [`docs/apt.md`](docs/apt.md) §4, by-hash) + the `pool/` files shipped | `InRelease` → `Release` → index hashes all match |
+| apt | one dist set: its archives (base URLs such as `deb.debian.org/debian` and `deb.debian.org/debian-security`, each with the other names it is served under) and their suites: `dists/<suite>/…` (InRelease, Release, the index kinds of [`docs/refs/apt.md`](docs/refs/apt.md) §4, by-hash) + the `pool/` files shipped | `InRelease` → `Release` → index hashes all match |
 | crates.io | raw sparse index files + `.crate` files shipped | db-dump or index fetch time; published crates never change, so this point is weak |
 | PyPI | raw project pages (JSON) + files shipped | fetch time |
 | rustup | channel manifests + their component files | each manifest with its `dist/<date>/` files |
@@ -384,8 +384,8 @@ Limit: if two pinned roots genuinely conflict (pip allows one version per packag
 
 **apt**
 
-- **Recommended mode: `full`.** Mirror an entire suite × component × arch. The served index is upstream's signed index unchanged, so a full mirror means every package apt lists is actually installable. Debian 13 main amd64 is 120 GB, Ubuntu 26.04 main and universe amd64 150 GB ([`docs/apt.md`](docs/apt.md) §1.2).
-- **Every index kind clients ask for is carried**, because the upstream `InRelease` is kept and apt fails a source when a listed index it wants is missing (study B1, [`docs/apt.md`](docs/apt.md) §2.2): `Packages`, translations, DEP-11 and `cnf` by default; `Sources`, `Contents`, DEP-11 icons and installer indexes on request (`indexes`); never pdiffs. One compressed variant of each, and its `by-hash` names.
+- **Recommended mode: `full`.** Mirror an entire suite × component × arch. The served index is upstream's signed index unchanged, so a full mirror means every package apt lists is actually installable. Debian 13 main amd64 is 120 GB, Ubuntu 26.04 main and universe amd64 150 GB ([`docs/refs/apt.md`](docs/refs/apt.md) §1.2).
+- **Every index kind clients ask for is carried**, because the upstream `InRelease` is kept and apt fails a source when a listed index it wants is missing (study B1, [`docs/refs/apt.md`](docs/refs/apt.md) §2.2): `Packages`, translations, DEP-11 and `cnf` by default; `Sources`, `Contents`, DEP-11 icons and installer indexes on request (`indexes`); never pdiffs. One compressed variant of each, and its `by-hash` names.
 - **`subset` mode** (for tight budgets) closes the `pins` over their dependencies (B5; popcon roots are phase 2c). apt then lists packages that aren't present, and only those fail.
 - Relationships followed in `subset` mode: `Pre-Depends`, `Depends` and `Recommends` (apt installs Recommends by default).
 - For `a | b`: every alternative. For any name: the package of that name and every provider of it, whatever version the relationship asks for. Multi-arch qualifiers (`:any`, `:native`) are dropped and the name is taken in every architecture of the repository, `all` included.
@@ -393,12 +393,12 @@ Limit: if two pinned roots genuinely conflict (pip allows one version per packag
 - A **dist set** (for example `trixie + trixie-updates + trixie-security`) is resolved as one universe: the suites one release's templates expand to (`{release}`, decision 38), so a view may span several releases and each is closed apart; a suite without `{release}` (VS Code's `stable`) is a dist set of its own. For each name taken, the newest version of each architecture **in each suite** is carried, so the release's version stays beside its update, and a `-backports` version, which apt does not prefer, never replaces the release's.
 - A relationship nothing in the dist set satisfies is reported by `agm sync`, and the rest of the closure is kept; a pin the dist set lacks fails the sync. A vendor repository's dependencies on the distribution (Docker's on `iptables`) are unsatisfied in its own dist set: carry them as pins of the distribution's repository.
 - **Measured (B5):** the closure of `curl` holds everything `apt-get install --simulate curl` installs on an empty system: on Debian `trixie` + `trixie-security` main amd64, 166 packages and 64 MB for apt's 66; on Ubuntu `resolute` + `resolute-security` main, 201 packages and 72 MB for apt's 68. Most of the difference is the `Essential` and `required` set and every alternative and provider; nothing was unsatisfied.
-- **Offline validity:** Debian's `-updates`, `-backports` and `-security` expire 7 days after signing. Sites keep the check and widen it with `Valid-Until-Min` in their sources, by the cadence and overlap ([`docs/apt.md`](docs/apt.md) §4.6).
+- **Offline validity:** Debian's `-updates`, `-backports` and `-security` expire 7 days after signing. Sites keep the check and widen it with `Valid-Until-Min` in their sources, by the cadence and overlap ([`docs/refs/apt.md`](docs/refs/apt.md) §4.6).
 - Optional: source packages and `Build-Depends`.
 
 ## 8. Git
 
-Repositories are mirrored with **full history** (all branches and tags).
+Repositories are mirrored with **full history** (all branches and tags). Upstream protocols and their references: [`docs/refs/git.md`](docs/refs/git.md).
 
 ### 8.1 Repositories
 
@@ -435,6 +435,8 @@ Repositories are mirrored with **full history** (all branches and tags).
 
 ## 9. Sources
 
+What each upstream publishes and what its clients fetch, with the official references and how to check them against the real thing, is in [`docs/refs/`](docs/refs/README.md), one page per kind. This section holds the choices.
+
 Each source is a plugin implementing one trait:
 
 - `metadata()`: versions, dependencies and sizes from upstream indexes;
@@ -456,16 +458,13 @@ Each source is a plugin implementing one trait:
 
 ### 9.1 apt
 
-Study B1, [`docs/apt.md`](docs/apt.md), is the reference for what the archives publish and what clients fetch; its §4 is what `agm` does about it.
+Study B1, [`docs/refs/apt.md`](docs/refs/apt.md), is the reference for what the archives publish and what clients fetch, with its sources and checks; its §4 is what `agm` does about it.
 
 Pinning an old apt version uses `snapshot.debian.org`. The `.deb` is fetched online and shipped as a payload file. The offline side generates a small extra apt repository for it (`Packages`, `Release`) as an overlay, signed with an offline key that clients trust.
 
 ### 9.2 Rust toolchains (`rustup`)
 
-- **What upstream serves:**
-  - rustup itself: `sh.rustup.rs` (install script), `static.rust-lang.org/rustup/dist/<triple>/rustup-init`, and `rustup/release-stable.toml` for self-update;
-  - channel manifests: `static.rust-lang.org/dist/channel-rust-<channel>.toml` with `.sha256` and `.asc`, where the channel is `stable`, `beta`, `nightly` or a version like `1.83.0`. Dated copies live under `dist/<date>/`;
-  - component tarballs listed in each manifest, with hashes.
+- **What upstream serves:** rustup itself, channel manifests with their `.sha256` and `.asc`, and the component tarballs they list: [`docs/refs/rustup.md`](docs/refs/rustup.md).
 - **Selection:** toolchains × host triples × cross targets × components.
   - **Toolchains:** for example the last N stables, explicit versions, a few dated nightlies.
   - **Components:** the profile (`minimal`, `default` or `complete`) for each host, `rust-std` for each cross target, and extra components such as `rust-src`, `rust-analyzer` or `llvm-tools`.
@@ -476,30 +475,24 @@ Pinning an old apt version uses `snapshot.debian.org`. The `.deb` is fetched onl
 
 ### 9.3 Python toolchains and uv (`uv`)
 
-- **uv binary:**
-  - from `github.com/astral-sh/uv/releases/download/<ver>/uv-<triple>.tar.gz` (via `github-release`);
-  - plus the installer script at `astral.sh/uv/install.sh`;
-  - uv is also on PyPI, so the `pypi` source covers `pip install uv`.
-- **Python builds:**
-  - `uv python install` downloads python-build-standalone archives from `github.com/astral-sh/python-build-standalone/releases/download/<date>/cpython-<ver>+<date>-<triple>-<flavor>.tar.gz`;
-  - uv knows the URLs and SHA-256s from download metadata embedded in each uv release.
+- **What upstream serves:** the uv binary (through `github-release`, and on PyPI), its installer script, and the python-build-standalone archives whose URLs and SHA-256s uv carries: [`docs/refs/uv.md`](docs/refs/uv.md), with what to verify first.
 - **Selection:** uv versions × Python versions (CPython, optionally PyPy and free-threaded builds) × triples × flavor (`install_only_stripped` by default).
   - The metadata of every mirrored uv version is read, so each uv offline finds the exact builds it expects.
   - `[pypi] targets` and the Python toolchains chosen here should match.
-- **To verify during implementation:** whether recent uv versions fetch download metadata at run time rather than embedding it. If they do, that URL is mirrored as well.
 - **Pins:** `.python-version` and `uv.lock`'s `requires-python`, collected by `status --scan`.
 
 ### 9.4 GitHub release assets (`github-release`)
 
+- Upstream: [`docs/refs/github-release.md`](docs/refs/github-release.md).
 - Per repo: which tags (`latest`, `latest-n`, a pattern) and which asset name patterns.
 - Assets are fetched through the API's redirect and stored by SHA-256.
 - Offline, they are served at the original `releases/download` URL.
 
 ### 9.5 crates.io (`cargo`)
 
-- The index is the sparse index (`index.crates.io`), fetched per crate; the `.crate` files come from `static.crates.io`. Published crates never change, so the index is the only moving part (A5).
+- The index is the sparse index (`index.crates.io`), fetched per crate; the `.crate` files come from `static.crates.io`. Published crates never change, so the index is the only moving part (A5). Upstream facts, references and checks: [`docs/refs/cargo.md`](docs/refs/cargo.md).
 - **The name list:** `.agm-names` holds every crate name, so a client asking about a crate the mirror does not carry gets a clean "no such crate" rather than a broken index. It comes from the database dump, `static.crates.io/db-dump.tar.gz`, read at most once per `names_refresh` (default `7d`). The dump is *streamed*: it is decompressed and scanned as it arrives and only the sorted name list is kept, as one blob (A7). It is large: 2.5 GB to download on 2026-12-14, with a 1.6 GB `crates.csv` whose rows hold whole readmes, quoted over many lines (R41); 409,000 names came out of it. Without a dump, the snapshot's name list is the crates its index files know, and `agm plan` says so.
-  - **Measured 2026-12-13:** 2,490,677,261 bytes (2.3 GiB) gzipped, downloaded in 54 s on this machine; the archive holds `crates.csv`, `versions.csv`, `dependencies.csv`, `deleted_crates.csv` and a few SQL files, and extracting and counting both CSVs took 65 s of CPU and produced 35.7 million rows. So a names refresh is about two minutes of network and one of CPU, every seven days by default.
+  - **Measured 2026-12-13:** 2.3 GiB gzipped, downloaded in 54 s and read in about a minute of CPU ([`docs/refs/cargo.md`](docs/refs/cargo.md) §2), so a names refresh costs a few minutes every seven days by default.
   - Phase 2c reads the same dump for popularity (all-time, 90-day and per-version downloads): the reader streams the rows to a visitor, and the names are just one visitor of it.
 
 ## 10. Configuration (sketch)
@@ -664,7 +657,7 @@ keep_catchups      = false    # protocol §4.0
 | bundle and upstream signatures | `pgp` (rPGP) with `default-features = false, features = ["pqc"]`; upstream RSA and EdDSA need no other feature (check C4) | OpenPGP v6, ML-DSA-65+Ed25519 (§4). About 157 crates in total, no C. Chosen over `sequoia-openpgp` (about 172 crates), whose pure-Rust backend Sequoia itself still calls "not production ready" |
 | formats | `serde_json` for CJSON (§1 of the protocol); `serde`, `toml` when the first document types land | CJSON is written and parsed by `agm-core` itself, so no document is ever hashed in a non-canonical form |
 | version requirements | `semver` (no dependencies) | the Cargo rules of §6; other ecosystems plug in through the planner's `Ecosystem` trait |
-| decompression | `flate2` (miniz_oxide backend); `lzma-rust2` with `default-features = false, features = ["std", "xz"]`, decoding only (the owner's choice, 2026-12-14; its one dependency is `sha2` 0.11, beside the tree's 0.10, with `digest` 0.11 and its four small helpers, all pure Rust; `cargo deny` passes) | Debian ships `.gz` indexes; rustup `.tar.xz` and Python archives are stored as-is, never unpacked; xz because Debian's security suite lists `Packages` only as `.xz` (`docs/apt.md` §1.2). bz2 is never decoded: only Debian's translations use it, and they are carried, not read |
+| decompression | `flate2` (miniz_oxide backend); `lzma-rust2` with `default-features = false, features = ["std", "xz"]`, decoding only (the owner's choice, 2026-12-14; its one dependency is `sha2` 0.11, beside the tree's 0.10, with `digest` 0.11 and its four small helpers, all pure Rust; `cargo deny` passes) | Debian ships `.gz` indexes; rustup `.tar.xz` and Python archives are stored as-is, never unpacked; xz because Debian's security suite lists `Packages` only as `.xz` (`docs/refs/apt.md` §1.2). bz2 is never decoded: only Debian's translations use it, and they are carried, not read |
 | transport archives | `zip` with only pure-Rust deflate (about 20 crates); `tar` for reading and writing (about 5); `infer` for magic-byte detection | ZIP is the default; entries are stored or deflated at level 1, decided per entry; the list of already-compressed types stays ours |
 | CLI | `clap` (derive) + `clap_complete` | `--help` everywhere, and shell completions (bash, zsh, fish, PowerShell) from `agm completions <shell>` |
 | ISO images | external `xorriso`, optional | only for `agm iso`; volumes are laid out for ISO 9660 + Joliet anyway (protocol §5.8) |
@@ -953,9 +946,9 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 
 #### Phase 2b: apt, full and explicit subset
 
-**A study of the archives, first.** A Debian or Ubuntu suite is much more than `InRelease`, `Packages` and `pool/`: translations, Contents, AppStream (DEP-11) metadata and icons, Ubuntu's command-not-found indexes, `by-hash`, pdiffs, installer files, `Valid-Until`. What the mirror must carry is whatever clients ask for, and a mirror missing a file clients request breaks `apt update` (other mirror tools have shipped with exactly that gap). So the phase starts with a written study, `docs/apt.md`: what each archive publishes, what apt and its companions (apt-file, AppStream, command-not-found, the installer) fetch, and what other mirror tools carry and miss. Its conclusions update protocol §3.3, §7.3 and §9.1 before any code.
+**A study of the archives, first.** A Debian or Ubuntu suite is much more than `InRelease`, `Packages` and `pool/`: translations, Contents, AppStream (DEP-11) metadata and icons, Ubuntu's command-not-found indexes, `by-hash`, pdiffs, installer files, `Valid-Until`. What the mirror must carry is whatever clients ask for, and a mirror missing a file clients request breaks `apt update` (other mirror tools have shipped with exactly that gap). So the phase starts with a written study, `docs/refs/apt.md`: what each archive publishes, what apt and its companions (apt-file, AppStream, command-not-found, the installer) fetch, and what other mirror tools carry and miss. Its conclusions update protocol §3.3, §7.3 and §9.1 before any code.
 
-*Study done (2026-12-14): [`docs/apt.md`](docs/apt.md), on Debian 13 and Ubuntu 26.04 with apt 3.0.4. The upstream `InRelease` is kept, so every index kind clients ask for is carried (translations, DEP-11 and `cnf` by default), one compressed variant each with its `by-hash` names, never pdiffs; archives are base URLs with the other names they are served under; offline validity is widened on clients with `Valid-Until-Min`; the apt hosts are answered on plain HTTP too (decision 33, B13).*
+*Study done (2026-12-14): [`docs/refs/apt.md`](docs/refs/apt.md), on Debian 13 and Ubuntu 26.04 with apt 3.0.4. The upstream `InRelease` is kept, so every index kind clients ask for is carried (translations, DEP-11 and `cnf` by default), one compressed variant each with its `by-hash` names, never pdiffs; archives are base URLs with the other names they are served under; offline validity is widened on clients with `Valid-Until-Min`; the apt hosts are answered on plain HTTP too (decision 33, B13).*
 
 **Check C4:** rPGP with `default-features = false, features = ["pqc"]` verifies RSA signatures: Debian and Ubuntu `InRelease` and rustup's `.asc`. Test against the real archive keyrings. If not, enable the needed rPGP feature, or verify those with `sqv`, and update §11.1.
 
@@ -1101,16 +1094,16 @@ Decided 2026-12-14:
 30. **Cargo lockfiles are taken exactly** (2026-12-14, the owner's decision): a lockfile entry is selected as it is named, without a closure, and only required dependencies (normal and build, not optional) count for the closure rule, the served index filter and `agm verify` (§7.1, §7.3). Pins keep the conservative closure. The conservative rule made a 5-crate lockfile 2,262 versions (R43).
 31. **Licence: `MIT OR Apache-2.0`** (2026-12-14, the owner's decision), the usual dual licence of the Rust ecosystem. Both are already allowed for dependencies, so `cargo deny` checks agm's own crates with the same list (D3).
 32. **The MVP has more than cargo** (2026-12-14, the owner's decision; it widens decision 29): cargo, apt, Rust toolchains through rustup (with `github-release`, which phase 3 builds first) and git. In that order: phase 2b (apt), phase 3 without `uv` (`github-release`, `rustup`), phase 5 (git). PyPI (phase 4), `uv` and the planner (phase 2c) come after the MVP. What D1–D4 did for cargo is done again for the whole: the guide gains each kind, and a dry run by the guide covers them all (D5). Cargo alone stays deployable meanwhile.
-33. **apt on plain HTTP** (2026-12-14, the owner's decision; B13): the apt hosts are answered on port 80 as well as 443, by `agm serve` and by the static tree's web server, so the default `http://` sources of Debian and Ubuntu work unchanged ([`docs/apt.md`](docs/apt.md) §1.3, §4.5). Only the apt hosts, only GET and HEAD; apt's integrity comes from the upstream `InRelease`. Every other host stays HTTPS only.
-34. **A setup page** (2026-12-14, the owner's proposal; R52): a fresh client may not have the sources a site serves even where they are the standard ones (pockets, vendor repositories, PPAs), and the vendors' pages are out of reach. `agm serve` publishes, on plain HTTP and HTTPS, under `/.agm/` on every served name and at `/` on any name it does not serve (its own address), an `index.html` built from the live snapshots and the configuration: the site CA and its fingerprint, then per repository the client configuration (apt `.sources` files and keyrings) and what each needs, in the order to follow. `agm static` writes the same files, so a web server over the static tree serves them too. It extends the CA download of [`docs/proposal-roles.md`](docs/proposal-roles.md) (own mode). See [`docs/apt.md`](docs/apt.md) §7.
-35. **Third-party apt repositories are in the MVP** (2026-12-14, the owner's decision; it widens decision 32): vendor repositories (Docker, Microsoft, VirtualBox, …) and Launchpad PPAs, in phase 2b, with a newest-N mode for those that keep every version, and their keyrings handed to clients by the setup page (decision 34; [`docs/apt.md`](docs/apt.md) §6, B15, B16).
+33. **apt on plain HTTP** (2026-12-14, the owner's decision; B13): the apt hosts are answered on port 80 as well as 443, by `agm serve` and by the static tree's web server, so the default `http://` sources of Debian and Ubuntu work unchanged ([`docs/refs/apt.md`](docs/refs/apt.md) §1.3, §4.5). Only the apt hosts, only GET and HEAD; apt's integrity comes from the upstream `InRelease`. Every other host stays HTTPS only.
+34. **A setup page** (2026-12-14, the owner's proposal; R52): a fresh client may not have the sources a site serves even where they are the standard ones (pockets, vendor repositories, PPAs), and the vendors' pages are out of reach. `agm serve` publishes, on plain HTTP and HTTPS, under `/.agm/` on every served name and at `/` on any name it does not serve (its own address), an `index.html` built from the live snapshots and the configuration: the site CA and its fingerprint, then per repository the client configuration (apt `.sources` files and keyrings) and what each needs, in the order to follow. `agm static` writes the same files, so a web server over the static tree serves them too. It extends the CA download of [`docs/proposal-roles.md`](docs/proposal-roles.md) (own mode). See [`docs/refs/apt.md`](docs/refs/apt.md) §7.
+35. **Third-party apt repositories are in the MVP** (2026-12-14, the owner's decision; it widens decision 32): vendor repositories (Docker, Microsoft, VirtualBox, …) and Launchpad PPAs, in phase 2b, with a newest-N mode for those that keep every version, and their keyrings handed to clients by the setup page (decision 34; [`docs/refs/apt.md`](docs/refs/apt.md) §6, B15, B16).
 36. **crates.io full and by popularity are in the MVP** (2026-12-14, the owner's decision; it widens decision 32): a `cargo` repository may mirror every crate version (`mode = "full"`), or select by popularity under a budget (§6: `roots`, `versions`, `budget`, `stick`, `exclude`). So the cargo part of phase 2c comes into the MVP, after phase 2b; its PyPI part stays with phase 4, after the MVP. Sizes from the db-dump of 2026-12-14: 4,058,256 versions of 408,921 crates, 910 GB (32.5 GB of it yanked); the newest version of each crate 67 GB; 566 GB published in the last year, about 11 GB a week, which is what a weekly release of a full mirror carries.
 37. **rustup is checked by HTTPS and SHA-256, not by its `.asc`** (2026-12-14, the owner's decision; check C4): Rust's signing key has only SHA-1 self-signatures, which `agm` refuses as `sqv` does, and rustup itself stopped checking signatures in 1.26. The fetch host checks each channel manifest against its `.sha256`, both fetched over HTTPS, and each component against the manifest's hash; the `.asc` files are carried and served unchanged, unchecked. Revisit if the Rust project publishes a key with SHA-2 self-signatures or a new signing scheme.
 38. **Upstreams and views, and suites as templates** (2026-12-15, the owner's decision; it replaces B4's configuration format). What the fetch host downloads (`[upstream.<id>]`) is configured apart from what sites receive (`[repository.<id>]`, a view, `from = "<upstream>"`), §3.3 and §10:
     - **Views only narrow** their upstream: releases, suites, architectures, components, languages, index kinds, and the mode (full, subset, later popularity and newest-N). Anything the upstream does not have is refused when the configuration is read. A repository without `from` is its own upstream under its own name, so existing configurations and online directories keep working.
     - **Sync per upstream, plan per view.** The sync fetches the union of what the upstream's views need, and every view is planned from the same synced state, so views of one upstream agree on `dists/` within a release. The fetch index and cargo's name list are kept per upstream, the selection per view. Every file apt and cargo fetch has a published hash, so the sync looks it up in the store before fetching it: a file served under two archives (Ubuntu's `ports.ubuntu.com` and `archive.ubuntu.com` for 26.04 arm64) is downloaded once.
     - **apt suites are templates.** `releases` lists the releases; a suite is written in full with `{release}` (`"{release}-security"`), the only placeholder, and expands once per release; a suite without it is one suite. `[upstream.<id>.release.<name>]` narrows one release (suites, architectures, components, languages, index kinds). An upstream with `releases` has `{release}` in every suite and one without has it in none: a fixed suite beside templated ones goes in an upstream of its own, since it would belong to no single release. The suites of one release form one dist set for the subset closure, which runs per release (B18). No distribution is built in: Debian, Ubuntu (with its ports archive as a third archive) and vendors are all written the same way, and each archive gives the configured architectures its `Release` lists. Chosen over a `pockets` field, Ubuntu's word, which Debian lacks.
-    - **`languages`**: `"all"` (the default, every `Translation-*` `Release` lists) or a list. apt asks for the user's language and fails on a listed one that is `404`, so a list makes the setup page (R52) hand out `Acquire::Languages` for clients (`docs/apt.md` §2.2).
+    - **`languages`**: `"all"` (the default, every `Translation-*` `Release` lists) or a list. apt asks for the user's language and fails on a listed one that is `404`, so a list makes the setup page (R52) hand out `Acquire::Languages` for clients (`docs/refs/apt.md` §2.2).
     - **A suite belongs to one upstream**, under its URL and every `also` name: two upstreams naming it are refused, because a site would mix two publications' `InRelease` and indexes.
     - **On a site, views of one upstream share no suite**: a site with Debian 12 and 13 machines takes `debian-12` and `debian-13`, never `debian-13` and `debian-13-dev`. The snapshot root records its upstream and its suites, and `agm subscribe` refuses an overlap (a protocol change, B20).
 

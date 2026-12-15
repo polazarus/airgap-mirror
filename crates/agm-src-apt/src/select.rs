@@ -1,4 +1,4 @@
-//! Which indexes of a suite a mirror fetches (task B4; `docs/apt.md` §4.2,
+//! Which indexes of a suite a mirror fetches (task B4; `docs/refs/apt.md` §4.2,
 //! §4.3).
 //!
 //! The upstream `InRelease` is served unchanged, so every index it lists
@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use crate::{ReleaseFile, ReleaseIndex};
 
 /// The optional index kinds a repository may add to the defaults
-/// (`indexes` in its configuration; `docs/apt.md` §4.2).
+/// (`indexes` in its configuration; `docs/refs/apt.md` §4.2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -51,7 +51,7 @@ impl OptionalKinds {
     }
 }
 
-/// The kind of an index, as `docs/apt.md` §1.2 names them.
+/// The kind of an index, as `docs/refs/apt.md` §1.2 names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     /// `<component>/binary-<arch>/Packages`.
@@ -98,7 +98,7 @@ pub struct IndexChoice {
     pub variants: Vec<ReleaseIndex>,
 }
 
-/// The indexes of a suite to carry, sorted by `base` (`docs/apt.md` §4.2,
+/// The indexes of a suite to carry, sorted by `base` (`docs/refs/apt.md` §4.2,
 /// §4.3).
 ///
 /// `components` and `architectures` are the repository's; `all` is always

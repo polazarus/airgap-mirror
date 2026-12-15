@@ -105,7 +105,7 @@ fn the_real_packages_excerpts_parse() {
 
 /// The complete metadata of the cache, when there is one: every file
 /// `fetch.sh` kept matches the size and SHA-256 its `InRelease` lists, and
-/// each kind of `docs/apt.md` §4 is there.
+/// each kind of `docs/refs/apt.md` §4 is there.
 #[test]
 fn the_complete_metadata_matches_its_inrelease() {
     let Some(cache) = std::env::var_os("AGM_APT_FIXTURES") else {
@@ -171,7 +171,7 @@ fn the_complete_metadata_matches_its_inrelease() {
 }
 
 /// What a sync of `main` for amd64 fetches from the real suites, by kind
-/// (`docs/apt.md` §4.2): the defaults, then every optional kind.
+/// (`docs/refs/apt.md` §4.2): the defaults, then every optional kind.
 #[test]
 fn the_real_suites_select_the_kinds_of_the_study() {
     let count = |release: &ReleaseFile, optional| {

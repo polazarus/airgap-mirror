@@ -1,5 +1,5 @@
 //! Signatures made upstream: apt's `InRelease` and `Release.gpg`, and
-//! detached `.asc` files (check C4, task B2; DESIGN §11.1, `docs/apt.md` §4.10).
+//! detached `.asc` files (check C4, task B2; DESIGN §11.1, `docs/refs/apt.md` §4.10).
 //!
 //! The keyring is the operator's: the archive keyring a distribution ships,
 //! or a vendor's key. It holds `OpenPGP` v4 (or later) certificates, binary or

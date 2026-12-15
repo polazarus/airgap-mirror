@@ -118,7 +118,7 @@ pub(crate) fn sync_url(
 
 /// [`sync_url`], with the HTTP status of a failure that had one, so a
 /// caller can tell a `404` from other failures (the apt sync tries the
-/// next listed compression on a `404`, `docs/apt.md` §4.3).
+/// next listed compression on a `404`, `docs/refs/apt.md` §4.3).
 pub(crate) fn sync_url_status(
     online: &Online,
     fetcher: &mut impl Fetcher,
