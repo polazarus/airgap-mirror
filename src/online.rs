@@ -126,6 +126,17 @@ impl Repository {
         }
     }
 
+    /// Whether the repository is a subset of its upstream, whose data
+    /// phase comes before the full ones' (B23): an apt subset, and every
+    /// cargo repository until phase 2c brings a full one.
+    pub(crate) fn is_subset(&self) -> bool {
+        match self {
+            Self::Http(_) => false,
+            Self::Cargo(_) => true,
+            Self::Apt(repository) => repository.mode == AptMode::Subset,
+        }
+    }
+
     /// The upstream an apt or cargo repository is a view of.
     pub(crate) fn upstream(&self) -> Option<&str> {
         match self {
@@ -195,6 +206,9 @@ pub(crate) struct Config {
     pub upstreams: BTreeMap<String, Upstream>,
     /// The repositories, by id: the views sites receive.
     pub repositories: BTreeMap<String, Repository>,
+    /// The repository ids in the order `agm.toml` declares them: the data
+    /// phase of a sync follows it (B23, DESIGN §3.5).
+    pub order: Vec<String>,
     /// The channels, by name.
     pub channels: BTreeMap<String, Channel>,
     /// The history settings, if any.
@@ -209,7 +223,7 @@ struct ConfigFile {
     #[serde(default)]
     upstream: BTreeMap<String, toml::Table>,
     #[serde(default)]
-    repository: BTreeMap<String, toml::Table>,
+    repository: BTreeMap<String, toml::Spanned<toml::Table>>,
     #[serde(default)]
     channel: BTreeMap<String, Channel>,
     history: Option<HistoryConfig>,
@@ -772,7 +786,14 @@ impl Config {
         }
         let mut repositories = BTreeMap::new();
         let mut views = Vec::new();
+        let mut order: Vec<(usize, String)> = file
+            .repository
+            .iter()
+            .map(|(id, table)| (table.span().start, id.clone()))
+            .collect();
+        order.sort();
         for (id, table) in file.repository {
+            let table = table.into_inner();
             if !agm_core::root::is_repository_id(&id) {
                 return Err(format!("repository id {id:?} is not a valid key"));
             }
@@ -852,6 +873,7 @@ impl Config {
         Ok(Self {
             upstreams,
             repositories,
+            order: order.into_iter().map(|(_, id)| id).collect(),
             channels: file.channel,
             history: file.history,
         })

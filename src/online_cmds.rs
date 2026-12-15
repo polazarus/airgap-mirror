@@ -34,37 +34,45 @@ pub(crate) struct SyncReport {
     pub notes: Vec<String>,
 }
 
-/// Fetch every URL of every `http` repository (DESIGN §11.3).
+/// Sync every repository, in two phases (B23, DESIGN §3.5).
 ///
-/// A `cargo` repository has no URLs to fetch until A5 gives it an index, so
-/// it is reported as a failure rather than skipped silently.
+/// 1. **Metadata**, per upstream, each once for all its views (B19): apt's
+///    signatures and indexes, cargo's index files and every view's closure.
+/// 2. **Space**: the bytes the data phase still needs, de-duplicated, are
+///    checked against the store's free space before any data file.
+/// 3. **Data**, view by view, the subset views first, then the full ones,
+///    each in the order `agm.toml` declares them: each view's selection is
+///    saved as soon as its own files are in, and a file that fails fails
+///    that view only. An `http` repository's URLs are its data.
 ///
 /// # Errors
 /// Returns the message for stderr when a fetch index or the store cannot
-/// be read or written. A failed URL is in the report instead.
+/// be read or written, or the data does not fit. A failed URL or view is
+/// in the report instead.
 pub(crate) fn sync(
     online: &Online,
     now: jiff::Timestamp,
     fetcher: &mut impl Fetcher,
 ) -> Result<SyncReport, String> {
     let mut report = SyncReport::default();
-    // The views of an upstream sync together, once (B19, decision 38): an
-    // upstream is synced when its first view comes, in id order.
-    let mut done: BTreeSet<&str> = BTreeSet::new();
-    for repository in online.config.repositories.values() {
-        if let Some(upstream) = repository.upstream()
-            && !done.insert(upstream)
-        {
+    let config = &online.config;
+    let in_order = || config.order.iter().map(|id| &config.repositories[id]);
+    // The metadata phase, upstream by upstream, when its first view comes.
+    let mut cargo: BTreeMap<&str, crate::cargo_sync::Pending> = BTreeMap::new();
+    let mut upstreams: Vec<&str> = Vec::new();
+    for repository in in_order() {
+        let Some(upstream) = repository.upstream() else {
+            continue;
+        };
+        if upstreams.contains(&upstream) {
             continue;
         }
+        upstreams.push(upstream);
         if let Some(apt) = repository.apt() {
-            let upstream = apt.upstream.as_str();
-            let views: Vec<_> = online
-                .config
-                .repositories
-                .values()
+            // apt has no data files before B6: its selection is saved here.
+            let views: Vec<_> = in_order()
                 .filter_map(Repository::apt)
-                .filter(|other| other.upstream == upstream)
+                .filter(|other| other.upstream == apt.upstream)
                 .collect();
             match crate::apt_sync::sync(online, upstream, &views, fetcher) {
                 Ok(apt_report) => {
@@ -82,36 +90,36 @@ pub(crate) fn sync(
                 }
                 Err(error) => report.failed.push(error),
             }
-            continue;
-        }
-        let Some(http) = repository.http() else {
-            // A cargo repository fetches its index files and crates (A5).
-            let Some(cargo) = repository.cargo() else {
-                report
-                    .failed
-                    .push(format!("{}: unknown repository kind", repository.id()));
-                continue;
-            };
-            let views: Vec<_> = online
-                .config
-                .repositories
-                .values()
+        } else if repository.cargo().is_some() {
+            let views: Vec<_> = in_order()
                 .filter_map(Repository::cargo)
-                .filter(|other| other.upstream == cargo.upstream)
+                .filter(|other| other.upstream == upstream)
                 .collect();
-            let synced = crate::cargo_sync::sync(online, &views, now, fetcher);
-            match synced {
-                Ok(cargo_report) => {
-                    report.fetched += cargo_report.index_files + cargo_report.crates;
-                    report.unchanged += cargo_report.unchanged;
-                    let summary =
-                        format!("upstream {}: {}", cargo.upstream, cargo_report.summary());
-                    report.failed.extend(cargo_report.failed);
-                    report.notes.push(summary);
-                    report.notes.extend(cargo_report.notes);
+            match crate::cargo_sync::metadata(online, &views, now, fetcher) {
+                Ok(pending) => {
+                    cargo.insert(upstream, pending);
                 }
                 Err(error) => report.failed.push(error),
             }
+        }
+    }
+    // The space check, before any data file.
+    let mut unknown = 0;
+    for pending in cargo.values() {
+        unknown += pending.missing(online)?;
+    }
+    check_space(online, 0, unknown, &mut report)?;
+    // The data phase: subset views first, then full ones, in file order.
+    let mut data: Vec<&Repository> = in_order().collect();
+    data.sort_by_key(|repository| !repository.is_subset());
+    for repository in data {
+        if let Some(cargo_view) = repository.cargo() {
+            if let Some(pending) = cargo.get_mut(cargo_view.upstream.as_str()) {
+                pending.data(online, &cargo_view.id, fetcher)?;
+            }
+            continue;
+        }
+        let Some(http) = repository.http() else {
             continue;
         };
         let mut index = online.fetch_index(&http.id)?;
@@ -127,7 +135,54 @@ pub(crate) fn sync(
         }
         online.save_fetch_index(&http.id, &index)?;
     }
+    for upstream in upstreams {
+        let Some(pending) = cargo.remove(upstream) else {
+            continue;
+        };
+        let cargo_report = pending.finish();
+        report.fetched += cargo_report.index_files + cargo_report.crates;
+        report.unchanged += cargo_report.unchanged;
+        report
+            .notes
+            .push(format!("upstream {upstream}: {}", cargo_report.summary()));
+        report.failed.extend(cargo_report.failed);
+        report.notes.extend(cargo_report.notes);
+    }
     Ok(report)
+}
+
+/// The space check between the phases (B23): `needed` bytes of data files
+/// whose size the metadata gives, and `unknown` more whose size it does not
+/// (a cargo index gives none), against the free space of the store.
+///
+/// # Errors
+/// Returns the refusal, naming both, when `needed` does not fit.
+fn check_space(
+    online: &Online,
+    needed: u64,
+    unknown: u64,
+    report: &mut SyncReport,
+) -> Result<(), String> {
+    if unknown > 0 {
+        report.notes.push(format!(
+            "data phase: {unknown} files whose size the metadata does not give"
+        ));
+    }
+    if needed == 0 {
+        return Ok(());
+    }
+    let free = free_space(&online.dir)?;
+    space_refusal(needed, free).map_or(Ok(()), Err)
+}
+
+/// The refusal when `needed` bytes do not fit in `free`.
+fn space_refusal(needed: u64, free: u64) -> Option<String> {
+    (needed > free).then(|| {
+        format!(
+            "the data phase needs {needed} bytes and the store has {free} free; nothing was \
+             downloaded past the metadata: free space or narrow the views"
+        )
+    })
 }
 
 /// Fetch one URL into the store: `None` when it is unchanged.
@@ -968,6 +1023,190 @@ mod tests {
 
     fn partial_files(online: &Online) -> usize {
         fs::read_dir(online.tmp().join("partial")).unwrap().count()
+    }
+
+    /// A fake upstream for B23: answers by URL, `404` for any other, and
+    /// keeps each URL asked with the selections saved when it was.
+    struct ByUrl {
+        files: BTreeMap<String, Vec<u8>>,
+        online: PathBuf,
+        calls: Vec<(String, Vec<String>)>,
+    }
+
+    impl Fetcher for ByUrl {
+        fn get<'a>(
+            &'a mut self,
+            spec: &FetchSpec,
+        ) -> Result<(Headers, Box<dyn Read + 'a>), FetchError> {
+            let mut saved: Vec<String> = fs::read_dir(self.online.join("selection")).map_or_else(
+                |_| Vec::new(),
+                |entries| {
+                    entries
+                        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                        .collect()
+                },
+            );
+            saved.sort();
+            self.calls.push((spec.url.clone(), saved));
+            let (headers, body, _) = match self.files.get(&spec.url) {
+                Some(body) => answer(200, None, None, body),
+                None => answer(404, None, None, b""),
+            };
+            Ok((headers, Box::new(io::Cursor::new(body))))
+        }
+    }
+
+    /// The `.crate` file of `name` `version`, and its index line.
+    fn crate_file(name: &str, version: &str) -> (String, Vec<u8>, String) {
+        let body = format!("{name}-{version}").into_bytes();
+        let line = format!(
+            r#"{{"name":"{name}","vers":"{version}","deps":[],"cksum":"{}","features":{{}},"yanked":false}}"#,
+            Hash::of(&body).to_hex()
+        );
+        (
+            format!("https://static.crates.io/crates/{name}/{version}/download"),
+            body,
+            line,
+        )
+    }
+
+    /// An online directory with an `http` repository declared first, then
+    /// two cargo views whose ids sort the other way, and an upstream that
+    /// serves `aa` 1.0.0 and the `bb` versions given, the last of which
+    /// is not served when `bb_gone`.
+    fn two_phases(tag: &str, bb: &[&str], bb_gone: bool) -> (Online, ByUrl) {
+        let dir = std::env::temp_dir().join(format!("agm-sync-{tag}-{}", std::process::id()));
+        if !dir.exists() {
+            fs::create_dir_all(&dir).unwrap();
+        }
+        fs::write(
+            dir.join(crate::online::CONFIG_FILE),
+            format!(
+                "[repository.tools]\nkind = \"http\"\nurls = [\"{URL}\"]\n\n\
+                 [repository.zz]\nkind = \"cargo\"\npins = [\"aa@1\"]\n\n\
+                 [repository.ab]\nfrom = \"zz\"\npins = [\"bb@1\"]\n"
+            ),
+        )
+        .unwrap();
+        let online = Online::open(&dir).unwrap();
+        let mut files = BTreeMap::new();
+        files.insert(
+            "https://index.crates.io/config.json".to_string(),
+            br#"{"dl":"https://static.crates.io/crates","api":"https://crates.io"}"#.to_vec(),
+        );
+        files.insert(URL.to_string(), body());
+        let (url, body, line) = crate_file("aa", "1.0.0");
+        files.insert(url, body);
+        files.insert(
+            "https://index.crates.io/2/aa".to_string(),
+            format!("{line}\n").into_bytes(),
+        );
+        let mut index = String::new();
+        for (at, version) in bb.iter().enumerate() {
+            let (url, body, line) = crate_file("bb", version);
+            if !(bb_gone && at + 1 == bb.len()) {
+                files.insert(url, body);
+            }
+            index.push_str(&line);
+            index.push('\n');
+        }
+        files.insert(
+            "https://index.crates.io/2/bb".to_string(),
+            index.into_bytes(),
+        );
+        let fetcher = ByUrl {
+            files,
+            online: dir,
+            calls: Vec::new(),
+        };
+        (online, fetcher)
+    }
+
+    #[test]
+    fn a_sync_reads_all_metadata_then_fetches_subset_views_first_in_file_order() {
+        let _ = fs::remove_dir_all(
+            std::env::temp_dir().join(format!("agm-sync-phases-{}", std::process::id())),
+        );
+        let (online, mut fetcher) = two_phases("phases", &["1.0.0"], false);
+        assert_eq!(online.config.order, ["tools", "zz", "ab"]);
+        let report = sync(&online, now(), &mut fetcher).unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        let at = |url: &str| {
+            fetcher
+                .calls
+                .iter()
+                .position(|(asked, _)| asked == url)
+                .unwrap_or_else(|| panic!("{url} not asked"))
+        };
+        let (aa, _, _) = crate_file("aa", "1.0.0");
+        let (bb, _, _) = crate_file("bb", "1.0.0");
+        // Every index file, of both views, before any data file.
+        assert!(at("https://index.crates.io/2/bb") < at(&aa));
+        // zz is declared before ab: its crate, then its selection, first.
+        assert!(at(&aa) < at(&bb));
+        assert_eq!(fetcher.calls[at(&bb)].1, ["zz.json"]);
+        // The http repository is a full one: after both subset views,
+        // though declared first.
+        assert_eq!(fetcher.calls[at(URL)].1, ["ab.json", "zz.json"]);
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.starts_with("data phase: 2 files whose size")),
+            "{:?}",
+            report.notes
+        );
+        let _ = fs::remove_dir_all(&online.dir);
+    }
+
+    #[test]
+    fn a_listed_file_gone_in_the_data_phase_fails_its_view_only() {
+        let _ = fs::remove_dir_all(
+            std::env::temp_dir().join(format!("agm-sync-moved-{}", std::process::id())),
+        );
+        let (online, mut fetcher) = two_phases("moved", &["1.0.0"], false);
+        sync(&online, now(), &mut fetcher).unwrap();
+        let before = fs::read(online.selection_path("ab")).unwrap();
+        drop(online);
+        // Upstream publishes bb 1.0.1 in its index, then drops the file
+        // before the data phase asks for it.
+        let (online, mut fetcher) = two_phases("moved", &["1.0.0", "1.0.1"], true);
+        let report = sync(&online, now(), &mut fetcher).unwrap();
+        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+        let (gone, _, _) = crate_file("bb", "1.0.1");
+        assert_eq!(
+            report.failed[0],
+            format!(
+                "ab: {gone}: 404 Not Found: upstream moved since its index file was read; \
+                 its previous selection stays"
+            )
+        );
+        assert_eq!(fs::read(online.selection_path("ab")).unwrap(), before);
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note == "zz: 1 versions selected"),
+            "{:?}",
+            report.notes
+        );
+        assert!(
+            fetcher.calls.iter().any(|(url, _)| url == URL),
+            "tools synced"
+        );
+        let _ = fs::remove_dir_all(&online.dir);
+    }
+
+    #[test]
+    fn data_that_does_not_fit_is_refused() {
+        assert_eq!(space_refusal(10, 10), None);
+        assert_eq!(
+            space_refusal(11, 10).as_deref(),
+            Some(
+                "the data phase needs 11 bytes and the store has 10 free; nothing was downloaded \
+                 past the metadata: free space or narrow the views"
+            )
+        );
     }
 
     #[test]
