@@ -44,7 +44,7 @@ use agm_src_cargo::{
 use agm_src_http::{FetchIndex, FetchSpec, Fetcher};
 
 use crate::online::{CargoRepository, Online};
-use crate::online_cmds::{sync_url, sync_url_status};
+use crate::online_cmds::{sync_url, sync_url_status, sync_urls};
 
 /// The sparse index's host, where the index files and `config.json` live.
 const INDEX_BASE: &str = "https://index.crates.io";
@@ -146,6 +146,7 @@ pub(crate) fn metadata(
         index: online.fetch_index(&first.upstream)?,
         asked: BTreeSet::new(),
         entries: BTreeMap::new(),
+        failed: BTreeMap::new(),
     };
     let mut closed = BTreeMap::new();
     // config.json first: it is part of every snapshot and cheap.
@@ -270,6 +271,8 @@ struct Run {
     asked: BTreeSet<String>,
     /// Each index file read, parsed.
     entries: BTreeMap<String, Vec<CrateEntry>>,
+    /// Why each URL asked ahead failed (B25), for the view that reads it.
+    failed: BTreeMap<String, String>,
 }
 
 /// The closure of one view of the upstream, and the `.crate` files it
@@ -304,55 +307,134 @@ fn sync_view(
                 .map(|dep| (dep.name.clone(), dep.req_text(), true)),
         )
         .collect();
-    while let Some((name, req, follow)) = wanted.pop() {
-        if !is_valid_crate_name(&name) {
-            report.failed.push(format!("{name:?} is not a crate name"));
-            continue;
-        }
-        if !followed.insert((name.clone(), req.clone(), follow)) {
-            continue;
-        }
-        if !entries.contains_key(&name) {
-            if !run.entries.contains_key(&name) {
-                let layout = index_path(&name).map_err(|error| error.to_string())?;
-                let url = format!("{INDEX_BASE}/{layout}");
-                fetch(online, fetcher, run, &url, report)?;
-                let text = stored(online, &run.index, &url)?;
-                let parsed = parse_index_file(&text).map_err(|error| format!("{url}: {error}"))?;
-                run.entries.insert(name.clone(), parsed);
-            }
-            entries.insert(name.clone(), run.entries[&name].clone());
-        }
-        // The dependencies of the version this requirement resolves to,
-        // under the repository's own rules (drop and holds included).
-        let parsed = &entries[&name];
-        let req_parsed = Cargo::parse_req(&req)
-            .ok_or_else(|| format!("{name}: {req:?} is not a Cargo requirement"))?;
-        let hold = repository.hold.iter().find(|hold| hold.name == name);
-        if !follow {
-            continue;
-        }
-        if let Some(entry) = resolve(parsed, &req_parsed, hold, &repository.drop) {
-            for dep in &entry.deps {
-                if dep.kind.as_deref() == Some("dev") && !repository.dev_deps {
-                    continue;
-                }
-                let target = dep.package.clone().unwrap_or_else(|| dep.name.clone());
-                if !followed.contains(&(target.clone(), dep.req.clone(), true)) {
-                    wanted.push((target, dep.req.clone(), true));
-                }
-            }
-        } else {
-            // A note: the planner fails the sync if a pin or lockfile entry
-            // is the one left without a version.
-            report.notes.push(format!(
-                "{name}: no version matches {}",
-                Cargo::req_text(&req_parsed)
-            ));
+    // A round at a time: the index files the round names are asked at once
+    // (B25), then the round is followed, which names the next.
+    while !wanted.is_empty() {
+        prefetch(online, fetcher, run, &wanted, report);
+        let round = std::mem::take(&mut wanted);
+        for (name, req, follow) in round.into_iter().rev() {
+            follow_one(
+                repository,
+                online,
+                fetcher,
+                run,
+                report,
+                (&mut entries, &mut followed, &mut wanted),
+                (name, req, follow),
+            )?;
         }
     }
-
     select(repository, &requested, &entries, report)
+}
+
+/// The state of one view's closure: its index files, the requirements
+/// followed, and those still to visit.
+type Closure<'a> = (
+    &'a mut BTreeMap<String, Vec<CrateEntry>>,
+    &'a mut BTreeSet<(String, String, bool)>,
+    &'a mut Vec<(String, String, bool)>,
+);
+
+/// Ask the index files of the crates `wanted` names that the run has not
+/// read, at once (B25).
+fn prefetch(
+    online: &Online,
+    fetcher: &mut impl Fetcher,
+    run: &mut Run,
+    wanted: &[(String, String, bool)],
+    report: &mut Report,
+) {
+    let mut urls: Vec<String> = wanted
+        .iter()
+        .filter(|(name, _, _)| !run.entries.contains_key(name))
+        .filter_map(|(name, _, _)| index_path(name).ok())
+        .map(|layout| format!("{INDEX_BASE}/{layout}"))
+        .filter(|url| !run.asked.contains(url))
+        .collect();
+    urls.sort_unstable();
+    urls.dedup();
+    let jobs: Vec<(String, Option<agm_src_http::IndexEntry>)> = urls
+        .into_iter()
+        .map(|url| {
+            let previous = run.index.get(&url).cloned();
+            (url, previous)
+        })
+        .collect();
+    let results = sync_urls(online, fetcher, &jobs);
+    for ((url, _), result) in jobs.into_iter().zip(results) {
+        run.asked.insert(url.clone());
+        match result {
+            Ok(Some(entry)) => {
+                run.index.insert(entry);
+                report.index_files += 1;
+            }
+            Ok(None) => report.unchanged += 1,
+            Err((_, message)) => {
+                run.failed.insert(url, message);
+            }
+        }
+    }
+}
+
+/// Visit one requirement of the closure: read its crate's index file, and
+/// when it is followed, want the dependencies of the version it resolves
+/// to.
+fn follow_one(
+    repository: &CargoRepository,
+    online: &Online,
+    fetcher: &mut impl Fetcher,
+    run: &mut Run,
+    report: &mut Report,
+    (entries, followed, wanted): Closure<'_>,
+    (name, req, follow): (String, String, bool),
+) -> Result<(), String> {
+    if !is_valid_crate_name(&name) {
+        report.failed.push(format!("{name:?} is not a crate name"));
+        return Ok(());
+    }
+    if !followed.insert((name.clone(), req.clone(), follow)) {
+        return Ok(());
+    }
+    if !entries.contains_key(&name) {
+        if !run.entries.contains_key(&name) {
+            let layout = index_path(&name).map_err(|error| error.to_string())?;
+            let url = format!("{INDEX_BASE}/{layout}");
+            fetch(online, fetcher, run, &url, report)?;
+            let text = stored(online, &run.index, &url)?;
+            let parsed = parse_index_file(&text).map_err(|error| format!("{url}: {error}"))?;
+            run.entries.insert(name.clone(), parsed);
+        }
+        entries.insert(name.clone(), run.entries[&name].clone());
+    }
+    // The dependencies of the version this requirement resolves to,
+    // under the repository's own rules (drop and holds included).
+    let parsed = &entries[&name];
+    let req_parsed = Cargo::parse_req(&req)
+        .ok_or_else(|| format!("{name}: {req:?} is not a Cargo requirement"))?;
+    let hold = repository.hold.iter().find(|hold| hold.name == name);
+    if !follow {
+        return Ok(());
+    }
+    if let Some(entry) = resolve(parsed, &req_parsed, hold, &repository.drop) {
+        for dep in &entry.deps {
+            if dep.kind.as_deref() == Some("dev") && !repository.dev_deps {
+                continue;
+            }
+            let target = dep.package.clone().unwrap_or_else(|| dep.name.clone());
+            if !followed.contains(&(target.clone(), dep.req.clone(), true)) {
+                wanted.push((target, dep.req.clone(), true));
+            }
+        }
+    } else {
+        // A note: the planner fails the sync if a pin or lockfile entry
+        // is the one left without a version.
+        report.notes.push(format!(
+            "{name}: no version matches {}",
+            Cargo::req_text(&req_parsed)
+        ));
+    }
+
+    Ok(())
 }
 
 /// The closure of the mandatory entries, and the `.crate` file of every
@@ -762,7 +844,10 @@ fn fetch(
     report: &mut Report,
 ) -> Result<(), String> {
     if !run.asked.insert(url.to_string()) {
-        return Ok(());
+        return match run.failed.get(url) {
+            Some(message) => Err(message.clone()),
+            None => Ok(()),
+        };
     }
     let previous = run.index.get(url).cloned();
     let changed = sync_url(online, fetcher, previous.as_ref(), url)?;

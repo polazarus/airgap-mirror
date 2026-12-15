@@ -23,17 +23,17 @@
 //! The `pool/` files are B6's.
 //! Nothing here reads a clock.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use agm_core::cjson;
 use agm_core::store::Hash;
 use agm_src_apt::{IndexChoice, Kind, MAX_INDEX, parse_release, select_indexes};
-use agm_src_http::{FetchIndex, Fetcher};
+use agm_src_http::{FetchIndex, Fetcher, IndexEntry};
 
 use crate::online::{AptMode, AptRepository, Online};
-use crate::online_cmds::sync_url_status;
+use crate::online_cmds::{UrlResult, sync_url_status, sync_urls};
 use crate::upstream::{DistSet, Languages};
 
 /// The format tag of an apt selection document.
@@ -218,6 +218,7 @@ pub(crate) fn sync(
         carried: BTreeMap::new(),
         report: Report::default(),
     };
+    run.prefetch(views);
     let mut synced = Vec::with_capacity(views.len());
     for view in views {
         synced.push(run.view(view));
@@ -385,20 +386,23 @@ impl<F: Fetcher> Run<'_, F> {
                 size: variant.size,
                 packages: false,
             };
-            // Found by its published hash: nothing to ask (B19).
+            // Found by its published hash: nothing to ask (B19), unless it
+            // was asked ahead in this run (B25).
+            let url = format!("{dists}/{}", variant.path);
             let hash = Hash::from_hex(&variant.sha256)
                 .map_err(|error| format!("{}: {error}", variant.path))?;
-            if self
-                .online
-                .store
-                .size(&hash)
-                .map_err(|error| error.to_string())?
-                == Some(variant.size)
+            if !self.asked.contains_key(&url)
+                && self
+                    .online
+                    .store
+                    .size(&hash)
+                    .map_err(|error| error.to_string())?
+                    == Some(variant.size)
             {
                 self.report.known += 1;
                 return Ok(listed);
             }
-            let Some((hash, size)) = self.fetch(&format!("{dists}/{}", variant.path))? else {
+            let Some((hash, size)) = self.fetch(&url)? else {
                 continue;
             };
             if hash.to_hex() != variant.sha256 || size != variant.size {
@@ -425,7 +429,109 @@ impl<F: Fetcher> Run<'_, F> {
 
     fn fetch_now(&mut self, url: &str) -> Result<Option<(Hash, u64)>, String> {
         let previous = self.index.get(url).cloned();
-        match sync_url_status(self.online, self.fetcher, previous.as_ref(), url) {
+        let result = sync_url_status(self.online, self.fetcher, previous.as_ref(), url);
+        self.record(url, previous, result)
+    }
+
+    /// Ask what the views will ask first, many at once (B25, DESIGN §3.5),
+    /// into the run's cache, where [`Self::view`] then finds it: every
+    /// suite's `InRelease` and `Release`, then `Release.gpg` beside each
+    /// `Release` served, then the first variant of every index that is
+    /// not in the store. A variant that is `404` is followed by the next
+    /// one later, one at a time, as before; nothing is asked that the
+    /// views would not ask.
+    fn prefetch(&mut self, views: &[&AptRepository]) {
+        let mut suites: Vec<(&DistSet, String)> = Vec::new();
+        for view in views {
+            for dist_set in &view.dist_sets {
+                for archive in &dist_set.archives {
+                    for suite in &archive.suites {
+                        suites.push((dist_set, format!("{}/dists/{suite}", archive.url)));
+                    }
+                }
+            }
+        }
+        let mut dists: Vec<&str> = suites.iter().map(|(_, dists)| dists.as_str()).collect();
+        dists.sort_unstable();
+        dists.dedup();
+        self.fetch_batch(
+            dists
+                .iter()
+                .flat_map(|dists| [format!("{dists}/InRelease"), format!("{dists}/Release")])
+                .collect(),
+        );
+        self.fetch_batch(
+            dists
+                .iter()
+                .filter(|dists| {
+                    matches!(
+                        self.asked.get(&format!("{dists}/Release")),
+                        Some(Ok(Some(_)))
+                    )
+                })
+                .map(|dists| format!("{dists}/Release.gpg"))
+                .collect(),
+        );
+        // One URL per published hash: the same index under another archive
+        // is then found in the store, as without the batch (B19).
+        let mut urls = Vec::new();
+        let mut hashes = BTreeSet::new();
+        for (dist_set, dists) in &suites {
+            let Ok(verified) = self.verify(dists) else {
+                continue;
+            };
+            for choice in select_indexes(
+                &verified.release,
+                &dist_set.components,
+                &dist_set.arch,
+                dist_set.indexes,
+            ) {
+                if choice.kind == Kind::Translation
+                    && !translated(&choice.base, &dist_set.languages)
+                {
+                    continue;
+                }
+                let Some(variant) = choice.variants.first() else {
+                    continue;
+                };
+                let known = Hash::from_hex(&variant.sha256).is_ok_and(|hash| {
+                    matches!(self.online.store.size(&hash), Ok(Some(size)) if size == variant.size)
+                });
+                if !known && hashes.insert(variant.sha256.clone()) {
+                    urls.push(format!("{dists}/{}", variant.path));
+                }
+            }
+        }
+        self.fetch_batch(urls);
+    }
+
+    /// Fetch each of `urls` not asked yet, at once, into the run's cache.
+    fn fetch_batch(&mut self, mut urls: Vec<String>) {
+        urls.sort_unstable();
+        urls.dedup();
+        urls.retain(|url| !self.asked.contains_key(url));
+        let jobs: Vec<(String, Option<IndexEntry>)> = urls
+            .into_iter()
+            .map(|url| {
+                let previous = self.index.get(&url).cloned();
+                (url, previous)
+            })
+            .collect();
+        let results = sync_urls(self.online, self.fetcher, &jobs);
+        for ((url, previous), result) in jobs.into_iter().zip(results) {
+            let asked = self.record(&url, previous, result);
+            self.asked.insert(url, asked);
+        }
+    }
+
+    /// What one answer means for the run: counted, and indexed when new.
+    fn record(
+        &mut self,
+        url: &str,
+        previous: Option<IndexEntry>,
+        result: UrlResult,
+    ) -> Result<Option<(Hash, u64)>, String> {
+        match result {
             Ok(Some(entry)) => {
                 self.report.fetched += 1;
                 let found = (entry.sha256, entry.size);

@@ -247,6 +247,87 @@ pub(crate) fn sync_url_status(
     }
 }
 
+/// What [`sync_url_status`] gives for one URL.
+pub(crate) type UrlResult = Result<Option<IndexEntry>, (Option<u16>, String)>;
+
+/// [`sync_url_status`] for each of `jobs` (a URL and its fetch index entry,
+/// if any), at most `[sync] fetch_concurrency` at once per host (B25,
+/// DESIGN §3.5): the results in the order of `jobs`.
+///
+/// Each host gets its own workers, each with its own fork of `fetcher` and
+/// so its own connections. A fetcher that cannot fork, a limit of 1 or a
+/// single job sends them one at a time, through `fetcher`. Which request
+/// finishes first changes nothing: each result is for its own URL, and the
+/// store is by content.
+pub(crate) fn sync_urls(
+    online: &Online,
+    fetcher: &mut impl Fetcher,
+    jobs: &[(String, Option<IndexEntry>)],
+) -> Vec<UrlResult> {
+    let limit = online.config.fetch_concurrency;
+    let sequential = |fetcher: &mut dyn FnMut(&str, Option<&IndexEntry>) -> UrlResult| {
+        jobs.iter()
+            .map(|(url, previous)| fetcher(url, previous.as_ref()))
+            .collect::<Vec<_>>()
+    };
+    if limit <= 1 || jobs.len() <= 1 {
+        return sequential(&mut |url, previous| sync_url_status(online, fetcher, previous, url));
+    }
+    let mut hosts: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (at, (url, _)) in jobs.iter().enumerate() {
+        hosts.entry(host_of(url)).or_default().push(at);
+    }
+    // One fork per worker, made here, before any thread starts.
+    let mut workers: Vec<(Box<dyn Fetcher + Send>, &Queue)> = Vec::new();
+    let queues: Vec<Queue> = hosts
+        .values()
+        .map(|ats| std::sync::Mutex::new(ats.iter().rev().copied().collect()))
+        .collect();
+    for (queue, ats) in queues.iter().zip(hosts.values()) {
+        for _ in 0..limit.min(ats.len()) {
+            let Some(fork) = fetcher.fork() else {
+                return sequential(&mut |url, previous| {
+                    sync_url_status(online, fetcher, previous, url)
+                });
+            };
+            workers.push((fork, queue));
+        }
+    }
+    let results: std::sync::Mutex<Vec<Option<UrlResult>>> =
+        std::sync::Mutex::new(jobs.iter().map(|_| None).collect());
+    std::thread::scope(|scope| {
+        for (mut fork, queue) in workers {
+            let results = &results;
+            scope.spawn(move || {
+                loop {
+                    let next = queue.lock().map_or(None, |mut queue| queue.pop());
+                    let Some(at) = next else { break };
+                    let (url, previous) = &jobs[at];
+                    let result = sync_url_status(online, &mut fork, previous.as_ref(), url);
+                    if let Ok(mut results) = results.lock() {
+                        results[at] = Some(result);
+                    }
+                }
+            });
+        }
+    });
+    results
+        .into_inner()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|result| result.unwrap_or_else(|| Err((None, "not fetched".to_string()))))
+        .collect()
+}
+
+/// The jobs one host has left, by their place in the list, next last.
+type Queue = std::sync::Mutex<Vec<usize>>;
+
+/// The host of `url`, with its port: what the per-host limit counts.
+fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+}
+
 /// Why one download attempt failed.
 enum Failure {
     /// The fetch itself.
@@ -1195,6 +1276,136 @@ mod tests {
             "tools synced"
         );
         let _ = fs::remove_dir_all(&online.dir);
+    }
+
+    /// What a [`Slow`] upstream saw: requests in flight per host, the most
+    /// at once, and every URL asked.
+    #[derive(Default)]
+    struct Seen {
+        in_flight: BTreeMap<String, usize>,
+        most: BTreeMap<String, usize>,
+        asked: Vec<String>,
+    }
+
+    /// A fake upstream that takes a while to answer and forks, sharing what
+    /// it saw (B25).
+    #[derive(Clone)]
+    struct Slow {
+        files: std::sync::Arc<BTreeMap<String, Vec<u8>>>,
+        seen: std::sync::Arc<std::sync::Mutex<Seen>>,
+    }
+
+    impl Fetcher for Slow {
+        fn get<'a>(
+            &'a mut self,
+            spec: &FetchSpec,
+        ) -> Result<(Headers, Box<dyn Read + 'a>), FetchError> {
+            let host = host_of(&spec.url).to_string();
+            {
+                let mut seen = self.seen.lock().unwrap();
+                seen.asked.push(spec.url.clone());
+                let now = {
+                    let in_flight = seen.in_flight.entry(host.clone()).or_default();
+                    *in_flight += 1;
+                    *in_flight
+                };
+                let most = seen.most.entry(host.clone()).or_default();
+                *most = (*most).max(now);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            *self.seen.lock().unwrap().in_flight.get_mut(&host).unwrap() -= 1;
+            let (headers, body, _) = match self.files.get(&spec.url) {
+                Some(body) => answer(200, Some("\"e\""), None, body),
+                None => answer(404, None, None, b""),
+            };
+            Ok((headers, Box::new(io::Cursor::new(body))))
+        }
+
+        fn fork(&self) -> Option<Box<dyn Fetcher + Send>> {
+            Some(Box::new(self.clone()))
+        }
+    }
+
+    /// Sync, then plan, a cargo view whose pin depends on ten crates, with
+    /// `limit` requests at once per host: what the slow upstream saw, and
+    /// the fetch index, the selection and the snapshot root written.
+    fn sync_with_limit(limit: usize) -> (Seen, Vec<u8>, Vec<u8>, Hash) {
+        let dir =
+            std::env::temp_dir().join(format!("agm-sync-limit-{limit}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(crate::online::CONFIG_FILE),
+            format!(
+                "[sync]\nfetch_concurrency = {limit}\n\n\
+                 [repository.zz]\nkind = \"cargo\"\npins = [\"aa@1\"]\n"
+            ),
+        )
+        .unwrap();
+        let online = Online::open(&dir).unwrap();
+        let mut files = BTreeMap::new();
+        files.insert(
+            "https://index.crates.io/config.json".to_string(),
+            br#"{"dl":"https://static.crates.io/crates","api":"https://crates.io"}"#.to_vec(),
+        );
+        let mut deps = Vec::new();
+        for n in 0..10 {
+            let name = format!("b{n}");
+            let (url, body, line) = crate_file(&name, "1.0.0");
+            files.insert(url, body);
+            files.insert(
+                format!("https://index.crates.io/2/{name}"),
+                format!("{line}\n").into_bytes(),
+            );
+            deps.push(format!(
+                r#"{{"name":"{name}","req":"^1","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}}"#
+            ));
+        }
+        let (url, body, line) = crate_file("aa", "1.0.0");
+        files.insert(url, body);
+        let line = line.replace(r#""deps":[]"#, &format!(r#""deps":[{}]"#, deps.join(",")));
+        files.insert(
+            "https://index.crates.io/2/aa".to_string(),
+            format!("{line}\n").into_bytes(),
+        );
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Seen::default()));
+        let mut fetcher = Slow {
+            files: std::sync::Arc::new(files),
+            seen: std::sync::Arc::clone(&seen),
+        };
+        let report = sync(&online, now(), &mut fetcher).unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        plan(&online, "2026-12-08T19:47:50Z").unwrap();
+        let root = online
+            .store
+            .snapshots("zz")
+            .unwrap()
+            .and_then(|history| history.latest().map(|snapshot| snapshot.root))
+            .expect("a snapshot");
+        let index = fs::read(dir.join("fetch-index/zz.json")).unwrap();
+        let selection = fs::read(online.selection_path("zz")).unwrap();
+        drop(online);
+        let _ = fs::remove_dir_all(&dir);
+        let seen = std::mem::take(&mut *seen.lock().unwrap());
+        (seen, index, selection, root)
+    }
+
+    #[test]
+    fn metadata_is_fetched_at_once_within_the_limit_and_writes_the_same() {
+        let (seen, index, selection, root) = sync_with_limit(4);
+        // The ten index files of the second level, four at a time.
+        assert_eq!(seen.most["index.crates.io"], 4, "{:?}", seen.most);
+        let (alone, index_alone, selection_alone, root_alone) = sync_with_limit(1);
+        assert_eq!(alone.most["index.crates.io"], 1);
+        // The same URLs, and the same bytes written.
+        let sorted = |mut urls: Vec<String>| {
+            urls.sort();
+            urls
+        };
+        assert_eq!(sorted(seen.asked), sorted(alone.asked));
+        assert_eq!(index, index_alone);
+        assert_eq!(selection, selection_alone);
+        assert_eq!(root, root_alone);
     }
 
     #[test]

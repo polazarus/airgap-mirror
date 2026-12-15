@@ -209,6 +209,9 @@ pub(crate) struct Config {
     /// The repository ids in the order `agm.toml` declares them: the data
     /// phase of a sync follows it (B23, DESIGN §3.5).
     pub order: Vec<String>,
+    /// At most this many requests at once per host in a sync's metadata
+    /// phase (`[sync] fetch_concurrency`, B25).
+    pub fetch_concurrency: usize,
     /// The channels, by name.
     pub channels: BTreeMap<String, Channel>,
     /// The history settings, if any.
@@ -227,6 +230,46 @@ struct ConfigFile {
     #[serde(default)]
     channel: BTreeMap<String, Channel>,
     history: Option<HistoryConfig>,
+    sync: Option<SyncFields>,
+}
+
+/// `[sync]`: how `agm sync` fetches (B25).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SyncFields {
+    /// At most this many requests at once per host, 1 to
+    /// [`MAX_FETCH_CONCURRENCY`].
+    fetch_concurrency: Option<usize>,
+}
+
+/// The default of `[sync] fetch_concurrency` (B25, DESIGN §3.5).
+pub(crate) const FETCH_CONCURRENCY: usize = 8;
+
+/// The largest `[sync] fetch_concurrency`.
+const MAX_FETCH_CONCURRENCY: usize = 64;
+
+/// The repository ids in the order the file declares them.
+fn file_order(repositories: &BTreeMap<String, toml::Spanned<toml::Table>>) -> Vec<String> {
+    let mut order: Vec<(usize, &String)> = repositories
+        .iter()
+        .map(|(id, table)| (table.span().start, id))
+        .collect();
+    order.sort();
+    order.into_iter().map(|(_, id)| id.clone()).collect()
+}
+
+/// `[sync] fetch_concurrency`, or its default; within its bounds.
+fn fetch_concurrency(sync: Option<&SyncFields>) -> Result<usize, String> {
+    let value = sync
+        .and_then(|sync| sync.fetch_concurrency)
+        .unwrap_or(FETCH_CONCURRENCY);
+    if (1..=MAX_FETCH_CONCURRENCY).contains(&value) {
+        Ok(value)
+    } else {
+        Err(format!(
+            "sync.fetch_concurrency must be 1 to {MAX_FETCH_CONCURRENCY}, not {value}"
+        ))
+    }
 }
 
 /// The fields of an `http` repository.
@@ -786,12 +829,7 @@ impl Config {
         }
         let mut repositories = BTreeMap::new();
         let mut views = Vec::new();
-        let mut order: Vec<(usize, String)> = file
-            .repository
-            .iter()
-            .map(|(id, table)| (table.span().start, id.clone()))
-            .collect();
-        order.sort();
+        let order = file_order(&file.repository);
         for (id, table) in file.repository {
             let table = table.into_inner();
             if !agm_core::root::is_repository_id(&id) {
@@ -870,10 +908,12 @@ impl Config {
                 }
             }
         }
+        let fetch_concurrency = fetch_concurrency(file.sync.as_ref())?;
         Ok(Self {
             upstreams,
             repositories,
-            order: order.into_iter().map(|(_, id)| id).collect(),
+            order,
+            fetch_concurrency,
             channels: file.channel,
             history: file.history,
         })
@@ -1682,6 +1722,22 @@ base_url  = "https://static.crates.io"
                 kept
             })
             .collect()
+    }
+
+    #[test]
+    fn fetch_concurrency_is_8_unless_set_within_1_to_64() {
+        let http = "[repository.tools]\nkind = \"http\"\nurls = [\"https://example.org/x\"]\n";
+        assert_eq!(Config::parse(http).unwrap().fetch_concurrency, 8);
+        let with =
+            |value: &str| Config::parse(&format!("[sync]\nfetch_concurrency = {value}\n{http}"));
+        assert_eq!(with("1").unwrap().fetch_concurrency, 1);
+        assert_eq!(with("64").unwrap().fetch_concurrency, 64);
+        for bad in ["0", "65"] {
+            let error = with(bad).expect_err(bad);
+            assert!(error.contains("must be 1 to 64"), "{error}");
+        }
+        let error = Config::parse(&format!("[sync]\nparallel = 2\n{http}")).expect_err("unknown");
+        assert!(error.contains("unknown field"), "{error}");
     }
 
     #[test]

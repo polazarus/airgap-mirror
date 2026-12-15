@@ -120,6 +120,27 @@ pub trait Fetcher {
     /// Returns [`FetchError`] when the transport itself fails.
     fn get<'a>(&'a mut self, spec: &FetchSpec)
     -> Result<(Headers, Box<dyn Read + 'a>), FetchError>;
+
+    /// Another fetcher of the same kind, for a thread of its own, with its
+    /// own connections: requests sent through it run beside this one's.
+    /// `None`, the default, when the transport cannot: its requests are
+    /// then sent one at a time.
+    fn fork(&self) -> Option<Box<dyn Fetcher + Send>> {
+        None
+    }
+}
+
+impl<F: Fetcher + ?Sized> Fetcher for Box<F> {
+    fn get<'a>(
+        &'a mut self,
+        spec: &FetchSpec,
+    ) -> Result<(Headers, Box<dyn Read + 'a>), FetchError> {
+        (**self).get(spec)
+    }
+
+    fn fork(&self) -> Option<Box<dyn Fetcher + Send>> {
+        (**self).fork()
+    }
 }
 
 /// Fetch `spec`, stream the body into `sink` and verify it.

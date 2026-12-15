@@ -2,10 +2,13 @@
 //! HTTP/1.1 client connection and `tokio-rustls` (DESIGN §11.3, "The phase
 //! 1a commands").
 //!
-//! One connection per request keeps it simple: `sync` makes few requests
-//! per repository for the `http` kind. The body is read frame by frame as
-//! the caller reads it, so nothing is held whole.
+//! A connection is kept alive per host and reused for the next request to
+//! it (B25): the metadata phase is many small files, where a TLS handshake
+//! each would cost more than the file. A fork is another client, with its
+//! own runtime and connections, for a thread of its own. The body is read
+//! frame by frame as the caller reads it, so nothing is held whole.
 
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -31,6 +34,13 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// How many redirects one request follows.
 const MAX_REDIRECTS: usize = 10;
 
+/// How long a kept-alive connection may take to be ready for the next
+/// request before a new one is opened instead.
+const READY_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The sending half of an HTTP/1.1 connection.
+type Sender = hyper::client::conn::http1::SendRequest<http_body_util_empty::Empty>;
+
 /// The HTTP client of `agm sync`.
 pub(crate) struct HttpFetcher {
     /// The runtime the connections run on, driven by the blocking calls.
@@ -40,6 +50,8 @@ pub(crate) struct HttpFetcher {
     /// When set, every connection goes to this address; the TLS name and
     /// the `Host` header still come from the URL.
     connect_to: Option<SocketAddr>,
+    /// The connections kept alive, by host and port.
+    connections: BTreeMap<(String, u16), Sender>,
 }
 
 impl HttpFetcher {
@@ -80,83 +92,119 @@ impl HttpFetcher {
             .with_root_certificates(roots)
             .with_no_client_auth();
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| format!("starting the runtime: {error}"))?;
         Ok(Self {
-            runtime,
+            runtime: runtime()?,
             tls: TlsConnector::from(Arc::new(config)),
             connect_to,
+            connections: BTreeMap::new(),
         })
     }
+}
 
-    /// Send one `GET` for `url` with the validators and range of `spec`.
-    async fn request(
-        &self,
-        url: &Url,
-        spec: &FetchSpec,
-    ) -> Result<hyper::Response<Incoming>, String> {
-        let address = match self.connect_to {
-            Some(address) => address,
-            None => tokio::time::timeout(
-                TIMEOUT,
-                tokio::net::lookup_host((url.host.as_str(), url.port)),
-            )
-            .await
-            .map_err(|_| "resolving timed out".to_string())?
-            .map_err(|error| format!("resolving: {error}"))?
-            .next()
-            .ok_or_else(|| "the host has no address".to_string())?,
-        };
-        let tcp = tokio::time::timeout(TIMEOUT, TcpStream::connect(address))
-            .await
-            .map_err(|_| "connecting timed out".to_string())?
-            .map_err(|error| format!("connecting: {error}"))?;
-        let name = ServerName::try_from(url.host.clone())
-            .map_err(|error| format!("the host name: {error}"))?;
-        let tls = tokio::time::timeout(TIMEOUT, self.tls.connect(name, tcp))
-            .await
-            .map_err(|_| "the TLS handshake timed out".to_string())?
-            .map_err(|error| format!("TLS: {error}"))?;
-        let (mut sender, connection) = hyper::client::conn::http1::handshake::<
-            _,
-            http_body_util_empty::Empty,
-        >(TokioIo::new(tls))
-        .await
-        .map_err(|error| format!("HTTP: {error}"))?;
-        tokio::spawn(async move {
-            // The connection ends with the body; its error, if any, reaches
-            // the body reader.
-            let _ = connection.await;
-        });
-        let mut request = Request::get(&url.path)
-            .header(header::HOST, &url.host)
-            .header(
-                header::USER_AGENT,
-                concat!("agm/", env!("CARGO_PKG_VERSION")),
-            )
-            .header(header::ACCEPT_ENCODING, "identity");
-        if let Some(etag) = &spec.etag {
-            request = request.header(header::IF_NONE_MATCH, value(etag)?);
-        }
-        if let Some(modified) = &spec.last_modified {
-            request = request.header(header::IF_MODIFIED_SINCE, value(modified)?);
-        }
-        if spec.range_from > 0 {
-            request = request.header(header::RANGE, format!("bytes={}-", spec.range_from));
-            if let Some(validator) = &spec.if_range {
-                request = request.header(header::IF_RANGE, value(validator)?);
-            }
-        }
-        let request = request
-            .body(http_body_util_empty::Empty)
-            .map_err(|error| format!("building the request: {error}"))?;
-        tokio::time::timeout(TIMEOUT, sender.send_request(request))
-            .await
-            .map_err(|_| "the response timed out".to_string())?
-            .map_err(|error| format!("HTTP: {error}"))
+/// The runtime a client's connections run on, driven by its blocking calls.
+fn runtime() -> Result<Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("starting the runtime: {error}"))
+}
+
+/// Send one `GET` for `url` with the validators and range of `spec`: on the
+/// connection kept alive to its host when it is ready, else on a new one,
+/// which is then kept.
+async fn request(
+    tls: &TlsConnector,
+    connect_to: Option<SocketAddr>,
+    connections: &mut BTreeMap<(String, u16), Sender>,
+    url: &Url,
+    spec: &FetchSpec,
+) -> Result<hyper::Response<Incoming>, String> {
+    let key = (url.host.clone(), url.port);
+    if let Some(mut sender) = connections.remove(&key)
+        && matches!(
+            tokio::time::timeout(READY_TIMEOUT, sender.ready()).await,
+            Ok(Ok(()))
+        )
+        && let Ok(Ok(response)) =
+            tokio::time::timeout(TIMEOUT, sender.send_request(build(url, spec)?)).await
+    {
+        connections.insert(key, sender);
+        return Ok(response);
     }
+    // No connection, or one the server closed meanwhile: a new one.
+    let mut sender = connect(tls, connect_to, url).await?;
+    let response = tokio::time::timeout(TIMEOUT, sender.send_request(build(url, spec)?))
+        .await
+        .map_err(|_| "the response timed out".to_string())?
+        .map_err(|error| format!("HTTP: {error}"))?;
+    connections.insert(key, sender);
+    Ok(response)
+}
+
+/// A new connection to the host of `url`.
+async fn connect(
+    tls: &TlsConnector,
+    connect_to: Option<SocketAddr>,
+    url: &Url,
+) -> Result<Sender, String> {
+    let address = match connect_to {
+        Some(address) => address,
+        None => tokio::time::timeout(
+            TIMEOUT,
+            tokio::net::lookup_host((url.host.as_str(), url.port)),
+        )
+        .await
+        .map_err(|_| "resolving timed out".to_string())?
+        .map_err(|error| format!("resolving: {error}"))?
+        .next()
+        .ok_or_else(|| "the host has no address".to_string())?,
+    };
+    let tcp = tokio::time::timeout(TIMEOUT, TcpStream::connect(address))
+        .await
+        .map_err(|_| "connecting timed out".to_string())?
+        .map_err(|error| format!("connecting: {error}"))?;
+    let name = ServerName::try_from(url.host.clone())
+        .map_err(|error| format!("the host name: {error}"))?;
+    let tls = tokio::time::timeout(TIMEOUT, tls.connect(name, tcp))
+        .await
+        .map_err(|_| "the TLS handshake timed out".to_string())?
+        .map_err(|error| format!("TLS: {error}"))?;
+    let (sender, connection) =
+        hyper::client::conn::http1::handshake::<_, http_body_util_empty::Empty>(TokioIo::new(tls))
+            .await
+            .map_err(|error| format!("HTTP: {error}"))?;
+    tokio::spawn(async move {
+        // The connection lives while it is kept; its error, if any,
+        // reaches the body reader.
+        let _ = connection.await;
+    });
+    Ok(sender)
+}
+
+/// The `GET` request for `url`, with the validators and range of `spec`.
+fn build(url: &Url, spec: &FetchSpec) -> Result<Request<http_body_util_empty::Empty>, String> {
+    let mut request = Request::get(&url.path)
+        .header(header::HOST, &url.host)
+        .header(
+            header::USER_AGENT,
+            concat!("agm/", env!("CARGO_PKG_VERSION")),
+        )
+        .header(header::ACCEPT_ENCODING, "identity");
+    if let Some(etag) = &spec.etag {
+        request = request.header(header::IF_NONE_MATCH, value(etag)?);
+    }
+    if let Some(modified) = &spec.last_modified {
+        request = request.header(header::IF_MODIFIED_SINCE, value(modified)?);
+    }
+    if spec.range_from > 0 {
+        request = request.header(header::RANGE, format!("bytes={}-", spec.range_from));
+        if let Some(validator) = &spec.if_range {
+            request = request.header(header::IF_RANGE, value(validator)?);
+        }
+    }
+    request
+        .body(http_body_util_empty::Empty)
+        .map_err(|error| format!("building the request: {error}"))
 }
 
 /// The crypto provider of DESIGN §11.1, as in `agm-serve`: `ring`.
@@ -182,7 +230,13 @@ impl Fetcher for HttpFetcher {
         for _ in 0..=MAX_REDIRECTS {
             let response = self
                 .runtime
-                .block_on(self.request(&url, spec))
+                .block_on(request(
+                    &self.tls,
+                    self.connect_to,
+                    &mut self.connections,
+                    &url,
+                    spec,
+                ))
                 .map_err(|error| transport(&url.text, &error))?;
             let status = response.status();
             if status.is_redirection() && status != StatusCode::NOT_MODIFIED {
@@ -205,6 +259,15 @@ impl Fetcher for HttpFetcher {
             return Ok((headers, Box::new(body)));
         }
         Err(transport(&url.text, "too many redirects"))
+    }
+
+    fn fork(&self) -> Option<Box<dyn Fetcher + Send>> {
+        Some(Box::new(Self {
+            runtime: runtime().ok()?,
+            tls: self.tls.clone(),
+            connect_to: self.connect_to,
+            connections: BTreeMap::new(),
+        }))
     }
 }
 
