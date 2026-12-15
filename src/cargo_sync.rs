@@ -104,7 +104,8 @@ pub(crate) fn sync(
 ) -> Result<Report, String> {
     let mut report = Report::default();
     refresh_names(online, repository, now, fetcher, &mut report)?;
-    let mut index = online.fetch_index(&repository.id)?;
+    // The fetch index and the name list are the upstream's (decision 38).
+    let mut index = online.fetch_index(&repository.upstream)?;
     let requested = mandatory(online, repository)?;
 
     // config.json first: it is part of every snapshot and cheap.
@@ -191,7 +192,7 @@ pub(crate) fn sync(
         &mut report,
     )?;
     save_selection(online, &repository.id, &mut selected)?;
-    online.save_fetch_index(&repository.id, &index)?;
+    online.save_fetch_index(&repository.upstream, &index)?;
     Ok(report)
 }
 
@@ -384,10 +385,10 @@ pub(crate) fn plan(
         .collect();
     let planned = agm_src_cargo::plan_snapshot(&entries, &pinned, &repository.base_url)
         .map_err(|error| format!("{}: {error}", repository.id))?;
-    let index = online.fetch_index(&repository.id)?;
+    let index = online.fetch_index(&repository.upstream)?;
     // The name list of the db dump, when one has been read (A7); otherwise
     // the plan's own list, the crates the index files know.
-    let names = names_state(online, &repository.id)?;
+    let names = names_state(online, &repository.upstream)?;
     let mut files = Vec::with_capacity(planned.files.len());
     for file in &planned.files {
         let (hash, size) = if file.path.ends_with(".agm-names") {
@@ -744,7 +745,7 @@ fn refresh_names(
     fetcher: &mut impl Fetcher,
     report: &mut Report,
 ) -> Result<(), String> {
-    if let Some(state) = names_state(online, &repository.id)? {
+    if let Some(state) = names_state(online, &repository.upstream)? {
         let refresh = crate::online::parse_span(&repository.names_refresh)
             .map_err(|error| format!("{}: names_refresh: {error}", repository.id))?;
         let read_at: jiff::Timestamp = state
@@ -797,7 +798,7 @@ fn refresh_names(
             crates: u64::try_from(crates).unwrap_or(u64::MAX),
             read_at: now.to_string(),
         },
-        &repository.id,
+        &repository.upstream,
     )?;
     report.names = true;
     report.notes.push(format!(

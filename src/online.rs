@@ -10,6 +10,8 @@ use agm_plan::{Cargo, Dep};
 use agm_src_http::FetchIndex;
 use serde::{Deserialize, Serialize};
 
+use crate::upstream::{AptUpstream, CargoUpstream, Upstream};
+
 /// The online directory when `--online` is not given.
 pub(crate) const DEFAULT_ONLINE: &str = "./agm-online";
 
@@ -37,6 +39,9 @@ pub(crate) struct HttpRepository {
 pub(crate) struct CargoRepository {
     /// The repository id.
     pub id: String,
+    /// The upstream it is a view of: its own id when it has no `from`
+    /// (decision 38). The fetch index and the name list are the upstream's.
+    pub upstream: String,
     /// The crates forced in with their closure, as `name@requirement`.
     pub pins: Vec<Dep<Cargo>>,
     /// The crates of which only a version matching the requirement is allowed:
@@ -59,23 +64,19 @@ pub(crate) struct CargoRepository {
     pub names_refresh: String,
 }
 
-/// One `[repository.<id>]` of kind `apt` (DESIGN §7.3, §10; `docs/apt.md`
-/// §4; phase 2b).
+/// One `[repository.<id>]` of kind `apt`, resolved against its upstream
+/// (DESIGN §7.3, §10; `docs/apt.md` §4; decision 38).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AptRepository {
     /// The repository id.
     pub id: String,
+    /// The upstream it is a view of: its own id when it has no `from`.
+    pub upstream: String,
     /// `full` or `subset`.
     pub mode: AptMode,
-    /// The archives of the dist set, each with its suites.
-    pub archives: Vec<AptArchive>,
-    /// The components mirrored, as the paths below `dists/<suite>/` name
-    /// them (`main`, not Debian security's `updates/main`).
-    pub components: Vec<String>,
-    /// The architectures mirrored; `all` is always added.
-    pub arch: Vec<String>,
-    /// The optional index kinds carried beyond the defaults.
-    pub indexes: agm_src_apt::OptionalKinds,
+    /// The dist sets, one per release, each with its archives, suites and
+    /// what they carry.
+    pub dist_sets: Vec<crate::upstream::DistSet>,
     /// The keyring that signs every suite: a path below the online
     /// directory, or absolute.
     pub keyring: PathBuf,
@@ -122,6 +123,15 @@ impl Repository {
             Self::Http(repository) => &repository.id,
             Self::Cargo(repository) => &repository.id,
             Self::Apt(repository) => &repository.id,
+        }
+    }
+
+    /// The upstream an apt or cargo repository is a view of.
+    pub(crate) fn upstream(&self) -> Option<&str> {
+        match self {
+            Self::Http(_) => None,
+            Self::Cargo(repository) => Some(&repository.upstream),
+            Self::Apt(repository) => Some(&repository.upstream),
         }
     }
 
@@ -180,7 +190,10 @@ pub(crate) struct HistoryConfig {
 /// The configuration of the phase 1a commands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Config {
-    /// The repositories, by id.
+    /// The upstreams, by id: the `[upstream.<id>]` tables, and each apt or
+    /// cargo repository without `from` under its own id (decision 38).
+    pub upstreams: BTreeMap<String, Upstream>,
+    /// The repositories, by id: the views sites receive.
     pub repositories: BTreeMap<String, Repository>,
     /// The channels, by name.
     pub channels: BTreeMap<String, Channel>,
@@ -193,6 +206,8 @@ pub(crate) struct Config {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConfigFile {
+    #[serde(default)]
+    upstream: BTreeMap<String, toml::Table>,
     #[serde(default)]
     repository: BTreeMap<String, toml::Table>,
     #[serde(default)]
@@ -240,34 +255,42 @@ struct CargoFields {
     names_refresh: Option<String>,
 }
 
-/// The fields of an `apt` repository (`docs/apt.md` §4; phase 2b).
+/// The fields of a cargo view: a repository with `from` (decision 38).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AptFields {
+struct CargoViewFields {
+    #[allow(dead_code, reason = "read by the caller from the table")]
+    from: Option<String>,
+    #[allow(
+        dead_code,
+        reason = "read to be refused when unknown, and checked by the caller"
+    )]
+    kind: Option<String>,
+    #[serde(default)]
+    pins: Vec<String>,
+    #[serde(default)]
+    hold: Vec<String>,
+    #[serde(default)]
+    lockfiles: Vec<String>,
+    #[serde(default)]
+    dev_deps: Option<bool>,
+    #[serde(default)]
+    drop: Vec<String>,
+}
+
+/// The fields of a cargo `[upstream.<id>]` (decision 38).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CargoUpstreamFields {
     #[allow(
         dead_code,
         reason = "read to be refused when unknown, and checked by the caller"
     )]
     kind: String,
-    mode: String,
-    archives: Vec<AptArchiveFields>,
-    components: Vec<String>,
-    arch: Vec<String>,
     #[serde(default)]
-    indexes: Vec<String>,
-    keyring: String,
+    base_url: Option<String>,
     #[serde(default)]
-    pins: Vec<String>,
-}
-
-/// One entry of an apt repository's `archives`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AptArchiveFields {
-    url: String,
-    suites: Vec<String>,
-    #[serde(default)]
-    also: Vec<String>,
+    names_refresh: Option<String>,
 }
 
 /// The `pins` of an apt repository: package names, each named once.
@@ -295,112 +318,114 @@ fn apt_pins(id: &str, pins: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// An `apt` repository from its table (`docs/apt.md` §4; phase 2b).
-fn apt_repository(id: &str, table: toml::Table) -> Result<AptRepository, String> {
-    for field in PHASE_2C_FIELDS {
-        if table.contains_key(field) {
-            return Err(format!(
-                "repository {id}: `{field}` comes in phase 2c; phase 2b mirrors suites in full \
-                 or from pins"
-            ));
-        }
+/// The mode of an apt view: `full` (the default) or `subset`.
+fn apt_mode(id: &str, mode: Option<&str>) -> Result<AptMode, String> {
+    match mode.unwrap_or("full") {
+        "full" => Ok(AptMode::Full),
+        "subset" => Ok(AptMode::Subset),
+        "newest" => Err(format!(
+            "repository {id}: mode \"newest\" comes with task B16; use \"full\" or \"subset\""
+        )),
+        other => Err(format!(
+            "repository {id}: mode {other:?} is not \"full\" or \"subset\""
+        )),
     }
-    let fields: AptFields = toml::Value::Table(table)
-        .try_into()
-        .map_err(|error| format!("repository {id}: {error}"))?;
-    let mode = match fields.mode.as_str() {
-        "full" => AptMode::Full,
-        "subset" => AptMode::Subset,
-        "newest" => {
-            return Err(format!(
-                "repository {id}: mode \"newest\" comes with task B16; use \"full\" or \"subset\""
-            ));
-        }
-        other => {
-            return Err(format!(
-                "repository {id}: mode {other:?} is not \"full\" or \"subset\""
-            ));
-        }
-    };
-    if fields.archives.is_empty() {
-        return Err(format!("repository {id}: `archives` is empty"));
+}
+
+/// Refuse the phase 2c selection fields by name.
+fn refuse_phase_2c(id: &str, table: &toml::Table, what: &str) -> Result<(), String> {
+    match PHASE_2C_FIELDS
+        .iter()
+        .find(|field| table.contains_key(**field))
+    {
+        Some(field) => Err(format!(
+            "repository {id}: `{field}` comes in phase 2c; {what}"
+        )),
+        None => Ok(()),
     }
-    let mut archives = Vec::with_capacity(fields.archives.len());
-    let mut bases: BTreeSet<String> = BTreeSet::new();
-    for archive in fields.archives {
-        let url = archive_url(&archive.url).map_err(|error| format!("repository {id}: {error}"))?;
-        if archive.suites.is_empty() {
-            return Err(format!("repository {id}: archive {url} has no suites"));
-        }
-        for suite in &archive.suites {
-            if !is_path_word(suite, true) {
-                return Err(format!("repository {id}: {suite:?} is not a suite name"));
-            }
-        }
-        let mut also = Vec::with_capacity(archive.also.len());
-        for other in &archive.also {
-            also.push(archive_url(other).map_err(|error| format!("repository {id}: {error}"))?);
-        }
-        for base in std::iter::once(&url).chain(&also) {
-            if !bases.insert(base.clone()) {
-                return Err(format!("repository {id}: {base} is named twice"));
-            }
-        }
-        archives.push(AptArchive {
-            url,
-            suites: archive.suites,
-            also,
-        });
-    }
-    if fields.components.is_empty() || fields.arch.is_empty() {
-        return Err(format!(
-            "repository {id}: `components` and `arch` name at least one each"
-        ));
-    }
-    for component in &fields.components {
-        if !is_path_word(component, true) {
-            return Err(format!("repository {id}: {component:?} is not a component"));
-        }
-    }
-    for arch in &fields.arch {
-        if !is_path_word(arch, false) || arch == "all" {
-            return Err(format!(
-                "repository {id}: {arch:?} is not an architecture (`all` is always added)"
-            ));
-        }
-    }
-    let mut indexes = agm_src_apt::OptionalKinds::default();
-    for name in &fields.indexes {
-        if !indexes.enable(name) {
-            return Err(format!(
-                "repository {id}: index kind {name:?} is not one of {}",
-                agm_src_apt::OptionalKinds::NAMES.join(", ")
-            ));
-        }
-    }
-    if mode == AptMode::Full && !fields.pins.is_empty() {
+}
+
+/// The phase 2c message for an apt repository.
+const APT_2C: &str = "phase 2b mirrors suites in full or from pins";
+
+/// An apt view of `upstream`: its mode, pins and dist sets.
+fn apt_view(
+    id: &str,
+    upstream: &AptUpstream,
+    mode: Option<&str>,
+    pins: Vec<String>,
+    releases: Option<&[String]>,
+    narrowing: &crate::upstream::Narrowing,
+) -> Result<AptRepository, String> {
+    let mode = apt_mode(id, mode)?;
+    if mode == AptMode::Full && !pins.is_empty() {
         return Err(format!(
             "repository {id}: `pins` select a subset; mode \"full\" carries every package"
         ));
     }
-    apt_pins(id, &fields.pins)?;
-    if fields.keyring.is_empty() {
-        return Err(format!("repository {id}: `keyring` is empty"));
-    }
+    apt_pins(id, &pins)?;
+    let dist_sets = upstream.dist_sets(&format!("repository {id}"), releases, narrowing)?;
     Ok(AptRepository {
         id: id.to_string(),
+        upstream: upstream.id.clone(),
         mode,
-        archives,
-        components: fields.components,
-        arch: fields.arch,
-        indexes,
-        keyring: PathBuf::from(fields.keyring),
-        pins: fields.pins,
+        dist_sets,
+        keyring: upstream.keyring.clone(),
+        pins,
     })
 }
 
+/// An `apt` repository without `from`: its own upstream, and a view of
+/// all of it.
+fn apt_own(id: &str, mut table: toml::Table) -> Result<(AptUpstream, AptRepository), String> {
+    refuse_phase_2c(id, &table, APT_2C)?;
+    let mode = match table.remove("mode") {
+        None => None,
+        Some(toml::Value::String(mode)) => Some(mode),
+        Some(_) => return Err(format!("repository {id}: `mode` is a string")),
+    };
+    let pins: Vec<String> = match table.remove("pins") {
+        None => Vec::new(),
+        Some(value) => value
+            .try_into()
+            .map_err(|error| format!("repository {id}: pins: {error}"))?,
+    };
+    let who = format!("repository {id}");
+    let fields: crate::upstream::AptUpstreamFields = toml::Value::Table(table)
+        .try_into()
+        .map_err(|error| format!("{who}: {error}"))?;
+    let upstream = crate::upstream::apt_upstream(&who, id, fields)?;
+    let view = apt_view(
+        id,
+        &upstream,
+        mode.as_deref(),
+        pins,
+        None,
+        &crate::upstream::Narrowing::default(),
+    )?;
+    Ok((upstream, view))
+}
+
+/// An `apt` repository with `from`: a view of `upstream`.
+fn apt_from(id: &str, upstream: &AptUpstream, table: toml::Table) -> Result<AptRepository, String> {
+    refuse_phase_2c(id, &table, APT_2C)?;
+    let who = format!("repository {id}");
+    let fields: crate::upstream::AptViewFields = toml::Value::Table(table)
+        .try_into()
+        .map_err(|error| format!("{who}: {error}"))?;
+    let (releases, narrowing) = fields.narrowing(&who, upstream)?;
+    apt_view(
+        id,
+        upstream,
+        fields.mode.as_deref(),
+        fields.pins,
+        releases.as_deref(),
+        &narrowing,
+    )
+}
+
 /// An archive's base URL: `https://host[/path]`, without a trailing `/`.
-fn archive_url(url: &str) -> Result<String, String> {
+pub(crate) fn archive_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim_end_matches('/');
     let rest = trimmed.strip_prefix("https://").ok_or_else(|| {
         format!("{url}: an archive is fetched over https:// (clients may still use http://)")
@@ -419,7 +444,7 @@ fn archive_url(url: &str) -> Result<String, String> {
 
 /// Whether `word` is a suite, component or architecture name: letters,
 /// digits, `-`, `.`, `_`, `+`, and `/` inside when `slash` allows it.
-fn is_path_word(word: &str, slash: bool) -> bool {
+pub(crate) fn is_path_word(word: &str, slash: bool) -> bool {
     !word.is_empty()
         && !word.starts_with(['/', '.'])
         && !word.ends_with('/')
@@ -436,22 +461,85 @@ fn is_path_word(word: &str, slash: bool) -> bool {
 /// explicit lists, which have no roots to filter.
 const PHASE_2C_FIELDS: [&str; 5] = ["roots", "budget", "versions", "stick", "exclude"];
 
-/// A `cargo` repository from its table (phase 2a; DESIGN §7.3, §10).
+/// A `cargo` repository without `from` (phase 2a; DESIGN §7.3, §10): its
+/// own upstream, and a view of it.
 ///
 /// The phase 2c selection fields are refused by name first, so the message
 /// names the phase rather than reporting an unknown field.
-fn cargo_repository(id: &str, table: toml::Table) -> Result<CargoRepository, String> {
-    for field in PHASE_2C_FIELDS {
-        if table.contains_key(field) {
-            return Err(format!(
-                "repository {id}: `{field}` comes in phase 2c; phase 2a mirrors explicit lists only \
-                 (pins, hold, lockfiles, dev_deps, drop)"
-            ));
-        }
-    }
+fn cargo_own(id: &str, table: toml::Table) -> Result<(CargoUpstream, CargoRepository), String> {
+    refuse_phase_2c(id, &table, CARGO_2C)?;
     let fields: CargoFields = toml::Value::Table(table)
         .try_into()
         .map_err(|error| format!("repository {id}: {error}"))?;
+    let upstream = cargo_upstream(
+        &format!("repository {id}"),
+        id,
+        fields.base_url,
+        fields.names_refresh,
+    )?;
+    let view = cargo_view(
+        id,
+        &upstream,
+        &CargoViewFields {
+            from: None,
+            kind: None,
+            pins: fields.pins,
+            hold: fields.hold,
+            lockfiles: fields.lockfiles,
+            dev_deps: fields.dev_deps,
+            drop: fields.drop,
+        },
+    )?;
+    Ok((upstream, view))
+}
+
+/// The phase 2c message for a cargo repository.
+const CARGO_2C: &str =
+    "phase 2a mirrors explicit lists only (pins, hold, lockfiles, dev_deps, drop)";
+
+/// A `cargo` repository with `from`: a view of `upstream`.
+fn cargo_from(
+    id: &str,
+    upstream: &CargoUpstream,
+    table: toml::Table,
+) -> Result<CargoRepository, String> {
+    refuse_phase_2c(id, &table, CARGO_2C)?;
+    let fields: CargoViewFields = toml::Value::Table(table)
+        .try_into()
+        .map_err(|error| format!("repository {id}: {error}"))?;
+    cargo_view(id, upstream, &fields)
+}
+
+/// A cargo upstream from its fields; `who` prefixes the messages.
+fn cargo_upstream(
+    who: &str,
+    id: &str,
+    base_url: Option<String>,
+    names_refresh: Option<String>,
+) -> Result<CargoUpstream, String> {
+    let base_url = match base_url {
+        Some(url) => {
+            agm_src_cargo::base_url_host(&url)
+                .map_err(|error| format!("{who}: base_url: {error}"))?;
+            url
+        }
+        None => agm_src_cargo::DEFAULT_BASE_URL.to_string(),
+    };
+    let names_refresh = names_refresh.unwrap_or_else(|| "7d".to_string());
+    parse_span(&names_refresh).map_err(|error| format!("{who}: names_refresh: {error}"))?;
+    Ok(CargoUpstream {
+        id: id.to_string(),
+        base_url,
+        names_refresh,
+    })
+}
+
+/// A cargo view of `upstream`: its explicit selection (phase 2a).
+fn cargo_view(
+    id: &str,
+    upstream: &CargoUpstream,
+    fields: &CargoViewFields,
+) -> Result<CargoRepository, String> {
     let pins = selection(id, "pins", &fields.pins)?;
     let hold = selection(id, "hold", &fields.hold)?;
     for pin in &pins {
@@ -469,26 +557,16 @@ fn cargo_repository(id: &str, table: toml::Table) -> Result<CargoRepository, Str
         .map(|glob| lockfile_glob(id, glob))
         .collect::<Result<Vec<_>, _>>()?;
     let dropped = dropped_names(id, &fields.drop)?;
-    let base_url = match fields.base_url {
-        Some(url) => {
-            agm_src_cargo::base_url_host(&url)
-                .map_err(|error| format!("repository {id}: base_url: {error}"))?;
-            url
-        }
-        None => agm_src_cargo::DEFAULT_BASE_URL.to_string(),
-    };
-    let names_refresh = fields.names_refresh.unwrap_or_else(|| "7d".to_string());
-    parse_span(&names_refresh)
-        .map_err(|error| format!("repository {id}: names_refresh: {error}"))?;
     Ok(CargoRepository {
         id: id.to_string(),
+        upstream: upstream.id.clone(),
         pins,
         hold,
         lockfiles,
         dev_deps: fields.dev_deps.unwrap_or(false),
         drop: dropped,
-        base_url,
-        names_refresh,
+        base_url: upstream.base_url.clone(),
+        names_refresh: upstream.names_refresh.clone(),
     })
 }
 
@@ -603,6 +681,70 @@ fn dropped_names(id: &str, names: &[String]) -> Result<Vec<String>, String> {
     Ok(names.to_vec())
 }
 
+/// A repository with `from`: a view of one of `upstreams`.
+fn view(
+    id: &str,
+    table: toml::Table,
+    upstreams: &BTreeMap<String, Upstream>,
+) -> Result<Repository, String> {
+    let from = table
+        .get("from")
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| format!("repository {id}: `from` names an upstream"))?;
+    let upstream = upstreams
+        .get(from)
+        .ok_or_else(|| format!("repository {id}: from {from:?} names no upstream"))?;
+    if let Some(kind) = table.get("kind")
+        && kind.as_str() != Some(upstream.kind())
+    {
+        return Err(format!(
+            "repository {id}: kind {kind} is not that of upstream {from}, {:?}",
+            upstream.kind()
+        ));
+    }
+    Ok(match upstream {
+        Upstream::Apt(upstream) => Repository::Apt(apt_from(id, upstream, table)?),
+        Upstream::Cargo(upstream) => Repository::Cargo(cargo_from(id, upstream, table)?),
+    })
+}
+
+/// An `[upstream.<id>]` from its table: apt or cargo (decision 38).
+fn parse_upstream(id: &str, table: toml::Table) -> Result<Upstream, String> {
+    if !agm_core::root::is_repository_id(id) {
+        return Err(format!("upstream id {id:?} is not a valid key"));
+    }
+    let who = format!("upstream {id}");
+    let kind = table
+        .get("kind")
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| format!("{who}: `kind` is missing"))?
+        .to_string();
+    match kind.as_str() {
+        "apt" => {
+            let fields = toml::Value::Table(table)
+                .try_into()
+                .map_err(|error| format!("{who}: {error}"))?;
+            Ok(Upstream::Apt(crate::upstream::apt_upstream(
+                &who, id, fields,
+            )?))
+        }
+        "cargo" => {
+            let fields: CargoUpstreamFields = toml::Value::Table(table)
+                .try_into()
+                .map_err(|error| format!("{who}: {error}"))?;
+            Ok(Upstream::Cargo(cargo_upstream(
+                &who,
+                id,
+                fields.base_url,
+                fields.names_refresh,
+            )?))
+        }
+        other => Err(format!(
+            "{who}: kind {other:?} has no upstreams; `apt` and `cargo` do"
+        )),
+    }
+}
+
 /// The phase that brings each source kind (DESIGN §11.3).
 fn phase_of(kind: &str) -> Option<&'static str> {
     Some(match kind {
@@ -623,17 +765,27 @@ impl Config {
     /// an invalid repository id, URL or channel.
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
         let file: ConfigFile = toml::from_str(text).map_err(|error| error.to_string())?;
+        let mut upstreams = BTreeMap::new();
+        for (id, table) in file.upstream {
+            let upstream = parse_upstream(&id, table)?;
+            upstreams.insert(id, upstream);
+        }
         let mut repositories = BTreeMap::new();
+        let mut views = Vec::new();
         for (id, table) in file.repository {
             if !agm_core::root::is_repository_id(&id) {
                 return Err(format!("repository id {id:?} is not a valid key"));
+            }
+            if table.contains_key("from") {
+                views.push((id, table));
+                continue;
             }
             let kind = table
                 .get("kind")
                 .and_then(toml::Value::as_str)
                 .ok_or_else(|| format!("repository {id}: `kind` is missing"))?
                 .to_string();
-            let repository = match kind.as_str() {
+            let (upstream, repository) = match kind.as_str() {
                 "http" => {
                     let fields: HttpFields = toml::Value::Table(table)
                         .try_into()
@@ -641,13 +793,20 @@ impl Config {
                     for url in &fields.urls {
                         check_url(url).map_err(|error| format!("repository {id}: {error}"))?;
                     }
-                    Repository::Http(HttpRepository {
+                    let repository = Repository::Http(HttpRepository {
                         id: id.clone(),
                         urls: fields.urls,
-                    })
+                    });
+                    (None, repository)
                 }
-                "cargo" => Repository::Cargo(cargo_repository(&id, table)?),
-                "apt" => Repository::Apt(apt_repository(&id, table)?),
+                "cargo" => {
+                    let (upstream, view) = cargo_own(&id, table)?;
+                    (Some(Upstream::Cargo(upstream)), Repository::Cargo(view))
+                }
+                "apt" => {
+                    let (upstream, view) = apt_own(&id, table)?;
+                    (Some(Upstream::Apt(upstream)), Repository::Apt(view))
+                }
                 _ => {
                     return Err(match phase_of(&kind) {
                         Some(phase) => format!(
@@ -657,8 +816,27 @@ impl Config {
                     });
                 }
             };
+            if let Some(upstream) = upstream {
+                if upstreams.contains_key(&id) {
+                    return Err(format!(
+                        "repository {id} has no `from`, so it is its own upstream, and \
+                         [upstream.{id}] exists too; rename one or add `from`"
+                    ));
+                }
+                upstreams.insert(id.clone(), upstream);
+            }
             repositories.insert(id, repository);
         }
+        for (id, table) in views {
+            let repository = view(&id, table, &upstreams)?;
+            repositories.insert(id, repository);
+        }
+        crate::upstream::check_ownership(upstreams.values().filter_map(
+            |upstream| match upstream {
+                Upstream::Apt(apt) => Some(apt),
+                Upstream::Cargo(_) => None,
+            },
+        ))?;
         for (name, channel) in &file.channel {
             if !agm_core::root::is_repository_id(name) {
                 return Err(format!("channel name {name:?} is not a valid key"));
@@ -678,10 +856,74 @@ impl Config {
             }
         }
         Ok(Self {
+            upstreams,
             repositories,
             channels: file.channel,
             history: file.history,
         })
+    }
+
+    /// What `agm config show` prints: each upstream with its expanded
+    /// archives and suites, then each repository with what it keeps.
+    pub(crate) fn show(&self) -> String {
+        use std::fmt::Write as _;
+        let mut text = String::new();
+        for (id, upstream) in &self.upstreams {
+            let views: Vec<&str> = self
+                .repositories
+                .values()
+                .filter(|repository| repository.upstream() == Some(id.as_str()))
+                .map(Repository::id)
+                .collect();
+            let views = if views.is_empty() {
+                "no views".to_string()
+            } else {
+                format!("views {}", views.join(" "))
+            };
+            match upstream {
+                Upstream::Apt(apt) => {
+                    let _ = writeln!(text, "upstream {id} (apt), {views}");
+                    // `parse` expanded every release already.
+                    let sets = apt
+                        .dist_sets(id, None, &crate::upstream::Narrowing::default())
+                        .unwrap_or_default();
+                    text.push_str(&crate::upstream::show_dist_sets(&sets, "  "));
+                }
+                Upstream::Cargo(cargo) => {
+                    let _ = writeln!(
+                        text,
+                        "upstream {id} (cargo), {views}\n  {}, names every {}",
+                        cargo.base_url, cargo.names_refresh
+                    );
+                }
+            }
+        }
+        for (id, repository) in &self.repositories {
+            match repository {
+                Repository::Http(http) => {
+                    let _ = writeln!(text, "repository {id} (http), {} URLs", http.urls.len());
+                }
+                Repository::Cargo(cargo) => {
+                    let _ = writeln!(
+                        text,
+                        "repository {id} (cargo), from {}: {} pins, {} holds, {} lockfile globs",
+                        cargo.upstream,
+                        cargo.pins.len(),
+                        cargo.hold.len(),
+                        cargo.lockfiles.len()
+                    );
+                }
+                Repository::Apt(apt) => {
+                    let mode = match apt.mode {
+                        AptMode::Full => "full".to_string(),
+                        AptMode::Subset => format!("subset of {} pins", apt.pins.len()),
+                    };
+                    let _ = writeln!(text, "repository {id} (apt), from {}, {mode}", apt.upstream);
+                    text.push_str(&crate::upstream::show_dist_sets(&apt.dist_sets, "  "));
+                }
+            }
+        }
+        text
     }
 
     /// `[history] retention`: how long snapshots stay in a history
@@ -813,7 +1055,9 @@ impl Online {
         self.dir.join("tmp")
     }
 
-    /// The fetch index of `repository`, empty when there is none yet.
+    /// The fetch index of `repository`, empty when there is none yet: for
+    /// apt and cargo, of an upstream (decision 38); for `http`, of the
+    /// repository.
     ///
     /// # Errors
     /// Returns the message for stderr when the file cannot be read or parsed.
@@ -847,12 +1091,13 @@ impl Online {
             .join(format!("{repository}.json"))
     }
 
-    /// The path of the names document of a `cargo` repository (A7).
-    pub(crate) fn names_path(&self, repository: &str) -> PathBuf {
-        self.dir.join("names").join(format!("{repository}.json"))
+    /// The path of the names document of a cargo upstream (A7, decision 38).
+    pub(crate) fn names_path(&self, upstream: &str) -> PathBuf {
+        self.dir.join("names").join(format!("{upstream}.json"))
     }
 
-    /// The path of the selection document of a `cargo` repository (A5).
+    /// The path of the selection document of a `cargo` or `apt` repository
+    /// (A5, B4): keyed by the view, not the upstream (decision 38).
     ///
     /// `agm plan` reads it to plan the snapshot (A6); it is online state,
     /// not something that crosses the gap.
@@ -1211,13 +1456,18 @@ base_url  = "https://static.crates.io"
             .apt()
             .expect("an apt repository");
         assert_eq!(apt.mode, AptMode::Full);
-        assert_eq!(apt.archives[0].url, "https://deb.debian.org/debian");
-        assert_eq!(apt.archives[0].suites, ["trixie", "trixie-updates"]);
+        assert_eq!(apt.upstream, "debian");
+        assert_eq!(apt.dist_sets.len(), 1);
+        let set = &apt.dist_sets[0];
+        assert_eq!(set.release, None);
+        assert_eq!(set.archives[0].url, "https://deb.debian.org/debian");
+        assert_eq!(set.archives[0].suites, ["trixie", "trixie-updates"]);
         assert_eq!(
-            apt.archives[1].also,
+            set.archives[1].also,
             ["https://security.debian.org/debian-security"]
         );
-        assert!(apt.indexes.contents && !apt.indexes.sources);
+        assert!(set.indexes.contents && !set.indexes.sources);
+        assert!(matches!(config.upstreams["debian"], Upstream::Apt(_)));
         assert!(config.repositories["debian"].cargo().is_none());
     }
 
@@ -1381,6 +1631,192 @@ base_url  = "https://static.crates.io"
             let error = Config::parse(&text).expect_err(entries);
             assert!(error.contains(expected), "{entries}: {error}");
         }
+    }
+
+    /// The apt part of DESIGN §10's example, as written there: every
+    /// `[upstream.*]`, and every repository with `from` less its `roots`
+    /// line (phase 2c).
+    fn design_example() -> String {
+        let design = include_str!("../DESIGN.md");
+        let start = design.find("## 10. Configuration").expect("§10");
+        let block = &design[start..];
+        let block = &block[block.find("```toml\n").expect("a toml block") + 8..];
+        let block = &block[..block.find("```").expect("its end")];
+        let mut sections: Vec<String> = Vec::new();
+        for line in block.lines() {
+            if line.starts_with('[') || sections.is_empty() {
+                sections.push(String::new());
+            }
+            let section = sections.last_mut().expect("one");
+            section.push_str(line);
+            section.push('\n');
+        }
+        sections
+            .into_iter()
+            .filter(|section| {
+                section.starts_with("[upstream.")
+                    || (section.starts_with("[repository.") && section.contains("\nfrom "))
+            })
+            .map(|section| {
+                let mut kept = String::new();
+                for line in section.lines().filter(|line| !line.starts_with("roots ")) {
+                    kept.push_str(line);
+                    kept.push('\n');
+                }
+                kept
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_design_example_parses_and_prints_its_suites() {
+        let config = Config::parse(&design_example()).expect("parse");
+        assert_eq!(
+            config.upstreams.keys().collect::<Vec<_>>(),
+            ["debian", "ubuntu", "vscode"]
+        );
+        let shown = config.show();
+        for line in [
+            "upstream debian (apt), views debian-13 debian-13-dev",
+            "  bookworm: arch amd64 arm64; components main contrib non-free-firmware; \
+             languages all; indexes sources",
+            "    https://deb.debian.org/debian: bookworm bookworm-updates bookworm-backports",
+            "    https://deb.debian.org/debian-security (also \
+             https://security.debian.org/debian-security): trixie-security",
+            "  trixie: arch amd64; components main contrib non-free-firmware; languages all; \
+             indexes sources",
+            "    https://deb.debian.org/debian: trixie trixie-updates",
+            "    https://ports.ubuntu.com/ubuntu-ports: noble noble-updates noble-security",
+            "  (no release): arch amd64; components main; languages all",
+            "    https://packages.microsoft.com/repos/code: stable",
+            "repository debian-13-dev (apt), from debian, subset of 3 pins",
+        ] {
+            assert!(shown.contains(&format!("{line}\n")), "{line}\n{shown}");
+        }
+        let dev = config.repositories["debian-13-dev"].apt().expect("apt");
+        assert_eq!(dev.dist_sets.len(), 1);
+        assert_eq!(dev.dist_sets[0].release.as_deref(), Some("trixie"));
+        assert_eq!(
+            dev.keyring,
+            PathBuf::from("/usr/share/keyrings/debian-archive-keyring.pgp")
+        );
+        let lts = config.repositories["ubuntu-lts"].apt().expect("apt");
+        assert_eq!(lts.dist_sets.len(), 2);
+        assert_eq!(lts.dist_sets[1].archives.len(), 3);
+    }
+
+    #[test]
+    fn a_view_only_narrows_and_a_suite_has_one_upstream() {
+        let base = design_example();
+        for (from, to, expected) in [
+            (
+                "releases = [\"trixie\"]\n",
+                "releases = [\"sid\"]\n",
+                "release \"sid\" is not in upstream debian",
+            ),
+            (
+                "releases = [\"trixie\"]\n",
+                "releases = [\"trixie\"]\narch = [\"s390x\"]\n",
+                "architecture \"s390x\" is not in upstream debian",
+            ),
+            (
+                "releases = [\"trixie\"]\n",
+                "releases = [\"trixie\"]\ncomponents = [\"non-free\"]\n",
+                "component \"non-free\" is not in upstream debian",
+            ),
+            (
+                "releases = [\"trixie\"]\n",
+                "releases = [\"trixie\"]\nindexes = [\"icons\"]\n",
+                "index kind \"icons\" is not in upstream debian",
+            ),
+            (
+                "releases = [\"trixie\"]\n",
+                "releases = [\"trixie\"]\nsuites = [\"{release}-proposed\"]\n",
+                "suite \"{release}-proposed\" is not in upstream debian",
+            ),
+            (
+                "releases = [\"trixie\"]\n",
+                "releases = [\"trixie\"]\narch = [\"arm64\"]\n",
+                "release trixie keeps no architecture",
+            ),
+            (
+                "releases = [\"trixie\"]\n",
+                "releases = [\"trixie\"]\nhosts = []\n",
+                "unknown field",
+            ),
+            (
+                "from     = \"vscode\"",
+                "from = \"vscodium\"",
+                "names no upstream",
+            ),
+            (
+                "from     = \"vscode\"",
+                "from = \"vscode\"\nkind = \"cargo\"",
+                "is not that of upstream vscode",
+            ),
+            (
+                "from     = \"vscode\"",
+                "from = \"ubuntu\"\nreleases = [\"noble\"]\nbudget = \"1GiB\"",
+                "phase 2c",
+            ),
+            (
+                "url = \"https://packages.microsoft.com/repos/code\", suites = [\"stable\"]",
+                "url = \"https://deb.debian.org/debian\", suites = [\"trixie-updates\"]",
+                "suite trixie-updates of https://deb.debian.org/debian is in upstreams debian and \
+                 vscode",
+            ),
+        ] {
+            assert_eq!(base.matches(from).count().min(1), 1, "{from}");
+            let text = base.replacen(from, to, 1);
+            let error = Config::parse(&text).expect_err(to);
+            assert!(error.contains(expected), "{to}: {error}");
+        }
+        // The Debian security suite under its other host, in another upstream.
+        let text = format!(
+            "{base}\n[upstream.mirror]\nkind = \"apt\"\narchives = [{{ url = \
+             \"https://security.debian.org/debian-security\", suites = [\"trixie-security\"] }}]\n\
+             components = [\"main\"]\narch = [\"amd64\"]\nkeyring = \"k\"\n"
+        );
+        let error = Config::parse(&text).expect_err("two owners");
+        assert!(
+            error.contains(
+                "trixie-security of https://security.debian.org/debian-security is in \
+                            upstreams debian and mirror"
+            ),
+            "{error}"
+        );
+        // A repository without `from` is its own upstream: the names collide.
+        let text = format!("{base}\n{APT}").replace("[repository.debian]", "[repository.ubuntu]");
+        let error = Config::parse(&text).expect_err("collision");
+        assert!(error.contains("[upstream.ubuntu] exists too"), "{error}");
+        let error = Config::parse("[upstream.x]\nkind = \"http\"\n").expect_err("http");
+        assert!(error.contains("`apt` and `cargo` do"), "{error}");
+    }
+
+    #[test]
+    fn cargo_views_share_their_upstream() {
+        let config = Config::parse(
+            "[upstream.crates-io]\nkind = \"cargo\"\nnames_refresh = \"1d\"\n\
+             [repository.a]\nfrom = \"crates-io\"\npins = [\"serde@1\"]\n\
+             [repository.b]\nfrom = \"crates-io\"\nkind = \"cargo\"\ndev_deps = true\n\
+             [repository.own]\nkind = \"cargo\"\n",
+        )
+        .expect("parse");
+        let a = config.repositories["a"].cargo().expect("cargo");
+        let b = config.repositories["b"].cargo().expect("cargo");
+        assert_eq!(
+            (a.upstream.as_str(), b.upstream.as_str()),
+            ("crates-io", "crates-io")
+        );
+        assert_eq!(a.names_refresh, "1d");
+        assert!(b.dev_deps && !a.dev_deps);
+        assert_eq!(config.repositories["own"].upstream(), Some("own"));
+        let error = Config::parse(
+            "[upstream.crates-io]\nkind = \"cargo\"\n\
+             [repository.a]\nfrom = \"crates-io\"\nbase_url = \"https://x.org\"\n",
+        )
+        .expect_err("base_url is the upstream's");
+        assert!(error.contains("unknown field `base_url`"), "{error}");
     }
 
     #[test]

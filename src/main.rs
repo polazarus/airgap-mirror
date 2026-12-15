@@ -39,6 +39,7 @@ mod static_tree;
 #[cfg(test)]
 mod test_signing;
 mod trust_chain;
+mod upstream;
 mod watch;
 mod web_config;
 
@@ -156,6 +157,9 @@ enum OnlineSubcommands {
     /// Make and sign trust statements, which every later volume carries.
     #[command(subcommand)]
     Statement(StatementCommands),
+    /// Read the online configuration, agm.toml.
+    #[command(subcommand)]
+    Config(ConfigCommands),
     /// Generate a v6 signing key, ML-DSA-65+Ed25519 (algorithm 30).
     Keygen {
         /// The key's user id, such as "Mirror signing <ops@example.org>".
@@ -195,6 +199,18 @@ enum OnlineSubcommands {
         /// Signing time, RFC 3339 UTC.
         #[arg(long, value_name = "TIME")]
         at: String,
+    },
+}
+
+/// Configuration subcommands (DESIGN §10).
+#[derive(Subcommand)]
+enum ConfigCommands {
+    /// Check agm.toml and print each upstream's archives and suites, as
+    /// its templates expand, and what each repository keeps of them.
+    Show {
+        /// Online directory that holds agm.toml.
+        #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
+        online: PathBuf,
     },
 }
 
@@ -661,6 +677,7 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
         OnlineSubcommands::Sign { volumes, key, at } => run_sign(volumes, key, at, false),
         OnlineSubcommands::Cosign { volumes, key, at } => run_sign(volumes, key, at, true),
         OnlineSubcommands::Statement(command) => run_statement(command),
+        OnlineSubcommands::Config(ConfigCommands::Show { online }) => run_config_show(online),
         OnlineSubcommands::Bootstrap { to, key, binaries } => run_bootstrap(to, key, binaries),
         OnlineSubcommands::Keygen {
             user_id,
@@ -1983,6 +2000,24 @@ fn run_sync(
             } else {
                 ExitCode::FAILURE
             }
+        }
+        Err(error) => fail(&error),
+    }
+}
+
+fn run_config_show(dir: &Path) -> ExitCode {
+    // The configuration alone: the store is not opened, so this runs
+    // beside a sync.
+    let path = dir.join(online::CONFIG_FILE);
+    let result = std::fs::read_to_string(&path)
+        .map_err(|error| format!("reading {}: {error}", path.display()))
+        .and_then(|text| {
+            online::Config::parse(&text).map_err(|error| format!("{}: {error}", path.display()))
+        });
+    match result {
+        Ok(config) => {
+            write!(io::stdout(), "{}", config.show()).ok();
+            ExitCode::SUCCESS
         }
         Err(error) => fail(&error),
     }

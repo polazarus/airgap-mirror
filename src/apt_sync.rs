@@ -26,6 +26,7 @@ use agm_src_http::{FetchIndex, Fetcher};
 
 use crate::online::{AptMode, AptRepository, Online};
 use crate::online_cmds::sync_url_status;
+use crate::upstream::{DistSet, Languages};
 
 /// The format tag of an apt selection document.
 pub(crate) const SELECTION_FORMAT: &str = "apt-selection/1";
@@ -103,6 +104,8 @@ struct File {
 /// One synced suite.
 #[derive(Debug)]
 struct Suite {
+    /// The index of its dist set in the repository's.
+    set: usize,
     archive: String,
     name: String,
     files: Vec<File>,
@@ -128,36 +131,40 @@ pub(crate) fn sync(
         online.dir.join(&repository.keyring)
     };
     let keyring = read_bounded(&keyring_path, agm_sign::upstream::MAX_KEYRING)?;
-    let mut index = online.fetch_index(&repository.id)?;
+    // The fetch index is the upstream's (decision 38).
+    let mut index = online.fetch_index(&repository.upstream)?;
     let mut suites = Vec::new();
-    for archive in &repository.archives {
-        for suite in &archive.suites {
-            match sync_suite(
-                online,
-                repository,
-                &keyring,
-                &archive.url,
-                suite,
-                fetcher,
-                &mut index,
-                &mut report,
-            ) {
-                Ok(files) => {
-                    report.suites += 1;
-                    suites.push(Suite {
-                        archive: archive.url.clone(),
-                        name: suite.clone(),
-                        files,
-                        pool: Vec::new(),
-                    });
+    for (set, dist_set) in repository.dist_sets.iter().enumerate() {
+        for archive in &dist_set.archives {
+            for suite in &archive.suites {
+                match sync_suite(
+                    online,
+                    dist_set,
+                    &keyring,
+                    &archive.url,
+                    suite,
+                    fetcher,
+                    &mut index,
+                    &mut report,
+                ) {
+                    Ok(files) => {
+                        report.suites += 1;
+                        suites.push(Suite {
+                            set,
+                            archive: archive.url.clone(),
+                            name: suite.clone(),
+                            files,
+                            pool: Vec::new(),
+                        });
+                    }
+                    Err(error) => report
+                        .failed
+                        .push(format!("{} {suite}: {error}", archive.url)),
                 }
-                Err(error) => report
-                    .failed
-                    .push(format!("{} {suite}: {error}", archive.url)),
             }
         }
     }
-    online.save_fetch_index(&repository.id, &index)?;
+    online.save_fetch_index(&repository.upstream, &index)?;
     if report.failed.is_empty() && repository.mode == AptMode::Subset {
         subset(online, repository, &mut suites, &mut report)?;
     }
@@ -167,9 +174,9 @@ pub(crate) fn sync(
     Ok(report)
 }
 
-/// Select the subset (B5): the closure of the pins over every suite's
-/// `Packages` indexes, one dist set (`agm_src_apt::closure`). A pin the dist
-/// set does not have fails the sync; a relationship nothing satisfies is
+/// Select the subset (B5): in each dist set, the closure of the pins over
+/// its suites' `Packages` indexes (`agm_src_apt::closure`). A pin a dist set
+/// does not have fails the sync; a relationship nothing satisfies is
 /// reported.
 fn subset(
     online: &Online,
@@ -177,8 +184,34 @@ fn subset(
     suites: &mut [Suite],
     report: &mut Report,
 ) -> Result<(), String> {
-    let mut universe = Vec::with_capacity(suites.len());
-    for suite in suites.iter() {
+    for (set, dist_set) in repository.dist_sets.iter().enumerate() {
+        let members: Vec<usize> = (0..suites.len())
+            .filter(|&at| suites[at].set == set)
+            .collect();
+        let label = match &dist_set.release {
+            Some(release) => format!("{} release {release}", repository.id),
+            None => repository.id.clone(),
+        };
+        dist_set_subset(online, repository, &label, suites, &members, report)?;
+    }
+    for suite in suites.iter_mut() {
+        suite.pool.sort_by(|left, right| left.path.cmp(&right.path));
+        suite.pool.dedup();
+    }
+    Ok(())
+}
+
+/// The closure of the pins over one dist set: the suites at `members`.
+fn dist_set_subset(
+    online: &Online,
+    repository: &AptRepository,
+    label: &str,
+    suites: &mut [Suite],
+    members: &[usize],
+    report: &mut Report,
+) -> Result<(), String> {
+    let mut universe = Vec::with_capacity(members.len());
+    for suite in members.iter().map(|&at| &suites[at]) {
         let mut entries = Vec::new();
         for file in suite.files.iter().filter(|file| file.packages) {
             let hash = agm_core::store::Hash::from_hex(&file.sha256)
@@ -194,29 +227,24 @@ fn subset(
         universe.push(entries);
     }
     let closure = agm_src_apt::closure(&universe, &repository.pins)
-        .map_err(|error| format!("{}: {error}", repository.id))?;
+        .map_err(|error| format!("{label}: {error}"))?;
     for pin in &closure.missing_pins {
         report.failed.push(format!(
-            "{}: pin {pin:?}: no package of the dist set has that name",
-            repository.id
+            "{label}: pin {pin:?}: no package of the dist set has that name"
         ));
     }
     for &(suite, index) in &closure.selected {
         let entry = &universe[suite][index];
         report.packages += 1;
         report.package_bytes += entry.size;
-        suites[suite].pool.push(File {
+        suites[members[suite]].pool.push(File {
             path: entry.filename.clone(),
             sha256: entry.sha256.clone(),
             size: entry.size,
             packages: false,
         });
     }
-    for suite in suites.iter_mut() {
-        suite.pool.sort_by(|left, right| left.path.cmp(&right.path));
-        suite.pool.dedup();
-    }
-    report.unresolved = closure.unresolved;
+    report.unresolved.extend(closure.unresolved);
     Ok(())
 }
 
@@ -227,7 +255,7 @@ fn subset(
 )]
 fn sync_suite(
     online: &Online,
-    repository: &AptRepository,
+    dist_set: &DistSet,
     keyring: &[u8],
     archive: &str,
     suite: &str,
@@ -282,10 +310,13 @@ fn sync_suite(
 
     for choice in select_indexes(
         &release,
-        &repository.components,
-        &repository.arch,
-        repository.indexes,
+        &dist_set.components,
+        &dist_set.arch,
+        dist_set.indexes,
     ) {
+        if choice.kind == Kind::Translation && !translated(&choice.base, &dist_set.languages) {
+            continue;
+        }
         match fetch_index_file(online, fetcher, index, &dists, &choice, report) {
             Ok(mut carried) => {
                 carried.packages = choice.kind == Kind::Packages;
@@ -299,6 +330,13 @@ fn sync_suite(
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(files)
+}
+
+/// Whether the translation at `base`, `<component>/i18n/Translation-<lang>`,
+/// is in `languages`.
+fn translated(base: &str, languages: &Languages) -> bool {
+    base.rsplit_once("/Translation-")
+        .is_some_and(|(_, language)| languages.has(language))
 }
 
 /// The first variant of `choice` upstream serves, checked against `Release`.
@@ -425,6 +463,9 @@ fn save_selection(
         .map(|suite| {
             let mut object = Map::new();
             object.insert("archive".to_string(), Value::String(suite.archive.clone()));
+            if let Some(release) = &repository.dist_sets[suite.set].release {
+                object.insert("release".to_string(), Value::String(release.clone()));
+            }
             object.insert("suite".to_string(), Value::String(suite.name.clone()));
             object.insert("files".to_string(), files(&suite.files));
             if subset {
@@ -445,6 +486,10 @@ fn save_selection(
         Value::String(repository.id.clone()),
     );
     object.insert("suites".to_string(), Value::Array(suites));
+    object.insert(
+        "upstream".to_string(),
+        Value::String(repository.upstream.clone()),
+    );
     let text = cjson::to_cjson(&Value::Object(object)).map_err(|error| error.to_string())?;
     let path = online.selection_path(&repository.id);
     crate::write_atomic(&path, text.as_bytes())
@@ -612,6 +657,40 @@ mod tests {
             fs::read_to_string(online.selection_path("deb")).unwrap(),
             selection
         );
+    }
+
+    #[test]
+    fn a_view_narrows_languages_and_shares_its_upstream_fetch_index() {
+        let (dir, online) = open(
+            "view",
+            "[repository.deb-en]\nfrom = \"deb\"\nlanguages = [\"en\"]\n",
+        );
+        let mut archive = suite(&dir, FILES);
+        let view = online.config.repositories["deb-en"].apt().unwrap().clone();
+        let report = sync(&online, &view, &mut archive).unwrap();
+        assert_eq!(report.failed, Vec::<String>::new());
+        let asked = asked(&archive);
+        assert!(asked.contains(&"main/i18n/Translation-en.gz"), "{asked:?}");
+        assert!(
+            !asked.contains(&"main/i18n/Translation-de.bz2"),
+            "{asked:?}"
+        );
+        assert_eq!(report.indexes, 5);
+        // The fetch index is the upstream's, the selection the view's.
+        assert!(online.dir.join("fetch-index/deb.json").exists());
+        assert!(!online.dir.join("fetch-index/deb-en.json").exists());
+        let selection = fs::read_to_string(online.selection_path("deb-en")).unwrap();
+        assert!(
+            selection.contains("\"repository\":\"deb-en\"")
+                && selection.contains("\"upstream\":\"deb\""),
+            "{selection}"
+        );
+        assert!(!online.selection_path("deb").exists());
+        assert!(translated("main/i18n/Translation-en", &Languages::All));
+        assert!(!translated(
+            "main/i18n/Translation-de",
+            &Languages::Only(vec!["en".to_string()])
+        ));
     }
 
     #[test]

@@ -45,6 +45,8 @@ seed    = "quarterly"
 - **Lockfiles** are the way to say what a site needs. Copy each project's `Cargo.lock` under `inputs/`. Each entry is mirrored exactly as named; nothing else is added (decision 30). A project the site later changes needs its new lockfile here.
 - **Pins** (`"tokio@1.40"`, `"serde@=1.0.210"`) carry a crate with every dependency it could need, optional ones included. That is large: one pin can bring hundreds of crates (DESIGN §7.3). Prefer lockfiles.
 - **Configure the channel before the first export.** Releases are numbered per channel; the first one carries everything.
+- **Upstreams and views** (DESIGN §10). To serve two selections of one source, such as Debian in full for large sites and a subset for small ones, declare the source once as `[upstream.<id>]` and each selection as a `[repository.<id>]` with `from = "<id>"`. A view only narrows its upstream: `agm` refuses anything the upstream lacks, and a suite two upstreams name. It downloads once per upstream. A repository without `from`, as above, is its own upstream.
+- **Check the configuration** with `agm config show --online /srv/agm-online`: it reads `agm.toml` alone, and prints each upstream's suites as its `{release}` templates expand, then what each repository keeps of them.
 
 The signing key. It signs every volume, so it decides what every site accepts:
 
