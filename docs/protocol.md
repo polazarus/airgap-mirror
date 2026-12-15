@@ -16,7 +16,7 @@ The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 ```
 
 - **Store:** a content-addressed blob store, where a blob's id is its SHA-256 (§2).
-- **Repository:** the unit of mirroring, configured online: one upstream source type plus a selection, for example `crates-top5000`, `debian-bookworm` (the suite with its updates and security pockets), or `git-rust` (a group of git repos). It is also the unit of dependency closure and budget.
+- **Repository:** the unit of mirroring, configured online: one upstream source type plus a selection, for example `crates-top5000`, `debian-bookworm` (the suite with its updates and security pockets), or `git-rust` (a group of git repos). It is also the unit of dependency closure and budget. Online, a repository is a view of an upstream that several repositories may share (DESIGN decision 38); nothing in this protocol depends on it until B20 records the upstream in the root.
 - **Snapshot:** a coherent state of one repository. It is a Merkle tree of blobs, and its root hash is its id (§3).
   - Each repository has a **linear history** online: snapshot `#1`, `#2`, … (its sequence number).
 - **Transition:** moving one repository from snapshot `#a` to `#b`. It carries the blobs the site lacks and the snapshot roots to keep (§5).

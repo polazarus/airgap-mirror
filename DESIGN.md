@@ -102,6 +102,8 @@ What one snapshot covers, per source type (a repository has one source type):
 
 **State is kept per repository.** A **repository** is the unit of mirroring, configured online: one upstream source type plus a selection, for example `crates-top5000`, `debian-bookworm` (with its updates and security pockets), or `git-rust` (a group of git repos). It is also the unit of dependency closure and budget.
 
+**Upstreams and views** (decision 38). What is downloaded and what sites receive are configured apart. An **upstream** (`[upstream.<id>]`) is what the fetch host downloads and verifies, once: for apt, its archives, releases, components, architectures and index kinds. A repository is a **view** of one upstream (`from`): it may only narrow it (fewer releases, architectures, components, languages, index kinds; a subset mode), and everything after the plan (snapshots, history, transitions, channels, state lines) is per view, as above. `agm sync` works per upstream and fetches the union of what its views need; `agm plan` plans every view of an upstream from the same synced state. So crates.io full and its top 5,000, or Debian in full for large sites and a subset for small ones, are one download. Views are made for classes of sites, never for one site, which they would identify. A repository without `from` is its own upstream, under its own name, as before.
+
 **Why per repository:** the online side is internet-exposed, so it must not hold an inventory of the air-gapped sites. **Even the combination of repositories a site follows identifies it**, so whole-site states, even anonymous ones, are ruled out.
 
 - **History:** each repository has a **linear history** online: snapshot `#1`, `#2`, …, shared by every site. Nothing links repositories to each other or to a site.
@@ -388,7 +390,7 @@ Limit: if two pinned roots genuinely conflict (pip allows one version per packag
 - Relationships followed in `subset` mode: `Pre-Depends`, `Depends` and `Recommends` (apt installs Recommends by default).
 - For `a | b`: every alternative. For any name: the package of that name and every provider of it, whatever version the relationship asks for. Multi-arch qualifiers (`:any`, `:native`) are dropped and the name is taken in every architecture of the repository, `all` included.
 - Always included: `Essential: yes` and `Priority: required`.
-- A **dist set** (for example `trixie + trixie-updates + trixie-security`) is resolved as one universe: **one apt repository is one dist set**, so two releases are two repositories. For each name taken, the newest version of each architecture **in each suite** is carried, so the release's version stays beside its update, and a `-backports` version, which apt does not prefer, never replaces the release's.
+- A **dist set** (for example `trixie + trixie-updates + trixie-security`) is resolved as one universe: the suites one release's templates expand to (`{release}`, decision 38), so a view may span several releases and each is closed apart; a suite without `{release}` (VS Code's `stable`) is a dist set of its own. For each name taken, the newest version of each architecture **in each suite** is carried, so the release's version stays beside its update, and a `-backports` version, which apt does not prefer, never replaces the release's.
 - A relationship nothing in the dist set satisfies is reported by `agm sync`, and the rest of the closure is kept; a pin the dist set lacks fails the sync. A vendor repository's dependencies on the distribution (Docker's on `iptables`) are unsatisfied in its own dist set: carry them as pins of the distribution's repository.
 - **Measured (B5):** the closure of `curl` holds everything `apt-get install --simulate curl` installs on an empty system: on Debian `trixie` + `trixie-security` main amd64, 166 packages and 64 MB for apt's 66; on Ubuntu `resolute` + `resolute-security` main, 201 packages and 72 MB for apt's 68. Most of the difference is the `Essential` and `required` set and every alternative and provider; nothing was unsatisfied.
 - **Offline validity:** Debian's `-updates`, `-backports` and `-security` expire 7 days after signing. Sites keep the check and widen it with `Valid-Until-Min` in their sources, by the cadence and overlap ([`docs/apt.md`](docs/apt.md) §4.6).
@@ -503,7 +505,8 @@ Pinning an old apt version uses `snapshot.debian.org`. The `.deb` is fetched onl
 ## 10. Configuration (sketch)
 
 ```toml
-# A repository is the unit of mirroring, history, closure and budget (protocol §1).
+# A repository is the unit of history, closure and budget (protocol §1): a view of an
+# upstream. A repository without `from` is its own upstream, under its own name.
 
 [repository.crates-top5000]
 kind      = "cargo"
@@ -526,32 +529,67 @@ extras       = { default = "all", deny = ["all", "dev", "test", "docs"] }
 pins         = ["numpy==1.26.4", "django>=4.2,<5"]
 requirements = ["inputs/**/requirements*.txt", "inputs/**/uv.lock"]
 
-[repository.debian-trixie]
+# Upstreams are what is downloaded, once (decision 38). Suites are templates:
+# `{release}` expands to each release; a suite without it is one suite.
+[upstream.debian]
 kind       = "apt"
-mode       = "full"                    # recommended; or "subset"
+releases   = ["bookworm", "trixie"]
 archives   = [
-  { url = "https://deb.debian.org/debian", suites = ["trixie", "trixie-updates"] },
-  { url = "https://deb.debian.org/debian-security", suites = ["trixie-security"],
+  { url = "https://deb.debian.org/debian",
+    suites = ["{release}", "{release}-updates", "{release}-backports"] },
+  { url = "https://deb.debian.org/debian-security", suites = ["{release}-security"],
     also = ["https://security.debian.org/debian-security"] },
 ]
-components = ["main"]
-arch       = ["amd64"]
-indexes    = []                        # beyond the defaults: "sources", "contents", "icons", "installer"
+components = ["main", "contrib", "non-free-firmware"]
+arch       = ["amd64", "arm64"]      # never `all`, which is always added
+languages  = "all"                   # or a list; then clients set Acquire::Languages (setup page)
+indexes    = ["sources"]             # beyond the defaults: "sources", "contents", "icons", "installer"
 keyring    = "/usr/share/keyrings/debian-archive-keyring.pgp"   # verifies every suite on the fetch host
 # Archives are fetched over https://; clients keep their http:// sources (decision 33).
-# `mode = "full"` takes no `pins`; `arch` never names `all`, which is always added.
 
-[repository.ubuntu-resolute]
+[upstream.debian.release.trixie]      # narrows one release, never widens
+suites = ["{release}", "{release}-updates", "{release}-security"]
+arch   = ["amd64"]
+
+[upstream.ubuntu]
 kind       = "apt"
-mode       = "subset"
+releases   = ["noble", "resolute"]
 archives   = [
-  { url = "https://archive.ubuntu.com/ubuntu", suites = ["resolute", "resolute-updates", "resolute-security"],
-    also = ["https://security.ubuntu.com/ubuntu"] },
+  { url = "https://archive.ubuntu.com/ubuntu",
+    suites = ["{release}", "{release}-updates", "{release}-backports"],
+    also = ["https://fr.archive.ubuntu.com/ubuntu"] },      # the country mirror installers write
+  { url = "https://security.ubuntu.com/ubuntu", suites = ["{release}-security"] },
+  { url = "https://ports.ubuntu.com/ubuntu-ports",          # each archive gives the configured
+    suites = ["{release}", "{release}-updates", "{release}-security"] },   # architectures its Release lists
 ]
-components = ["main", "universe"]
+components = ["main", "restricted", "universe"]
+arch       = ["amd64", "arm64"]
+keyring    = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
+
+[upstream.vscode]                     # no {release}: one suite for every release
+kind       = "apt"
+archives   = [{ url = "https://packages.microsoft.com/repos/code", suites = ["stable"] }]
+components = ["main"]
 arch       = ["amd64"]
-roots      = [{ component = "main" }, { rank = "popcon-inst", top = 8000 }]
-pins       = ["postgresql-16"]
+keyring    = "keys/microsoft.asc"
+
+# Repositories are views: what sites receive, each from one upstream, only narrowing it.
+[repository.debian-13]
+from     = "debian"
+releases = ["trixie"]                 # full by default
+
+[repository.debian-13-dev]
+from     = "debian"
+releases = ["trixie"]
+mode     = "subset"
+pins     = ["build-essential", "git", "curl"]
+
+[repository.ubuntu-lts]
+from     = "ubuntu"                   # every release and architecture of the upstream
+roots    = [{ component = "main" }, { rank = "popcon-inst", top = 8000 }]   # phase 2c
+
+[repository.vscode]
+from     = "vscode"
 
 [repository.rust-toolchains]
 kind       = "rustup"
@@ -1064,6 +1102,13 @@ Decided 2026-12-14:
 35. **Third-party apt repositories are in the MVP** (2026-12-14, the owner's decision; it widens decision 32): vendor repositories (Docker, Microsoft, VirtualBox, …) and Launchpad PPAs, in phase 2b, with a newest-N mode for those that keep every version, and their keyrings handed to clients by the setup page (decision 34; [`docs/apt.md`](docs/apt.md) §6, B15, B16).
 36. **crates.io full and by popularity are in the MVP** (2026-12-14, the owner's decision; it widens decision 32): a `cargo` repository may mirror every crate version (`mode = "full"`), or select by popularity under a budget (§6: `roots`, `versions`, `budget`, `stick`, `exclude`). So the cargo part of phase 2c comes into the MVP, after phase 2b; its PyPI part stays with phase 4, after the MVP. Sizes from the db-dump of 2026-12-14: 4,058,256 versions of 408,921 crates, 910 GB (32.5 GB of it yanked); the newest version of each crate 67 GB; 566 GB published in the last year, about 11 GB a week, which is what a weekly release of a full mirror carries.
 37. **rustup is checked by HTTPS and SHA-256, not by its `.asc`** (2026-12-14, the owner's decision; check C4): Rust's signing key has only SHA-1 self-signatures, which `agm` refuses as `sqv` does, and rustup itself stopped checking signatures in 1.26. The fetch host checks each channel manifest against its `.sha256`, both fetched over HTTPS, and each component against the manifest's hash; the `.asc` files are carried and served unchanged, unchecked. Revisit if the Rust project publishes a key with SHA-2 self-signatures or a new signing scheme.
+38. **Upstreams and views, and suites as templates** (2026-12-15, the owner's decision; it replaces B4's configuration format). What the fetch host downloads (`[upstream.<id>]`) is configured apart from what sites receive (`[repository.<id>]`, a view, `from = "<upstream>"`), §3.3 and §10:
+    - **Views only narrow** their upstream: releases, suites, architectures, components, languages, index kinds, and the mode (full, subset, later popularity and newest-N). Anything the upstream does not have is refused when the configuration is read. A repository without `from` is its own upstream under its own name, so existing configurations and online directories keep working.
+    - **Sync per upstream, plan per view.** The sync fetches the union of what the upstream's views need, and every view is planned from the same synced state, so views of one upstream agree on `dists/` within a release. The fetch index and cargo's name list are kept per upstream, the selection per view. Every file apt and cargo fetch has a published hash, so the sync looks it up in the store before fetching it: a file served under two archives (Ubuntu's `ports.ubuntu.com` and `archive.ubuntu.com` for 26.04 arm64) is downloaded once.
+    - **apt suites are templates.** `releases` lists the releases; a suite is written in full with `{release}` (`"{release}-security"`), the only placeholder, and expands once per release; a suite without it is one suite. `[upstream.<id>.release.<name>]` narrows one release (suites, architectures, components, languages, index kinds). The suites of one release form one dist set for the subset closure. No distribution is built in: Debian, Ubuntu (with its ports archive as a third archive) and vendors are all written the same way, and each archive gives the configured architectures its `Release` lists. Chosen over a `pockets` field, Ubuntu's word, which Debian lacks.
+    - **`languages`**: `"all"` (the default, every `Translation-*` `Release` lists) or a list. apt asks for the user's language and fails on a listed one that is `404`, so a list makes the setup page (R52) hand out `Acquire::Languages` for clients (`docs/apt.md` §2.2).
+    - **A suite belongs to one upstream**, under its URL and every `also` name: two upstreams naming it are refused, because a site would mix two publications' `InRelease` and indexes.
+    - **On a site, views of one upstream share no suite**: a site with Debian 12 and 13 machines takes `debian-12` and `debian-13`, never `debian-13` and `debian-13-dev`. The snapshot root records its upstream and its suites, and `agm subscribe` refuses an overlap (a protocol change, B20).
 
 ## 13. Open questions
 
