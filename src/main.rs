@@ -1452,7 +1452,7 @@ fn save_policy(
     ] {
         let text = text.map_err(|error| error.to_string())?;
         let path = dir.join(name);
-        write_atomic(&path, text.as_bytes())
+        agm_core::fsio::write_atomic(&path, text.as_bytes())
             .map_err(|error| format!("writing {}: {error}", path.display()))?;
     }
     Ok(())
@@ -1466,7 +1466,7 @@ fn save_trust(store_dir: &Path, trust: &TrustStore) -> Result<(), String> {
     if let Err(error) = fs::create_dir_all(store_dir) {
         return Err(format!("creating {}: {error}", store_dir.display()));
     }
-    write_atomic(&path, text.as_bytes())
+    agm_core::fsio::write_atomic(&path, text.as_bytes())
         .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
@@ -1854,7 +1854,7 @@ fn sign_volume(volume_dir: &Path, key: &SigningKey, cosign: bool) -> Result<Stri
         ));
     }
     let signature = file;
-    write_atomic(&path, &signature)
+    agm_core::fsio::write_atomic(&path, &signature)
         .map_err(|error| format!("writing {}: {error}", path.display()))?;
     // The digest an operator may carry to the offline side on paper
     // (modes.md §3.1, `agm import --expect-digest`).
@@ -1903,23 +1903,6 @@ fn print_lines(lines: &[String]) -> ExitCode {
 /// Print `line` to stderr, ignoring a failure to write it.
 fn write_stderr(line: &str) {
     writeln!(io::stderr(), "{line}").ok();
-}
-
-/// Write `bytes` to `path` through a temporary file and a rename, so a
-/// reader sees the old file or the new one and never half of either
-/// (protocol §5.5).
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let missing = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, what);
-    let directory = path.parent().ok_or_else(|| missing("no directory"))?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| missing("no file name to build a temporary name from"))?;
-    let temporary = directory.join(format!(".tmp-{}", name.to_string_lossy()));
-    let written = fs::write(&temporary, bytes).and_then(|()| fs::rename(&temporary, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written
 }
 
 /// Report `error` on stderr and fail.

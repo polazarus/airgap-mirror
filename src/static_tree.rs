@@ -36,7 +36,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use agm_core::cjson;
@@ -473,13 +472,9 @@ fn write_lines(path: &Path, lines: impl Iterator<Item = String>) -> Result<(), S
     write_atomic(path, text.as_bytes())
 }
 
+/// Write `bytes` to `path` atomically (`agm_core::fsio`).
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let partial = path.with_extension("part");
-    let mut file = fs::File::create(&partial).map_err(|error| io(&partial, &error))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|error| io(&partial, &error))?;
-    fs::rename(&partial, path).map_err(|error| io(path, &error))
+    agm_core::fsio::write_atomic(path, bytes).map_err(|error| io(path, &error))
 }
 
 fn io(path: &Path, error: &std::io::Error) -> String {

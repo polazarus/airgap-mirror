@@ -90,7 +90,7 @@ fn save_statements(online_dir: &Path, list: &[Statement]) -> Result<(), String> 
         serde_json::to_string_pretty(&Value::Object(object)).map_err(|error| error.to_string())?;
     text.push('\n');
     let path = statements_path(online_dir);
-    crate::write_atomic(&path, text.as_bytes())
+    agm_core::fsio::write_atomic(&path, text.as_bytes())
         .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
@@ -203,7 +203,7 @@ pub(crate) fn save_state(store_dir: &Path, state: &TrustState) -> Result<(), Str
             Value::from(text.map_err(|error| error.to_string())?),
         );
     }
-    crate::write_atomic(&journal, Value::Object(object).to_string().as_bytes())
+    agm_core::fsio::write_atomic(&journal, Value::Object(object).to_string().as_bytes())
         .map_err(|error| format!("writing {}: {error}", journal.display()))?;
     write_state(store_dir, state)?;
     fs::remove_file(&journal).map_err(|error| format!("removing {}: {error}", journal.display()))
@@ -291,7 +291,7 @@ fn save_pending(store_dir: &Path, statement: &Statement, at: &str) -> Result<(),
         statement.to_value().map_err(|error| error.to_string())?,
     );
     let path = dir.join(PENDING_FILE);
-    crate::write_atomic(&path, Value::Object(object).to_string().as_bytes())
+    agm_core::fsio::write_atomic(&path, Value::Object(object).to_string().as_bytes())
         .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 

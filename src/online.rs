@@ -514,16 +514,15 @@ fn apt_from(id: &str, upstream: &AptUpstream, table: toml::Table) -> Result<AptR
 /// An archive's base URL: `https://host[/path]`, without a trailing `/`.
 pub(crate) fn archive_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim_end_matches('/');
-    let rest = trimmed.strip_prefix("https://").ok_or_else(|| {
-        format!("{url}: an archive is fetched over https:// (clients may still use http://)")
+    let path = agm_core::url::served_path(trimmed).map_err(|error| {
+        if error.reason == agm_core::url::Reason::NotHttps {
+            format!("{url}: an archive is fetched over https:// (clients may still use http://)")
+        } else {
+            format!("{url}: not a plain https:// base URL: {error}")
+        }
     })?;
-    if rest.contains(['?', '#', '@', ':', ' ']) || rest.is_empty() || rest.starts_with('/') {
-        return Err(format!("{url}: not a plain https:// base URL"));
-    }
-    if rest
-        .split('/')
-        .any(|part| part.is_empty() || part == "." || part == "..")
-    {
+    // A base URL's segments are directories: none of them empty.
+    if path.contains("//") {
         return Err(format!("{url}: not a plain https:// base URL"));
     }
     Ok(trimmed.to_string())
@@ -1056,27 +1055,11 @@ pub(crate) fn after(now: jiff::Timestamp, span: jiff::Span) -> Result<jiff::Time
 /// Check that `url` can be mirrored and served: `https://`, a host, a
 /// path, and no query or fragment (protocol §3.2).
 fn check_url(url: &str) -> Result<(), String> {
-    let rest = url
-        .strip_prefix("https://")
-        .ok_or_else(|| format!("{url}: only https:// URLs can be served offline"))?;
-    if rest.contains(['?', '#']) {
-        return Err(format!("{url}: a query or fragment cannot be served"));
+    let path = agm_core::url::served_path(url).map_err(|error| error.to_string())?;
+    match path.split_once('/') {
+        Some((_, file)) if !file.is_empty() => Ok(()),
+        _ => Err(format!("{url}: name a file, not a bare host")),
     }
-    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    if host.is_empty() || host.contains(['@', ':']) {
-        return Err(format!("{url}: the host must be a plain name"));
-    }
-    if path.is_empty() {
-        return Err(format!("{url}: name a file, not a bare host"));
-    }
-    Ok(())
-}
-
-/// The served path of `url`: `host/path` (DESIGN §11.3).
-///
-/// The URL was checked by [`Config::parse`].
-pub(crate) fn served_path(url: &str) -> String {
-    url.trim_start_matches("https://").to_string()
 }
 
 /// The online directory, opened.
@@ -1145,7 +1128,7 @@ impl Online {
         index: &FetchIndex,
     ) -> Result<(), String> {
         let path = self.fetch_index_path(repository);
-        crate::write_atomic(&path, index.to_cjson().as_bytes())
+        agm_core::fsio::write_atomic(&path, index.to_cjson().as_bytes())
             .map_err(|error| format!("writing {}: {error}", path.display()))
     }
 
@@ -1206,7 +1189,7 @@ impl Online {
         let path = self.releases_path(&list.channel);
         let mut text = serde_json::to_string_pretty(list).map_err(|error| error.to_string())?;
         text.push('\n');
-        crate::write_atomic(&path, text.as_bytes())
+        agm_core::fsio::write_atomic(&path, text.as_bytes())
             .map_err(|error| format!("writing {}: {error}", path.display()))
     }
 
@@ -1245,7 +1228,7 @@ impl Online {
         let path = self.dir.join(RETIRED_FILE);
         let mut text = serde_json::to_string_pretty(retired).map_err(|error| error.to_string())?;
         text.push('\n');
-        crate::write_atomic(&path, text.as_bytes())
+        agm_core::fsio::write_atomic(&path, text.as_bytes())
             .map_err(|error| format!("writing {}: {error}", path.display()))
     }
 
@@ -1931,10 +1914,6 @@ base_url  = "https://static.crates.io"
             let error = Config::parse(&text).expect_err(bad);
             assert!(error.contains("history.retention"), "{error}");
         }
-        assert_eq!(
-            served_path("https://example.org/docs/"),
-            "example.org/docs/"
-        );
     }
 
     #[test]

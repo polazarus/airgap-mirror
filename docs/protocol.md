@@ -161,6 +161,8 @@ The **snapshot id** is `H(root bytes)`.
 
 A tree maps paths to leaves. The top level of a snapshot's tree has one entry per **host name**, e.g. `index.crates.io` and `static.crates.io`. Below that, each path segment of the URL is one tree level.
 
+Online, an upstream URL becomes a snapshot path only when it is `https://`, its host a plain lower-case DNS name (`[a-z0-9.-]`: no port, no user, no IP literal), and its path has no query, fragment, space, control character, `.` or `..` segment; any other URL is refused, one rule for every kind (`agm_core::url`).
+
 **Entry names:**
 - 1–255 bytes of UTF-8, the percent-decoded URL path segment;
 - MUST NOT contain `/` or NUL, and MUST NOT be `..`;

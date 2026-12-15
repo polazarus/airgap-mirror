@@ -109,7 +109,8 @@ pub(crate) fn write(
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    crate::write_atomic(path, bytes).map_err(|error| format!("writing {}: {error}", path.display()))
+    agm_core::fsio::write_atomic(path, bytes)
+        .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
 /// Copy `from` to `to` as an executable, through a temporary file, and

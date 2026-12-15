@@ -18,7 +18,7 @@ use agm_export::{
 };
 use agm_src_http::{FetchError, FetchSpec, Fetcher, Headers, IndexEntry, fetch_resumable};
 
-use crate::online::{Online, Release, ReleaseSnapshot, Repository, served_path};
+use crate::online::{Online, Release, ReleaseSnapshot, Repository};
 
 /// What `agm sync` did.
 #[derive(Debug, Default)]
@@ -624,7 +624,9 @@ fn plan_http(online: &Online, http: &crate::online::HttpRepository) -> Result<Bu
     for url in &http.urls {
         match index.get(url) {
             Some(entry) => files.push(SnapshotFile {
-                path: served_path(url),
+                path: agm_core::url::served_path(url)
+                    .map_err(|error| format!("{}: {error}", http.id))?
+                    .to_string(),
                 hash: entry.sha256,
                 size: entry.size,
             }),

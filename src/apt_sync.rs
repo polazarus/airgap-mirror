@@ -32,7 +32,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::PathBuf;
 
 use agm_core::cjson;
 use agm_core::store::Hash;
@@ -252,7 +251,11 @@ pub(crate) fn metadata(
     let mut run = Run {
         online,
         fetcher,
-        keyring: read_bounded(&keyring_path, agm_sign::upstream::MAX_KEYRING)?,
+        keyring: agm_core::fsio::read_bounded(
+            &keyring_path,
+            agm_sign::upstream::MAX_KEYRING as u64,
+        )
+        .map_err(|error| format!("keyring {}: {error}", keyring_path.display()))?,
         index: online.fetch_index(upstream)?,
         asked: BTreeMap::new(),
         verified: BTreeMap::new(),
@@ -858,20 +861,6 @@ fn blob(online: &Online, hash: &Hash) -> Result<Vec<u8>, String> {
         .ok_or_else(|| format!("blob {hash} is not in the store"))
 }
 
-/// Read a file of at most `limit` bytes.
-fn read_bounded(path: &PathBuf, limit: usize) -> Result<Vec<u8>, String> {
-    let size = std::fs::metadata(path)
-        .map_err(|error| format!("keyring {}: {error}", path.display()))?
-        .len();
-    if size > limit as u64 {
-        return Err(format!(
-            "keyring {}: {size} bytes, more than {limit}",
-            path.display()
-        ));
-    }
-    std::fs::read(path).map_err(|error| format!("keyring {}: {error}", path.display()))
-}
-
 /// Write the selection of `repository` for `agm plan` (B7): its mode, and
 /// every suite, sorted by archive and suite, with its files sorted by path
 /// and its `pool/` files: the closure's in subset mode, all in full mode.
@@ -933,7 +922,7 @@ fn save_selection(
     );
     let text = cjson::to_cjson(&Value::Object(object)).map_err(|error| error.to_string())?;
     let path = online.selection_path(&repository.id);
-    crate::write_atomic(&path, text.as_bytes())
+    agm_core::fsio::write_atomic(&path, text.as_bytes())
         .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
@@ -941,7 +930,7 @@ fn save_selection(
 mod tests {
     use std::fs;
     use std::io::{self, Read};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use agm_src_http::{FetchError, FetchSpec, Headers};
 

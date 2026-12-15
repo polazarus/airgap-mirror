@@ -13,9 +13,10 @@
 //! Each dependency here has one job, and they are the ones of DESIGN §11.1:
 //! `tokio` accepts the sockets, `tokio-rustls` handshakes over them, `rustls`
 //! with the `ring` provider runs the handshake and asks [`CertResolver`] for
-//! the leaf, `rustls-pki-types` reads the PEM `agm-pki` returns, `hyper` speaks
-//! HTTP/1.1, `hyper-util` adapts a tokio stream to hyper, and
-//! `http-body` with `bytes` streams the body of a leaf in chunks.
+//! the leaf (reading the PEM `agm-pki` returns through its re-export of
+//! `rustls-pki-types`), `hyper` speaks HTTP/1.1 and HTTP/2, `hyper-util`
+//! adapts a tokio stream to hyper, and `bytes` carries the chunks of a
+//! leaf's body (through hyper's re-export of `http-body`).
 //! ALPN offers `h2` first and `http/1.1`: a client that negotiates `h2`
 //! is served HTTP/2, which helps cargo's sparse protocol and its many small
 //! requests (DESIGN §5.3); any other client is served HTTP/1.1. Over HTTP/2

@@ -117,6 +117,12 @@ impl fmt::Display for Error {
     }
 }
 
+impl From<agm_core::url::UrlError> for Error {
+    fn from(error: agm_core::url::UrlError) -> Self {
+        Error::NotAnHttpsUrl(error.url)
+    }
+}
+
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -361,26 +367,6 @@ pub fn parse_release(text: &str) -> Result<Release, Error> {
 // paths
 // ---------------------------------------------------------------------------
 
-/// A snapshot path from a URL: the URL without its scheme (protocol §3.3).
-///
-/// The result is `<host>/<path>`, the form a snapshot tree uses.
-///
-/// # Errors
-/// Returns [`Error::NotAnHttpsUrl`] unless `url` starts with `https://`
-/// and names a host. A snapshot path may not contain a colon, so a URL
-/// with another scheme, or none, or an authority with a port, is
-/// rejected rather than mangled.
-pub fn url_without_scheme(url: &str) -> Result<String, Error> {
-    let rest = url
-        .strip_prefix("https://")
-        .ok_or_else(|| Error::NotAnHttpsUrl(url.to_string()))?;
-    let host = rest.split_once('/').map_or(rest, |(host, _)| host);
-    if host.is_empty() || host.contains(':') {
-        return Err(Error::NotAnHttpsUrl(url.to_string()));
-    }
-    Ok(rest.to_string())
-}
-
 /// The snapshot path of one release asset (protocol §3.3).
 fn asset_path(repo: &Repo, tag: &str, asset_name: &str) -> String {
     format!(
@@ -442,7 +428,7 @@ pub fn plan_snapshot(repo: &Repo, release: &Release) -> Result<GhrelPlan, Error>
             return Err(Error::InvalidAssetName(asset.name.clone()));
         }
         let path = asset_path(repo, &release.tag, &asset.name);
-        if url_without_scheme(&asset.url)? != path {
+        if agm_core::url::served_path(&asset.url)? != path {
             return Err(Error::AssetUrl {
                 url: asset.url.clone(),
                 expected: path,
@@ -869,34 +855,5 @@ mod tests {
         assert_eq!(plan.files.len(), 1);
         assert_eq!(plan.files[0].sha256, Some(first));
         assert_eq!(plan.files[0].size, Some(1));
-    }
-
-    #[test]
-    fn url_without_scheme_keeps_the_host_and_path() {
-        assert_eq!(
-            url_without_scheme("https://github.com/cli/cli/releases/download/v2.0.0/checksums.txt"),
-            Ok("github.com/cli/cli/releases/download/v2.0.0/checksums.txt".to_string())
-        );
-        assert_eq!(
-            url_without_scheme("https://github.com"),
-            Ok("github.com".to_string())
-        );
-    }
-
-    #[test]
-    fn url_without_scheme_rejects_a_url_with_another_scheme_or_a_port() {
-        for url in [
-            "http://github.com/cli/cli",
-            "github.com/cli/cli",
-            "https://",
-            "https:///cli/cli",
-            "https://github.com:443/cli/cli/releases/download/v2.0.0/checksums.txt",
-            "https://user:pw@github.com/cli/cli",
-        ] {
-            assert!(
-                matches!(url_without_scheme(url), Err(Error::NotAnHttpsUrl(_))),
-                "accepted {url:?}"
-            );
-        }
     }
 }

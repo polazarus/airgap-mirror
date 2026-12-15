@@ -196,6 +196,12 @@ impl fmt::Display for Error {
     }
 }
 
+impl From<agm_core::url::UrlError> for Error {
+    fn from(error: agm_core::url::UrlError) -> Self {
+        Error::NotAnHttpsUrl(error.url)
+    }
+}
+
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -456,35 +462,7 @@ pub fn crate_url(name: &str, version: &str, base_url: &str) -> Result<String, Er
 /// Returns [`Error::NotAnHttpsUrl`] unless `base_url` starts with
 /// `https://` and names such a host.
 pub fn base_url_host(base_url: &str) -> Result<&str, Error> {
-    let rest = base_url
-        .strip_prefix("https://")
-        .ok_or_else(|| Error::NotAnHttpsUrl(base_url.to_string()))?;
-    let host = rest.split_once('/').map_or(rest, |(host, _)| host);
-    let plain = !host.is_empty()
-        && host.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'.' || byte == b'-'
-        });
-    if !plain {
-        return Err(Error::NotAnHttpsUrl(base_url.to_string()));
-    }
-    Ok(host)
-}
-
-/// A snapshot path from a URL: the URL without its scheme (protocol §3.3).
-///
-/// # Errors
-/// Returns [`Error::NotAnHttpsUrl`] unless `url` starts with `https://`
-/// and names a host. A snapshot path may not contain a colon, so a URL
-/// with another scheme, or none, is rejected rather than mangled.
-fn url_without_scheme(url: &str) -> Result<String, Error> {
-    let rest = url
-        .strip_prefix("https://")
-        .ok_or_else(|| Error::NotAnHttpsUrl(url.to_string()))?;
-    let host = rest.split_once('/').map_or(rest, |(host, _)| host);
-    if host.is_empty() {
-        return Err(Error::NotAnHttpsUrl(url.to_string()));
-    }
-    Ok(rest.to_string())
+    Ok(agm_core::url::host(base_url)?)
 }
 
 // ---------------------------------------------------------------------------
@@ -588,7 +566,7 @@ pub fn plan_snapshot(
             continue;
         }
         let url = crate_url(&entry.name, &entry.version, base_url)?;
-        let path = url_without_scheme(&url)?;
+        let path = agm_core::url::served_path(&url)?.to_string();
         crate_files.entry(path).or_insert(entry.checksum.clone());
     }
     let names: Vec<String> = names.into_iter().collect();
@@ -1376,32 +1354,5 @@ mod tests {
         );
         assert_eq!(names_bytes(&[]), b"");
         assert_eq!(names_bytes(&["ab".to_string()]), b"ab\n");
-    }
-
-    #[test]
-    fn url_without_scheme_keeps_the_host_and_path() {
-        assert_eq!(
-            url_without_scheme("https://static.crates.io/crates/serde/1.0.0/download"),
-            Ok("static.crates.io/crates/serde/1.0.0/download".to_string())
-        );
-        assert_eq!(
-            url_without_scheme("https://mirror.example/crates/crates/serde/1.0.0/download"),
-            Ok("mirror.example/crates/crates/serde/1.0.0/download".to_string())
-        );
-    }
-
-    #[test]
-    fn url_without_scheme_rejects_a_url_without_https_and_a_host() {
-        for url in [
-            "http://static.crates.io/crates/a/1.0.0/download",
-            "static.crates.io/crates/a/1.0.0/download",
-            "https://",
-            "https:///crates/a/1.0.0/download",
-        ] {
-            assert!(
-                matches!(url_without_scheme(url), Err(Error::NotAnHttpsUrl(_))),
-                "accepted {url:?}"
-            );
-        }
     }
 }

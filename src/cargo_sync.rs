@@ -1215,7 +1215,7 @@ fn save_names_state(online: &Online, state: &NamesState, repository: &str) -> Re
     let text =
         cjson::to_cjson(&serde_json::Value::Object(object)).map_err(|error| error.to_string())?;
     let path = online.names_path(repository);
-    crate::write_atomic(&path, text.as_bytes())
+    agm_core::fsio::write_atomic(&path, text.as_bytes())
         .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
@@ -1284,6 +1284,6 @@ fn save_selection(
     let text =
         cjson::to_cjson(&serde_json::Value::Object(object)).map_err(|error| error.to_string())?;
     let path = online.selection_path(repository);
-    crate::write_atomic(&path, text.as_bytes())
+    agm_core::fsio::write_atomic(&path, text.as_bytes())
         .map_err(|error| format!("writing {}: {error}", path.display()))
 }

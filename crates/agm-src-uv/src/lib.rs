@@ -93,6 +93,12 @@ impl fmt::Display for Error {
     }
 }
 
+impl From<agm_core::url::UrlError> for Error {
+    fn from(error: agm_core::url::UrlError) -> Self {
+        Error::NotAnHttpsUrl(error.url)
+    }
+}
+
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -278,29 +284,6 @@ pub fn is_valid_asset_name(text: &str) -> bool {
         })
 }
 
-/// A snapshot path from a URL: the URL without its scheme (protocol §3.3).
-///
-/// The host name is the first segment of a snapshot path, so the
-/// authority the URL names has to be a plain host name: a colon, and so a
-/// port or user info with a password, never gets into a path (protocol
-/// §3.2).
-///
-/// # Errors
-/// Returns [`Error::NotAnHttpsUrl`] unless `url` starts with `https://`
-/// and names a non-empty authority with no colon.
-pub fn url_without_scheme(url: &str) -> Result<String, Error> {
-    let rest = url
-        .strip_prefix("https://")
-        .ok_or_else(|| Error::NotAnHttpsUrl(url.to_string()))?;
-    let authority = rest
-        .split_once('/')
-        .map_or(rest, |(authority, _)| authority);
-    if authority.is_empty() || authority.contains(':') {
-        return Err(Error::NotAnHttpsUrl(url.to_string()));
-    }
-    Ok(rest.to_string())
-}
-
 // ---------------------------------------------------------------------------
 // snapshot plan
 // ---------------------------------------------------------------------------
@@ -352,7 +335,7 @@ pub fn plan_snapshot(
     let mut files: BTreeMap<String, (Option<String>, Option<u64>)> = BTreeMap::new();
     for release in [uv_release, python_release] {
         for asset in &release.assets {
-            let path = url_without_scheme(&asset.url)?;
+            let path = agm_core::url::served_path(&asset.url)?.to_string();
             let host = path.split_once('/').map_or(path.as_str(), |(host, _)| host);
             if host != GITHUB_HOST {
                 return Err(Error::NotGitHub(asset.url.clone()));
@@ -362,7 +345,7 @@ pub fn plan_snapshot(
                 .or_insert_with(|| (asset.sha256.clone(), asset.size));
         }
     }
-    let installer = url_without_scheme(installer_url)?;
+    let installer = agm_core::url::served_path(installer_url)?.to_string();
     files.entry(installer).or_insert((None, None));
     Ok(UvPlan {
         files: files
@@ -638,44 +621,6 @@ mod tests {
         assert!(!is_valid_asset_name("with/slash"));
         assert!(!is_valid_asset_name("with:colon"));
         assert!(!is_valid_asset_name("wíth-accent"));
-    }
-
-    #[test]
-    fn url_without_scheme_keeps_the_host_and_the_path() {
-        assert_eq!(
-            url_without_scheme(
-                "https://github.com/astral-sh/uv/releases/download/0.5.0/uv-x86_64-unknown-linux-gnu.tar.gz"
-            ),
-            Ok(
-                "github.com/astral-sh/uv/releases/download/0.5.0/uv-x86_64-unknown-linux-gnu.tar.gz"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            url_without_scheme("https://astral.sh/uv/install.sh"),
-            Ok("astral.sh/uv/install.sh".to_string())
-        );
-        assert_eq!(
-            url_without_scheme("https://github.com"),
-            Ok("github.com".to_string())
-        );
-    }
-
-    #[test]
-    fn url_without_scheme_rejects_a_url_without_https_or_with_a_colon() {
-        for url in [
-            "http://github.com/astral-sh/uv/releases/download/0.5.0/uv.tar.gz",
-            "github.com/astral-sh/uv/releases/download/0.5.0/uv.tar.gz",
-            "https://github.com:443/astral-sh/uv/releases/download/0.5.0/uv.tar.gz",
-            "https://user:secret@github.com/astral-sh/uv/releases/download/0.5.0/uv.tar.gz",
-            "https://",
-            "https:///astral-sh/uv/releases/download/0.5.0/uv.tar.gz",
-        ] {
-            assert!(
-                matches!(url_without_scheme(url), Err(Error::NotAnHttpsUrl(_))),
-                "accepted {url:?}"
-            );
-        }
     }
 
     #[test]

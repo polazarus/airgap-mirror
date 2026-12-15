@@ -117,6 +117,12 @@ impl fmt::Display for Error {
     }
 }
 
+impl From<agm_core::url::UrlError> for Error {
+    fn from(error: agm_core::url::UrlError) -> Self {
+        Error::NotAnHttpsUrl(error.url)
+    }
+}
+
 impl std::error::Error for Error {}
 
 // ---------------------------------------------------------------------------
@@ -386,32 +392,6 @@ pub fn is_valid_target(target: &str) -> bool {
         })
 }
 
-/// A snapshot path from a URL: the URL without its scheme (protocol §3.3).
-///
-/// # Errors
-/// Returns [`Error::NotAnHttpsUrl`] unless `url` starts with `https://`
-/// and names a plain host of `[a-z0-9.-]`. A snapshot path may not
-/// contain a colon, so another scheme, no scheme, a port or a user name
-/// is rejected rather than mangled.
-pub fn url_without_scheme(url: &str) -> Result<String, Error> {
-    let rest = url
-        .strip_prefix("https://")
-        .ok_or_else(|| Error::NotAnHttpsUrl(url.to_string()))?;
-    let host = rest.split_once('/').map_or(rest, |(host, _)| host);
-    if !is_valid_host(host) {
-        return Err(Error::NotAnHttpsUrl(url.to_string()));
-    }
-    Ok(rest.to_string())
-}
-
-/// Whether `host` is a plain DNS name: not empty, only `[a-z0-9.-]`.
-fn is_valid_host(host: &str) -> bool {
-    !host.is_empty()
-        && host.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'.' || byte == b'-'
-        })
-}
-
 // ---------------------------------------------------------------------------
 // snapshot plan
 // ---------------------------------------------------------------------------
@@ -469,7 +449,7 @@ pub fn plan_snapshot(
     if !is_valid_channel(channel) {
         return Err(Error::InvalidChannel(channel.to_string()));
     }
-    let manifest_path = url_without_scheme(manifest_url)?;
+    let manifest_path = agm_core::url::served_path(manifest_url)?.to_string();
     let channel_path = format!("{DIST_HOST}/dist/channel-rust-{channel}.toml");
     let mut files: BTreeMap<String, Option<String>> = BTreeMap::new();
     for suffix in ["", ".sha256", ".asc"] {
@@ -477,7 +457,7 @@ pub fn plan_snapshot(
         add_file(&mut files, format!("{channel_path}{suffix}"), None);
     }
     for package in &manifest.packages {
-        let path = url_without_scheme(&package.url)?;
+        let path = agm_core::url::served_path(&package.url)?.to_string();
         add_file(&mut files, path, package.hash.clone());
     }
     let files = files
@@ -719,34 +699,6 @@ mod tests {
         assert!(!is_valid_target("x86_64.unknown"));
         assert!(!is_valid_target("with space"));
         assert!(!is_valid_target("with/slash"));
-    }
-
-    #[test]
-    fn url_without_scheme_keeps_the_host_and_path() {
-        assert_eq!(
-            url_without_scheme(MANIFEST_URL),
-            Ok("static.rust-lang.org/dist/channel-rust-stable.toml".to_string())
-        );
-        assert_eq!(
-            url_without_scheme("https://sh.rustup.rs/x86_64-unknown-linux-gnu/rustup-init"),
-            Ok("sh.rustup.rs/x86_64-unknown-linux-gnu/rustup-init".to_string())
-        );
-    }
-
-    #[test]
-    fn url_without_scheme_rejects_http_and_a_host_with_a_port() {
-        for url in [
-            "http://static.rust-lang.org/dist/channel-rust-stable.toml",
-            "https://static.rust-lang.org:8443/dist/channel-rust-stable.toml",
-            "static.rust-lang.org/dist/channel-rust-stable.toml",
-            "https:///dist/channel-rust-stable.toml",
-            "https://Static.Rust-Lang.org/dist/channel-rust-stable.toml",
-        ] {
-            assert!(
-                matches!(url_without_scheme(url), Err(Error::NotAnHttpsUrl(_))),
-                "accepted {url:?}"
-            );
-        }
     }
 
     #[test]

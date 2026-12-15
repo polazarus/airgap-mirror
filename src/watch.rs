@@ -116,7 +116,7 @@ pub(crate) fn pass(
         events.push((name, event));
     }
     let text = serde_json::to_string_pretty(&memory).map_err(|error| error.to_string())?;
-    crate::write_atomic(&memory_path, text.as_bytes())
+    agm_core::fsio::write_atomic(&memory_path, text.as_bytes())
         .map_err(|error| format!("writing {}: {error}", memory_path.display()))?;
     Ok(events)
 }

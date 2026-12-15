@@ -19,6 +19,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use agm_archive::reader::{self, Limits};
+use agm_core::fsio::{BoundedError, read_bounded};
 use agm_core::root::Root;
 use agm_core::store::Hash;
 use agm_core::tree::{EntryKind, Node};
@@ -85,15 +86,15 @@ fn check_signature(
     store_dir: &Path,
 ) -> Result<(agm_sign::Accepted, Option<String>), String> {
     let path = volume_dir.join(SIGNATURE_FILE);
-    let signature = read_bounded(&path, agm_sign::MAX_SIGNATURE).map_err(|error| match error {
-        Bounded::Missing => format!("bad-signature: {} is missing", path.display()),
-        Bounded::TooLarge => format!(
-            "bad-signature: {} is larger than {} bytes",
-            path.display(),
-            agm_sign::MAX_SIGNATURE
-        ),
-        Bounded::Io(error) => format!("reading {}: {error}", path.display()),
-    })?;
+    let signature =
+        read_bounded(&path, agm_sign::MAX_SIGNATURE as u64).map_err(|error| match error {
+            BoundedError::Missing => format!("bad-signature: {} is missing", path.display()),
+            BoundedError::TooLarge { limit } => format!(
+                "bad-signature: {} is larger than {limit} bytes",
+                path.display(),
+            ),
+            BoundedError::Io(error) => format!("reading {}: {error}", path.display()),
+        })?;
     // The volume's trust statements first, each under the policy of its
     // epoch; then the volume's own signatures under the result (protocol
     // §9.3).
@@ -144,7 +145,7 @@ fn record_newest_signature(store_dir: &Path, created: Timestamp) -> Result<(), S
         return Ok(());
     }
     let path = store_dir.join(NEWEST_SIGNATURE_FILE);
-    crate::write_atomic(&path, format!("{created}\n").as_bytes())
+    agm_core::fsio::write_atomic(&path, format!("{created}\n").as_bytes())
         .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
@@ -160,37 +161,6 @@ fn signature_code(error: &agm_sign::Error) -> &'static str {
         agm_sign::Error::TooOld { .. } => "signature-too-old",
         _ => "bad-signature",
     }
-}
-
-/// Why [`read_bounded`] failed.
-enum Bounded {
-    /// The file does not exist.
-    Missing,
-    /// The file is larger than the bound.
-    TooLarge,
-    /// Reading failed.
-    Io(std::io::Error),
-}
-
-/// Read the whole file at `path`, refusing one larger than `limit` bytes
-/// without reading past `limit + 1`.
-fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, Bounded> {
-    let file = fs::File::open(path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            Bounded::Missing
-        } else {
-            Bounded::Io(error)
-        }
-    })?;
-    let mut bytes = Vec::new();
-    let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
-    file.take(cap)
-        .read_to_end(&mut bytes)
-        .map_err(Bounded::Io)?;
-    if bytes.len() > limit {
-        return Err(Bounded::TooLarge);
-    }
-    Ok(bytes)
 }
 
 /// What one run staged from the volume. Only hashes are kept: every

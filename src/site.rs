@@ -59,10 +59,10 @@ pub(crate) fn init(store_dir: &Path, label: &str) -> Result<(Vec<PathBuf>, Strin
         .map_err(|error| format!("creating {}: {error}", ca_dir.display()))?;
     let key = ca_dir.join("ca.key");
     write_private(&key, ca.key_pem().as_bytes())?;
-    crate::write_atomic(&ca_pem, ca.certificate_pem().as_bytes())
+    agm_core::fsio::write_atomic(&ca_pem, ca.certificate_pem().as_bytes())
         .map_err(|error| format!("writing {}: {error}", ca_pem.display()))?;
     let setup = ca_dir.join(TRUST_SETUP_FILE);
-    crate::write_atomic(&setup, ca.trust_setup().as_bytes())
+    agm_core::fsio::write_atomic(&setup, ca.trust_setup().as_bytes())
         .map_err(|error| format!("writing {}: {error}", setup.display()))?;
     Ok((vec![ca_pem, key, setup], ca.fingerprint_sha256()))
 }

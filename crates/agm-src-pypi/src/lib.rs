@@ -488,24 +488,15 @@ pub fn simple_url(base_url: &str, project: &str) -> String {
     format!("{base_url}/simple/{project}/")
 }
 
+/// The snapshot path of `url`, when it can be one (`agm_core::url`).
+fn served(url: &str) -> Option<String> {
+    agm_core::url::served_path(url).ok().map(str::to_string)
+}
+
 /// The URL of the public name list, below the host of `base_url`.
 fn names_url(base_url: &str) -> String {
     let base_url = base_url.trim_end_matches('/');
     format!("{base_url}/{NAMES_FILE}")
-}
-
-/// A snapshot path from a URL: the URL without its scheme (protocol §3.3).
-///
-/// `None` unless `url` starts with `https://` and names a host. A
-/// snapshot path may not contain a colon, so a URL with another scheme,
-/// or none, has no path here.
-fn url_without_scheme(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("https://")?;
-    let host = rest.split_once('/').map_or(rest, |(host, _)| host);
-    if host.is_empty() {
-        return None;
-    }
-    Some(rest.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -558,10 +549,10 @@ pub fn plan_snapshot(projects: &[(String, SimpleIndex)], base_url: &str) -> PyPi
     let mut downloads: BTreeMap<String, Option<String>> = BTreeMap::new();
     for (entry, index) in projects {
         names.insert(entry.clone());
-        json_pages.extend(url_without_scheme(&package_url(base_url, entry)));
-        simple_pages.extend(url_without_scheme(&simple_url(base_url, entry)));
+        json_pages.extend(served(&package_url(base_url, entry)));
+        simple_pages.extend(served(&simple_url(base_url, entry)));
         for file in &index.files {
-            let Some(path) = url_without_scheme(&file.url) else {
+            let Some(path) = served(&file.url) else {
                 continue;
             };
             downloads.entry(path).or_insert_with(|| file.sha256.clone());
@@ -570,7 +561,7 @@ pub fn plan_snapshot(projects: &[(String, SimpleIndex)], base_url: &str) -> PyPi
     let mut plan_files =
         Vec::with_capacity(1 + json_pages.len() + simple_pages.len() + downloads.len());
     plan_files.extend(
-        url_without_scheme(&names_url(base_url))
+        served(&names_url(base_url))
             .into_iter()
             .chain(json_pages)
             .chain(simple_pages)
@@ -963,29 +954,5 @@ mod tests {
                 "files.pythonhosted.org/packages/aa/demo-1.0.0.tar.gz",
             ]
         );
-    }
-
-    #[test]
-    fn url_without_scheme_keeps_the_host_and_path() {
-        assert_eq!(
-            url_without_scheme("https://files.pythonhosted.org/packages/aa/demo-1.0.0.tar.gz"),
-            Some("files.pythonhosted.org/packages/aa/demo-1.0.0.tar.gz".to_string())
-        );
-        assert_eq!(
-            url_without_scheme("https://pypi.org"),
-            Some("pypi.org".to_string())
-        );
-    }
-
-    #[test]
-    fn url_without_scheme_rejects_a_url_without_https_and_a_host() {
-        for url in [
-            "http://pypi.org/simple/demo/",
-            "pypi.org/simple/demo/",
-            "https://",
-            "https:///simple/demo/",
-        ] {
-            assert_eq!(url_without_scheme(url), None, "accepted {url:?}");
-        }
     }
 }
