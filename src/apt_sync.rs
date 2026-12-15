@@ -1430,6 +1430,20 @@ mod tests {
         crate::online_cmds::sync(online, "2026-12-15T00:00:00Z".parse().unwrap(), archive)
     }
 
+    /// [`sync_all`] with a store that has `free` bytes free.
+    fn sync_with_free(
+        online: &Online,
+        archive: &mut Archive,
+        free: u64,
+    ) -> Result<crate::online_cmds::SyncReport, String> {
+        crate::online_cmds::sync_within(
+            online,
+            "2026-12-15T00:00:00Z".parse().unwrap(),
+            archive,
+            |_| Ok(free),
+        )
+    }
+
     #[test]
     fn a_pool_file_gone_fails_its_view_only() {
         // `unrelated` is in the full view only: its 404 fails `deb`, and
@@ -1500,9 +1514,7 @@ mod tests {
             .iter()
             .map(|name| format!("{name}.deb").len() as u64)
             .sum::<u64>();
-        crate::online_cmds::tests::FREE.set(Some(needed - 1));
-        let error = sync_all(&online, &mut archive).unwrap_err();
-        crate::online_cmds::tests::FREE.set(Some(needed));
+        let error = sync_with_free(&online, &mut archive, needed - 1).unwrap_err();
         assert_eq!(
             error,
             format!(
@@ -1514,8 +1526,7 @@ mod tests {
         assert!(!archive.asked.iter().any(|url| url.contains("/pool/")));
         assert!(!online.selection_path("deb-curl").exists());
         // With just enough room, it goes through.
-        let report = sync_all(&online, &mut archive).unwrap();
-        crate::online_cmds::tests::FREE.set(None);
+        let report = sync_with_free(&online, &mut archive, needed).unwrap();
         assert_eq!(report.failed, Vec::<String>::new());
     }
 

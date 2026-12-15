@@ -43,8 +43,8 @@ pub(crate) struct CargoUpstream {
     pub id: String,
     /// The base URL of the `.crate` downloads.
     pub base_url: String,
-    /// How often the crates.io database dump is read, as written.
-    pub names_refresh: String,
+    /// How often the crates.io database dump is read.
+    pub names_refresh: jiff::SpanFieldwise,
 }
 
 /// An apt upstream, as configured: templates, not yet expanded.
@@ -62,6 +62,9 @@ pub(crate) struct AptUpstream {
     pub overrides: BTreeMap<String, Narrowing>,
     /// The keyring that signs every suite.
     pub keyring: PathBuf,
+    /// Every release, expanded: what the upstream carries with no view
+    /// narrowing it, as `agm config show` prints it.
+    pub all: Vec<DistSet>,
 }
 
 /// One archive of an apt upstream: a base URL and its suite templates.
@@ -458,16 +461,17 @@ pub(crate) fn apt_upstream(
         let narrowing = narrowing(&format!("{who}: release.{release}"), id, &scope, table)?;
         overrides.insert(release, narrowing);
     }
-    let upstream = AptUpstream {
+    let mut upstream = AptUpstream {
         id: id.to_string(),
         releases: fields.releases,
         archives,
         scope,
         overrides,
         keyring: PathBuf::from(fields.keyring),
+        all: Vec::new(),
     };
     // Every release must keep something on its own.
-    upstream.dist_sets(who, None, &Narrowing::default())?;
+    upstream.all = upstream.dist_sets(who, None, &Narrowing::default())?;
     Ok(upstream)
 }
 

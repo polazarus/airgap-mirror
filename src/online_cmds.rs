@@ -54,6 +54,20 @@ pub(crate) fn sync(
     now: jiff::Timestamp,
     fetcher: &mut impl Fetcher,
 ) -> Result<SyncReport, String> {
+    sync_within(online, now, fetcher, free_space)
+}
+
+/// [`sync`], with `free` reading the free space of the store's directory
+/// for the space check.
+///
+/// # Errors
+/// As [`sync`].
+pub(crate) fn sync_within(
+    online: &Online,
+    now: jiff::Timestamp,
+    fetcher: &mut impl Fetcher,
+    free: impl FnOnce(&Path) -> Result<u64, String>,
+) -> Result<SyncReport, String> {
     let mut report = SyncReport::default();
     let config = &online.config;
     let in_order = || config.order.iter().map(|id| &config.repositories[id]);
@@ -102,7 +116,7 @@ pub(crate) fn sync(
     for pending in cargo.values() {
         unknown += pending.missing(online)?;
     }
-    check_space(online, needed, unknown, &mut report)?;
+    check_space(needed, unknown, || free(&online.dir), &mut report)?;
     // The data phase: subset views first, then full ones, in file order.
     let mut data: Vec<&Repository> = in_order().collect();
     data.sort_by_key(|repository| !repository.is_subset());
@@ -183,14 +197,16 @@ fn add_upstream(
 
 /// The space check between the phases (B23): `needed` bytes of data files
 /// whose size the metadata gives, and `unknown` more whose size it does not
-/// (a cargo index gives none), against the free space of the store.
+/// (a cargo index gives none), against the free space of the store, which
+/// `free` reads only when `needed` is not zero.
 ///
 /// # Errors
-/// Returns the refusal, naming both, when `needed` does not fit.
+/// Returns the refusal, naming both, when `needed` does not fit, or the
+/// error of `free`.
 fn check_space(
-    online: &Online,
     needed: u64,
     unknown: u64,
+    free: impl FnOnce() -> Result<u64, String>,
     report: &mut SyncReport,
 ) -> Result<(), String> {
     if unknown > 0 {
@@ -201,14 +217,7 @@ fn check_space(
     if needed == 0 {
         return Ok(());
     }
-    #[cfg(test)]
-    let free = match tests::FREE.get() {
-        Some(free) => free,
-        None => free_space(&online.dir)?,
-    };
-    #[cfg(not(test))]
-    let free = free_space(&online.dir)?;
-    space_refusal(needed, free).map_or(Ok(()), Err)
+    space_refusal(needed, free()?).map_or(Ok(()), Err)
 }
 
 /// The refusal when `needed` bytes do not fit in `free`.
@@ -1095,7 +1104,7 @@ fn record_transitions(online: &Online, volumes: &[BuiltVolume]) -> Result<(), St
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use std::io::{self, Read};
 
     use super::*;
@@ -1139,11 +1148,6 @@ pub(crate) mod tests {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
             Err(io::Error::new(io::ErrorKind::ConnectionReset, "reset"))
         }
-    }
-
-    thread_local! {
-        /// The free space the space check sees, when a test sets it.
-        pub(crate) static FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     }
 
     /// The fixed time every sync in these tests runs at.
@@ -1494,6 +1498,21 @@ pub(crate) mod tests {
                  past the metadata: free space or narrow the views"
             )
         );
+        // The free space is read only when some bytes are needed, and an
+        // error reading it stops the sync.
+        let mut report = SyncReport::default();
+        let unread = || -> Result<u64, String> { panic!("read with nothing needed") };
+        assert_eq!(check_space(0, 3, unread, &mut report), Ok(()));
+        assert_eq!(
+            report.notes,
+            ["data phase: 3 files whose size the metadata does not give"]
+        );
+        assert_eq!(check_space(5, 0, || Ok(5), &mut report), Ok(()));
+        assert_eq!(
+            check_space(5, 0, || Err("no statvfs".to_string()), &mut report),
+            Err("no statvfs".to_string())
+        );
+        assert!(check_space(6, 0, || Ok(5), &mut report).is_err());
     }
 
     #[test]

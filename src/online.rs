@@ -61,7 +61,7 @@ pub(crate) struct CargoRepository {
     ///
     /// The text is kept rather than a span because a span is not
     /// comparable for equality; the parser has validated it already.
-    pub names_refresh: String,
+    pub names_refresh: jiff::SpanFieldwise,
 }
 
 /// One `[repository.<id>]` of kind `apt`, resolved against its upstream
@@ -186,16 +186,46 @@ pub(crate) struct Channel {
     pub seed: String,
 }
 
-/// `[history]` (DESIGN §10), enforced by `agm gc --online`.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+/// `[history]` as written (DESIGN §10).
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct HistoryFields {
+    retention: Option<String>,
+    metadata_retention: Option<String>,
+    keep_catchups: Option<bool>,
+}
+
+/// `[history]` (DESIGN §10), enforced by `agm gc --online`, its defaults
+/// applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HistoryConfig {
-    /// How long transitions and roots are kept.
-    pub retention: Option<String>,
-    /// How long structural blobs are kept.
-    pub metadata_retention: Option<String>,
+    /// How long transitions and roots are kept (default 180 days).
+    pub retention: jiff::SpanFieldwise,
+    /// How long structural blobs are kept (default 3 years).
+    pub metadata_retention: jiff::SpanFieldwise,
     /// Whether catch-up transitions are kept (protocol §4.0).
     pub keep_catchups: Option<bool>,
+}
+
+impl HistoryConfig {
+    /// The settings of `fields`, each checked, the defaults where absent.
+    fn parse(fields: Option<HistoryFields>) -> Result<Self, String> {
+        let fields = fields.unwrap_or(HistoryFields {
+            retention: None,
+            metadata_retention: None,
+            keep_catchups: None,
+        });
+        let span = |name: &str, text: Option<String>, default: &str| {
+            parse_span(text.as_deref().unwrap_or(default))
+                .map(jiff::Span::fieldwise)
+                .map_err(|error| format!("history.{name}: {error}"))
+        };
+        Ok(Self {
+            retention: span("retention", fields.retention, "180d")?,
+            metadata_retention: span("metadata_retention", fields.metadata_retention, "3y")?,
+            keep_catchups: fields.keep_catchups,
+        })
+    }
 }
 
 /// The configuration of the phase 1a commands.
@@ -214,8 +244,8 @@ pub(crate) struct Config {
     pub fetch_concurrency: usize,
     /// The channels, by name.
     pub channels: BTreeMap<String, Channel>,
-    /// The history settings, if any.
-    pub history: Option<HistoryConfig>,
+    /// The history settings.
+    pub history: HistoryConfig,
 }
 
 /// The file as written: repositories are read by `kind` first, so that
@@ -229,7 +259,7 @@ struct ConfigFile {
     repository: BTreeMap<String, toml::Spanned<toml::Table>>,
     #[serde(default)]
     channel: BTreeMap<String, Channel>,
-    history: Option<HistoryConfig>,
+    history: Option<HistoryFields>,
     sync: Option<SyncFields>,
 }
 
@@ -532,7 +562,7 @@ fn cargo_own(id: &str, table: toml::Table) -> Result<(CargoUpstream, CargoReposi
         &format!("repository {id}"),
         id,
         fields.base_url,
-        fields.names_refresh,
+        fields.names_refresh.as_deref(),
     )?;
     let view = cargo_view(
         id,
@@ -572,7 +602,7 @@ fn cargo_upstream(
     who: &str,
     id: &str,
     base_url: Option<String>,
-    names_refresh: Option<String>,
+    names_refresh: Option<&str>,
 ) -> Result<CargoUpstream, String> {
     let base_url = match base_url {
         Some(url) => {
@@ -582,8 +612,9 @@ fn cargo_upstream(
         }
         None => agm_src_cargo::DEFAULT_BASE_URL.to_string(),
     };
-    let names_refresh = names_refresh.unwrap_or_else(|| "7d".to_string());
-    parse_span(&names_refresh).map_err(|error| format!("{who}: names_refresh: {error}"))?;
+    let names_refresh = parse_span(names_refresh.unwrap_or("7d"))
+        .map_err(|error| format!("{who}: names_refresh: {error}"))?
+        .fieldwise();
     Ok(CargoUpstream {
         id: id.to_string(),
         base_url,
@@ -623,7 +654,7 @@ fn cargo_view(
         dev_deps: fields.dev_deps.unwrap_or(false),
         drop: dropped,
         base_url: upstream.base_url.clone(),
-        names_refresh: upstream.names_refresh.clone(),
+        names_refresh: upstream.names_refresh,
     })
 }
 
@@ -793,7 +824,7 @@ fn parse_upstream(id: &str, table: toml::Table) -> Result<Upstream, String> {
                 &who,
                 id,
                 fields.base_url,
-                fields.names_refresh,
+                fields.names_refresh.as_deref(),
             )?))
         }
         other => Err(format!(
@@ -898,16 +929,7 @@ impl Config {
                 return Err(format!("channel {name}: `overlap` must be at least 1"));
             }
         }
-        if let Some(history) = &file.history {
-            for (name, value) in [
-                ("retention", &history.retention),
-                ("metadata_retention", &history.metadata_retention),
-            ] {
-                if let Some(text) = value {
-                    parse_span(text).map_err(|error| format!("history.{name}: {error}"))?;
-                }
-            }
-        }
+        let history = HistoryConfig::parse(file.history)?;
         let fetch_concurrency = fetch_concurrency(file.sync.as_ref())?;
         Ok(Self {
             upstreams,
@@ -915,7 +937,7 @@ impl Config {
             order,
             fetch_concurrency,
             channels: file.channel,
-            history: file.history,
+            history,
         })
     }
 
@@ -939,17 +961,13 @@ impl Config {
             match upstream {
                 Upstream::Apt(apt) => {
                     let _ = writeln!(text, "upstream {id} (apt), {views}");
-                    // `parse` expanded every release already.
-                    let sets = apt
-                        .dist_sets(id, None, &crate::upstream::Narrowing::default())
-                        .unwrap_or_default();
-                    text.push_str(&crate::upstream::show_dist_sets(&sets, "  "));
+                    text.push_str(&crate::upstream::show_dist_sets(&apt.all, "  "));
                 }
                 Upstream::Cargo(cargo) => {
                     let _ = writeln!(
                         text,
-                        "upstream {id} (cargo), {views}\n  {}, names every {}",
-                        cargo.base_url, cargo.names_refresh
+                        "upstream {id} (cargo), {views}\n  {}, names every {:#}",
+                        cargo.base_url, cargo.names_refresh.0
                     );
                 }
             }
@@ -985,23 +1003,13 @@ impl Config {
     /// `[history] retention`: how long snapshots stay in a history
     /// (default 180 days).
     pub(crate) fn retention(&self) -> jiff::Span {
-        self.history_span(|history| history.retention.as_deref(), "180d")
+        self.history.retention.0
     }
 
     /// `[history] metadata_retention`: how long the structural blobs of
     /// a snapshot that left its history stay (default 3 years).
     pub(crate) fn metadata_retention(&self) -> jiff::Span {
-        self.history_span(|history| history.metadata_retention.as_deref(), "3y")
-    }
-
-    fn history_span(
-        &self,
-        field: impl Fn(&HistoryConfig) -> Option<&str>,
-        default: &str,
-    ) -> jiff::Span {
-        // `parse` checked the value already.
-        let text = self.history.as_ref().and_then(field).unwrap_or(default);
-        parse_span(text).unwrap_or_default()
+        self.history.metadata_retention.0
     }
 }
 
@@ -1656,12 +1664,12 @@ base_url  = "https://static.crates.io"
     fn names_refresh_defaults_to_seven_days_and_takes_a_duration() {
         let config = Config::parse("[repository.c]\nkind = \"cargo\"\n").expect("parse");
         let cargo = config.repositories["c"].cargo().expect("cargo");
-        assert_eq!(cargo.names_refresh, "7d");
+        assert_eq!(cargo.names_refresh, jiff::Span::new().days(7));
         let config = Config::parse("[repository.c]\nkind = \"cargo\"\nnames_refresh = \"14d\"\n")
             .expect("parse");
         assert_eq!(
             config.repositories["c"].cargo().unwrap().names_refresh,
-            "14d"
+            jiff::Span::new().days(14)
         );
         for bad in ["\"soon\"", "\"0d\"", "\"-3d\""] {
             let text = format!("[repository.c]\nkind = \"cargo\"\nnames_refresh = {bad}\n");
@@ -1874,9 +1882,11 @@ base_url  = "https://static.crates.io"
             (a.upstream.as_str(), b.upstream.as_str()),
             ("crates-io", "crates-io")
         );
-        assert_eq!(a.names_refresh, "1d");
+        assert_eq!(a.names_refresh, jiff::Span::new().days(1));
         assert!(b.dev_deps && !a.dev_deps);
         assert_eq!(config.repositories["own"].upstream(), Some("own"));
+        let shown = config.show();
+        assert!(shown.contains("names every 1d\n"), "{shown}");
         let error = Config::parse(
             "[upstream.crates-io]\nkind = \"cargo\"\n\
              [repository.a]\nfrom = \"crates-io\"\nbase_url = \"https://x.org\"\n",

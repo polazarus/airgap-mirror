@@ -1083,8 +1083,7 @@ fn refresh_names(
     report: &mut Report,
 ) -> Result<(), String> {
     if let Some(state) = names_state(online, &repository.upstream)? {
-        let refresh = crate::online::parse_span(&repository.names_refresh)
-            .map_err(|error| format!("{}: names_refresh: {error}", repository.id))?;
+        let refresh = repository.names_refresh.0;
         let read_at: jiff::Timestamp = state
             .read_at
             .parse()
