@@ -22,6 +22,22 @@ Under `<distribution>/dists/<suite>/`, laid out as the archive is:
 
 They were cut with a script that is not kept: decompress, take the stanzas named, write.
 
+`debian/apt-install-curl.txt` and `ubuntu/apt-install-curl.txt` are what apt installs for `curl` on an empty system, against the cache below (check B5), one `package version` per line, sorted. apt 3.0 on Debian 13 made them, with no root and nothing of the host's:
+
+```
+# sources.list: deb [trusted=yes] file:<cache>/debian trixie main
+#               deb [trusted=yes] file:<cache>/debian-security trixie-security main
+# (Ubuntu: <cache>/ubuntu resolute main, and resolute-security main)
+opts="-o Debug::NoLocking=1 -o APT::Architecture=amd64 -o Dir::Etc=<dir>/etc \
+  -o Dir::State::Lists=<dir>/lists -o Dir::State::status=<dir>/empty-status \
+  -o Dir::Cache=<dir>/cache -o Acquire::Languages=none \
+  -o Acquire::Check-Valid-Until=false -o Acquire::Check-Date=false"
+apt-get $opts update
+apt-get $opts install --simulate curl | awk '/^Inst/{v=$3; gsub(/[()]/,"",v); print $2, v}' | sort
+```
+
+Debian's has 66 packages, Ubuntu's 68 (34 on Debian with `--no-install-recommends`).
+
 ## Fetched on demand
 
 `fetch.sh <cache-dir>` downloads, for `trixie` and `trixie-security` (Debian) and `resolute` and `resolute-security` (Ubuntu), the `InRelease` and one variant of every index it lists for `main` and amd64 (with `all`): the first of xz, gz, bz2, else the plain file; never pdiffs or `by-hash`. Each file is checked against its size and SHA-256 in `InRelease`. Tests that need it read the cache `AGM_APT_FIXTURES` names and skip without it; CI caches it, keyed on the script, whose `DATE` pins the content.

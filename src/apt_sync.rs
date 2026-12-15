@@ -21,10 +21,10 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use agm_core::cjson;
-use agm_src_apt::{IndexChoice, parse_release, select_indexes};
+use agm_src_apt::{IndexChoice, Kind, MAX_INDEX, parse_release, select_indexes};
 use agm_src_http::{FetchIndex, Fetcher};
 
-use crate::online::{AptRepository, Online};
+use crate::online::{AptMode, AptRepository, Online};
 use crate::online_cmds::sync_url_status;
 
 /// The format tag of an apt selection document.
@@ -43,6 +43,12 @@ pub(crate) struct Report {
     pub unchanged: u64,
     /// Listed variants upstream does not serve (`404`), passed over.
     pub missing_variants: u64,
+    /// In subset mode: the packages the closure selects (B5).
+    pub packages: u64,
+    /// In subset mode: their size in bytes.
+    pub package_bytes: u64,
+    /// In subset mode: relationships nothing in the dist set satisfies.
+    pub unresolved: Vec<String>,
     /// One message per suite or index that failed.
     pub failed: Vec<String>,
 }
@@ -55,6 +61,21 @@ impl Report {
             "{} suites, {} indexes; {} fetched, {} unchanged",
             self.suites, self.indexes, self.fetched, self.unchanged
         );
+        if self.packages > 0 {
+            let _ = write!(
+                text,
+                "; subset of {} packages, {} bytes",
+                self.packages, self.package_bytes
+            );
+        }
+        if !self.unresolved.is_empty() {
+            let _ = write!(
+                text,
+                ", {} relationships unsatisfied in the dist set (first: {})",
+                self.unresolved.len(),
+                self.unresolved[0]
+            );
+        }
         if self.missing_variants > 0 {
             let _ = write!(
                 text,
@@ -75,6 +96,8 @@ struct File {
     sha256: String,
     /// Its size in bytes.
     size: u64,
+    /// Whether it is a `Packages` index the subset closure reads.
+    packages: bool,
 }
 
 /// One synced suite.
@@ -83,6 +106,9 @@ struct Suite {
     archive: String,
     name: String,
     files: Vec<File>,
+    /// In subset mode, the `pool/` files the closure selects from this
+    /// suite's indexes (path: the `Filename` field), sorted.
+    pool: Vec<File>,
 }
 
 /// Sync `repository` (B4).
@@ -122,6 +148,7 @@ pub(crate) fn sync(
                         archive: archive.url.clone(),
                         name: suite.clone(),
                         files,
+                        pool: Vec::new(),
                     });
                 }
                 Err(error) => report
@@ -131,10 +158,66 @@ pub(crate) fn sync(
         }
     }
     online.save_fetch_index(&repository.id, &index)?;
+    if report.failed.is_empty() && repository.mode == AptMode::Subset {
+        subset(online, repository, &mut suites, &mut report)?;
+    }
     if report.failed.is_empty() {
-        save_selection(online, &repository.id, &suites)?;
+        save_selection(online, repository, &suites)?;
     }
     Ok(report)
+}
+
+/// Select the subset (B5): the closure of the pins over every suite's
+/// `Packages` indexes, one dist set (`agm_src_apt::closure`). A pin the dist
+/// set does not have fails the sync; a relationship nothing satisfies is
+/// reported.
+fn subset(
+    online: &Online,
+    repository: &AptRepository,
+    suites: &mut [Suite],
+    report: &mut Report,
+) -> Result<(), String> {
+    let mut universe = Vec::with_capacity(suites.len());
+    for suite in suites.iter() {
+        let mut entries = Vec::new();
+        for file in suite.files.iter().filter(|file| file.packages) {
+            let hash = agm_core::store::Hash::from_hex(&file.sha256)
+                .map_err(|error| format!("{}: {error}", file.path))?;
+            let where_ = format!("{}/dists/{}/{}", suite.archive, suite.name, file.path);
+            let text = agm_src_apt::decompress(&file.path, &blob(online, &hash)?, MAX_INDEX)
+                .map_err(|error| format!("{where_}: {error}"))?;
+            let text = String::from_utf8(text).map_err(|error| format!("{where_}: {error}"))?;
+            entries.extend(
+                agm_src_apt::parse_packages(&text).map_err(|error| format!("{where_}: {error}"))?,
+            );
+        }
+        universe.push(entries);
+    }
+    let closure = agm_src_apt::closure(&universe, &repository.pins)
+        .map_err(|error| format!("{}: {error}", repository.id))?;
+    for pin in &closure.missing_pins {
+        report.failed.push(format!(
+            "{}: pin {pin:?}: no package of the dist set has that name",
+            repository.id
+        ));
+    }
+    for &(suite, index) in &closure.selected {
+        let entry = &universe[suite][index];
+        report.packages += 1;
+        report.package_bytes += entry.size;
+        suites[suite].pool.push(File {
+            path: entry.filename.clone(),
+            sha256: entry.sha256.clone(),
+            size: entry.size,
+            packages: false,
+        });
+    }
+    for suite in suites.iter_mut() {
+        suite.pool.sort_by(|left, right| left.path.cmp(&right.path));
+        suite.pool.dedup();
+    }
+    report.unresolved = closure.unresolved;
+    Ok(())
 }
 
 /// Sync one suite; its files, or why it failed.
@@ -204,7 +287,8 @@ fn sync_suite(
         repository.indexes,
     ) {
         match fetch_index_file(online, fetcher, index, &dists, &choice, report) {
-            Ok(carried) => {
+            Ok(mut carried) => {
+                carried.packages = choice.kind == Kind::Packages;
                 report.indexes += 1;
                 files.push(carried);
             }
@@ -242,6 +326,7 @@ fn fetch_index_file(
             path: variant.path.clone(),
             sha256: variant.sha256.clone(),
             size: variant.size,
+            packages: false,
         });
     }
     Err("no variant Release lists is served".to_string())
@@ -279,6 +364,7 @@ fn file(path: &str, fetched: &(agm_core::store::Hash, u64)) -> File {
         path: path.to_string(),
         sha256: fetched.0.to_hex(),
         size: fetched.1,
+        packages: false,
     }
 }
 
@@ -305,10 +391,30 @@ fn read_bounded(path: &PathBuf, limit: usize) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|error| format!("keyring {}: {error}", path.display()))
 }
 
-/// Write the selection of `repository` for `agm plan` (B7): every suite,
-/// sorted by archive and suite, with its files sorted by path.
-fn save_selection(online: &Online, repository: &str, suites: &[Suite]) -> Result<(), String> {
+/// Write the selection of `repository` for `agm plan` (B7): its mode, and
+/// every suite, sorted by archive and suite, with its files sorted by path
+/// and, in subset mode, the `pool/` files the closure selects from it.
+fn save_selection(
+    online: &Online,
+    repository: &AptRepository,
+    suites: &[Suite],
+) -> Result<(), String> {
     use serde_json::{Map, Value};
+    fn files(files: &[File]) -> Value {
+        Value::Array(
+            files
+                .iter()
+                .map(|file| {
+                    let mut object = Map::new();
+                    object.insert("path".to_string(), Value::String(file.path.clone()));
+                    object.insert("sha256".to_string(), Value::String(file.sha256.clone()));
+                    object.insert("size".to_string(), Value::from(file.size));
+                    Value::Object(object)
+                })
+                .collect(),
+        )
+    }
+    let subset = repository.mode == AptMode::Subset;
     let mut sorted: Vec<&Suite> = suites.iter().collect();
     sorted.sort_by(|left, right| {
         (left.archive.as_str(), left.name.as_str())
@@ -320,22 +426,10 @@ fn save_selection(online: &Online, repository: &str, suites: &[Suite]) -> Result
             let mut object = Map::new();
             object.insert("archive".to_string(), Value::String(suite.archive.clone()));
             object.insert("suite".to_string(), Value::String(suite.name.clone()));
-            object.insert(
-                "files".to_string(),
-                Value::Array(
-                    suite
-                        .files
-                        .iter()
-                        .map(|file| {
-                            let mut object = Map::new();
-                            object.insert("path".to_string(), Value::String(file.path.clone()));
-                            object.insert("sha256".to_string(), Value::String(file.sha256.clone()));
-                            object.insert("size".to_string(), Value::from(file.size));
-                            Value::Object(object)
-                        })
-                        .collect(),
-                ),
-            );
+            object.insert("files".to_string(), files(&suite.files));
+            if subset {
+                object.insert("pool".to_string(), files(&suite.pool));
+            }
             Value::Object(object)
         })
         .collect();
@@ -344,13 +438,15 @@ fn save_selection(online: &Online, repository: &str, suites: &[Suite]) -> Result
         "agm".to_string(),
         Value::String(SELECTION_FORMAT.to_string()),
     );
+    let mode = if subset { "subset" } else { "full" };
+    object.insert("mode".to_string(), Value::String(mode.to_string()));
     object.insert(
         "repository".to_string(),
-        Value::String(repository.to_string()),
+        Value::String(repository.id.clone()),
     );
     object.insert("suites".to_string(), Value::Array(suites));
     let text = cjson::to_cjson(&Value::Object(object)).map_err(|error| error.to_string())?;
-    let path = online.selection_path(repository);
+    let path = online.selection_path(&repository.id);
     crate::write_atomic(&path, text.as_bytes())
         .map_err(|error| format!("writing {}: {error}", path.display()))
 }
@@ -580,9 +676,76 @@ mod tests {
         );
     }
 
+    /// A `Packages` index of four packages, gzip-compressed.
+    fn packages_gz() -> Vec<u8> {
+        use std::io::Write as _;
+        let mut text = String::new();
+        for (name, extra) in [
+            ("curl", "Depends: libc6 (>= 2.34), libgone | libc6\n"),
+            ("libc6", ""),
+            ("base-files", "Essential: yes\n"),
+            ("unrelated", ""),
+        ] {
+            let body = format!("{name}.deb");
+            let _ = write!(
+                text,
+                "Package: {name}\nVersion: 1.0-1\nArchitecture: amd64\n{extra}\
+                 Filename: pool/main/{name}_1.0-1_amd64.deb\nSize: {}\nSHA256: {}\n\n",
+                body.len(),
+                Hash::of(body.as_bytes()).to_hex()
+            );
+        }
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(text.as_bytes()).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn a_subset_selects_the_closure_of_its_pins() {
+        let (dir, online) = open("subset", "");
+        let config = fs::read_to_string(dir.join(crate::online::CONFIG_FILE)).unwrap();
+        let config = config.replace("mode = \"full\"", "mode = \"subset\"\npins = [\"curl\"]");
+        fs::write(dir.join(crate::online::CONFIG_FILE), &config).unwrap();
+        drop(online);
+        let online = Online::open(&dir).unwrap();
+        let packages = packages_gz();
+        let mut archive = suite(&dir, &[("main/binary-amd64/Packages.gz", &packages, true)]);
+        let repository = online.config.repositories["deb"].apt().unwrap().clone();
+        let report = sync(&online, &repository, &mut archive).unwrap();
+        assert_eq!(report.failed, Vec::<String>::new());
+        assert_eq!(report.packages, 3, "{}", report.summary());
+        let selection = fs::read_to_string(online.selection_path("deb")).unwrap();
+        assert!(selection.contains("\"mode\":\"subset\""), "{selection}");
+        for name in ["curl", "libc6", "base-files"] {
+            assert!(
+                selection.contains(&format!("pool/main/{name}_1.0-1_amd64.deb")),
+                "{name}"
+            );
+        }
+        assert!(!selection.contains("unrelated"), "{selection}");
+
+        // A pin the dist set does not have fails, and keeps the selection.
+        fs::write(
+            dir.join(crate::online::CONFIG_FILE),
+            config.replace("[\"curl\"]", "[\"curl\", \"wget\"]"),
+        )
+        .unwrap();
+        drop(online);
+        let online = Online::open(&dir).unwrap();
+        let repository = online.config.repositories["deb"].apt().unwrap().clone();
+        let report = sync(&online, &repository, &mut archive).unwrap();
+        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+        assert!(report.failed[0].contains("\"wget\""), "{:?}", report.failed);
+        assert_eq!(
+            fs::read_to_string(online.selection_path("deb")).unwrap(),
+            selection
+        );
+    }
+
     /// The real suites of `AGM_APT_FIXTURES` (B3), served under their
     /// archives' names, with every kind: every index selected is fetched
-    /// and matches `InRelease`, against the real keyrings.
+    /// and matches `InRelease`, against the real keyrings; in subset mode,
+    /// the closure of `curl` is read from the fetched `Packages` (B5).
     #[test]
     fn the_real_suites_sync() {
         let Some(cache) = std::env::var_os("AGM_APT_FIXTURES") else {
@@ -619,8 +782,9 @@ mod tests {
             ),
         ] {
             let dir = agm_testutil::TestDir::new(&format!("apt-sync-real-{name}"));
-            let mut config =
-                String::from("[repository.real]\nkind = \"apt\"\nmode = \"full\"\narchives = [\n");
+            let mut config = String::from(
+                "[repository.real]\nkind = \"apt\"\nmode = \"subset\"\npins = [\"curl\"]\narchives = [\n",
+            );
             let mut archive = Archive::default();
             for (url, local, suite) in &archives {
                 let _ = writeln!(config, "  {{ url = \"{url}\", suites = [\"{suite}\"] }},");
@@ -650,6 +814,7 @@ mod tests {
             let report = sync(&online, &repository, &mut archive).unwrap();
             assert_eq!(report.failed, Vec::<String>::new(), "{name}");
             assert_eq!(report.suites, 2, "{name}");
+            assert!(report.packages > 100, "{name}: {}", report.summary());
             eprintln!("{name}: {}", report.summary());
         }
     }

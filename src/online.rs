@@ -270,6 +270,31 @@ struct AptArchiveFields {
     also: Vec<String>,
 }
 
+/// The `pins` of an apt repository: package names, each named once.
+fn apt_pins(id: &str, pins: &[String]) -> Result<(), String> {
+    let mut named = std::collections::BTreeSet::new();
+    for pin in pins {
+        // Debian Policy §5.6.7: lowercase letters, digits, `+`, `-` and
+        // `.`, at least two, starting with a letter or digit.
+        let valid = pin.len() >= 2
+            && pin.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && pin.bytes().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'+' | b'-' | b'.')
+            });
+        if !valid {
+            return Err(format!(
+                "repository {id}: pin {pin:?} is not a package name"
+            ));
+        }
+        if !named.insert(pin) {
+            return Err(format!("repository {id}: pin {pin:?} is named twice"));
+        }
+    }
+    Ok(())
+}
+
 /// An `apt` repository from its table (`docs/apt.md` §4; phase 2b).
 fn apt_repository(id: &str, table: toml::Table) -> Result<AptRepository, String> {
     for field in PHASE_2C_FIELDS {
@@ -358,6 +383,7 @@ fn apt_repository(id: &str, table: toml::Table) -> Result<AptRepository, String>
             "repository {id}: `pins` select a subset; mode \"full\" carries every package"
         ));
     }
+    apt_pins(id, &fields.pins)?;
     if fields.keyring.is_empty() {
         return Err(format!("repository {id}: `keyring` is empty"));
     }
@@ -1226,6 +1252,16 @@ base_url  = "https://static.crates.io"
                 "mode = \"full\"",
                 "mode = \"full\"\npins = [\"curl\"]",
                 "subset",
+            ),
+            (
+                "mode = \"full\"",
+                "mode = \"subset\"\npins = [\"curl=8.14\"]",
+                "not a package name",
+            ),
+            (
+                "mode = \"full\"",
+                "mode = \"subset\"\npins = [\"curl\", \"curl\"]",
+                "named twice",
             ),
             (
                 "mode = \"full\"",

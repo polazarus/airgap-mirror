@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use agm_core::store::Hash;
 use agm_src_apt::{
-    Kind, OptionalKinds, ReleaseFile, parse_packages, parse_release, select_indexes,
+    Kind, MAX_INDEX, OptionalKinds, ReleaseFile, closure, decompress, parse_packages,
+    parse_release, select_indexes,
 };
 
 fn fixtures() -> PathBuf {
@@ -228,5 +229,95 @@ fn the_real_suites_select_the_kinds_of_the_study() {
             _ => ".xz",
         };
         assert!(first.ends_with(expected), "{first}");
+    }
+}
+
+/// Check B5: the closure of `curl` over a dist set's complete metadata
+/// holds every package `apt-get install --simulate curl` installs on an
+/// empty system (`tests/fixtures/*/apt-install-curl.txt`, made as the
+/// README says), and the report of what it costs.
+#[test]
+fn the_closure_of_curl_holds_what_apt_installs() {
+    let Some(cache) = std::env::var_os("AGM_APT_FIXTURES") else {
+        eprintln!("skipped: AGM_APT_FIXTURES names no cache (tests/fixtures/fetch.sh)");
+        return;
+    };
+    let cache = PathBuf::from(cache);
+    for (name, suites) in [
+        (
+            "debian",
+            [("debian", "trixie"), ("debian-security", "trixie-security")],
+        ),
+        (
+            "ubuntu",
+            [("ubuntu", "resolute"), ("ubuntu", "resolute-security")],
+        ),
+    ] {
+        let mut universe = Vec::new();
+        for (archive, suite) in suites {
+            let dir = cache.join(archive).join("dists").join(suite);
+            let release = release(&dir);
+            let mut entries = Vec::new();
+            for choice in select_indexes(
+                &release,
+                &["main".to_string()],
+                &["amd64".to_string()],
+                OptionalKinds::default(),
+            ) {
+                if choice.kind != Kind::Packages {
+                    continue;
+                }
+                let path = &choice.variants[0].path;
+                let bytes =
+                    std::fs::read(dir.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+                let text = decompress(path, &bytes, MAX_INDEX)
+                    .unwrap_or_else(|error| panic!("{path}: {error}"));
+                let text =
+                    String::from_utf8(text).unwrap_or_else(|error| panic!("{path}: {error}"));
+                entries.extend(
+                    parse_packages(&text).unwrap_or_else(|error| panic!("{path}: {error}")),
+                );
+            }
+            universe.push(entries);
+        }
+        let closure = closure(&universe, &["curl".to_string()])
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(closure.missing_pins, Vec::<String>::new(), "{name}");
+        let selected: std::collections::BTreeSet<(&str, &str)> = closure
+            .selected
+            .iter()
+            .map(|&(suite, index)| {
+                let entry = &universe[suite][index];
+                (entry.package.as_str(), entry.version.as_str())
+            })
+            .collect();
+        let apt = read(&fixtures().join(name).join("apt-install-curl.txt"));
+        let mut left_out = Vec::new();
+        for line in apt.lines() {
+            let (package, version) = line.split_once(' ').unwrap_or_else(|| panic!("{line}"));
+            if !selected.contains(&(package, version)) {
+                left_out.push(line);
+            }
+        }
+        assert_eq!(
+            left_out,
+            Vec::<&str>::new(),
+            "{name}: apt installs what the closure leaves out"
+        );
+        let size: u64 = closure
+            .selected
+            .iter()
+            .map(|&(suite, index)| universe[suite][index].size)
+            .sum();
+        eprintln!(
+            "{name}: apt installs {} packages; the closure holds {} entries, {} MB, {} unresolved",
+            apt.lines().count(),
+            closure.selected.len(),
+            size / 1_000_000,
+            closure.unresolved.len()
+        );
+        for line in closure.unresolved.iter().take(10) {
+            eprintln!("  unresolved {line}");
+        }
     }
 }

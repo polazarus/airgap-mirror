@@ -25,9 +25,15 @@ use std::fmt;
 
 use agm_core::store::Hash;
 
+pub mod closure;
+pub mod decompress;
 pub mod select;
+pub mod version;
 
+pub use closure::{Closure, closure};
+pub use decompress::{MAX_INDEX, decompress};
 pub use select::{IndexChoice, Kind, OptionalKinds, select_indexes};
+pub use version::compare_versions;
 
 /// The checksum section this crate reads. `Release` may carry others, for
 /// older digests; they are ignored.
@@ -95,6 +101,15 @@ pub enum Error {
         /// The 1-based line of the armor.
         line: usize,
     },
+    /// A relationship field of a `Packages` stanza is not well formed.
+    Relation {
+        /// The package whose stanza it is.
+        package: String,
+        /// The field, e.g. `Depends`.
+        field: &'static str,
+        /// The field's value.
+        value: String,
+    },
     /// Two lines of the `SHA256` section name the same path.
     DuplicatePath {
         /// The 1-based line of the second one.
@@ -116,6 +131,14 @@ impl fmt::Display for Error {
             Error::Signed { line } => write!(
                 f,
                 "line {line}: a signed file; parse the text its signature check returns"
+            ),
+            Error::Relation {
+                package,
+                field,
+                value,
+            } => write!(
+                f,
+                "package {package:?}: {field} {value:?} is not well formed"
             ),
             Error::DuplicatePath { line, path } => {
                 write!(f, "line {line}: duplicate path {path:?}")
@@ -303,6 +326,26 @@ pub struct PackageEntry {
     pub sha256: String,
     /// The `Size` field: the `.deb`'s byte length.
     pub size: u64,
+    /// What the subset closure reads (B5): relationships and flags.
+    pub relations: Relations,
+}
+
+/// The fields of a `Packages` stanza the subset closure reads (B5), as the
+/// index spells them; empty when the stanza has none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Relations {
+    /// `Pre-Depends`.
+    pub pre_depends: String,
+    /// `Depends`.
+    pub depends: String,
+    /// `Recommends`: apt installs them by default.
+    pub recommends: String,
+    /// `Provides`: the virtual packages this one stands for.
+    pub provides: String,
+    /// `Essential: yes`.
+    pub essential: bool,
+    /// `Priority`, e.g. `required` or `optional`.
+    pub priority: String,
 }
 
 /// The `Packages` fields this crate reads, by their name in the index.
@@ -314,6 +357,12 @@ fn package_field(name: &str) -> Option<&'static str> {
         "Filename" => Some("Filename"),
         SHA256_SECTION => Some(SHA256_SECTION),
         "Size" => Some("Size"),
+        "Pre-Depends" => Some("Pre-Depends"),
+        "Depends" => Some("Depends"),
+        "Recommends" => Some("Recommends"),
+        "Provides" => Some("Provides"),
+        "Essential" => Some("Essential"),
+        "Priority" => Some("Priority"),
         _ => None,
     }
 }
@@ -322,8 +371,8 @@ fn package_field(name: &str) -> Option<&'static str> {
 ///
 /// The file is a `Field: value` text format: each stanza describes one
 /// package version and stanzas are separated by a blank line. This reads
-/// `Package`, `Version`, `Architecture`, `Filename`, `SHA256` and `Size`;
-/// every other field, blank lines and `#` comment lines are ignored. A
+/// `Package`, `Version`, `Architecture`, `Filename`, `SHA256` and `Size`,
+/// and the [`Relations`] fields when present; every other field, blank lines and `#` comment lines are ignored. A
 /// line that starts with whitespace continues the value of the field
 /// above it, as a `Description` does.
 ///
@@ -380,6 +429,15 @@ fn finish_stanza(
         });
     }
     let size = parse_size(&size, start, "Size")?;
+    let mut optional = |field| fields.remove(field).unwrap_or_default();
+    let relations = Relations {
+        pre_depends: optional("Pre-Depends"),
+        depends: optional("Depends"),
+        recommends: optional("Recommends"),
+        provides: optional("Provides"),
+        essential: optional("Essential") == "yes",
+        priority: optional("Priority"),
+    };
     Ok(PackageEntry {
         package,
         version,
@@ -387,6 +445,7 @@ fn finish_stanza(
         filename,
         sha256,
         size,
+        relations,
     })
 }
 
@@ -763,6 +822,10 @@ SHA256: {}
                 filename: "pool/main/g/glibc/libc6_2.41-12_amd64.deb".to_string(),
                 sha256: digest("libc6.deb"),
                 size: 2_848_120,
+                relations: Relations {
+                    depends: "libcrypt1 (>= 1:4.4.10-10)".to_string(),
+                    ..Relations::default()
+                },
             }
         );
         assert_eq!(packages[1].package, "bash");
@@ -824,6 +887,7 @@ SHA256: {}
             filename: "pool/main/g/glibc/libc6_2.41-12_amd64.deb".to_string(),
             sha256: digest("libc6.deb"),
             size: 2_848_120,
+            relations: Relations::default(),
         }];
         let updates = [
             PackageEntry {
@@ -833,6 +897,7 @@ SHA256: {}
                 filename: "/pool/updates/main/g/glibc/libc6_2.41-12+deb13u1_amd64.deb".to_string(),
                 sha256: digest("libc6-updates.deb"),
                 size: 2_849_000,
+                relations: Relations::default(),
             },
             PackageEntry {
                 package: "bash".to_string(),
@@ -841,6 +906,7 @@ SHA256: {}
                 filename: "/pool/updates/main/b/bash/bash_5.2.37-2+b1_amd64.deb".to_string(),
                 sha256: digest("bash-updates.deb"),
                 size: 1_500_100,
+                relations: Relations::default(),
             },
         ];
         let mut plan = plan_snapshot("deb.debian.org", &release());

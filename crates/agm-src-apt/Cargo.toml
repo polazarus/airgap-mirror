@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 agm-core = { path = "../agm-core" }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz"] }
 
 [dev-dependencies]
 # The real `InRelease` fixtures are parsed as the sync will: verified first.
