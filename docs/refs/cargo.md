@@ -43,7 +43,7 @@ Both mirror whole registries or explicit lists and serve them under a host of th
 ## 5. Consequences for `agm`
 
 - The index files are served unchanged in the snapshot, structural; offline, the served index is filtered to the versions present (protocol §3.3, §7.1.1, DESIGN §5.3).
-- `.crate` files are payload, fetched once by `cksum` whatever their URL (DESIGN §3.5).
+- `.crate` files are payload, fetched once by `cksum` whatever their URL (DESIGN §3.5): one in the store is not asked again (B19), as a published version never changes (§2). Index files change, so each sync asks for them, with validators, once for all the views of the upstream.
 - `.agm-names` from the dump, at most once per `names_refresh` (A7, DESIGN §9.5).
 - A yanked version is carried when a lockfile or a pin names it (DESIGN §7.3).
 

@@ -1,6 +1,8 @@
-//! `agm sync` for a `cargo` repository (A5, DESIGN §7.3, §11.3).
+//! `agm sync` for a `cargo` upstream and its views (A5, B19, DESIGN §7.3,
+//! §11.3, decision 38).
 //!
-//! One sync fetches, in this order:
+//! One sync of an upstream fetches, in this order, each URL once for all
+//! its views:
 //!
 //! 1. `config.json` of the sparse index;
 //! 2. the index file of every crate the selection needs, to a fixed point:
@@ -9,12 +11,13 @@
 //!    target, every optional dependency, dev dependencies only with
 //!    `dev_deps`);
 //! 3. the `.crate` file of every selected version, checked against the
-//!    index `cksum` while it streams.
+//!    index `cksum` while it streams, unless the store already holds that
+//!    `cksum`: a published version never changes, so it is not asked.
 //!
 //! Index files and `.crate` files go through the same fetch path as an
 //! `http` repository's URLs (DESIGN §3.5): the fetch index records their
-//! validators, so a second sync asks and gets `304 Not Modified` unless
-//! something changed.
+//! validators, so a second sync asks for the index files and gets
+//! `304 Not Modified` unless something changed.
 //!
 //! The selection is written to the online directory (`selection/<id>.json`)
 //! for `agm plan`, which plans the snapshot from it (A6).
@@ -68,7 +71,9 @@ pub(crate) struct Report {
     pub crates: u64,
     /// URLs the server said were unchanged.
     pub unchanged: u64,
-    /// Selected versions.
+    /// `.crate` files already in the store under their `cksum`, not asked.
+    pub known: u64,
+    /// Selected versions, summed over the views.
     pub selected: u64,
     /// One message per URL or hold that failed.
     pub failed: Vec<String>,
@@ -79,51 +84,100 @@ impl Report {
     #[must_use]
     pub fn summary(&self) -> String {
         format!(
-            "index files {}, crates {}, unchanged {}, selected {}, failed {}",
+            "index files {}, crates {}, unchanged {}, already in the store {}, selected {}, \
+             failed {}",
             self.index_files,
             self.crates,
             self.unchanged,
+            self.known,
             self.selected,
             self.failed.len()
         )
     }
 }
 
-/// Sync one `cargo` repository: fetch its index files and selected crates.
+/// Sync the `cargo` upstream of `views`, every view of it the configuration
+/// declares (A5, B19, decision 38): fetch the index files and the selected
+/// crates of each view, each URL once, and save each view's selection.
+///
+/// A `.crate` file already in the store under its index `cksum` is not
+/// asked again: a published version never changes. A view whose closure
+/// cannot be completed is a failure in the report, and its selection is
+/// left as it was; the other views still sync.
 ///
 /// # Errors
-/// Returns the message for stderr when a lockfile cannot be read or parsed,
-/// when an index file does not parse (naming it), when the closure cannot be
-/// completed, when the selection cannot be saved, or when the fetch index or
-/// the store cannot be read or written.
+/// Returns the message for stderr when the fetch index or the store cannot
+/// be read or written, or the names document cannot be.
 pub(crate) fn sync(
     online: &Online,
-    repository: &CargoRepository,
+    views: &[&CargoRepository],
     now: jiff::Timestamp,
     fetcher: &mut impl Fetcher,
 ) -> Result<Report, String> {
     let mut report = Report::default();
-    refresh_names(online, repository, now, fetcher, &mut report)?;
+    let Some(first) = views.first() else {
+        return Ok(report);
+    };
+    refresh_names(online, first, now, fetcher, &mut report)?;
     // The fetch index and the name list are the upstream's (decision 38).
-    let mut index = online.fetch_index(&repository.upstream)?;
-    let requested = mandatory(online, repository)?;
-
+    let mut run = Run {
+        index: online.fetch_index(&first.upstream)?,
+        asked: BTreeSet::new(),
+        entries: BTreeMap::new(),
+    };
     // config.json first: it is part of every snapshot and cheap.
-    fetch(
+    let synced = fetch(
         online,
         fetcher,
-        &mut index,
+        &mut run,
         &format!("{INDEX_BASE}/{CONFIG_FILE}"),
         &mut report,
-    )?;
+    )
+    .map(|()| {
+        for view in views {
+            let before = report.selected;
+            match sync_view(online, view, fetcher, &mut run, &mut report) {
+                Ok(()) => report.notes.push(format!(
+                    "{}: {} versions selected",
+                    view.id,
+                    report.selected - before
+                )),
+                Err(error) => report.failed.push(error),
+            }
+        }
+    });
+    online.save_fetch_index(&first.upstream, &run.index)?;
+    synced.map(|()| report)
+}
+
+/// What the views of one upstream share in one sync.
+struct Run {
+    /// The upstream's fetch index.
+    index: FetchIndex,
+    /// The URLs asked so far in this sync: each is asked once.
+    asked: BTreeSet<String>,
+    /// Each index file read, parsed.
+    entries: BTreeMap<String, Vec<CrateEntry>>,
+}
+
+/// Sync one view of the upstream: its closure, then its crates.
+fn sync_view(
+    online: &Online,
+    repository: &CargoRepository,
+    fetcher: &mut impl Fetcher,
+    run: &mut Run,
+    report: &mut Report,
+) -> Result<(), String> {
+    let requested = mandatory(online, repository)?;
 
     // The index files, to a fixed point over the requirements the
     // selection reaches. `wanted` keeps every (crate, requirement, whether
     // to follow its dependencies) still to visit, and `followed` the ones
     // visited: two requirements on one crate can resolve to different
     // versions, whose dependencies both count. A lockfile entry is visited
-    // for its index file only. `entries` holds each index file, fetched
-    // once.
+    // for its index file only. `entries` holds the view's index files, from
+    // the run, which fetches each once for all the views: the view's
+    // registry is its own closure, whatever the other views read.
     let mut entries: BTreeMap<String, Vec<CrateEntry>> = BTreeMap::new();
     let mut followed: BTreeSet<(String, String, bool)> = BTreeSet::new();
     let mut wanted: Vec<(String, String, bool)> = requested
@@ -146,12 +200,15 @@ pub(crate) fn sync(
             continue;
         }
         if !entries.contains_key(&name) {
-            let layout = index_path(&name).map_err(|error| error.to_string())?;
-            let url = format!("{INDEX_BASE}/{layout}");
-            fetch(online, fetcher, &mut index, &url, &mut report)?;
-            let text = stored(online, &index, &url)?;
-            let parsed = parse_index_file(&text).map_err(|error| format!("{url}: {error}"))?;
-            entries.insert(name.clone(), parsed);
+            if !run.entries.contains_key(&name) {
+                let layout = index_path(&name).map_err(|error| error.to_string())?;
+                let url = format!("{INDEX_BASE}/{layout}");
+                fetch(online, fetcher, run, &url, report)?;
+                let text = stored(online, &run.index, &url)?;
+                let parsed = parse_index_file(&text).map_err(|error| format!("{url}: {error}"))?;
+                run.entries.insert(name.clone(), parsed);
+            }
+            entries.insert(name.clone(), run.entries[&name].clone());
         }
         // The dependencies of the version this requirement resolves to,
         // under the repository's own rules (drop and holds included).
@@ -183,17 +240,9 @@ pub(crate) fn sync(
     }
 
     let mut selected = select(
-        online,
-        repository,
-        &requested,
-        &entries,
-        fetcher,
-        &mut index,
-        &mut report,
+        online, repository, &requested, &entries, fetcher, run, report,
     )?;
-    save_selection(online, &repository.id, &mut selected)?;
-    online.save_fetch_index(&repository.upstream, &index)?;
-    Ok(report)
+    save_selection(online, &repository.id, &mut selected)
 }
 
 /// The closure of the mandatory entries, and one `.crate` file for every
@@ -213,7 +262,7 @@ fn select(
     requested: &Requested,
     entries: &BTreeMap<String, Vec<CrateEntry>>,
     fetcher: &mut impl Fetcher,
-    index: &mut FetchIndex,
+    run: &mut Run,
     report: &mut Report,
 ) -> Result<Vec<Selected>, String> {
     let all: Vec<CrateEntry> = entries.values().flatten().cloned().collect();
@@ -298,15 +347,33 @@ fn select(
     // One `.crate` file per selected version, checked against its cksum.
     base_url_host(&repository.base_url).map_err(|error| error.to_string())?;
     versions.extend(outcome.selected.into_keys());
+    fetch_crates(online, repository, entries, &versions, fetcher, run, report)
+}
+
+/// One `.crate` file per selected version, checked against its cksum.
+fn fetch_crates(
+    online: &Online,
+    repository: &CargoRepository,
+    entries: &BTreeMap<String, Vec<CrateEntry>>,
+    versions: &BTreeSet<PkgVer<Cargo>>,
+    fetcher: &mut impl Fetcher,
+    run: &mut Run,
+    report: &mut Report,
+) -> Result<Vec<Selected>, String> {
     let mut selected = Vec::new();
-    for ver in &versions {
+    for ver in versions {
         report.selected += 1;
         let version = ver.version_text();
         let cksum = checksum(entries, &ver.name, &version)?;
         let url = crate_url(&ver.name, &version, &repository.base_url)
             .map_err(|error| error.to_string())?;
-        fetch(online, fetcher, index, &url, report)?;
-        let entry = index
+        if !in_store(online, &mut run.index, &url, &cksum)? {
+            fetch(online, fetcher, run, &url, report)?;
+        } else if run.asked.insert(url.clone()) {
+            report.known += 1;
+        }
+        let entry = run
+            .index
             .get(&url)
             .ok_or_else(|| format!("{url}: not in the fetch index after its fetch"))?;
         if entry.sha256.to_hex() != cksum {
@@ -536,19 +603,52 @@ fn read_selection(
     Ok(Some((text, selected)))
 }
 
-/// Fetch `url` through the fetch path and count it in the report.
+/// Whether the `.crate` file at `url` is in the store under its index
+/// `cksum` (B19): then it is not asked, and the fetch index gets an entry
+/// for it if it had none, for `agm plan`.
+fn in_store(
+    online: &Online,
+    index: &mut FetchIndex,
+    url: &str,
+    cksum: &str,
+) -> Result<bool, String> {
+    let hash = Hash::from_hex(cksum).map_err(|error| format!("{url}: cksum: {error}"))?;
+    let Some(size) = online
+        .store
+        .size(&hash)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(false);
+    };
+    if index.get(url).is_none_or(|entry| entry.sha256 != hash) {
+        index.insert(agm_src_http::IndexEntry {
+            url: url.to_string(),
+            etag: None,
+            last_modified: None,
+            sha256: hash,
+            size,
+        });
+    }
+    Ok(true)
+}
+
+/// Fetch `url` through the fetch path, once per sync, and count it in the
+/// report.
 fn fetch(
     online: &Online,
     fetcher: &mut impl Fetcher,
-    index: &mut FetchIndex,
+    run: &mut Run,
     url: &str,
     report: &mut Report,
 ) -> Result<(), String> {
-    let previous = index.get(url).cloned();
+    if !run.asked.insert(url.to_string()) {
+        return Ok(());
+    }
+    let previous = run.index.get(url).cloned();
     let changed = sync_url(online, fetcher, previous.as_ref(), url)?;
     match changed {
         Some(entry) => {
-            index.insert(entry);
+            run.index.insert(entry);
             if url.starts_with("https://index.crates.io/") {
                 report.index_files += 1;
             } else {

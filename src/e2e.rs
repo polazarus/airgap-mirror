@@ -1459,7 +1459,7 @@ fn a_cargo_sync_leaves_out_what_a_yanked_dependency_breaks() {
             .clone();
         let result = crate::cargo_sync::sync(
             &online,
-            &repository,
+            &[&repository],
             SYNC_TIME.parse().unwrap(),
             &mut upstream.fetcher(),
         );
@@ -1488,8 +1488,9 @@ fn a_cargo_sync_leaves_out_what_a_yanked_dependency_breaks() {
     // A pin is closed over its optional dependencies (DESIGN §7.3).
     assert!(selection.contains("\"name\":\"big\""), "{selection}");
 
-    let (error, selection) = sync("b", "pins = [\"b@=1.1.0\"]");
-    let error = error.expect_err("a pin that cannot be served fails");
+    let (report, selection) = sync("b", "pins = [\"b@=1.1.0\"]");
+    let report = report.expect("the view's failure is in the report");
+    let error = report.failed.join("\n");
     assert!(
         error.contains("Not selected (1)") && error.contains("b =1.1.0"),
         "{error}"
@@ -1503,6 +1504,44 @@ fn a_cargo_sync_leaves_out_what_a_yanked_dependency_breaks() {
     assert_eq!((report.index_files, report.selected), (3, 2), "{report:?}");
     let selection = selection.unwrap();
     assert!(!selection.contains("big"), "{selection}");
+
+    // B19: both as views of one upstream, synced together. The lockfile
+    // view's index files and crates are the pin view's, so nothing is asked
+    // twice: the same fetches as the pin view alone, two selections.
+    let (alone, _) = sync("alone", "pins = [\"a@1\"]");
+    let alone = alone.unwrap();
+    cargo_views_share_one_download(&dir, &upstream, alone.index_files + alone.crates);
+}
+
+/// B19: a pin view and a lockfile view of one upstream, synced together,
+/// ask what the pin view alone asks: `alone` fetches.
+fn cargo_views_share_one_download(dir: &Path, upstream: &Upstream, alone: u64) {
+    let online_dir = dir.join("views");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::copy(dir.join("lock/Cargo.lock"), online_dir.join("Cargo.lock")).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.crates-io]\nkind = \"cargo\"\npins = [\"a@1\"]\n\n\
+         [repository.crates-lock]\nfrom = \"crates-io\"\nlockfiles = [\"Cargo.lock\"]\n",
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let report =
+        crate::online_cmds::sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher())
+            .unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(report.fetched, alone, "{:?}", report.notes);
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note == "crates-lock: 2 versions selected"),
+        "{:?}",
+        report.notes
+    );
+    assert!(online.selection_path("crates-io").exists());
+    assert!(online.selection_path("crates-lock").exists());
+    assert!(!online.dir.join("fetch-index/crates-lock.json").exists());
 }
 
 #[test]
@@ -1529,7 +1568,7 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
 
     let report = crate::cargo_sync::sync(
         &online,
-        &repository,
+        &[&repository],
         SYNC_TIME.parse().unwrap(),
         &mut fetcher,
     )
@@ -1552,11 +1591,13 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
         assert!(selection.contains(needle), "{needle}: {selection}");
     }
 
-    // A second sync asks with validators and changes nothing; the dump is
-    // inside its refresh window, so it is not read again (A7).
+    // A second sync asks for the index files with validators and changes
+    // nothing, and finds the crates in the store by their cksum without
+    // asking (B19); the dump is inside its refresh window, so it is not
+    // read again (A7).
     let report = crate::cargo_sync::sync(
         &online,
-        &repository,
+        &[&repository],
         SYNC_TIME.parse().unwrap(),
         &mut fetcher,
     )
@@ -1564,7 +1605,11 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(!report.names, "the names are still fresh");
     assert_eq!((report.index_files, report.crates), (0, 0), "{report:?}");
-    assert_eq!(report.unchanged, 9, "every URL was a conditional request");
+    assert_eq!(
+        (report.unchanged, report.known),
+        (5, 4),
+        "config.json and the index files asked, the crates not"
+    );
 
     // A6: the snapshot of that selection.
     let lines = crate::online_cmds::plan(&online, "2026-12-08T19:47:50Z").unwrap();
@@ -1595,7 +1640,7 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
 
     // Eight days later the dump is due again (default `names_refresh`).
     let later: jiff::Timestamp = "2026-12-15T00:00:00Z".parse().unwrap();
-    let report = crate::cargo_sync::sync(&online, &repository, later, &mut fetcher).unwrap();
+    let report = crate::cargo_sync::sync(&online, &[&repository], later, &mut fetcher).unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(report.names, "the dump is read again after eight days");
     let _ = fs::remove_dir_all(&dir);
@@ -2563,7 +2608,7 @@ fn without_a_dump_the_names_come_from_the_index_files() {
     let mut fetcher = upstream.fetcher();
     let synced = crate::cargo_sync::sync(
         &online,
-        &repository,
+        &[&repository],
         SYNC_TIME.parse().unwrap(),
         &mut fetcher,
     )

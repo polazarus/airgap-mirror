@@ -67,8 +67,9 @@ agm export --online /srv/agm-online --channel weekly --to /media/out --media iso
 agm sign   --key /srv/agm-keys/signer.key --at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" /media/out
 ```
 
-- **`sync`** fetches what the selection needs: the index files, the `.crate` files and, once every `names_refresh` (7 days), the crates.io database dump for the list of crate names. The dump is a 2.5 GB download, read as it streams and never stored. Later syncs ask only for what changed.
-  - It fails, and saves nothing, when a lockfile entry or a pin cannot be selected, and lists what is missing. A dependency deeper in a pin's closure that cannot be met (usually behind a yanked crate) is left out with a note.
+- **`sync`** fetches what the selection needs: the index files, the `.crate` files and, once every `names_refresh` (7 days), the crates.io database dump for the list of crate names. The dump is a 2.5 GB download, read as it streams and never stored. Later syncs ask only for what changed, and never for a file already stored under the hash upstream publishes for it (an apt index, a `.crate`).
+  - It syncs each upstream once for all its views, and prints a line per upstream (`upstream debian: …`), then one per view.
+  - A view fails, and keeps its previous selection, when a lockfile entry or a pin cannot be selected, and the sync lists what is missing; the other views still sync. A dependency deeper in a pin's closure that cannot be met (usually behind a yanked crate) is left out with a note.
 - **`plan`** builds the snapshot. It prints `unchanged` when nothing moved.
 - **`export`** writes one or more volumes, `agm-<time>-<id>-v<n>`. `--media` checks them against the medium (`exfat`, `ntfs`, `iso:cd`, `iso:dvd`, `iso:bd25`, …); `--volume-size` splits a large export. It writes nothing when nothing changed since the channel's last release.
 - **`sign`** signs each volume it is given; a directory, such as the medium, stands for the volumes in it. Export each release to an empty medium, so only its volumes are signed. `--at` is the signing time, which every site checks against its trust policy. It prints a digest (`TMJYX-M7TNG-CTFTA-8KAEM`): a site that checks digests on paper (`docs/modes.md` §3.1) imports with `--expect-digest`, one volume at a time.

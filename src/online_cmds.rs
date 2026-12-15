@@ -48,15 +48,36 @@ pub(crate) fn sync(
     fetcher: &mut impl Fetcher,
 ) -> Result<SyncReport, String> {
     let mut report = SyncReport::default();
+    // The views of an upstream sync together, once (B19, decision 38): an
+    // upstream is synced when its first view comes, in id order.
+    let mut done: BTreeSet<&str> = BTreeSet::new();
     for repository in online.config.repositories.values() {
+        if let Some(upstream) = repository.upstream()
+            && !done.insert(upstream)
+        {
+            continue;
+        }
         if let Some(apt) = repository.apt() {
-            match crate::apt_sync::sync(online, apt, fetcher) {
+            let upstream = apt.upstream.as_str();
+            let views: Vec<_> = online
+                .config
+                .repositories
+                .values()
+                .filter_map(Repository::apt)
+                .filter(|other| other.upstream == upstream)
+                .collect();
+            match crate::apt_sync::sync(online, upstream, &views, fetcher) {
                 Ok(apt_report) => {
                     report.fetched += apt_report.fetched;
                     report.unchanged += apt_report.unchanged;
                     report
                         .notes
-                        .push(format!("{}: {}", repository.id(), apt_report.summary()));
+                        .push(format!("upstream {upstream}: {}", apt_report.summary()));
+                    for view in &apt_report.views {
+                        report
+                            .notes
+                            .push(format!("{}: {}", view.id, view.summary()));
+                    }
                     report.failed.extend(apt_report.failed);
                 }
                 Err(error) => report.failed.push(error),
@@ -71,12 +92,20 @@ pub(crate) fn sync(
                     .push(format!("{}: unknown repository kind", repository.id()));
                 continue;
             };
-            let synced = crate::cargo_sync::sync(online, cargo, now, fetcher);
+            let views: Vec<_> = online
+                .config
+                .repositories
+                .values()
+                .filter_map(Repository::cargo)
+                .filter(|other| other.upstream == cargo.upstream)
+                .collect();
+            let synced = crate::cargo_sync::sync(online, &views, now, fetcher);
             match synced {
                 Ok(cargo_report) => {
                     report.fetched += cargo_report.index_files + cargo_report.crates;
                     report.unchanged += cargo_report.unchanged;
-                    let summary = format!("{}: {}", repository.id(), cargo_report.summary());
+                    let summary =
+                        format!("upstream {}: {}", cargo.upstream, cargo_report.summary());
                     report.failed.extend(cargo_report.failed);
                     report.notes.push(summary);
                     report.notes.extend(cargo_report.notes);
