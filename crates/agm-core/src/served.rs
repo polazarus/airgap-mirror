@@ -71,8 +71,12 @@ impl Kind {
 
     /// Whether the leaf at `host`/`names` is structural (protocol §2,
     /// §3.3): it travels in `meta/` with the tree, never as payload. Every
-    /// `.agm-` leaf is; for `cargo`, every leaf under [`CARGO_INDEX_HOST`].
-    /// apt brings its rule with B7; the other kinds with their phase.
+    /// `.agm-` leaf is; for `cargo`, every leaf under [`CARGO_INDEX_HOST`];
+    /// for `apt`, every leaf below a `dists` segment (`InRelease`, `Release`,
+    /// `Release.gpg`, the indexes and their `by-hash` names), except below a
+    /// `pool` segment under it, where Docker keeps its `.deb` files
+    /// (`docs/refs/apt.md` §6). The other kinds declare theirs with their
+    /// phase.
     #[must_use]
     pub fn is_structural<S: AsRef<str>>(self, host: &str, names: &[S]) -> bool {
         if is_hidden(host) || names.iter().any(|name| is_hidden(name.as_ref())) {
@@ -80,6 +84,10 @@ impl Kind {
         }
         match self {
             Kind::Cargo => host == CARGO_INDEX_HOST,
+            Kind::Apt => names
+                .iter()
+                .position(|name| name.as_ref() == "dists")
+                .is_some_and(|at| !names[at..].iter().any(|name| name.as_ref() == "pool")),
             _ => false,
         }
     }
@@ -239,6 +247,16 @@ mod tests {
         assert!(!Kind::Cargo.is_structural("static.crates.io", &["crates"]));
         assert!(!Kind::Http.is_structural(CARGO_INDEX_HOST, &[CARGO_CONFIG]));
         assert!(Kind::Http.is_structural("x.org", &["a", ".agm-refs"]));
+        let apt = |names: &[&str]| Kind::Apt.is_structural("deb.debian.org", names);
+        assert!(apt(&["debian", "dists", "trixie", "InRelease"]));
+        assert!(apt(&[
+            "debian", "dists", "trixie", "main", "by-hash", "SHA256", "00"
+        ]));
+        assert!(!apt(&["debian", "pool", "main", "c", "curl", "c.deb"]));
+        assert!(!apt(&[
+            "linux", "debian", "dists", "trixie", "pool", "stable", "d.deb"
+        ]));
+        assert!(!Kind::Http.is_structural("deb.debian.org", &["debian", "dists", "x"]));
     }
 
     #[test]

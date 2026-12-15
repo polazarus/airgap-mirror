@@ -718,3 +718,107 @@ fn a_cargo_snapshot_is_byte_identical_across_runs() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The apt snapshot of two suites, planned from what the sync recorded
+/// (B7): the real `InRelease` and `Packages` excerpt of Debian `trixie`
+/// (B3), its `pool/` files as `Packages` names them, under the archive and
+/// an `also` name. The same inputs give the same root, whatever the order
+/// of the suites, and the root names the upstream and every suite URL.
+#[test]
+fn an_apt_snapshot_is_byte_identical_across_runs() {
+    use agm_src_apt::{PlanFile, SyncedSuite, parse_packages, plan_snapshot, served_suites};
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/agm-src-apt/tests/fixtures/debian/dists/trixie");
+    let dir = temp_dir("apt-plan");
+    fs::create_dir_all(&dir).unwrap();
+    let store = Store::open(&dir).unwrap();
+    let mut add = |path: &str, bytes: Vec<u8>| {
+        let hash = store.insert(&Hash::of(&bytes), &bytes).expect("insert");
+        PlanFile {
+            path: path.to_string(),
+            sha256: hash.to_hex(),
+            size: u64::try_from(bytes.len()).expect("the size fits"),
+        }
+    };
+    let packages_text = fs::read(fixtures.join("main/binary-amd64/Packages")).expect("the excerpt");
+    let entries = parse_packages(std::str::from_utf8(&packages_text).unwrap()).expect("parses");
+    let suite = |name: &str, add: &mut dyn FnMut(&str, Vec<u8>) -> PlanFile| SyncedSuite {
+        archives: vec![
+            "https://deb.debian.org/debian".to_string(),
+            "https://ftp.debian.org/debian".to_string(),
+        ],
+        suite: name.to_string(),
+        files: vec![
+            add("InRelease", fs::read(fixtures.join("InRelease")).unwrap()),
+            add("main/binary-amd64/Packages", packages_text.clone()),
+        ],
+        pool: entries
+            .iter()
+            .map(|entry| add(&entry.filename, entry.filename.clone().into_bytes()))
+            .collect(),
+    };
+    let suites = vec![suite("trixie", &mut add), suite("trixie-updates", &mut add)];
+    let spec = |suites: &[SyncedSuite]| {
+        let files = plan_snapshot(suites)
+            .expect("a plan")
+            .into_iter()
+            .map(|file| SnapshotFile {
+                path: file.path,
+                hash: Hash::from_hex(&file.sha256).unwrap(),
+                size: file.size,
+            })
+            .collect();
+        SnapshotSpec {
+            repository: "debian-13".to_string(),
+            kind: Kind::Apt,
+            seq: 1,
+            created: REFERENCE_TIME.to_string(),
+            upstream_point: Hash::of(b"selection").to_hex(),
+            parent: None,
+            files,
+            view: Some(agm_core::root::View {
+                upstream: "debian".to_string(),
+                suites: served_suites(suites),
+            }),
+        }
+    };
+    let first = build_snapshot(&store, &spec(&suites)).expect("the first build");
+    let second = build_snapshot(&store, &spec(&suites)).expect("the second build");
+    let reversed: Vec<SyncedSuite> = suites.iter().rev().cloned().collect();
+    let third = build_snapshot(&store, &spec(&reversed)).expect("the third build");
+    assert_eq!(first, second, "the same inputs give the same root");
+    assert_eq!(first, third, "the order of the suites does not matter");
+    let root = Root::from_cjson(std::str::from_utf8(&store.get(&first).unwrap().unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(
+        root.view.unwrap().suites,
+        [
+            "https://deb.debian.org/debian/dists/trixie",
+            "https://deb.debian.org/debian/dists/trixie-updates",
+            "https://ftp.debian.org/debian/dists/trixie",
+            "https://ftp.debian.org/debian/dists/trixie-updates",
+        ]
+    );
+    let (paths, _structural) = snapshot_contents(&store, &first);
+    let packages = Hash::of(&packages_text).to_hex();
+    for host in ["deb.debian.org", "ftp.debian.org"] {
+        for suite in ["trixie", "trixie-updates"] {
+            let dists = format!("{host}/debian/dists/{suite}");
+            for path in [
+                format!("{dists}/InRelease"),
+                format!("{dists}/main/binary-amd64/Packages"),
+                format!("{dists}/main/binary-amd64/by-hash/SHA256/{packages}"),
+            ] {
+                assert!(paths.iter().any(|(served, _, _)| *served == path), "{path}");
+            }
+        }
+        let curl = entries
+            .iter()
+            .find(|entry| entry.package == "curl")
+            .unwrap();
+        let path = format!("{host}/debian/{}", curl.filename);
+        assert!(paths.iter().any(|(served, _, _)| *served == path), "{path}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

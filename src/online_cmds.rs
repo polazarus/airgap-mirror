@@ -576,10 +576,7 @@ pub(crate) fn plan(online: &Online, reference_time: &str) -> Result<Vec<String>,
         let built = match repository {
             Repository::Http(http) => plan_http(online, http)?,
             Repository::Cargo(cargo) => crate::cargo_sync::plan(online, cargo)?,
-            Repository::Apt(apt) => Built::Skip(format!(
-                "{}: apt snapshots come with task B7; `agm sync` fetches the metadata",
-                apt.id
-            )),
+            Repository::Apt(apt) => crate::apt_sync::plan(online, apt)?,
         };
         let planned = match built {
             Built::Skip(line) => {

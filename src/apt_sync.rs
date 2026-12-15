@@ -983,6 +983,159 @@ fn save_selection(
         .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
+/// `agm plan` for an apt view (B7): the snapshot of its selection, every
+/// suite under its archive's base URL and every `also` name, with the
+/// `by-hash` names of its indexes and its `pool/` files
+/// (`agm_src_apt::plan_snapshot`); a `snapshot/2` root naming the upstream
+/// and the suites served (protocol §3.1).
+///
+/// # Errors
+/// Returns the message for stderr when the selection cannot be read or does
+/// not match the configuration, or a file it names is not in the store.
+pub(crate) fn plan(
+    online: &Online,
+    repository: &AptRepository,
+) -> Result<crate::online_cmds::Built, String> {
+    use crate::online_cmds::{Built, Planned};
+    let path = online.selection_path(&repository.id);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Built::Skip(format!(
+                "{}: nothing synced yet; run `agm sync`",
+                repository.id
+            )));
+        }
+        Err(error) => return Err(format!("reading {}: {error}", path.display())),
+    };
+    let where_ = path.display().to_string();
+    let suites = read_selection(&text, repository).map_err(|error| format!("{where_}: {error}"))?;
+    let planned = agm_src_apt::plan_snapshot(&suites)
+        .map_err(|error| format!("{}: {error}", repository.id))?;
+    let mut files = Vec::with_capacity(planned.len());
+    for file in planned {
+        let hash = Hash::from_hex(&file.sha256).map_err(|error| format!("{where_}: {error}"))?;
+        let held = online
+            .store
+            .size(&hash)
+            .map_err(|error| error.to_string())?;
+        if held != Some(file.size) {
+            return Err(format!(
+                "{}: {} is not in the store; run `agm sync` before `agm plan`",
+                repository.id, file.path
+            ));
+        }
+        files.push(agm_core::build::SnapshotFile {
+            path: file.path,
+            hash,
+            size: file.size,
+        });
+    }
+    let pool: usize = suites.iter().map(|suite| suite.pool.len()).sum();
+    Ok(Built::Go(Planned {
+        upstream_point: Hash::of(text.as_bytes()).to_hex(),
+        note: format!(" ({} suites, {pool} pool files)", suites.len()),
+        files,
+        kind: agm_core::root::Kind::Apt,
+        view: Some(agm_core::root::View {
+            upstream: repository.upstream.clone(),
+            suites: agm_src_apt::served_suites(&suites),
+        }),
+    }))
+}
+
+/// The suites of a selection document (`apt-selection/1`, written by
+/// [`save_selection`]), each with every name its archive is served under,
+/// from the configuration. Strict: every field known, the repository and
+/// upstream the configured ones, every archive a configured one.
+fn read_selection(
+    text: &str,
+    repository: &AptRepository,
+) -> Result<Vec<agm_src_apt::SyncedSuite>, String> {
+    use serde_json::Value;
+    fn object<'a>(
+        value: &'a Value,
+        what: &str,
+        fields: &[&str],
+    ) -> Result<&'a serde_json::Map<String, Value>, String> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| format!("{what}: not an object"))?;
+        if let Some(key) = object.keys().find(|key| !fields.contains(&key.as_str())) {
+            return Err(format!("{what}: unknown field {key:?}"));
+        }
+        Ok(object)
+    }
+    fn string(object: &serde_json::Map<String, Value>, field: &str) -> Result<String, String> {
+        object
+            .get(field)
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .ok_or_else(|| format!("{field} is missing or not a string"))
+    }
+    fn files(value: Option<&Value>, what: &str) -> Result<Vec<agm_src_apt::PlanFile>, String> {
+        let list = value
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("{what} is missing"))?;
+        list.iter()
+            .map(|file| {
+                let file = object(file, what, &["path", "sha256", "size"])?;
+                Ok(agm_src_apt::PlanFile {
+                    path: string(file, "path")?,
+                    sha256: string(file, "sha256")?,
+                    size: file
+                        .get("size")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| format!("{what}: size is missing"))?,
+                })
+            })
+            .collect()
+    }
+    let value = cjson::from_cjson(text).map_err(|error| error.to_string())?;
+    let top = object(
+        &value,
+        "the selection",
+        &["agm", "mode", "repository", "suites", "upstream"],
+    )?;
+    if string(top, "agm")? != SELECTION_FORMAT {
+        return Err(format!("not an {SELECTION_FORMAT}"));
+    }
+    if string(top, "repository")? != repository.id
+        || string(top, "upstream")? != repository.upstream
+    {
+        return Err("written for another repository or upstream".to_string());
+    }
+    let mut suites = Vec::new();
+    for suite in top
+        .get("suites")
+        .and_then(Value::as_array)
+        .ok_or("suites is missing")?
+    {
+        let suite = object(
+            suite,
+            "a suite",
+            &["archive", "release", "suite", "files", "pool"],
+        )?;
+        let archive = string(suite, "archive")?;
+        let name = string(suite, "suite")?;
+        let configured = repository
+            .dist_sets
+            .iter()
+            .flat_map(|set| &set.archives)
+            .find(|candidate| candidate.url == archive && candidate.suites.contains(&name))
+            .ok_or_else(|| format!("{archive} {name}: not in the configuration; run `agm sync`"))?;
+        let mut archives = vec![archive];
+        archives.extend(configured.also.iter().cloned());
+        suites.push(agm_src_apt::SyncedSuite {
+            archives,
+            suite: name,
+            files: files(suite.get("files"), "files")?,
+            pool: files(suite.get("pool"), "pool")?,
+        });
+    }
+    Ok(suites)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1553,6 +1706,85 @@ mod tests {
             archive,
             |_| Ok(free),
         )
+    }
+
+    /// B7: a synced view plans a `snapshot/2` root naming its upstream and
+    /// suites, whose tree serves `dists/` as synced, each index under its
+    /// `by-hash` name, and the `pool/` files; the metadata travels
+    /// structural, the `.deb` files as payload; a second plan is unchanged.
+    #[test]
+    fn a_synced_view_plans_a_snapshot_that_serves_its_suite() {
+        use agm_serve::{Response, TreeView};
+        let (_dir, online, mut archive) =
+            full_and_subset("plan", &["curl", "libc6", "base-files", "unrelated"]);
+        let report = sync_all(&online, &mut archive).unwrap();
+        assert_eq!(report.failed, Vec::<String>::new());
+        let lines = crate::online_cmds::plan(&online, "2026-12-15T00:00:00Z").unwrap();
+        assert!(
+            lines.iter().any(|line| line.starts_with("deb: #1 ")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("(1 suites, 4 pool files)")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("(1 suites, 3 pool files)")),
+            "{lines:?}"
+        );
+        let root = online
+            .store
+            .snapshots("deb")
+            .unwrap()
+            .unwrap()
+            .latest()
+            .unwrap()
+            .root;
+        let text = String::from_utf8(online.store.get(&root).unwrap().unwrap()).unwrap();
+        let document = agm_core::root::Root::from_cjson(&text).unwrap();
+        assert_eq!(document.kind, agm_core::root::Kind::Apt);
+        assert_eq!(
+            document.view,
+            Some(agm_core::root::View {
+                upstream: "deb".to_string(),
+                suites: vec![format!("{BASE}/dists/stable")],
+            })
+        );
+        let structural = agm_export::declared_structural(&online.store, root).unwrap();
+        // Nothing changed upstream: nothing to record.
+        let again = crate::online_cmds::plan(&online, "2026-12-16T00:00:00Z").unwrap();
+        assert!(
+            again.contains(&"deb: unchanged at #1 (1 suites, 4 pool files)".to_string()),
+            "{again:?}"
+        );
+        // Served from the store, as a site would.
+        let store_dir = online.dir.join("store");
+        drop(online);
+        let store = std::sync::Arc::new(agm_core::store::Store::open(&store_dir).unwrap());
+        let view = TreeView::open(store, root).unwrap();
+        let packages = packages_gz();
+        let host = "archive.example.org";
+        let served = |path: &str| -> (Hash, bool) {
+            match view.lookup(host, path).unwrap() {
+                Response::File { hash, .. } => (hash, structural.contains(&hash)),
+                other => panic!("{path}: {other:?}"),
+            }
+        };
+        let inrelease = served("/debian/dists/stable/InRelease");
+        assert!(inrelease.1, "InRelease travels structural");
+        let index = served("/debian/dists/stable/main/binary-amd64/Packages.gz");
+        assert_eq!(index, (Hash::of(&packages), true));
+        let by_hash = served(&format!(
+            "/debian/dists/stable/main/binary-amd64/by-hash/SHA256/{}",
+            Hash::of(&packages).to_hex()
+        ));
+        assert_eq!(by_hash, index);
+        let deb = served("/debian/pool/main/curl_1.0-1_amd64.deb");
+        assert_eq!(deb, (Hash::of(b"curl.deb"), false));
     }
 
     #[test]

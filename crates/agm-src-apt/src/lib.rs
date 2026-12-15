@@ -11,8 +11,9 @@
 //!   file itself.
 //! - the `Packages` index of one component and architecture, one stanza
 //!   per package. [`parse_packages`] reads it.
-//! - the snapshot plan: [`plan_snapshot`] for the suite's metadata and
-//!   [`add_packages`] for the `pool/` files the indexes name.
+//! - the snapshot plan: [`plan_snapshot`] makes the served paths of the
+//!   suites a sync recorded ([`SyncedSuite`]): their metadata under every
+//!   archive name, with `by-hash` names, and their `pool/` files.
 //!
 //! A snapshot path starts with the host the file is served from, because
 //! the top level of a snapshot tree is the host name (protocol §3.3). A
@@ -110,6 +111,16 @@ pub enum Error {
         /// The field's value.
         value: String,
     },
+    /// A plan's archive is not an `https://` URL `agm_core::url` takes.
+    Archive {
+        /// The archive's URL.
+        url: String,
+    },
+    /// A plan would serve two different files at one path.
+    TwoFiles {
+        /// The path.
+        path: String,
+    },
     /// Two lines of the `SHA256` section name the same path.
     DuplicatePath {
         /// The 1-based line of the second one.
@@ -140,6 +151,8 @@ impl fmt::Display for Error {
                 f,
                 "package {package:?}: {field} {value:?} is not well formed"
             ),
+            Error::Archive { url } => write!(f, "archive {url:?}: not a plain https:// URL"),
+            Error::TwoFiles { path } => write!(f, "two different files at {path:?}"),
             Error::DuplicatePath { line, path } => {
                 write!(f, "line {line}: duplicate path {path:?}")
             }
@@ -643,94 +656,113 @@ fn source_file(text: &str, line: usize) -> Result<SourceFile, Error> {
 // snapshot plan
 // ---------------------------------------------------------------------------
 
-/// One raw file a snapshot carries (protocol §3.3).
+/// The files of `dists/<suite>/` that are not indexes: no `by-hash` name.
+const RELEASE_FILES: [&str; 3] = ["InRelease", "Release", "Release.gpg"];
+
+/// One file a snapshot carries, as the sync recorded it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanFile {
-    /// The path in the snapshot tree, starting with the host name.
+    /// Its path: below `dists/<suite>/` or the archive's base in a
+    /// [`SyncedSuite`], below the host in a plan.
     pub path: String,
-    /// The SHA-256 the content must have, when the `Release` file names it.
-    pub sha256: Option<String>,
-    /// The byte length, when the `Release` file names it.
-    pub size: Option<u64>,
+    /// Its SHA-256, as 64 lowercase hex characters.
+    pub sha256: String,
+    /// Its byte length.
+    pub size: u64,
 }
 
-/// The raw files of one apt snapshot and its `.agm-names` content
-/// (protocol §3.3).
+/// One suite as the sync recorded it (B4, B6): what its snapshot carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AptPlan {
-    /// The files, sorted by path.
+pub struct SyncedSuite {
+    /// The archive's base URLs, `https://` without a trailing `/`: the one
+    /// it was fetched from, then every other name it is served under
+    /// (`also`, `docs/refs/apt.md` §4.7).
+    pub archives: Vec<String>,
+    /// The suite, the directory below `dists/`, as configured (`trixie`).
+    pub suite: String,
+    /// The files below `dists/<suite>/`: `InRelease`, `Release` and
+    /// `Release.gpg` when served, and every index carried, one variant each.
     pub files: Vec<PlanFile>,
-    /// Every package name of the `Packages` indexes added, sorted and
-    /// unique, for the `.agm-names` leaf.
-    pub names: Vec<String>,
+    /// The `pool/` files, each at its `Filename` below the archive's base.
+    pub pool: Vec<PlanFile>,
 }
 
-/// Plan the metadata of one suite on one archive host (protocol §3.3).
+/// The files of an apt snapshot (B7, protocol §3.3): for every suite and
+/// every name its archive is served under, `<host>/<base>/dists/<suite>/`
+/// with its files as synced, each index also at
+/// `<dir>/by-hash/SHA256/<hex>`, and the `pool/` files below the base.
+/// Sorted by path, each path once.
 ///
-/// The plan holds `dists/<suite>/InRelease`, `dists/<suite>/Release` and
-/// every index the `SHA256` section names as `dists/<suite>/<path>`, all
-/// below `host` and sorted by path. An index's hash and size come from the
-/// `Release` file; the two files themselves have neither, so their
-/// [`PlanFile::sha256`] and [`PlanFile::size`] are `None`.
+/// apt asks `by-hash` for the strongest hash `Release` lists, which is
+/// SHA256 on every archive of `docs/refs/apt.md` §1 (none lists SHA512),
+/// so only SHA256 names are made; they are the same blobs, no extra space.
 ///
-/// [`AptPlan::names`] is empty until [`add_packages`] reads an index. The
-/// caller adds the `pool/` files of each component and architecture it
-/// mirrors with [`add_packages`], once per archive host.
-#[must_use]
-pub fn plan_snapshot(host: &str, release: &ReleaseFile) -> AptPlan {
-    let base = format!("{host}/dists/{}", release.suite);
-    let mut files = Vec::with_capacity(2 + release.indexes.len());
-    for name in ["InRelease", "Release"] {
-        files.push(PlanFile {
-            path: format!("{base}/{name}"),
-            sha256: None,
-            size: None,
-        });
-    }
-    for index in &release.indexes {
-        files.push(PlanFile {
-            path: format!("{base}/{}", index.path),
-            sha256: Some(index.sha256.clone()),
-            size: Some(index.size),
-        });
-    }
-    files.sort_by(|left, right| left.path.cmp(&right.path));
-    AptPlan {
-        files,
-        names: Vec::new(),
-    }
-}
-
-/// Add the `pool/` files of a `Packages` index to a plan (protocol §3.3).
-///
-/// Each entry adds `<host>/<Filename>` below `host`, with the entry's hash
-/// and size. A leading `/` in `Filename` is stripped; apt writes the path
-/// relative to the archive root either way. A path the plan already has is
-/// added once, because a package of architecture `all` appears in the
-/// `Packages` index of every architecture. The `Package` names are
-/// collected in [`AptPlan::names`], sorted and unique.
-///
-/// A dist set spans hosts: the caller adds the indexes of `bookworm` from
-/// `deb.debian.org` with that host, and the indexes of
-/// `bookworm-security` from `security.debian.org` with that one, so every
-/// host serves its own `pool/`. The plan stays sorted by path.
-pub fn add_packages(plan: &mut AptPlan, packages: &[PackageEntry], host: &str) {
-    let mut present: BTreeSet<String> = plan.files.iter().map(|file| file.path.clone()).collect();
-    let mut names: BTreeSet<String> = plan.names.iter().cloned().collect();
-    for entry in packages {
-        let filename = entry.filename.trim_start_matches('/');
-        let path = format!("{host}/{filename}");
-        if present.insert(path.clone()) {
-            plan.files.push(PlanFile {
-                path,
-                sha256: Some(entry.sha256.clone()),
-                size: Some(entry.size),
-            });
+/// # Errors
+/// Returns [`Error::Archive`] for an archive URL `agm_core::url` refuses,
+/// and [`Error::TwoFiles`] when two files with different contents would be
+/// served at one path.
+pub fn plan_snapshot(suites: &[SyncedSuite]) -> Result<Vec<PlanFile>, Error> {
+    let mut files: BTreeMap<String, PlanFile> = BTreeMap::new();
+    let mut add = |path: String, file: &PlanFile| -> Result<(), Error> {
+        if let Some(existing) = files.get(&path) {
+            if existing.sha256 != file.sha256 {
+                return Err(Error::TwoFiles { path });
+            }
+            return Ok(());
         }
-        names.insert(entry.package.clone());
+        files.insert(
+            path.clone(),
+            PlanFile {
+                path,
+                sha256: file.sha256.clone(),
+                size: file.size,
+            },
+        );
+        Ok(())
+    };
+    for suite in suites {
+        for archive in &suite.archives {
+            let base = agm_core::url::served_path(archive).map_err(|_| Error::Archive {
+                url: archive.clone(),
+            })?;
+            let dists = format!("{base}/dists/{}", suite.suite);
+            for file in &suite.files {
+                add(format!("{dists}/{}", file.path), file)?;
+                if RELEASE_FILES.contains(&file.path.as_str()) {
+                    continue;
+                }
+                let by_hash = match file.path.rsplit_once('/') {
+                    Some((dir, _)) => format!("{dists}/{dir}/by-hash/SHA256/{}", file.sha256),
+                    None => format!("{dists}/by-hash/SHA256/{}", file.sha256),
+                };
+                add(by_hash, file)?;
+            }
+            for file in &suite.pool {
+                add(
+                    format!("{base}/{}", file.path.trim_start_matches('/')),
+                    file,
+                )?;
+            }
+        }
     }
-    plan.files.sort_by(|left, right| left.path.cmp(&right.path));
-    plan.names = names.into_iter().collect();
+    Ok(files.into_values().collect())
+}
+
+/// The suites a snapshot serves, as its root names them (protocol §3.1,
+/// B20, B24): `<archive>/dists/<suite>` for every suite under every name
+/// its archive is served under, sorted, each once.
+#[must_use]
+pub fn served_suites(suites: &[SyncedSuite]) -> Vec<String> {
+    let served: BTreeSet<String> = suites
+        .iter()
+        .flat_map(|suite| {
+            suite
+                .archives
+                .iter()
+                .map(move |archive| format!("{archive}/dists/{}", suite.suite))
+        })
+        .collect();
+    served.into_iter().collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -740,6 +772,118 @@ pub fn add_packages(plan: &mut AptPlan, packages: &[PackageEntry], host: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan_file(path: &str, tag: &str, size: u64) -> PlanFile {
+        PlanFile {
+            path: path.to_string(),
+            sha256: digest(tag),
+            size,
+        }
+    }
+
+    /// `trixie` of `deb.debian.org/debian`, also served as `ftp.debian.org`.
+    fn trixie() -> SyncedSuite {
+        SyncedSuite {
+            archives: vec![
+                "https://deb.debian.org/debian".to_string(),
+                "https://ftp.debian.org/debian".to_string(),
+            ],
+            suite: "trixie".to_string(),
+            files: vec![
+                plan_file("InRelease", "inrelease", 10),
+                plan_file("Release", "release", 9),
+                plan_file("Release.gpg", "gpg", 8),
+                plan_file("main/binary-amd64/Packages.xz", "packages", 7),
+                plan_file("Contents-amd64.gz", "contents", 6),
+            ],
+            pool: vec![plan_file("pool/main/c/curl/curl_1_amd64.deb", "curl", 5)],
+        }
+    }
+
+    #[test]
+    fn a_plan_serves_each_suite_under_every_name_with_by_hash_and_pool() {
+        let plan = plan_snapshot(&[trixie()]).unwrap();
+        let mut expected = Vec::new();
+        for host in ["deb.debian.org", "ftp.debian.org"] {
+            let dists = format!("{host}/debian/dists/trixie");
+            expected.extend([
+                (format!("{dists}/Contents-amd64.gz"), "contents"),
+                (format!("{dists}/InRelease"), "inrelease"),
+                (format!("{dists}/Release"), "release"),
+                (format!("{dists}/Release.gpg"), "gpg"),
+                (
+                    format!("{dists}/by-hash/SHA256/{}", digest("contents")),
+                    "contents",
+                ),
+                (format!("{dists}/main/binary-amd64/Packages.xz"), "packages"),
+                (
+                    format!(
+                        "{dists}/main/binary-amd64/by-hash/SHA256/{}",
+                        digest("packages")
+                    ),
+                    "packages",
+                ),
+                (
+                    format!("{host}/debian/pool/main/c/curl/curl_1_amd64.deb"),
+                    "curl",
+                ),
+            ]);
+        }
+        expected.sort();
+        let got: Vec<(String, String)> = plan
+            .iter()
+            .map(|file| (file.path.clone(), file.sha256.clone()))
+            .collect();
+        let expected: Vec<(String, String)> = expected
+            .into_iter()
+            .map(|(path, tag)| (path, digest(tag)))
+            .collect();
+        assert_eq!(got, expected);
+        assert_eq!(
+            plan.iter()
+                .find(|file| file.path.contains("/pool/"))
+                .unwrap()
+                .size,
+            5
+        );
+        assert_eq!(
+            served_suites(&[trixie()]),
+            [
+                "https://deb.debian.org/debian/dists/trixie",
+                "https://ftp.debian.org/debian/dists/trixie"
+            ]
+        );
+    }
+
+    #[test]
+    fn two_suites_share_their_pool_and_conflicts_are_refused() {
+        // `trixie-updates` on the same archive: a `.deb` both list is
+        // planned once.
+        let mut updates = trixie();
+        updates.suite = "trixie-updates".to_string();
+        let plan = plan_snapshot(&[trixie(), updates.clone()]).unwrap();
+        let debs = plan
+            .iter()
+            .filter(|file| file.path.contains("/pool/"))
+            .count();
+        assert_eq!(debs, 2, "once per name");
+        // The same path with another content is an error, not a choice.
+        updates.pool[0].sha256 = digest("other");
+        assert_eq!(
+            plan_snapshot(&[trixie(), updates]),
+            Err(Error::TwoFiles {
+                path: "deb.debian.org/debian/pool/main/c/curl/curl_1_amd64.deb".to_string()
+            })
+        );
+        let mut bad = trixie();
+        bad.archives = vec!["http://deb.debian.org/debian".to_string()];
+        assert_eq!(
+            plan_snapshot(&[bad]),
+            Err(Error::Archive {
+                url: "http://deb.debian.org/debian".to_string()
+            })
+        );
+    }
 
     const SHA: &str = "0af449bf29675c37a4c6e8eea44e731563bfb3b2d9c1f521529a255a6b40529b";
 
@@ -904,44 +1048,6 @@ SHA256:
                 },
             ]
         );
-    }
-
-    #[test]
-    fn plan_snapshot_lists_inrelease_release_and_the_indexes() {
-        let plan = plan_snapshot("deb.debian.org", &release());
-        let paths: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
-        assert_eq!(
-            paths,
-            vec![
-                "deb.debian.org/dists/stable/InRelease",
-                "deb.debian.org/dists/stable/Release",
-                "deb.debian.org/dists/stable/main/binary-amd64/Packages",
-                "deb.debian.org/dists/stable/main/binary-arm64/Packages",
-            ]
-        );
-        assert_eq!(plan.files[0].sha256, None);
-        assert_eq!(plan.files[0].size, None);
-        assert_eq!(plan.files[1].sha256, None);
-        assert_eq!(plan.files[1].size, None);
-        assert_eq!(plan.files[2].sha256, Some(digest("Packages-amd64")));
-        assert_eq!(plan.files[2].size, Some(1024));
-        assert_eq!(plan.files[3].sha256, Some(digest("Packages-arm64")));
-        assert_eq!(plan.files[3].size, Some(2048));
-        assert_eq!(plan.names, Vec::<String>::new());
-    }
-
-    #[test]
-    fn every_plan_path_starts_with_the_host_and_has_no_colon() {
-        let plan = plan_snapshot("security.debian.org", &release());
-        assert!(!plan.files.is_empty(), "the plan has dists files");
-        for file in &plan.files {
-            assert!(
-                file.path.starts_with("security.debian.org/"),
-                "path {:?} lacks the host",
-                file.path
-            );
-            assert!(!file.path.contains(':'), "path {:?} has a colon", file.path);
-        }
     }
 
     #[test]
@@ -1115,116 +1221,6 @@ SHA256: {}
         );
         assert_eq!(packages[1].sha256, digest("bash.deb"));
         assert_eq!(packages[1].size, 1_500_000);
-    }
-
-    #[test]
-    fn add_packages_adds_the_pool_files_and_the_names() {
-        let packages = parse_packages(&packages_text()).expect("the index parses");
-        let mut plan = plan_snapshot("deb.debian.org", &release());
-        add_packages(&mut plan, &packages, "deb.debian.org");
-        let libc6 = plan
-            .files
-            .iter()
-            .find(|file| file.path.ends_with("libc6_2.41-12_amd64.deb"))
-            .expect("the plan has libc6");
-        assert_eq!(
-            libc6.path,
-            "deb.debian.org/pool/main/g/glibc/libc6_2.41-12_amd64.deb"
-        );
-        assert_eq!(libc6.sha256, Some(digest("libc6.deb")));
-        assert_eq!(libc6.size, Some(2_848_120));
-        let bash = plan
-            .files
-            .iter()
-            .find(|file| file.path.ends_with("bash_5.2.37-2_all.deb"))
-            .expect("the plan has bash");
-        assert_eq!(
-            bash.path,
-            "deb.debian.org/pool/main/b/bash/bash_5.2.37-2_all.deb"
-        );
-        assert_eq!(bash.sha256, Some(digest("bash.deb")));
-        assert_eq!(bash.size, Some(1_500_000));
-        assert_eq!(plan.names, vec!["bash".to_string(), "libc6".to_string()]);
-        // A package of architecture `all` in every architecture's index
-        // still adds one file.
-        let files = plan.files.len();
-        add_packages(&mut plan, &packages, "deb.debian.org");
-        assert_eq!(plan.files.len(), files);
-        assert!(
-            plan.files
-                .windows(2)
-                .all(|pair| pair[0].path < pair[1].path)
-        );
-    }
-
-    #[test]
-    fn add_packages_keeps_a_host_per_archive() {
-        let main = [PackageEntry {
-            package: "libc6".to_string(),
-            version: "2.41-12".to_string(),
-            architecture: "amd64".to_string(),
-            filename: "pool/main/g/glibc/libc6_2.41-12_amd64.deb".to_string(),
-            sha256: digest("libc6.deb"),
-            size: 2_848_120,
-            relations: Relations::default(),
-        }];
-        let updates = [
-            PackageEntry {
-                package: "libc6".to_string(),
-                version: "2.41-12+deb13u1".to_string(),
-                architecture: "amd64".to_string(),
-                filename: "/pool/updates/main/g/glibc/libc6_2.41-12+deb13u1_amd64.deb".to_string(),
-                sha256: digest("libc6-updates.deb"),
-                size: 2_849_000,
-                relations: Relations::default(),
-            },
-            PackageEntry {
-                package: "bash".to_string(),
-                version: "5.2.37-2+b1".to_string(),
-                architecture: "amd64".to_string(),
-                filename: "/pool/updates/main/b/bash/bash_5.2.37-2+b1_amd64.deb".to_string(),
-                sha256: digest("bash-updates.deb"),
-                size: 1_500_100,
-                relations: Relations::default(),
-            },
-        ];
-        let mut plan = plan_snapshot("deb.debian.org", &release());
-        add_packages(&mut plan, &main, "deb.debian.org");
-        add_packages(&mut plan, &updates, "security.debian.org");
-        let security_paths: Vec<&str> = plan
-            .files
-            .iter()
-            .map(|file| file.path.as_str())
-            .filter(|path| path.starts_with("security.debian.org/"))
-            .collect();
-        assert_eq!(
-            security_paths,
-            vec![
-                "security.debian.org/pool/updates/main/b/bash/bash_5.2.37-2+b1_amd64.deb",
-                "security.debian.org/pool/updates/main/g/glibc/libc6_2.41-12+deb13u1_amd64.deb",
-            ]
-        );
-        assert!(
-            plan.files
-                .iter()
-                .any(|file| file.path == "deb.debian.org/pool/main/g/glibc/libc6_2.41-12_amd64.deb")
-        );
-        // The two indexes share names: one entry each, sorted.
-        assert_eq!(plan.names, vec!["bash".to_string(), "libc6".to_string()]);
-        for file in &plan.files {
-            assert!(
-                file.path.starts_with("deb.debian.org/")
-                    || file.path.starts_with("security.debian.org/"),
-                "path {:?} lacks a host",
-                file.path
-            );
-            assert!(!file.path.contains(':'), "path {:?} has a colon", file.path);
-        }
-        assert!(
-            plan.files
-                .windows(2)
-                .all(|pair| pair[0].path < pair[1].path)
-        );
     }
 
     #[test]

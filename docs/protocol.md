@@ -222,7 +222,7 @@ count × entry, sorted by name bytes, strictly increasing:
 - **Structural leaves:** besides every `.agm-` leaf, a source declares which raw upstream files are structural (§2). They travel in `meta/` with the tree (§5.2), so a scanner that removes payload files leaves holes, never a snapshot that cannot be read.
   - `cargo`: every leaf under `index.crates.io` (`config.json` and the index files). The `.crate` files are payload, on whichever host `base_url` names;
   - `http`: none;
-  - `apt`: every leaf under `dists/` (`InRelease`, `Release`, `Release.gpg` and the indexes); the `pool/` files are payload;
+  - `apt`: every leaf under `dists/` (`InRelease`, `Release`, `Release.gpg`, the indexes and their `by-hash/` names); the `pool/` files are payload, also a `pool/` below `dists/`, where Docker keeps its `.deb` files (`docs/refs/apt.md` §6);
   - the other source types declare theirs with their phase.
 - **Filtered paths:** a source declares the paths whose served content is derived offline. Only the overlay answers there; the raw upstream file is never served (§12).
   - `cargo`: everything under `index.crates.io` except `config.json`;
