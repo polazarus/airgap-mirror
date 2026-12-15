@@ -46,7 +46,7 @@ Both mirror whole registries or explicit lists and serve them under a host of th
 - `.crate` files are payload, fetched once by `cksum` whatever their URL (DESIGN §3.5): one in the store is not asked again (B19), as a published version never changes (§2). Index files change, so each sync asks for them, with validators, once for all the views of the upstream.
 - `.agm-names` from the dump, at most once per `names_refresh` (A7, DESIGN §9.5).
 - A yanked version is carried when a lockfile or a pin names it (DESIGN §7.3).
-- Views of one crates.io upstream all serve `index.crates.io` and `static.crates.io`, so a site takes one of them; a view's root names its upstream (`snapshot/2`, protocol §3.1; B20).
+- Every cargo repository serves `index.crates.io` and `static.crates.io`, so a site takes one of them, whatever their upstreams; a view's root names its upstream (`snapshot/2`, protocol §3.1; B20, B24).
 
 ## 6. Checking against the real thing
 

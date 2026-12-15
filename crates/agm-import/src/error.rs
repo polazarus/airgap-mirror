@@ -48,9 +48,9 @@ pub enum Error {
         repository: String,
         /// The subscribed repository it overlaps.
         other: String,
-        /// Their upstream.
-        upstream: String,
-        /// The suites both would serve; empty for the whole upstream.
+        /// Their kind, as the root names it.
+        kind: String,
+        /// The suites both would serve; empty for their whole index.
         suites: Vec<String>,
     },
     /// The blob is not in the staging area.
@@ -110,13 +110,13 @@ impl fmt::Display for Error {
             Error::ViewOverlap {
                 repository,
                 other,
-                upstream,
+                kind,
                 suites,
             } => {
                 let what = if suites.is_empty() {
-                    format!("upstream {upstream}")
+                    format!("the same {kind} index")
                 } else {
-                    format!("{} of upstream {upstream}", suites.join(" "))
+                    suites.join(" ")
                 };
                 write!(
                     f,

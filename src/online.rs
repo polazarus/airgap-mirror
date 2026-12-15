@@ -831,12 +831,6 @@ impl Config {
             let repository = view(&id, table, &upstreams)?;
             repositories.insert(id, repository);
         }
-        crate::upstream::check_ownership(upstreams.values().filter_map(
-            |upstream| match upstream {
-                Upstream::Apt(apt) => Some(apt),
-                Upstream::Cargo(_) => None,
-            },
-        ))?;
         for (name, channel) in &file.channel {
             if !agm_core::root::is_repository_id(name) {
                 return Err(format!("channel name {name:?} is not a valid key"));
@@ -1669,6 +1663,20 @@ base_url  = "https://static.crates.io"
     }
 
     #[test]
+    fn two_upstreams_may_carry_one_suite() {
+        // A site serves a suite from one repository, whoever downloaded it:
+        // the import refuses the second (B24), not the configuration.
+        let text = format!(
+            "{}\n[upstream.security]\nkind = \"apt\"\narchives = [{{ url = \
+             \"https://security.debian.org/debian-security\", suites = [\"trixie-security\"] }}]\n\
+             components = [\"main\"]\narch = [\"amd64\"]\nkeyring = \"k\"\n",
+            design_example()
+        );
+        let config = Config::parse(&text).expect("parse");
+        assert!(config.upstreams.contains_key("security"));
+    }
+
+    #[test]
     fn the_design_example_parses_and_prints_its_suites() {
         let config = Config::parse(&design_example()).expect("parse");
         assert_eq!(
@@ -1706,7 +1714,7 @@ base_url  = "https://static.crates.io"
     }
 
     #[test]
-    fn a_view_only_narrows_and_a_suite_has_one_upstream() {
+    fn a_view_only_narrows_its_upstream() {
         let base = design_example();
         for (from, to, expected) in [
             (
@@ -1759,32 +1767,12 @@ base_url  = "https://static.crates.io"
                 "from = \"ubuntu\"\nreleases = [\"noble\"]\nbudget = \"1GiB\"",
                 "phase 2c",
             ),
-            (
-                "url = \"https://packages.microsoft.com/repos/code\", suites = [\"stable\"]",
-                "url = \"https://deb.debian.org/debian\", suites = [\"trixie-updates\"]",
-                "suite trixie-updates of https://deb.debian.org/debian is in upstreams debian and \
-                 vscode",
-            ),
         ] {
             assert_eq!(base.matches(from).count().min(1), 1, "{from}");
             let text = base.replacen(from, to, 1);
             let error = Config::parse(&text).expect_err(to);
             assert!(error.contains(expected), "{to}: {error}");
         }
-        // The Debian security suite under its other host, in another upstream.
-        let text = format!(
-            "{base}\n[upstream.mirror]\nkind = \"apt\"\narchives = [{{ url = \
-             \"https://security.debian.org/debian-security\", suites = [\"trixie-security\"] }}]\n\
-             components = [\"main\"]\narch = [\"amd64\"]\nkeyring = \"k\"\n"
-        );
-        let error = Config::parse(&text).expect_err("two owners");
-        assert!(
-            error.contains(
-                "trixie-security of https://security.debian.org/debian-security is in \
-                            upstreams debian and mirror"
-            ),
-            "{error}"
-        );
         // A repository without `from` is its own upstream: the names collide.
         let text = format!("{base}\n{APT}").replace("[repository.debian]", "[repository.ubuntu]");
         let error = Config::parse(&text).expect_err("collision");

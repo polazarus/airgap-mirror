@@ -235,24 +235,6 @@ impl AptUpstream {
         }
         Ok(sets)
     }
-
-    /// Every suite the upstream carries, under each of its base URLs:
-    /// `(base URL, suite)`. A suite a release override drops is not one.
-    pub(crate) fn owned_suites(&self) -> Vec<(String, String)> {
-        let mut owned = Vec::new();
-        // `apt_upstream` expanded every release already.
-        let sets = self
-            .dist_sets(&self.id, None, &Narrowing::default())
-            .unwrap_or_default();
-        for archive in sets.iter().flat_map(|set| &set.archives) {
-            for suite in &archive.suites {
-                for base in std::iter::once(&archive.url).chain(&archive.also) {
-                    owned.push((base.clone(), suite.clone()));
-                }
-            }
-        }
-        owned
-    }
 }
 
 /// `template` with `{release}` replaced by `release`.
@@ -649,31 +631,6 @@ fn subset(
     }
 }
 
-/// Refuse a suite carried by two upstreams, under any of their base URLs
-/// (decision 38): each `dists/<suite>` has one owner.
-///
-/// # Errors
-/// Returns a message naming the suite and both upstreams.
-pub(crate) fn check_ownership<'a>(
-    upstreams: impl IntoIterator<Item = &'a AptUpstream>,
-) -> Result<(), String> {
-    let mut owners: BTreeMap<(String, String), &str> = BTreeMap::new();
-    for upstream in upstreams {
-        for key in upstream.owned_suites() {
-            if let Some(owner) = owners.get(&key)
-                && *owner != upstream.id
-            {
-                return Err(format!(
-                    "suite {} of {} is in upstreams {owner} and {}; a suite has one upstream",
-                    key.1, key.0, upstream.id
-                ));
-            }
-            owners.insert(key, &upstream.id);
-        }
-    }
-    Ok(())
-}
-
 /// The lines `agm config show` prints for an apt upstream's dist sets.
 pub(crate) fn show_dist_sets(sets: &[DistSet], indent: &str) -> String {
     let mut text = String::new();
@@ -743,8 +700,6 @@ mod tests {
         assert_eq!(sets[0].arch, ["amd64", "arm64"]);
         assert_eq!(sets[1].archives[1].suites, ["trixie-security"]);
         assert_eq!(sets[1].arch, ["amd64"]);
-        // Per release, two suites under one base URL and one under two.
-        assert_eq!(upstream.owned_suites().len(), 2 * (2 + 2));
     }
 
     #[test]
@@ -820,25 +775,5 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("`releases` is missing"), "{error}");
-    }
-
-    #[test]
-    fn a_suite_has_one_upstream() {
-        let debian = upstream(DEBIAN).unwrap();
-        let mut security = upstream(
-            "kind = \"apt\"\narchives = [{ url = \"https://security.debian.org/debian-security\", \
-             suites = [\"trixie-security\"] }]\ncomponents = [\"main\"]\narch = [\"amd64\"]\n\
-             keyring = \"k\"\n",
-        )
-        .unwrap();
-        security.id = "security".to_string();
-        let error = check_ownership([&debian, &security]).unwrap_err();
-        assert_eq!(
-            error,
-            "suite trixie-security of https://security.debian.org/debian-security is in upstreams \
-             u and security; a suite has one upstream"
-        );
-        security.archives[0].suites = vec!["forky-security".to_string()];
-        check_ownership([&debian, &security]).unwrap();
     }
 }

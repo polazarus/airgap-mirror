@@ -524,7 +524,7 @@ impl ImportStore {
                     return Err(Error::ViewOverlap {
                         repository: repository.to_string(),
                         other,
-                        upstream: incoming.upstream().to_string(),
+                        kind: incoming.kind.as_str().to_string(),
                         suites,
                     });
                 }
@@ -1433,20 +1433,36 @@ mod tests {
                 .expect("state")
                 .is_none()
         );
-        // Cargo views of one upstream serve the same hosts: one per site.
+        // The same suite from another upstream: refused too, since the
+        // site serves a suite at its URL, whoever downloaded it (B24).
+        let error = apply(
+            "mirror-13",
+            &view_root("mirror-13", Kind::Apt, "mirror", &[TRIXIE]),
+            4,
+        )
+        .expect_err("the same suite from another upstream");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("would both serve {TRIXIE};")),
+            "{error}"
+        );
+        // Cargo serves one index host: one cargo repository per site,
+        // whatever upstreams they name.
         apply(
             "crates-io",
             &view_root("crates-io", Kind::Cargo, "crates", &[]),
-            4,
-        )
-        .expect("one cargo view");
-        let error = apply(
-            "crates-top",
-            &view_root("crates-top", Kind::Cargo, "crates", &[]),
             5,
         )
-        .expect_err("a second cargo view");
-        assert!(error.to_string().contains("upstream crates;"), "{error}");
+        .expect("one cargo view");
+        for (id, upstream, at) in [("crates-top", "crates", 6), ("crates-mirror", "mirror", 7)] {
+            let error = apply(id, &view_root(id, Kind::Cargo, upstream, &[]), at)
+                .expect_err("a second cargo repository");
+            assert!(
+                error.to_string().contains("serve the same cargo index;"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

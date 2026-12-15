@@ -346,13 +346,18 @@ impl Root {
     }
 
     /// What `self` and `other`, roots of two repositories, would both serve
-    /// on one site (decision 38, B20): `None` when they are views of
-    /// different upstreams, or apt views with no suite in common; else the
-    /// suites they share, empty when they share the whole upstream (other
-    /// kinds, or a root that names no suites).
+    /// on one site (decision 38, B24), whatever upstreams they name: `None`
+    /// when nothing; else the suites they share, empty when they share a
+    /// whole index.
+    ///
+    /// Two apt roots that list suites share the suite URLs both list. Other
+    /// roots of one kind share everything when they name the same upstream,
+    /// or when the kind serves one index on a fixed host (cargo, `PyPI`,
+    /// protocol §3.3), whatever their upstreams. Roots of different kinds
+    /// serve different paths.
     #[must_use]
     pub fn shared_with(&self, other: &Root) -> Option<Vec<String>> {
-        if self.repository == other.repository || self.upstream() != other.upstream() {
+        if self.repository == other.repository || self.kind != other.kind {
             return None;
         }
         let suites = |root: &Root| {
@@ -369,7 +374,9 @@ impl Root {
                     .collect();
                 (!shared.is_empty()).then_some(shared)
             }
-            _ => Some(Vec::new()),
+            _ => (self.upstream() == other.upstream()
+                || matches!(self.kind, Kind::Cargo | Kind::Pypi))
+            .then(Vec::new),
         }
     }
 
@@ -644,18 +651,31 @@ mod tests {
         assert_eq!(thirteen.shared_with(&twelve), None);
         assert_eq!(thirteen.shared_with(&dev), Some(vec![TRIXIE.to_string()]));
         assert_eq!(thirteen.shared_with(&thirteen), None, "itself");
-        // Another upstream never overlaps.
-        let mut ubuntu = apt_view("ubuntu", &[TRIXIE]);
-        ubuntu.view.as_mut().unwrap().upstream = "ubuntu".to_string();
-        assert_eq!(thirteen.shared_with(&ubuntu), None);
-        // A root that names no suites shares its whole upstream: a
-        // snapshot/1 root is its own upstream.
-        let own = Root {
-            repository: "debian".to_string(),
+        // The upstream does not matter: a suite is served at one URL.
+        let mut other = apt_view("debian-13-mirror", &[TRIXIE]);
+        other.view.as_mut().unwrap().upstream = "mirror".to_string();
+        assert_eq!(thirteen.shared_with(&other), Some(vec![TRIXIE.to_string()]));
+        // An apt root that names no suites shares its whole upstream.
+        let mut own = apt_view("debian", &[TRIXIE]);
+        own.view = None;
+        assert_eq!(thirteen.shared_with(&own), Some(Vec::new()));
+        own.repository = "ubuntu".to_string();
+        assert_eq!(thirteen.shared_with(&own), None, "another upstream");
+        // Two cargo roots share the one index host, whatever their upstreams;
+        // roots of different kinds never overlap.
+        let top = Root {
+            repository: "crates-top".to_string(),
             ..sample()
         };
-        assert_eq!(thirteen.shared_with(&own), Some(Vec::new()));
+        assert_eq!(sample().shared_with(&top), Some(Vec::new()));
         assert_eq!(sample().shared_with(&thirteen), None);
+        // Kinds that serve several indexes overlap only within one upstream.
+        let rustup = |repository: &str| Root {
+            repository: repository.to_string(),
+            kind: Kind::Rustup,
+            ..sample()
+        };
+        assert_eq!(rustup("stable").shared_with(&rustup("nightly")), None);
     }
 
     #[test]
