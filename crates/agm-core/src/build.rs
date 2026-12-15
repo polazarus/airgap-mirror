@@ -57,6 +57,9 @@ pub struct SnapshotSpec {
     pub parent: Option<Hash>,
     /// The files the snapshot serves.
     pub files: Vec<SnapshotFile>,
+    /// The upstream, when the repository is a view that names one
+    /// (decision 38): the root is then `snapshot/2`.
+    pub view: Option<crate::root::View>,
 }
 
 /// A snapshot-building error.
@@ -174,6 +177,7 @@ pub fn build_snapshot(store: &Store, spec: &SnapshotSpec) -> Result<Hash, Error>
         tree,
         files: totals.files,
         bytes: totals.bytes,
+        view: spec.view.clone(),
     };
     let text = document.to_cjson()?;
     let id = Hash::of(text.as_bytes());
@@ -356,6 +360,7 @@ mod tests {
             upstream_point: "fetch 2026-12-08".to_string(),
             parent: None,
             files,
+            view: None,
         }
     }
 

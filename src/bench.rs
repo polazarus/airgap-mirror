@@ -104,6 +104,7 @@ fn build(store: &Store, files: usize, large_mib: usize) -> (Hash, Vec<String>) {
             upstream_point: "bench".to_string(),
             parent: None,
             files: entries,
+            view: None,
         },
     )
     .unwrap();

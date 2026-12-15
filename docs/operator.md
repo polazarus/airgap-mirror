@@ -118,6 +118,7 @@ agm status --store /srv/agm-store
 
 - `init` creates the store and the site's CA, in `<store>/ca/`: `ca.pem`, `ca.key` (never leaves the site) and `trust-setup.txt`, the client instructions (§5). It prints the CA's fingerprint (`ca sha256 …`): write it down for the clients' administrators.
 - The first volume subscribes the site to its repositories; `agm subscribe` and `agm unsubscribe` change that later.
+  - A site takes one view of a suite (DESIGN §10): `debian-12` beside `debian-13`, never `debian-13` beside `debian-13-dev`, and one view of crates.io. When a seed carries several views of one upstream, the site starts the first and notes the others (`not started: view-overlap`). To choose another, run `agm subscribe <view>` before the first import. Two subscribed views that overlap fail the import, naming both: unsubscribe one.
 - `import` checks the signatures against the trust policy, stages the files, and applies every transition whose base the site has. One that waits for another (`waiting 1`) applies when that one arrives; `status` shows each repository's sequence number and live root.
 - With an `sqv` that knows ML-DSA (1.6 or later), the rest of `bootstrap/` can be checked too: `sqv --keyring signer.pgp SHA256SUMS.sig SHA256SUMS && sha256sum -c SHA256SUMS`.
 

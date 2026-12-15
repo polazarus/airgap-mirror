@@ -17,7 +17,7 @@ use agm_core::refs::Refs;
 use agm_core::report::{
     ArchiveName, Formats, Held, Import, ImportResult, Pending, Repair, Report, Scan, Wish,
 };
-use agm_core::root::{Kind, Root};
+use agm_core::root::{Kind, Root, View};
 use agm_core::store::Hash;
 use agm_core::tree::{Attr, BucketChild, Entry, EntryKind, Node};
 use agm_core::volume::Base;
@@ -220,6 +220,7 @@ fn snapshot_root_protocol_3_1_cjson_and_id() {
         tree: hash(HASH_B),
         files: 1_834_211,
         bytes: 212_345_678_901,
+        view: None,
     };
     let text = root.to_cjson().expect("the root is valid");
     assert_eq!(
@@ -235,6 +236,60 @@ fn snapshot_root_protocol_3_1_cjson_and_id() {
         Root::from_cjson(ROOT_CJSON).expect("the golden root parses"),
         root,
         "a root must round-trip through its CJSON"
+    );
+}
+
+/// The CJSON root of a view (protocol §3.1, `snapshot/2`): an apt view of
+/// upstream `debian` with its three suites, sorted bytewise.
+const ROOT_VIEW_CJSON: &str = concat!(
+    r#"{"agm":"snapshot/2","bytes":64096536,"created":"2026-12-08T19:47:50Z","#,
+    r#""files":1834,"kind":"apt","#,
+    r#""parent":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","#,
+    r#""repository":"debian-13","seq":3,"#,
+    r#""suites":["https://deb.debian.org/debian-security/dists/trixie-security","#,
+    r#""https://deb.debian.org/debian/dists/trixie","#,
+    r#""https://deb.debian.org/debian/dists/trixie-updates"],"#,
+    r#""tree":"202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f","#,
+    r#""upstream":"debian","upstream_point":"InRelease 2026-12-08"}"#,
+);
+
+/// `H(ROOT_VIEW_CJSON)`, computed apart (Python's `json.dumps` with sorted
+/// keys and no spaces, then SHA-256).
+const ROOT_VIEW_SHA256: &str = "ef76a8a92772a5182f897e607e6487be33d5e7337b51fd889d5396ffa0c67ed3";
+
+#[test]
+fn snapshot_root_of_a_view_protocol_3_1_cjson_and_id() {
+    let root = Root {
+        repository: "debian-13".to_string(),
+        kind: Kind::Apt,
+        seq: 3,
+        created: CREATED.to_string(),
+        upstream_point: "InRelease 2026-12-08".to_string(),
+        parent: Some(hash(HASH_A)),
+        tree: hash(HASH_B),
+        files: 1834,
+        bytes: 64_096_536,
+        view: Some(View {
+            upstream: "debian".to_string(),
+            suites: vec![
+                "https://deb.debian.org/debian-security/dists/trixie-security".to_string(),
+                "https://deb.debian.org/debian/dists/trixie".to_string(),
+                "https://deb.debian.org/debian/dists/trixie-updates".to_string(),
+            ],
+        }),
+    };
+    let text = root.to_cjson().expect("the root is valid");
+    assert_eq!(
+        text, ROOT_VIEW_CJSON,
+        "the view root differs from protocol §3.1"
+    );
+    assert_eq!(
+        root.id().expect("the root hashes").to_hex(),
+        ROOT_VIEW_SHA256
+    );
+    assert_eq!(
+        Root::from_cjson(ROOT_VIEW_CJSON).expect("the golden root parses"),
+        root
     );
 }
 

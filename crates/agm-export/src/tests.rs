@@ -101,6 +101,7 @@ fn fixture(files: &[(&str, &[u8])]) -> Fixture {
         tree,
         files: u64::try_from(files.len()).unwrap(),
         bytes: 0,
+        view: None,
     };
     let root_hash = source.put(root.to_cjson().unwrap().as_bytes());
     assert_eq!(root.id().unwrap(), root_hash);
@@ -157,6 +158,7 @@ fn root_with(
         tree,
         files: u64::try_from(leaves.len()).unwrap(),
         bytes: 0,
+        view: None,
     };
     (source.put(root.to_cjson().unwrap().as_bytes()), tree)
 }
@@ -771,6 +773,7 @@ fn root_over(source: &mut Memory, seq: u64, tree: Hash) -> Hash {
         tree,
         files: 0,
         bytes: 0,
+        view: None,
     };
     source.put(root.to_cjson().unwrap().as_bytes())
 }
@@ -966,6 +969,7 @@ fn scale_of_the_base_subtraction() {
         upstream_point: "index".to_string(),
         parent: (seq > 1).then(|| Hash::of(b"parent")),
         files,
+        view: None,
     };
     let base = build_snapshot(&store, &spec(1, files(0))).unwrap();
     let result = build_snapshot(&store, &spec(2, files(1))).unwrap();

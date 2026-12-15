@@ -39,6 +39,20 @@ pub enum Error {
     /// The repository history cannot record the transition's result: for
     /// example its snapshot time is not RFC 3339 UTC.
     History(String),
+    /// The transition's result is a view of the same upstream as a
+    /// subscribed repository's, and they would serve the same suites, or
+    /// the same upstream in full (decision 38, protocol §6.3): a site takes
+    /// one view of a suite.
+    ViewOverlap {
+        /// The repository of the transition.
+        repository: String,
+        /// The subscribed repository it overlaps.
+        other: String,
+        /// Their upstream.
+        upstream: String,
+        /// The suites both would serve; empty for the whole upstream.
+        suites: Vec<String>,
+    },
     /// The blob is not in the staging area.
     NotStaged(Hash),
     /// The root is not one of the repository's kept roots, so it cannot be
@@ -93,6 +107,23 @@ impl fmt::Display for Error {
             }
             Error::InvalidTransition(what) => write!(f, "invalid transition: {what}"),
             Error::History(what) => write!(f, "history error: {what}"),
+            Error::ViewOverlap {
+                repository,
+                other,
+                upstream,
+                suites,
+            } => {
+                let what = if suites.is_empty() {
+                    format!("upstream {upstream}")
+                } else {
+                    format!("{} of upstream {upstream}", suites.join(" "))
+                };
+                write!(
+                    f,
+                    "view-overlap: {repository} and {other} would both serve {what}; a site \
+                     takes one view of a suite: unsubscribe one of them"
+                )
+            }
             Error::NotStaged(hash) => write!(f, "the blob {hash} is not staged"),
             Error::NotKept { root } => write!(f, "the root {root} is not kept"),
             Error::UnknownRepository(repository) => {
@@ -125,6 +156,7 @@ impl std::error::Error for Error {
             Error::Store(error) => Some(error),
             Error::Cjson(error) => Some(error),
             Error::WaitingForBase(_)
+            | Error::ViewOverlap { .. }
             | Error::SeqMismatch { .. }
             | Error::InvalidTransition(_)
             | Error::History(_)

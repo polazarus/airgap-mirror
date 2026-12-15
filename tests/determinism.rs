@@ -76,6 +76,7 @@ fn build(
         upstream_point: "db-dump 2026-12-08".to_string(),
         parent,
         files: spec_files,
+        view: None,
     };
     build_snapshot(store, &spec).expect("build the snapshot")
 }
@@ -693,6 +694,7 @@ fn a_cargo_snapshot_is_byte_identical_across_runs() {
         upstream_point: Hash::of(b"selection").to_hex(),
         parent: None,
         files: files.clone(),
+        view: None,
     };
     let first = build_snapshot(&store, &spec()).expect("the first build");
     let second = build_snapshot(&store, &spec()).expect("the second build");

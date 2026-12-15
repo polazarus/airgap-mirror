@@ -511,6 +511,12 @@ pub(crate) fn plan(
             None => format!(" ({} crates, names from the index files)", selected.len()),
         },
         kind: agm_core::root::Kind::Cargo,
+        // A view names its upstream (decision 38); a repository that is
+        // its own upstream keeps `snapshot/1`.
+        view: (repository.upstream != repository.id).then(|| agm_core::root::View {
+            upstream: repository.upstream.clone(),
+            suites: Vec::new(),
+        }),
     }))
 }
 

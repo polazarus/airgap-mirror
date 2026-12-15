@@ -15,6 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use agm_core::history::{History, Snapshot};
+use agm_core::root::Root;
 use agm_core::store::{Hash, Store, WriteTxn};
 use agm_core::volume::{Base, Transition, Volume};
 
@@ -410,6 +411,9 @@ impl ImportStore {
         if !replay && !matches(&document, &transition.bases) {
             return Err(Error::WaitingForBase(base_roots(&transition.bases)));
         }
+        if !replay {
+            self.check_overlap(&transition.repository, &transition.result.root)?;
+        }
 
         let (blobs, holes) = staged_files(&self.store, &self.staging, transition)?;
         let mut missing: BTreeSet<Hash> = document.missing.iter().copied().collect();
@@ -491,6 +495,56 @@ impl ImportStore {
             activated: updated.live == Some(transition.result.root),
             missing: updated.missing,
         })
+    }
+
+    /// Refuse `result`, the next root of `repository`, when it is a view of
+    /// the same upstream as the root or the live root of another
+    /// subscribed repository and would serve one of its suites, or the
+    /// same upstream in full (decision 38, protocol §6.3). A root not
+    /// delivered yet, or of `snapshot/1`, names no upstream but its own.
+    fn check_overlap(&self, repository: &str, result: &Hash) -> Result<(), Error> {
+        let Some(incoming) = self.read_root(result)? else {
+            return Ok(());
+        };
+        let directory = self.root.join(STATE_DIR);
+        for other in state::repositories(&directory)? {
+            if other == repository {
+                continue;
+            }
+            let Some(document) = state::load(&directory, &other)? else {
+                continue;
+            };
+            let mut roots: Vec<Hash> = document.root.into_iter().chain(document.live).collect();
+            roots.dedup();
+            for root in roots {
+                let Some(theirs) = self.read_root(&root)? else {
+                    continue;
+                };
+                if let Some(suites) = incoming.shared_with(&theirs) {
+                    return Err(Error::ViewOverlap {
+                        repository: repository.to_string(),
+                        other,
+                        upstream: incoming.upstream().to_string(),
+                        suites,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The root document `hash`, from the main store or staging; `None`
+    /// when it is in neither or does not parse (activation checks it).
+    fn read_root(&self, hash: &Hash) -> Result<Option<Root>, Error> {
+        let bytes = match self.store.get(hash)? {
+            Some(bytes) => Some(bytes),
+            None => self.staging.read(hash)?,
+        };
+        Ok(bytes.and_then(|bytes| {
+            std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|text| Root::from_cjson(text).ok())
+        }))
     }
 
     /// Make `root` the live root of `repository` (protocol §7.2), with its
@@ -855,6 +909,7 @@ mod tests {
             tree,
             files: 1,
             bytes: size_of(leaf),
+            view: None,
         };
         let text = root.to_cjson().unwrap();
         let root_hash = Hash::of(text.as_bytes());
@@ -1270,6 +1325,128 @@ mod tests {
             fixture.store.live_root("git-rust").expect("live"),
             Some(root)
         );
+    }
+
+    /// A seed of `repository` to `root_text`, a root whose blob it carries.
+    fn seed_of(repository: &str, root_text: &str, at: u8) -> (Transition, Hash) {
+        let root = Hash::of(root_text.as_bytes());
+        let transition = transition_with(
+            repository,
+            vec![None],
+            Base { seq: 1, root },
+            vec![root],
+            vec![file(
+                &format!("files/aa/bb-root{at}.bin"),
+                root,
+                size_of(root_text.as_bytes()),
+            )],
+        );
+        (transition, root)
+    }
+
+    /// An empty directory node: its hash and bytes.
+    fn empty_tree() -> (Hash, Vec<u8>) {
+        let bytes = agm_core::tree::Node::Directory(Vec::new())
+            .encode()
+            .expect("a node");
+        (Hash::of(&bytes), bytes)
+    }
+
+    /// A root of a view of `upstream`, with `suites` for apt.
+    fn view_root(
+        repository: &str,
+        kind: agm_core::root::Kind,
+        upstream: &str,
+        suites: &[&str],
+    ) -> String {
+        agm_core::root::Root {
+            repository: repository.to_string(),
+            kind,
+            seq: 1,
+            created: CREATED.to_string(),
+            upstream_point: "test".to_string(),
+            parent: None,
+            tree: empty_tree().0,
+            files: 0,
+            bytes: 0,
+            view: Some(agm_core::root::View {
+                upstream: upstream.to_string(),
+                suites: suites.iter().map(ToString::to_string).collect(),
+            }),
+        }
+        .to_cjson()
+        .expect("a root")
+    }
+
+    #[test]
+    fn a_view_that_shares_a_suite_with_a_subscribed_view_is_refused() {
+        use agm_core::root::Kind;
+        const TRIXIE: &str = "https://deb.debian.org/debian/dists/trixie";
+        const BOOKWORM: &str = "https://deb.debian.org/debian/dists/bookworm";
+        let fixture = Fixture::open("views");
+        let (tree, node) = empty_tree();
+        fixture
+            .store
+            .store()
+            .insert(&tree, &node)
+            .expect("the tree");
+        let apply = |repository: &str, text: &str, at: u8| {
+            let (transition, root) = seed_of(repository, text, at);
+            fixture
+                .store
+                .stage_blob(&root, text.as_bytes())
+                .expect("stage");
+            fixture
+                .store
+                .apply(&volume(std::slice::from_ref(&transition)), &transition)
+        };
+        apply(
+            "debian-13",
+            &view_root("debian-13", Kind::Apt, "debian", &[TRIXIE]),
+            1,
+        )
+        .expect("the first view");
+        // Another release of the same upstream: no suite in common.
+        apply(
+            "debian-12",
+            &view_root("debian-12", Kind::Apt, "debian", &[BOOKWORM]),
+            2,
+        )
+        .expect("debian-12 beside debian-13");
+        // The same suite again, in another view: refused, naming both.
+        let error = apply(
+            "debian-13-dev",
+            &view_root("debian-13-dev", Kind::Apt, "debian", &[TRIXIE]),
+            3,
+        )
+        .expect_err("debian-13-dev beside debian-13");
+        assert!(
+            matches!(&error, Error::ViewOverlap { repository, other, suites, .. }
+                if repository == "debian-13-dev" && other == "debian-13" && suites == &[TRIXIE]),
+            "{error}"
+        );
+        assert!(error.to_string().starts_with("view-overlap: "), "{error}");
+        assert!(
+            fixture
+                .store
+                .state("debian-13-dev")
+                .expect("state")
+                .is_none()
+        );
+        // Cargo views of one upstream serve the same hosts: one per site.
+        apply(
+            "crates-io",
+            &view_root("crates-io", Kind::Cargo, "crates", &[]),
+            4,
+        )
+        .expect("one cargo view");
+        let error = apply(
+            "crates-top",
+            &view_root("crates-top", Kind::Cargo, "crates", &[]),
+            5,
+        )
+        .expect_err("a second cargo view");
+        assert!(error.to_string().contains("upstream crates;"), "{error}");
     }
 
     #[test]

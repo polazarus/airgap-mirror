@@ -769,6 +769,9 @@ enum Outcome {
     Applied(bool),
     /// A replay or an older snapshot, which changes nothing.
     Ignored,
+    /// A seed of a repository the site has no state for, not started: it
+    /// would serve what a subscribed view of its upstream serves (B20).
+    Overlaps(String),
     /// It failed, with the message.
     Failed(String),
 }
@@ -801,7 +804,21 @@ fn apply_staged(store: &ImportStore, current: &Volume, report: &mut Report) -> R
         .flat_map(|volume| volume.transitions.iter().map(move |t| (volume, t)))
         .filter(|(_, transition)| !transition.is_carry())
         .collect();
-    candidates.sort_by_key(|(_, transition)| std::cmp::Reverse(transition.result.seq));
+    // Repositories with a state (subscribed) first, so that one the
+    // operator subscribed wins over a view of the same upstream that a
+    // seed would start (B20); then the highest result first.
+    let mut subscribed = BTreeSet::new();
+    for (_, transition) in &candidates {
+        if state_seq(store, &transition.repository)?.is_some() {
+            subscribed.insert(transition.repository.clone());
+        }
+    }
+    candidates.sort_by_key(|(_, transition)| {
+        (
+            !subscribed.contains(&transition.repository),
+            std::cmp::Reverse(transition.result.seq),
+        )
+    });
     let mut outcomes = vec![Outcome::Waiting; candidates.len()];
     'search: loop {
         for (index, (volume, transition)) in candidates.iter().enumerate() {
@@ -823,6 +840,9 @@ fn apply_staged(store: &ImportStore, current: &Volume, report: &mut Report) -> R
                 }
                 Ok(_) => Outcome::Ignored,
                 Err(ImportError::WaitingForBase(_)) => Outcome::Waiting,
+                Err(error @ ImportError::ViewOverlap { .. }) if before.is_none() => {
+                    Outcome::Overlaps(error.to_string())
+                }
                 Err(error) => Outcome::Failed(error.to_string()),
             };
         }
@@ -928,6 +948,15 @@ fn report_outcome(report: &mut Report, transition: &Transition, outcome: &Outcom
             "applied"
         }
         Outcome::Ignored => "ignored",
+        Outcome::Overlaps(why) => {
+            report.notes.push(format!(
+                "{} {} {}: not started: {why}",
+                transition.repository,
+                transition.result.seq,
+                tid_or_dash(transition)
+            ));
+            "ignored"
+        }
         Outcome::Waiting => {
             if current {
                 report.waiting += 1;
@@ -1070,6 +1099,7 @@ mod tests {
                         size: length(bytes),
                     },
                 ],
+                view: None,
             },
         )
         .expect("build the snapshot");
@@ -1413,6 +1443,144 @@ mod tests {
         let verification = without.verify().expect("verify the store");
         assert!(verification.ok(), "{:?}", verification.problems);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// One volume with a seed of each of two cargo views of the upstream
+    /// `crates-io`, over the same tree: what a channel seed carries when
+    /// both views are configured (B20).
+    fn two_views_volume(dir: &Path) -> BuiltVolume {
+        let store = Store::open(&dir.join("online")).expect("open the online store");
+        let index = Hash::of(INDEX);
+        let file = SnapshotFile {
+            path: "index.crates.io/Packages".to_string(),
+            hash: index,
+            size: length(INDEX),
+        };
+        store.insert(&index, INDEX).expect("insert the index");
+        let mut structural = BTreeSet::from([index]);
+        let mut transitions = Vec::new();
+        for repository in ["crates-full", "crates-top"] {
+            let root = build_snapshot(
+                &store,
+                &SnapshotSpec {
+                    repository: repository.to_string(),
+                    kind: Kind::Cargo,
+                    seq: 1,
+                    created: CREATED.to_string(),
+                    upstream_point: "index".to_string(),
+                    parent: None,
+                    files: vec![file.clone()],
+                    view: Some(agm_core::root::View {
+                        upstream: "crates-io".to_string(),
+                        suites: Vec::new(),
+                    }),
+                },
+            )
+            .expect("build the snapshot");
+            let text = store.get(&root).expect("read").expect("the root");
+            let tree = Root::from_cjson(std::str::from_utf8(&text).expect("text"))
+                .expect("parse")
+                .tree;
+            structural.extend([root, tree]);
+            transitions.push(Transition {
+                repository: repository.to_string(),
+                bases: vec![None],
+                result: Base { seq: 1, root },
+                keep: vec![root],
+                needs: Vec::new(),
+                files: Vec::new(),
+            });
+        }
+        let plan = VolumePlan {
+            bundle: BUNDLE.to_string(),
+            volume: 1,
+            volumes: 1,
+            created: CREATED.to_string(),
+            transitions,
+            structural,
+            trust: Vec::new(),
+        };
+        let built = write_volume(plan, &store, &dir.join("media"), &WriteOptions::default())
+            .expect("write the volume");
+        crate::test_signing::sign(&built.path);
+        built
+    }
+
+    #[test]
+    fn a_seed_starts_one_view_of_an_upstream_and_a_subscription_chooses_it() {
+        let dir = temp_dir("views");
+        let built = two_views_volume(&dir);
+
+        // A fresh site starts the first view and not the second, with a
+        // note: the import does not fail for a choice it did not make.
+        let site = dir.join("site");
+        crate::test_signing::trust(&site);
+        let report = run(&built.path, &site, true).expect("import");
+        assert!(report.ok(), "{:?}", report.notes);
+        assert_eq!(report.lines.len(), 2, "{:?}", report.lines);
+        assert!(report.lines[0].ends_with(" applied"), "{:?}", report.lines);
+        assert!(
+            report.lines[0].starts_with("crates-full 1 "),
+            "{:?}",
+            report.lines
+        );
+        assert!(report.lines[1].ends_with(" ignored"), "{:?}", report.lines);
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.starts_with("crates-top 1 ")
+                    && note.contains("not started: view-overlap: crates-top and crates-full")),
+            "{:?}",
+            report.notes
+        );
+        let imported = ImportStore::open(&site).expect("open the site");
+        assert!(imported.state("crates-top").expect("state").is_none());
+        drop(imported);
+
+        // A site that subscribed to the second view first gets that one.
+        let chosen = dir.join("chosen");
+        crate::test_signing::trust(&chosen);
+        ImportStore::open(&chosen)
+            .expect("open")
+            .set_structural_missing("crates-top", &[])
+            .expect("subscribe");
+        let report = run(&built.path, &chosen, true).expect("import");
+        assert!(report.ok(), "{:?}", report.notes);
+        let imported = ImportStore::open(&chosen).expect("open the site");
+        assert_eq!(
+            imported
+                .state("crates-top")
+                .expect("state")
+                .map(|state| state.seq),
+            Some(1)
+        );
+        assert!(imported.state("crates-full").expect("state").is_none());
+        drop(imported);
+
+        // Subscribing to both is the operator's mistake: the import fails,
+        // naming both.
+        let both = dir.join("both");
+        crate::test_signing::trust(&both);
+        let store = ImportStore::open(&both).expect("open");
+        store
+            .set_structural_missing("crates-full", &[])
+            .expect("subscribe");
+        store
+            .set_structural_missing("crates-top", &[])
+            .expect("subscribe");
+        drop(store);
+        let report = run(&built.path, &both, true).expect("import");
+        assert!(!report.ok(), "{:?}", report.notes);
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.contains("view-overlap: crates-top and crates-full")),
+            "{:?}",
+            report.notes
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

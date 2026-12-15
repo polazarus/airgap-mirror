@@ -395,6 +395,9 @@ pub(crate) struct Planned {
     pub note: String,
     /// The source kind of the snapshot.
     pub kind: Kind,
+    /// The upstream, when the repository is a view of another (decision
+    /// 38, protocol §3.1); apt always names it, with its suites (B7).
+    pub view: Option<agm_core::root::View>,
 }
 
 /// Plan an `http` repository from its fetch index.
@@ -427,6 +430,7 @@ fn plan_http(online: &Online, http: &crate::online::HttpRepository) -> Result<Bu
             String::new()
         },
         kind: Kind::Http,
+        view: None,
     }))
 }
 
@@ -454,11 +458,17 @@ fn record(
             upstream_point: planned.upstream_point,
             parent: latest.as_ref().map(|snapshot| snapshot.root),
             files: planned.files,
+            view: planned.view.clone(),
         },
     )
     .map_err(|error| format!("{id}: {error}"))?;
     let unchanged = match &latest {
-        Some(snapshot) => tree_of(online, snapshot.root)? == tree_of(online, root)?,
+        // A new upstream is a new snapshot, even over the same tree: the
+        // site checks it (B20).
+        Some(snapshot) => {
+            let (before, now) = (root_of(online, snapshot.root)?, root_of(online, root)?);
+            before.tree == now.tree && before.view == now.view
+        }
         None => false,
     };
     if unchanged {
@@ -482,17 +492,15 @@ fn record(
     Ok(format!("{id}: #{seq} {root}{}", planned.note))
 }
 
-/// The tree of the root `root`.
-fn tree_of(online: &Online, root: Hash) -> Result<Hash, String> {
+/// The root document `root`.
+fn root_of(online: &Online, root: Hash) -> Result<Root, String> {
     let bytes = online
         .store
         .get(&root)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("the root {root} is not in the store"))?;
     let text = std::str::from_utf8(&bytes).map_err(|_| format!("the root {root} is not text"))?;
-    Root::from_cjson(text)
-        .map(|root| root.tree)
-        .map_err(|error| format!("the root {root}: {error}"))
+    Root::from_cjson(text).map_err(|error| format!("the root {root}: {error}"))
 }
 
 /// What `agm export` writes.

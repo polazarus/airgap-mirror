@@ -3106,6 +3106,7 @@ mod tests {
             tree,
             files: 2,
             bytes: payload_size + index_size,
+            view: None,
         };
         let root_hash = source.put(root.to_cjson().expect("render the root").as_bytes());
         assert_eq!(root.id().expect("hash the root"), root_hash);

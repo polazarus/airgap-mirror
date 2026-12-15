@@ -11,8 +11,18 @@ use serde_json::{Map, Value};
 use crate::cjson;
 use crate::store::Hash;
 
-/// The format tag of a root document.
+/// The format tag of a root document that names no upstream.
 pub const FORMAT: &str = "snapshot/1";
+
+/// The format tag of a root document that names its upstream (decision 38,
+/// B20): `upstream` and, for apt, `suites`.
+pub const FORMAT_VIEW: &str = "snapshot/2";
+
+/// The most suites one root names.
+pub const MAX_SUITES: usize = 1024;
+
+/// The longest suite, in characters.
+pub const MAX_SUITE: usize = 512;
 
 /// The longest `upstream_point`, in characters.
 pub const MAX_UPSTREAM_POINT: usize = 200;
@@ -95,6 +105,19 @@ pub struct Root {
     pub files: u64,
     /// The number of file bytes.
     pub bytes: u64,
+    /// The upstream this repository is a view of, when it names one
+    /// (`snapshot/2`); `None` reads as its own upstream.
+    pub view: Option<View>,
+}
+
+/// What a `snapshot/2` root says of its upstream (protocol §3.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    /// The upstream id.
+    pub upstream: String,
+    /// For apt, the suites the snapshot serves, each as the URL of its
+    /// `dists/<suite>` directory, sorted and unique; empty for other kinds.
+    pub suites: Vec<String>,
 }
 
 /// A root error.
@@ -126,6 +149,9 @@ pub enum Error {
     BadParent,
     /// The sequence number is zero.
     BadSeq,
+    /// An `upstream` that is not an id, or `suites` that are not a sorted
+    /// list of distinct suites, or that the kind does not take.
+    BadView(String),
 }
 
 impl std::fmt::Display for Error {
@@ -148,6 +174,7 @@ impl std::fmt::Display for Error {
             Error::BadHash(field, value) => write!(f, "invalid hash in {field:?}: {value:?}"),
             Error::BadParent => write!(f, "parent does not match the sequence number"),
             Error::BadSeq => write!(f, "seq must be at least 1"),
+            Error::BadView(what) => write!(f, "invalid upstream: {what}"),
         }
     }
 }
@@ -159,6 +186,8 @@ impl From<cjson::Error> for Error {
         Error::Cjson(e)
     }
 }
+
+const VIEW_FIELDS: [&str; 2] = ["suites", "upstream"];
 
 const FIELDS: [&str; 10] = [
     "agm",
@@ -182,7 +211,21 @@ impl Root {
     pub fn to_cjson(&self) -> Result<String, Error> {
         self.validate()?;
         let mut object = Map::new();
-        object.insert("agm".to_string(), Value::String(FORMAT.to_string()));
+        let format = if self.view.is_some() {
+            FORMAT_VIEW
+        } else {
+            FORMAT
+        };
+        object.insert("agm".to_string(), Value::String(format.to_string()));
+        if let Some(view) = &self.view {
+            object.insert("upstream".to_string(), Value::String(view.upstream.clone()));
+            if self.kind == Kind::Apt {
+                object.insert(
+                    "suites".to_string(),
+                    Value::Array(view.suites.iter().cloned().map(Value::String).collect()),
+                );
+            }
+        }
         object.insert(
             "repository".to_string(),
             Value::String(self.repository.clone()),
@@ -229,13 +272,18 @@ impl Root {
         let Value::Object(object) = value else {
             return Err(Error::NotAnObject);
         };
-        let known: BTreeSet<&str> = FIELDS.into_iter().collect();
+        let format = string(&object, "agm")?;
+        let has_view = match format.as_str() {
+            FORMAT => false,
+            FORMAT_VIEW => true,
+            _ => return Err(Error::BadFormat(format)),
+        };
+        let mut known: BTreeSet<&str> = FIELDS.into_iter().collect();
+        if has_view {
+            known.extend(VIEW_FIELDS);
+        }
         if let Some(field) = object.keys().find(|key| !known.contains(key.as_str())) {
             return Err(Error::UnknownField(field.clone()));
-        }
-        let format = string(&object, "agm")?;
-        if format != FORMAT {
-            return Err(Error::BadFormat(format));
         }
         let repository = string(&object, "repository")?;
         if !is_repository_id(&repository) {
@@ -278,9 +326,51 @@ impl Root {
             tree,
             files: integer(&object, "files")?,
             bytes: integer(&object, "bytes")?,
+            view: if has_view {
+                Some(view(&object, kind)?)
+            } else {
+                None
+            },
         };
         root.validate()?;
         Ok(root)
+    }
+
+    /// The upstream this root's repository is a view of: the one it names,
+    /// or else the repository itself (decision 38).
+    #[must_use]
+    pub fn upstream(&self) -> &str {
+        self.view
+            .as_ref()
+            .map_or(&self.repository, |view| &view.upstream)
+    }
+
+    /// What `self` and `other`, roots of two repositories, would both serve
+    /// on one site (decision 38, B20): `None` when they are views of
+    /// different upstreams, or apt views with no suite in common; else the
+    /// suites they share, empty when they share the whole upstream (other
+    /// kinds, or a root that names no suites).
+    #[must_use]
+    pub fn shared_with(&self, other: &Root) -> Option<Vec<String>> {
+        if self.repository == other.repository || self.upstream() != other.upstream() {
+            return None;
+        }
+        let suites = |root: &Root| {
+            root.view
+                .as_ref()
+                .filter(|view| !view.suites.is_empty())
+                .map(|view| view.suites.clone())
+        };
+        match (suites(self), suites(other)) {
+            (Some(mine), Some(theirs)) => {
+                let shared: Vec<String> = mine
+                    .into_iter()
+                    .filter(|suite| theirs.contains(suite))
+                    .collect();
+                (!shared.is_empty()).then_some(shared)
+            }
+            _ => Some(Vec::new()),
+        }
     }
 
     fn validate(&self) -> Result<(), Error> {
@@ -299,8 +389,72 @@ impl Root {
         if self.parent.is_some() != (self.seq > 1) {
             return Err(Error::BadParent);
         }
+        if let Some(view) = &self.view {
+            check_view(view, self.kind)?;
+        }
         Ok(())
     }
+}
+
+/// The `upstream` and `suites` fields of a `snapshot/2` root.
+fn view(object: &Map<String, Value>, kind: Kind) -> Result<View, Error> {
+    let upstream = string(object, "upstream")?;
+    let suites = match object.get("suites") {
+        None if kind == Kind::Apt => return Err(Error::Missing("suites")),
+        None => Vec::new(),
+        Some(_) if kind != Kind::Apt => {
+            return Err(Error::BadView(format!(
+                "suites in a {} root",
+                kind.as_str()
+            )));
+        }
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(text) => Ok(text.clone()),
+                _ => Err(Error::WrongType("suites")),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(Error::WrongType("suites")),
+    };
+    Ok(View { upstream, suites })
+}
+
+/// Whether `view` is valid for a root of `kind`: an upstream id, and for
+/// apt one to [`MAX_SUITES`] suites, sorted and distinct, each 1 to
+/// [`MAX_SUITE`] printable ASCII characters without a space.
+fn check_view(view: &View, kind: Kind) -> Result<(), Error> {
+    if !is_repository_id(&view.upstream) {
+        return Err(Error::BadView(format!("upstream {:?}", view.upstream)));
+    }
+    if kind != Kind::Apt {
+        return if view.suites.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::BadView(format!(
+                "suites in a {} root",
+                kind.as_str()
+            )))
+        };
+    }
+    if view.suites.is_empty() || view.suites.len() > MAX_SUITES {
+        return Err(Error::BadView(format!(
+            "{} suites, want 1 to {MAX_SUITES}",
+            view.suites.len()
+        )));
+    }
+    for suite in &view.suites {
+        if suite.is_empty()
+            || suite.len() > MAX_SUITE
+            || !suite.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        {
+            return Err(Error::BadView(format!("suite {suite:?}")));
+        }
+    }
+    if view.suites.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(Error::BadView("suites not sorted and distinct".to_string()));
+    }
+    Ok(())
 }
 
 fn string(object: &Map<String, Value>, field: &'static str) -> Result<String, Error> {
@@ -382,6 +536,7 @@ mod tests {
             tree: hash(0xbb),
             files: 1_834_211,
             bytes: 212_345_678_901,
+            view: None,
         }
     }
 
@@ -395,6 +550,112 @@ mod tests {
         assert!(text.starts_with(r#"{"agm":"snapshot/1","bytes":"#));
         assert!(!text.contains(", "));
         assert!(!text.contains('\n'));
+    }
+
+    fn apt_view(repository: &str, suites: &[&str]) -> Root {
+        Root {
+            repository: repository.to_string(),
+            kind: Kind::Apt,
+            view: Some(View {
+                upstream: "debian".to_string(),
+                suites: suites.iter().map(ToString::to_string).collect(),
+            }),
+            ..sample()
+        }
+    }
+
+    const TRIXIE: &str = "https://deb.debian.org/debian/dists/trixie";
+    const SECURITY: &str = "https://deb.debian.org/debian-security/dists/trixie-security";
+    const BOOKWORM: &str = "https://deb.debian.org/debian/dists/bookworm";
+
+    #[test]
+    fn a_view_names_its_upstream_in_snapshot_2() {
+        // Sorted bytewise: `debian-security` before `debian/`.
+        let root = apt_view("debian-13", &[SECURITY, TRIXIE]);
+        let text = root.to_cjson().unwrap();
+        assert!(
+            text.starts_with(r#"{"agm":"snapshot/2","bytes":"#),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(r#""suites":["{SECURITY}","{TRIXIE}"],"tree":"#)),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#","upstream":"debian","upstream_point":"#),
+            "{text}"
+        );
+        assert_eq!(Root::from_cjson(&text).unwrap(), root);
+        assert_eq!(root.upstream(), "debian");
+        // A cargo view names its upstream and no suites.
+        let cargo = Root {
+            view: Some(View {
+                upstream: "crates-io".to_string(),
+                suites: Vec::new(),
+            }),
+            ..sample()
+        };
+        let text = cargo.to_cjson().unwrap();
+        assert!(!text.contains("suites"), "{text}");
+        assert_eq!(Root::from_cjson(&text).unwrap(), cargo);
+        // No view: snapshot/1, its own upstream; the new fields are unknown.
+        let own = sample();
+        assert_eq!(own.upstream(), "crates-top5000");
+        let text = own.to_cjson().unwrap();
+        let with = text.replace(r#""tree":"#, r#""upstream":"x","tree":"#);
+        assert!(matches!(
+            Root::from_cjson(&with),
+            Err(Error::UnknownField(field)) if field == "upstream"
+        ));
+    }
+
+    #[test]
+    fn bad_views_are_refused() {
+        let bad = |root: Root| matches!(root.to_cjson(), Err(Error::BadView(_)));
+        assert!(bad(apt_view("debian-13", &[])), "apt names its suites");
+        assert!(bad(apt_view("debian-13", &[TRIXIE, BOOKWORM])), "sorted");
+        assert!(bad(apt_view("debian-13", &[TRIXIE, TRIXIE])), "distinct");
+        assert!(bad(apt_view("debian-13", &["a suite"])), "no space");
+        let mut root = apt_view("debian-13", &[TRIXIE]);
+        root.view.as_mut().unwrap().upstream = "Debian".to_string();
+        assert!(bad(root), "an upstream id");
+        let cargo = Root {
+            view: Some(View {
+                upstream: "crates-io".to_string(),
+                suites: vec![TRIXIE.to_string()],
+            }),
+            ..sample()
+        };
+        assert!(bad(cargo), "suites are apt's");
+        // Parsing refuses the same, and an apt view without suites.
+        let text = apt_view("debian-13", &[TRIXIE]).to_cjson().unwrap();
+        let without = text.replace(&format!(r#""suites":["{TRIXIE}"],"#), "");
+        assert!(matches!(
+            Root::from_cjson(&without),
+            Err(Error::Missing("suites"))
+        ));
+    }
+
+    #[test]
+    fn views_share_what_they_both_serve() {
+        let thirteen = apt_view("debian-13", &[SECURITY, TRIXIE]);
+        let twelve = apt_view("debian-12", &[BOOKWORM]);
+        let dev = apt_view("debian-13-dev", &[TRIXIE]);
+        assert_eq!(thirteen.shared_with(&twelve), None);
+        assert_eq!(thirteen.shared_with(&dev), Some(vec![TRIXIE.to_string()]));
+        assert_eq!(thirteen.shared_with(&thirteen), None, "itself");
+        // Another upstream never overlaps.
+        let mut ubuntu = apt_view("ubuntu", &[TRIXIE]);
+        ubuntu.view.as_mut().unwrap().upstream = "ubuntu".to_string();
+        assert_eq!(thirteen.shared_with(&ubuntu), None);
+        // A root that names no suites shares its whole upstream: a
+        // snapshot/1 root is its own upstream.
+        let own = Root {
+            repository: "debian".to_string(),
+            ..sample()
+        };
+        assert_eq!(thirteen.shared_with(&own), Some(Vec::new()));
+        assert_eq!(sample().shared_with(&thirteen), None);
     }
 
     #[test]
@@ -461,7 +722,7 @@ mod tests {
         let broken = text.replace(r#""bytes":212345678901"#, r#""bytes":1.5"#);
         assert!(matches!(Root::from_cjson(&broken), Err(Error::Cjson(_))));
         // An unknown format tag.
-        let broken = text.replace("snapshot/1", "snapshot/2");
+        let broken = text.replace("snapshot/1", "snapshot/3");
         assert!(matches!(
             Root::from_cjson(&broken),
             Err(Error::BadFormat(_))

@@ -42,7 +42,7 @@ pub const MAX_REPAIR_HASHES: usize = 10_000;
 pub const MAX_IMPORT_ERRORS: usize = 32;
 
 /// The error codes of protocol §6.5.
-pub const ERROR_CODES: [&str; 20] = [
+pub const ERROR_CODES: [&str; 21] = [
     "bad-signature",
     "untrusted-signer",
     "policy-not-met",
@@ -63,6 +63,7 @@ pub const ERROR_CODES: [&str; 20] = [
     "waiting-for-base",
     "repository-held",
     "not-subscribed",
+    "view-overlap",
 ];
 
 /// Whether `text` is one of the error codes of protocol §6.5.
@@ -1386,7 +1387,8 @@ mod tests {
         assert!(report.to_cjson().is_err());
         assert!(is_error_code("payload-missing"));
         assert!(!is_error_code("Payload-Missing"));
-        assert_eq!(ERROR_CODES.len(), 20);
+        assert!(is_error_code("view-overlap"));
+        assert_eq!(ERROR_CODES.len(), 21);
     }
 
     #[test]

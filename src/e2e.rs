@@ -79,6 +79,7 @@ impl Upstream {
                 upstream_point: "test".to_string(),
                 parent: None,
                 files,
+                view: None,
             },
         )
         .unwrap();
@@ -1542,6 +1543,26 @@ fn cargo_views_share_one_download(dir: &Path, upstream: &Upstream, alone: u64) {
     assert!(online.selection_path("crates-io").exists());
     assert!(online.selection_path("crates-lock").exists());
     assert!(!online.dir.join("fetch-index/crates-lock.json").exists());
+
+    // B20: the view's root names its upstream (snapshot/2); the upstream's
+    // own repository keeps snapshot/1.
+    crate::online_cmds::plan(&online, "2026-12-08T19:47:50Z").unwrap();
+    for (repository, upstream) in [("crates-io", None), ("crates-lock", Some("crates-io"))] {
+        let root = online
+            .store
+            .snapshots(repository)
+            .unwrap()
+            .and_then(|history| history.latest().map(|snapshot| snapshot.root))
+            .expect("a snapshot");
+        let text = online.store.get(&root).unwrap().expect("the root");
+        let root = Root::from_cjson(std::str::from_utf8(&text).unwrap()).unwrap();
+        assert_eq!(
+            root.view.as_ref().map(|view| view.upstream.as_str()),
+            upstream,
+            "{repository}"
+        );
+        assert_eq!(root.upstream(), "crates-io");
+    }
 }
 
 #[test]

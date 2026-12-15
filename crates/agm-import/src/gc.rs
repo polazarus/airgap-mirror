@@ -595,6 +595,7 @@ mod tests {
             tree: Hash::of(b"placeholder"),
             files: 1,
             bytes: payload.len() as u64,
+            view: None,
         };
         let tree_hash = tree::write_node(
             site.store(),

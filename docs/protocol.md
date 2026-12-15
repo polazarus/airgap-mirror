@@ -125,6 +125,32 @@ A root is a CJSON blob:
 | `tree` | the top tree node |
 | `files`, `bytes` | totals over all leaves; checked at activation |
 
+A repository that is a **view** of an upstream (decision 38) names it, in `snapshot/2`: the same document with two more fields.
+
+| Field | Meaning |
+|---|---|
+| `upstream` | the upstream id, with the repository id's pattern (§1) |
+| `suites` | apt only, and required there: the suites the snapshot serves, each the URL of its `dists/<suite>` directory under the archive's configured base (`https://deb.debian.org/debian/dists/trixie`), 1 to 1024 of them, each 1 to 512 printable ASCII characters without a space, sorted bytewise and distinct. Absent for every other kind. |
+
+```json
+{
+  "agm": "snapshot/2",
+  "repository": "debian-13",
+  "kind": "apt",
+  "upstream": "debian",
+  "suites": [
+    "https://deb.debian.org/debian-security/dists/trixie-security",
+    "https://deb.debian.org/debian/dists/trixie",
+    "https://deb.debian.org/debian/dists/trixie-updates"
+  ],
+  …
+}
+```
+
+- A writer uses `snapshot/1` for a root that names no upstream (a repository that is its own) and `snapshot/2` otherwise; apt roots are always `snapshot/2`. So roots that existed before stay valid and keep their ids, and a site that reads only `snapshot/1` refuses a view's root (`unsupported-format`) rather than misreading it.
+- A `snapshot/1` root is its own upstream, under its repository id.
+- **Overlap.** Two roots of different repositories **overlap** when they name the same upstream and either both list suites and share one, or one of them lists none (another kind, or a whole upstream): they would serve the same paths, and the site would answer each path from only one of them (§6.3). Golden vector: `tests/golden_formats.rs`, `ROOT_VIEW_CJSON`.
+
 The **snapshot id** is `H(root bytes)`.
 
 ### 3.2 Tree nodes
@@ -674,6 +700,13 @@ A candidate matches a `files` element of any transition when the candidate's pat
 
 **Subscriptions:** a site applies transitions only for the repositories it subscribes to (`agm subscribe <repository>`). Other transitions are ignored and their staged blobs dropped. Subscribing starts at `0`, so the next transition with `bases = [null]` (a seed) applies.
 
+**One view of a suite** (decision 38, B20): a site never holds two repositories whose roots overlap (§3.1). Before a transition applies, its result root is compared with the root and the live root of every other repository the site has a state for:
+- when its own repository has a state (subscribed), an overlap stops it with `view-overlap`, naming both: the operator unsubscribes one;
+- when it has none, a seed that would start it is ignored, with a note: a channel seed carries every view, and the site keeps the one it already serves;
+- transitions of repositories with a state are tried first, so subscribing to a view before the first import chooses it over another view of the same upstream in the same seed.
+
+`agm subscribe` cannot check this itself: a view's suites are in its root, which the site has not seen before the view's first transition.
+
 After staging, the importer repeatedly looks for a staged transition `T` of a subscribed repository with:
 - one of `T.bases` equal to the repository's current state: the same `seq` and root; a `null` base (a full transition, such as a seed) matches any state, since it carries everything its result needs, so it starts a new site and catches up one that fell behind (§5.6), and
 - all of `T.needs` staged.
@@ -705,7 +738,7 @@ If several match (from different channels, a seed, or a catch-up), it takes the 
 
 ### 6.5 Error codes
 
-`bad-signature`, `untrusted-signer`, `policy-not-met`, `policy-loosening-unconfirmed`, `signature-too-old`, `trust-statement-invalid`, `unsupported-format`, `parse-error`, `structural-missing`, `file-hash-mismatch`, `seq-mismatch`, `payload-missing`, `payload-modified`, `missing-prerequisites`, `git-error`, `incomplete-snapshot`, `totals-mismatch`, `waiting-for-base`, `repository-held`, `not-subscribed`.
+`bad-signature`, `untrusted-signer`, `policy-not-met`, `policy-loosening-unconfirmed`, `signature-too-old`, `trust-statement-invalid`, `unsupported-format`, `parse-error`, `structural-missing`, `file-hash-mismatch`, `seq-mismatch`, `payload-missing`, `payload-modified`, `missing-prerequisites`, `git-error`, `incomplete-snapshot`, `totals-mismatch`, `waiting-for-base`, `repository-held`, `not-subscribed`, `view-overlap`.
 
 ## 7. Activation
 

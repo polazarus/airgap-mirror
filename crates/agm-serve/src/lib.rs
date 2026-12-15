@@ -876,6 +876,7 @@ mod tests {
             tree,
             files: 0,
             bytes: 0,
+            view: None,
         };
         let text = root.to_cjson().unwrap();
         store
