@@ -234,6 +234,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff",
+ "lzma-rust2",
  "nix",
  "rustls",
  "rustls-native-certs",

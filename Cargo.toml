@@ -80,6 +80,9 @@ nix = { version = "0.32", default-features = false, features = ["fs"] }
 [dev-dependencies]
 agm-plan = { path = "crates/agm-plan" }
 agm-testutil = { path = "crates/agm-testutil" }
+# Already a dependency of agm-src-apt; its encoder writes the apt test
+# archives' `Packages.xz` (B6).
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "encoder"] }
 
 [[bin]]
 name = "agm"

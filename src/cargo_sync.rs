@@ -44,7 +44,7 @@ use agm_src_cargo::{
 use agm_src_http::{FetchIndex, FetchSpec, Fetcher};
 
 use crate::online::{CargoRepository, Online};
-use crate::online_cmds::{sync_url, sync_url_status, sync_urls};
+use crate::online_cmds::{UrlJob, sync_url, sync_url_status, sync_urls};
 
 /// The sparse index's host, where the index files and `config.json` live.
 const INDEX_BASE: &str = "https://index.crates.io";
@@ -353,15 +353,16 @@ fn prefetch(
         .collect();
     urls.sort_unstable();
     urls.dedup();
-    let jobs: Vec<(String, Option<agm_src_http::IndexEntry>)> = urls
+    let jobs: Vec<UrlJob> = urls
         .into_iter()
-        .map(|url| {
-            let previous = run.index.get(&url).cloned();
-            (url, previous)
+        .map(|url| UrlJob {
+            previous: run.index.get(&url).cloned(),
+            url,
+            expected: None,
         })
         .collect();
     let results = sync_urls(online, fetcher, &jobs);
-    for ((url, _), result) in jobs.into_iter().zip(results) {
+    for (UrlJob { url, .. }, result) in jobs.into_iter().zip(results) {
         run.asked.insert(url.clone());
         match result {
             Ok(Some(entry)) => {

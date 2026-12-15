@@ -17,10 +17,17 @@
 //! The views of one upstream share one run: a suite is verified once and a
 //! URL asked once, however many views carry them.
 //!
+//! That is the metadata phase ([`metadata`], B23). It ends with each
+//! view's `pool/` files: the closure of its pins in subset mode (B5), every
+//! file its `Packages` indexes list in full mode. The data phase
+//! ([`Pending::data`], B6), view by view, fetches the ones the store lacks,
+//! many at once, each refused unless it hashes to the SHA-256 `Packages`
+//! gives; they are found by that hash, so they stay out of the fetch index.
+//!
 //! Each view's selection is written to the online directory
 //! (`selection/<id>.json`) for `agm plan` (B7) only when every one of its
-//! suites synced: a failed suite leaves the previous selection as it was.
-//! The `pool/` files are B6's.
+//! suites synced and every one of its `pool/` files is in the store: a
+//! failure leaves the previous selection as it was.
 //! Nothing here reads a clock.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,7 +40,7 @@ use agm_src_apt::{IndexChoice, Kind, MAX_INDEX, parse_release, select_indexes};
 use agm_src_http::{FetchIndex, Fetcher, IndexEntry};
 
 use crate::online::{AptMode, AptRepository, Online};
-use crate::online_cmds::{UrlResult, sync_url_status, sync_urls};
+use crate::online_cmds::{UrlJob, UrlResult, sync_url_status, sync_urls};
 use crate::upstream::{DistSet, Languages};
 
 /// The format tag of an apt selection document.
@@ -51,6 +58,12 @@ pub(crate) struct Report {
     pub known: u64,
     /// Listed variants upstream does not serve (`404`), passed over.
     pub missing_variants: u64,
+    /// `pool/` files fetched (B6).
+    pub pool_fetched: u64,
+    /// Their bytes.
+    pub pool_bytes: u64,
+    /// `pool/` files the views list that the store already held.
+    pub pool_known: u64,
     /// The views, in configuration order.
     pub views: Vec<ViewReport>,
     /// One message per suite or index that failed, each once.
@@ -66,9 +79,12 @@ pub(crate) struct ViewReport {
     pub suites: u64,
     /// Indexes carried.
     pub indexes: u64,
-    /// In subset mode: the packages the closure selects (B5).
+    /// Whether the view is a subset (B5).
+    pub subset: bool,
+    /// The `pool/` files of the view: the packages the closure selects in
+    /// subset mode, every one its `Packages` list in full mode.
     pub packages: u64,
-    /// In subset mode: their size in bytes.
+    /// Their size in bytes.
     pub package_bytes: u64,
     /// In subset mode: relationships nothing in the dist set satisfies.
     pub unresolved: Vec<String>,
@@ -91,6 +107,13 @@ impl Report {
                 self.missing_variants
             );
         }
+        if self.pool_fetched + self.pool_known > 0 {
+            let _ = write!(
+                text,
+                "; pool: {} fetched ({} bytes), {} already in the store",
+                self.pool_fetched, self.pool_bytes, self.pool_known
+            );
+        }
         text
     }
 
@@ -110,8 +133,10 @@ impl ViewReport {
         if self.packages > 0 {
             let _ = write!(
                 text,
-                "; subset of {} packages, {} bytes",
-                self.packages, self.package_bytes
+                "; {}{} packages, {} bytes",
+                if self.subset { "subset of " } else { "" },
+                self.packages,
+                self.package_bytes
             );
         }
         if !self.unresolved.is_empty() {
@@ -180,27 +205,43 @@ struct Run<'a, F: Fetcher> {
     report: Report,
 }
 
-/// Sync the apt upstream `upstream` for `views`, every view of it the
-/// configuration declares (B4, B19, decision 38).
-///
-/// Each suite a view names is verified once, and each index one of them
-/// carries is fetched once, whatever number of views carry it. An index
-/// whose published hash is already in the store is taken from there, not
-/// asked: so the same suite served by two archives, or a view that comes
-/// after another, downloads nothing twice. Each view's selection is then
-/// written from that one state, unless one of its suites failed.
+/// Sync the apt upstream of `views` (B4, B19): both phases in a row, the
+/// views in the order given. `agm sync` runs the phases itself, across
+/// upstreams (B23).
 ///
 /// # Errors
-/// The message for stderr when the keyring, the fetch index or the store
-/// cannot be read or written. A suite or index that fails is in the report.
+/// As [`metadata`] and [`Pending::data`].
+#[cfg(test)]
 pub(crate) fn sync(
     online: &Online,
     upstream: &str,
     views: &[&AptRepository],
     fetcher: &mut impl Fetcher,
 ) -> Result<Report, String> {
+    let mut pending = metadata(online, upstream, views, fetcher)?;
+    for view in views {
+        pending.data(online, &view.id, fetcher)?;
+    }
+    Ok(pending.finish())
+}
+
+/// The metadata phase of the apt upstream of `views` (B23): every suite
+/// verified and every index carried, once for all the views (B19), then
+/// each view's `pool/` files. A view whose suite or index failed, or whose
+/// subset could not be closed, is a failure in the report and has no data
+/// phase.
+///
+/// # Errors
+/// Returns the message for stderr when the keyring, the fetch index or the
+/// store cannot be read, or the fetch index written.
+pub(crate) fn metadata(
+    online: &Online,
+    upstream: &str,
+    views: &[&AptRepository],
+    fetcher: &mut impl Fetcher,
+) -> Result<Pending, String> {
     let Some(first) = views.first() else {
-        return Ok(Report::default());
+        return Ok(Pending::default());
     };
     // Every view takes the keyring of its upstream.
     let keyring_path = if first.keyring.is_absolute() {
@@ -225,20 +266,187 @@ pub(crate) fn sync(
     }
     online.save_fetch_index(upstream, &run.index)?;
     let mut report = run.report;
+    let mut closed = BTreeMap::new();
     for (view, (mut view_report, suites)) in views.iter().zip(synced) {
         if let Some(mut suites) = suites {
             let failures = report.failed.len();
-            if view.mode == AptMode::Subset {
-                subset(online, view, &mut suites, &mut view_report, &mut report)?;
+            // An index that cannot be read fails this view only.
+            let listed = if view.mode == AptMode::Subset {
+                subset(online, view, &mut suites, &mut view_report, &mut report)
+            } else {
+                full(online, &mut suites, &mut view_report)
+            };
+            if let Err(error) = listed {
+                report.fail(format!("{}: {error}", view.id));
             }
             if report.failed.len() == failures {
-                save_selection(online, view, &suites)?;
-                view_report.saved = true;
+                closed.insert(view.id.clone(), ((*view).clone(), suites));
             }
         }
         report.views.push(view_report);
     }
-    Ok(report)
+    Ok(Pending {
+        report,
+        views: closed,
+    })
+}
+
+/// An apt upstream between the phases (B23): the report so far, and each
+/// view whose metadata is complete, with its suites and `pool/` files.
+#[derive(Default)]
+pub(crate) struct Pending {
+    /// The report so far.
+    report: Report,
+    /// The views, by id.
+    views: BTreeMap<String, (AptRepository, Vec<Suite>)>,
+}
+
+impl Pending {
+    /// The `pool/` files the views list that the store lacks, each counted
+    /// once by its SHA-256: their bytes and their number.
+    ///
+    /// # Errors
+    /// Returns the message for stderr when the store cannot be read.
+    pub(crate) fn missing(&self, online: &Online) -> Result<(u64, u64), String> {
+        let mut missing: BTreeMap<&str, u64> = BTreeMap::new();
+        for (_, suites) in self.views.values() {
+            for file in suites.iter().flat_map(|suite| &suite.pool) {
+                if !missing.contains_key(file.sha256.as_str()) && !in_store(online, file)? {
+                    missing.insert(&file.sha256, file.size);
+                }
+            }
+        }
+        Ok((
+            missing.values().sum(),
+            u64::try_from(missing.len()).unwrap_or(u64::MAX),
+        ))
+    }
+
+    /// The data phase of the view `id` (B6): every `pool/` file it lists
+    /// that the store lacks, one URL per SHA-256, many at once, each
+    /// refused unless it hashes to the `Packages` SHA-256; then its
+    /// selection, saved. A file that fails fails this view only, which
+    /// keeps its previous selection: a `404` says upstream moved since its
+    /// indexes were read.
+    ///
+    /// # Errors
+    /// Returns the message for stderr when the store cannot be read or the
+    /// selection written. A view that fails is in the report instead.
+    pub(crate) fn data(
+        &mut self,
+        online: &Online,
+        id: &str,
+        fetcher: &mut impl Fetcher,
+    ) -> Result<(), String> {
+        let Some((view, suites)) = self.views.remove(id) else {
+            return Ok(());
+        };
+        let mut jobs = Vec::new();
+        let mut hashes = BTreeSet::new();
+        for suite in &suites {
+            for file in &suite.pool {
+                if !hashes.insert(file.sha256.as_str()) {
+                    continue;
+                }
+                if in_store(online, file)? {
+                    self.report.pool_known += 1;
+                    continue;
+                }
+                let expected = Hash::from_hex(&file.sha256)
+                    .map_err(|error| format!("{}: {error}", file.path))?;
+                jobs.push((
+                    UrlJob {
+                        url: format!("{}/{}", suite.archive, file.path),
+                        previous: None,
+                        expected: Some(expected),
+                    },
+                    file.size,
+                ));
+            }
+        }
+        let (jobs, sizes): (Vec<UrlJob>, Vec<u64>) = jobs.into_iter().unzip();
+        let results = sync_urls(online, fetcher, &jobs);
+        let mut failed = Vec::new();
+        for ((job, size), result) in jobs.iter().zip(sizes).zip(results) {
+            match result {
+                Ok(_) => {
+                    self.report.pool_fetched += 1;
+                    self.report.pool_bytes += size;
+                }
+                Err((Some(404), _)) => failed.push(format!(
+                    "{}: 404 Not Found: upstream moved since its indexes were read",
+                    job.url
+                )),
+                Err((_, message)) => failed.push(format!("{}: {message}", job.url)),
+            }
+        }
+        let saved = failed.is_empty();
+        if saved {
+            save_selection(online, &view, &suites)?;
+        } else {
+            self.report.fail(format!(
+                "{id}: {} pool files failed, the first {}; its previous selection stays",
+                failed.len(),
+                failed[0]
+            ));
+        }
+        if let Some(view_report) = self.report.views.iter_mut().find(|view| view.id == id) {
+            view_report.saved = saved;
+        }
+        Ok(())
+    }
+
+    /// The report, once every view had its data phase.
+    pub(crate) fn finish(self) -> Report {
+        self.report
+    }
+}
+
+/// Whether the store holds `file` by its SHA-256, at its size.
+fn in_store(online: &Online, file: &File) -> Result<bool, String> {
+    let hash = Hash::from_hex(&file.sha256).map_err(|error| format!("{}: {error}", file.path))?;
+    Ok(online
+        .store
+        .size(&hash)
+        .map_err(|error| error.to_string())?
+        == Some(file.size))
+}
+
+/// The `pool/` files of a full view: every file its suites' `Packages`
+/// indexes list, once per suite (an `Architecture: all` package is in
+/// every architecture's index).
+fn full(online: &Online, suites: &mut [Suite], view: &mut ViewReport) -> Result<(), String> {
+    for suite in suites.iter_mut() {
+        for file in suite.files.iter().filter(|file| file.packages) {
+            let where_ = format!("{}/dists/{}/{}", suite.archive, suite.name, file.path);
+            for entry in packages(online, file, &where_)? {
+                suite.pool.push(File {
+                    path: entry.filename,
+                    sha256: entry.sha256,
+                    size: entry.size,
+                    packages: false,
+                });
+            }
+        }
+        suite.pool.sort_by(|left, right| left.path.cmp(&right.path));
+        suite.pool.dedup();
+        view.packages += u64::try_from(suite.pool.len()).unwrap_or(u64::MAX);
+        view.package_bytes += suite.pool.iter().map(|file| file.size).sum::<u64>();
+    }
+    Ok(())
+}
+
+/// The entries of the `Packages` index `file`, read from the store.
+fn packages(
+    online: &Online,
+    file: &File,
+    where_: &str,
+) -> Result<Vec<agm_src_apt::PackageEntry>, String> {
+    let hash = Hash::from_hex(&file.sha256).map_err(|error| format!("{}: {error}", file.path))?;
+    let text = agm_src_apt::decompress(&file.path, &blob(online, &hash)?, MAX_INDEX)
+        .map_err(|error| format!("{where_}: {error}"))?;
+    let text = String::from_utf8(text).map_err(|error| format!("{where_}: {error}"))?;
+    agm_src_apt::parse_packages(&text).map_err(|error| format!("{where_}: {error}"))
 }
 
 impl<F: Fetcher> Run<'_, F> {
@@ -246,6 +454,7 @@ impl<F: Fetcher> Run<'_, F> {
     fn view(&mut self, view: &AptRepository) -> (ViewReport, Option<Vec<Suite>>) {
         let mut report = ViewReport {
             id: view.id.clone(),
+            subset: view.mode == AptMode::Subset,
             ..ViewReport::default()
         };
         let mut suites = Vec::new();
@@ -510,17 +719,18 @@ impl<F: Fetcher> Run<'_, F> {
         urls.sort_unstable();
         urls.dedup();
         urls.retain(|url| !self.asked.contains_key(url));
-        let jobs: Vec<(String, Option<IndexEntry>)> = urls
+        let jobs: Vec<UrlJob> = urls
             .into_iter()
-            .map(|url| {
-                let previous = self.index.get(&url).cloned();
-                (url, previous)
+            .map(|url| UrlJob {
+                previous: self.index.get(&url).cloned(),
+                url,
+                expected: None,
             })
             .collect();
         let results = sync_urls(self.online, self.fetcher, &jobs);
-        for ((url, previous), result) in jobs.into_iter().zip(results) {
-            let asked = self.record(&url, previous, result);
-            self.asked.insert(url, asked);
+        for (job, result) in jobs.into_iter().zip(results) {
+            let asked = self.record(&job.url, job.previous, result);
+            self.asked.insert(job.url, asked);
         }
     }
 
@@ -595,15 +805,8 @@ fn dist_set_subset(
     for suite in members.iter().map(|&at| &suites[at]) {
         let mut entries = Vec::new();
         for file in suite.files.iter().filter(|file| file.packages) {
-            let hash =
-                Hash::from_hex(&file.sha256).map_err(|error| format!("{}: {error}", file.path))?;
             let where_ = format!("{}/dists/{}/{}", suite.archive, suite.name, file.path);
-            let text = agm_src_apt::decompress(&file.path, &blob(online, &hash)?, MAX_INDEX)
-                .map_err(|error| format!("{where_}: {error}"))?;
-            let text = String::from_utf8(text).map_err(|error| format!("{where_}: {error}"))?;
-            entries.extend(
-                agm_src_apt::parse_packages(&text).map_err(|error| format!("{where_}: {error}"))?,
-            );
+            entries.extend(packages(online, file, &where_)?);
         }
         universe.push(entries);
     }
@@ -671,7 +874,7 @@ fn read_bounded(path: &PathBuf, limit: usize) -> Result<Vec<u8>, String> {
 
 /// Write the selection of `repository` for `agm plan` (B7): its mode, and
 /// every suite, sorted by archive and suite, with its files sorted by path
-/// and, in subset mode, the `pool/` files the closure selects from it.
+/// and its `pool/` files: the closure's in subset mode, all in full mode.
 fn save_selection(
     online: &Online,
     repository: &AptRepository,
@@ -708,9 +911,7 @@ fn save_selection(
             }
             object.insert("suite".to_string(), Value::String(suite.name.clone()));
             object.insert("files".to_string(), files(&suite.files));
-            if subset {
-                object.insert("pool".to_string(), files(&suite.pool));
-            }
+            object.insert("pool".to_string(), files(&suite.pool));
             Value::Object(object)
         })
         .collect();
@@ -843,6 +1044,53 @@ mod tests {
         ("main/source/Sources.xz", b"sources", true),
     ];
 
+    /// [`FILES`], with every `Packages` body a valid empty index of its
+    /// compression, each different (a comment names its path): a full
+    /// view parses them for its `pool/` files (B6).
+    fn files() -> Vec<(&'static str, Vec<u8>, bool)> {
+        FILES
+            .iter()
+            .map(|&(path, body, served)| {
+                let text = format!("# {path}\n").into_bytes();
+                let body = if !path.contains("/Packages") || path.contains(".diff/") {
+                    body.to_vec()
+                } else {
+                    match path.rsplit_once('.').map(|(_, extension)| extension) {
+                        Some("xz") => xz(&text),
+                        Some("gz") => gz(&text),
+                        _ => text,
+                    }
+                };
+                (path, body, served)
+            })
+            .collect()
+    }
+
+    /// The archive of [`files`].
+    fn fixture(dir: &Path) -> Archive {
+        let owned = files();
+        let files: Vec<(&str, &[u8], bool)> = owned
+            .iter()
+            .map(|(path, body, served)| (*path, body.as_slice(), *served))
+            .collect();
+        suite(dir, &files)
+    }
+
+    fn xz(text: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut writer =
+            lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::default()).unwrap();
+        writer.write_all(text).unwrap();
+        writer.finish().unwrap()
+    }
+
+    fn gz(text: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(text).unwrap();
+        encoder.finish().unwrap()
+    }
+
     /// Sync the upstream of `repository` for it alone.
     fn sync_one(online: &Online, repository: &AptRepository, archive: &mut Archive) -> Report {
         sync(online, &repository.upstream, &[repository], archive).unwrap()
@@ -859,7 +1107,7 @@ mod tests {
     #[test]
     fn a_sync_fetches_exactly_the_indexes_of_the_study() {
         let (dir, online) = open("exact", "");
-        let mut archive = suite(&dir, FILES);
+        let mut archive = fixture(&dir);
         let repository = online.config.repositories["deb"].apt().unwrap().clone();
         let report = sync_one(&online, &repository, &mut archive);
         assert_eq!(report.failed, Vec::<String>::new());
@@ -927,7 +1175,7 @@ mod tests {
             "view",
             "[repository.deb-en]\nfrom = \"deb\"\nlanguages = [\"en\"]\n",
         );
-        let mut archive = suite(&dir, FILES);
+        let mut archive = fixture(&dir);
         let view = online.config.repositories["deb-en"].apt().unwrap().clone();
         let report = sync_one(&online, &view, &mut archive);
         assert_eq!(report.failed, Vec::<String>::new());
@@ -958,7 +1206,7 @@ mod tests {
     #[test]
     fn optional_kinds_are_fetched_when_named() {
         let (dir, online) = open("optional", "indexes = [\"contents\", \"sources\"]\n");
-        let mut archive = suite(&dir, FILES);
+        let mut archive = fixture(&dir);
         let repository = online.config.repositories["deb"].apt().unwrap().clone();
         let report = sync_one(&online, &repository, &mut archive);
         assert_eq!(report.failed, Vec::<String>::new());
@@ -972,7 +1220,7 @@ mod tests {
     fn a_wrong_index_a_forged_inrelease_or_a_newer_release_fail() {
         // An index that is not the listed one.
         let (dir, online) = open("wrong", "");
-        let mut archive = suite(&dir, FILES);
+        let mut archive = fixture(&dir);
         archive.files.insert(
             format!("{BASE}/dists/stable/main/cnf/Commands-amd64"),
             b"cnf, changed".to_vec(),
@@ -985,7 +1233,7 @@ mod tests {
 
         // An InRelease signed by another key.
         let (dir, online) = open("forged", "");
-        let mut archive = suite(&dir, FILES);
+        let mut archive = fixture(&dir);
         let forger = agm_sign::SigningKey::generate("Forger <f@example.org>").unwrap();
         let url = format!("{BASE}/dists/stable/InRelease");
         let text =
@@ -1004,7 +1252,7 @@ mod tests {
 
         // A Release from another publication than InRelease.
         let (dir, online) = open("raced", "");
-        let mut archive = suite(&dir, FILES);
+        let mut archive = fixture(&dir);
         archive.files.insert(
             format!("{BASE}/dists/stable/Release"),
             b"Origin: Test\nSuite: stable\n".to_vec(),
@@ -1018,6 +1266,20 @@ mod tests {
     }
 
     /// A `Packages` index of four packages, gzip-compressed.
+    /// The packages of [`packages_gz`].
+    const PACKAGES: [&str; 4] = ["curl", "libc6", "base-files", "unrelated"];
+
+    /// Serve the `pool/` file of each of `names`, as [`packages_gz`] lists
+    /// it.
+    fn serve_pool(archive: &mut Archive, names: &[&str]) {
+        for name in names {
+            archive.files.insert(
+                format!("{BASE}/pool/main/{name}_1.0-1_amd64.deb"),
+                format!("{name}.deb").into_bytes(),
+            );
+        }
+    }
+
     fn packages_gz() -> Vec<u8> {
         use std::io::Write as _;
         let mut text = String::new();
@@ -1051,6 +1313,7 @@ mod tests {
         let online = Online::open(&dir).unwrap();
         let packages = packages_gz();
         let mut archive = suite(&dir, &[("main/binary-amd64/Packages.gz", &packages, true)]);
+        serve_pool(&mut archive, &PACKAGES);
         let repository = online.config.repositories["deb"].apt().unwrap().clone();
         let report = sync_one(&online, &repository, &mut archive);
         assert_eq!(report.failed, Vec::<String>::new());
@@ -1106,6 +1369,7 @@ mod tests {
         files.retain(|(path, _, _)| !path.contains("/Packages"));
         files.push(("main/binary-amd64/Packages.gz", &packages, true));
         let mut archive = suite(&dir, &files);
+        serve_pool(&mut archive, &PACKAGES);
         let report = crate::online_cmds::sync(
             &online,
             "2026-12-15T00:00:00Z".parse().unwrap(),
@@ -1121,13 +1385,19 @@ mod tests {
             "{:?}",
             report.notes
         );
-        // Every URL asked once, for both views.
+        // Every URL asked once, for both views: 9 of `dists/`, and the 4
+        // `pool/` files, the subset's 3 first (B23).
         let mut asked = archive.asked.clone();
         asked.sort();
         let all = asked.len();
         asked.dedup();
         assert_eq!(asked.len(), all, "{:?}", archive.asked);
-        assert_eq!(all, 9, "{:?}", archive.asked);
+        assert_eq!(all, 9 + 4, "{:?}", archive.asked);
+        assert!(
+            archive.asked[9 + 3].ends_with("/unrelated_1.0-1_amd64.deb"),
+            "{:?}",
+            archive.asked
+        );
         // The same `dists/` files for both, from the one synced state.
         assert_eq!(
             selected_files(&online, "deb"),
@@ -1138,6 +1408,115 @@ mod tests {
             subset.contains("pool/main/curl_1.0-1_amd64.deb"),
             "{subset}"
         );
+    }
+
+    /// A full view `deb` and its subset `deb-curl` over [`packages_gz`],
+    /// with the `pool/` files of `served` served.
+    fn full_and_subset(tag: &str, served: &[&str]) -> (agm_testutil::TestDir, Online, Archive) {
+        let (dir, online) = open(
+            tag,
+            "[repository.deb-curl]\nfrom = \"deb\"\nmode = \"subset\"\npins = [\"curl\"]\n",
+        );
+        let packages = packages_gz();
+        let mut archive = suite(&dir, &[("main/binary-amd64/Packages.gz", &packages, true)]);
+        serve_pool(&mut archive, served);
+        (dir, online, archive)
+    }
+
+    fn sync_all(
+        online: &Online,
+        archive: &mut Archive,
+    ) -> Result<crate::online_cmds::SyncReport, String> {
+        crate::online_cmds::sync(online, "2026-12-15T00:00:00Z".parse().unwrap(), archive)
+    }
+
+    #[test]
+    fn a_pool_file_gone_fails_its_view_only() {
+        // `unrelated` is in the full view only: its 404 fails `deb`, and
+        // the subset, fetched first, is saved.
+        let (_dir, online, mut archive) = full_and_subset("gone", &["curl", "libc6", "base-files"]);
+        let report = sync_all(&online, &mut archive).unwrap();
+        assert_eq!(
+            report.failed,
+            [format!(
+                "deb: 1 pool files failed, the first {BASE}/pool/main/unrelated_1.0-1_amd64.deb: \
+                 404 Not Found: upstream moved since its indexes were read; its previous \
+                 selection stays"
+            )]
+        );
+        assert!(online.selection_path("deb-curl").exists());
+        assert!(!online.selection_path("deb").exists());
+        let pool: Vec<&String> = archive
+            .asked
+            .iter()
+            .filter(|url| url.contains("/pool/"))
+            .collect();
+        assert_eq!(pool.len(), 4, "{pool:?}");
+        assert!(pool[3].ends_with("/unrelated_1.0-1_amd64.deb"), "{pool:?}");
+        // The next sync asks only what is missing.
+        archive.asked.clear();
+        serve_pool(&mut archive, &["unrelated"]);
+        let report = sync_all(&online, &mut archive).unwrap();
+        assert_eq!(report.failed, Vec::<String>::new());
+        let pool: Vec<&String> = archive
+            .asked
+            .iter()
+            .filter(|url| url.contains("/pool/"))
+            .collect();
+        assert_eq!(pool.len(), 1, "{pool:?}");
+        let selection = fs::read_to_string(online.selection_path("deb")).unwrap();
+        assert!(selection.contains("\"mode\":\"full\""), "{selection}");
+        assert!(
+            selection.contains("pool/main/unrelated_1.0-1_amd64.deb"),
+            "{selection}"
+        );
+    }
+
+    #[test]
+    fn a_pool_file_that_is_not_the_listed_one_is_never_stored() {
+        let (_dir, online, mut archive) = full_and_subset("forged", &PACKAGES);
+        let forged = b"not curl".to_vec();
+        archive.files.insert(
+            format!("{BASE}/pool/main/curl_1.0-1_amd64.deb"),
+            forged.clone(),
+        );
+        let report = sync_all(&online, &mut archive).unwrap();
+        assert_eq!(report.failed.len(), 2, "{:?}", report.failed);
+        assert!(
+            report
+                .failed
+                .iter()
+                .all(|failure| failure.contains("curl_1.0-1_amd64.deb"))
+        );
+        assert!(!online.store.contains(&Hash::of(&forged)).unwrap());
+        assert!(online.store.contains(&Hash::of(b"libc6.deb")).unwrap());
+    }
+
+    #[test]
+    fn a_store_too_small_is_refused_before_any_pool_file() {
+        let (_dir, online, mut archive) = full_and_subset("small", &PACKAGES);
+        // The four `pool/` files: 8 + 9 + 14 + 13 bytes, once each.
+        let needed = ["curl", "libc6", "base-files", "unrelated"]
+            .iter()
+            .map(|name| format!("{name}.deb").len() as u64)
+            .sum::<u64>();
+        crate::online_cmds::tests::FREE.set(Some(needed - 1));
+        let error = sync_all(&online, &mut archive).unwrap_err();
+        crate::online_cmds::tests::FREE.set(Some(needed));
+        assert_eq!(
+            error,
+            format!(
+                "the data phase needs {needed} bytes and the store has {} free; nothing was \
+                 downloaded past the metadata: free space or narrow the views",
+                needed - 1
+            )
+        );
+        assert!(!archive.asked.iter().any(|url| url.contains("/pool/")));
+        assert!(!online.selection_path("deb-curl").exists());
+        // With just enough room, it goes through.
+        let report = sync_all(&online, &mut archive).unwrap();
+        crate::online_cmds::tests::FREE.set(None);
+        assert_eq!(report.failed, Vec::<String>::new());
     }
 
     #[test]
@@ -1154,7 +1533,7 @@ mod tests {
         fs::write(dir.join(crate::online::CONFIG_FILE), config).unwrap();
         drop(online);
         let online = Online::open(&dir).unwrap();
-        let mut archive = suite(&dir, FILES);
+        let mut archive = fixture(&dir);
         let mirrored: Vec<(String, Vec<u8>)> = archive
             .files
             .iter()
@@ -1225,7 +1604,8 @@ mod tests {
         ] {
             let dir = agm_testutil::TestDir::new(&format!("apt-sync-real-{name}"));
             let mut config = String::from(
-                "[repository.real]\nkind = \"apt\"\nmode = \"subset\"\npins = [\"curl\"]\narchives = [\n",
+                "[repository.full]\nfrom = \"real\"\n\n\
+                 [repository.real]\nkind = \"apt\"\nmode = \"subset\"\npins = [\"curl\"]\narchives = [\n",
             );
             let mut archive = Archive::default();
             for (url, local, suite) in &archives {
@@ -1252,8 +1632,12 @@ mod tests {
             );
             fs::write(dir.join(crate::online::CONFIG_FILE), config).unwrap();
             let online = Online::open(&dir).unwrap();
-            let repository = online.config.repositories["real"].apt().unwrap().clone();
-            let report = sync_one(&online, &repository, &mut archive);
+            let subset = online.config.repositories["real"].apt().unwrap().clone();
+            let full = online.config.repositories["full"].apt().unwrap().clone();
+            // The metadata phase only: no `pool/` file is asked (B6), and a
+            // full view's size is read from its `Packages`.
+            let pending = metadata(&online, "real", &[&subset, &full], &mut archive).unwrap();
+            let report = &pending.report;
             assert_eq!(report.failed, Vec::<String>::new(), "{name}");
             assert_eq!(report.views[0].suites, 2, "{name}");
             assert!(
@@ -1261,7 +1645,14 @@ mod tests {
                 "{name}: {}",
                 report.views[0].summary()
             );
-            eprintln!("{name}: {}", report.views[0].summary());
+            assert!(report.views[1].packages > 10 * report.views[0].packages);
+            let (bytes, missing) = pending.missing(&online).unwrap();
+            assert!(missing >= report.views[1].packages / 2 && bytes > 0);
+            assert!(!archive.asked.iter().any(|url| url.contains("/pool/")));
+            for view in &report.views {
+                eprintln!("{name} {}: {}", view.id, view.summary());
+            }
+            eprintln!("{name}: the data phase would fetch {missing} files, {bytes} bytes");
         }
     }
 

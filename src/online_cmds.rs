@@ -58,6 +58,7 @@ pub(crate) fn sync(
     let config = &online.config;
     let in_order = || config.order.iter().map(|id| &config.repositories[id]);
     // The metadata phase, upstream by upstream, when its first view comes.
+    let mut apt: BTreeMap<&str, crate::apt_sync::Pending> = BTreeMap::new();
     let mut cargo: BTreeMap<&str, crate::cargo_sync::Pending> = BTreeMap::new();
     let mut upstreams: Vec<&str> = Vec::new();
     for repository in in_order() {
@@ -68,25 +69,14 @@ pub(crate) fn sync(
             continue;
         }
         upstreams.push(upstream);
-        if let Some(apt) = repository.apt() {
-            // apt has no data files before B6: its selection is saved here.
+        if repository.apt().is_some() {
             let views: Vec<_> = in_order()
                 .filter_map(Repository::apt)
-                .filter(|other| other.upstream == apt.upstream)
+                .filter(|other| other.upstream == upstream)
                 .collect();
-            match crate::apt_sync::sync(online, upstream, &views, fetcher) {
-                Ok(apt_report) => {
-                    report.fetched += apt_report.fetched;
-                    report.unchanged += apt_report.unchanged;
-                    report
-                        .notes
-                        .push(format!("upstream {upstream}: {}", apt_report.summary()));
-                    for view in &apt_report.views {
-                        report
-                            .notes
-                            .push(format!("{}: {}", view.id, view.summary()));
-                    }
-                    report.failed.extend(apt_report.failed);
+            match crate::apt_sync::metadata(online, upstream, &views, fetcher) {
+                Ok(pending) => {
+                    apt.insert(upstream, pending);
                 }
                 Err(error) => report.failed.push(error),
             }
@@ -103,16 +93,26 @@ pub(crate) fn sync(
             }
         }
     }
-    // The space check, before any data file.
-    let mut unknown = 0;
+    // The space check, before any data file. Two upstreams never list the
+    // same `pool/` file, so their bytes add up.
+    let (mut needed, mut unknown) = (0, 0);
+    for pending in apt.values() {
+        needed += pending.missing(online)?.0;
+    }
     for pending in cargo.values() {
         unknown += pending.missing(online)?;
     }
-    check_space(online, 0, unknown, &mut report)?;
+    check_space(online, needed, unknown, &mut report)?;
     // The data phase: subset views first, then full ones, in file order.
     let mut data: Vec<&Repository> = in_order().collect();
     data.sort_by_key(|repository| !repository.is_subset());
     for repository in data {
+        if let Some(apt_view) = repository.apt() {
+            if let Some(pending) = apt.get_mut(apt_view.upstream.as_str()) {
+                pending.data(online, &apt_view.id, fetcher)?;
+            }
+            continue;
+        }
         if let Some(cargo_view) = repository.cargo() {
             if let Some(pending) = cargo.get_mut(cargo_view.upstream.as_str()) {
                 pending.data(online, &cargo_view.id, fetcher)?;
@@ -136,19 +136,49 @@ pub(crate) fn sync(
         online.save_fetch_index(&http.id, &index)?;
     }
     for upstream in upstreams {
-        let Some(pending) = cargo.remove(upstream) else {
-            continue;
-        };
-        let cargo_report = pending.finish();
-        report.fetched += cargo_report.index_files + cargo_report.crates;
-        report.unchanged += cargo_report.unchanged;
-        report
-            .notes
-            .push(format!("upstream {upstream}: {}", cargo_report.summary()));
-        report.failed.extend(cargo_report.failed);
-        report.notes.extend(cargo_report.notes);
+        add_upstream(
+            &mut report,
+            upstream,
+            apt.remove(upstream),
+            cargo.remove(upstream),
+        );
     }
     Ok(report)
+}
+
+/// Add what the phases did for `upstream` to the sync's report: its line,
+/// then one per view.
+fn add_upstream(
+    report: &mut SyncReport,
+    upstream: &str,
+    apt: Option<crate::apt_sync::Pending>,
+    cargo: Option<crate::cargo_sync::Pending>,
+) {
+    if let Some(pending) = apt {
+        let apt_report = pending.finish();
+        report.fetched += apt_report.fetched + apt_report.pool_fetched;
+        report.unchanged += apt_report.unchanged;
+        report
+            .notes
+            .push(format!("upstream {upstream}: {}", apt_report.summary()));
+        for view in &apt_report.views {
+            report
+                .notes
+                .push(format!("{}: {}", view.id, view.summary()));
+        }
+        report.failed.extend(apt_report.failed);
+    }
+    let Some(pending) = cargo else {
+        return;
+    };
+    let cargo_report = pending.finish();
+    report.fetched += cargo_report.index_files + cargo_report.crates;
+    report.unchanged += cargo_report.unchanged;
+    report
+        .notes
+        .push(format!("upstream {upstream}: {}", cargo_report.summary()));
+    report.failed.extend(cargo_report.failed);
+    report.notes.extend(cargo_report.notes);
 }
 
 /// The space check between the phases (B23): `needed` bytes of data files
@@ -171,6 +201,12 @@ fn check_space(
     if needed == 0 {
         return Ok(());
     }
+    #[cfg(test)]
+    let free = match tests::FREE.get() {
+        Some(free) => free,
+        None => free_space(&online.dir)?,
+    };
+    #[cfg(not(test))]
     let free = free_space(&online.dir)?;
     space_refusal(needed, free).map_or(Ok(()), Err)
 }
@@ -209,6 +245,19 @@ pub(crate) fn sync_url_status(
     previous: Option<&IndexEntry>,
     url: &str,
 ) -> Result<Option<IndexEntry>, (Option<u16>, String)> {
+    sync_url_expecting(online, fetcher, previous, url, None)
+}
+
+/// [`sync_url_status`] for a file whose SHA-256 is published in advance
+/// (an apt `pool/` file, B6): a body that does not hash to `expected` is
+/// refused and never stored (DESIGN §3.5, "Check on arrival").
+pub(crate) fn sync_url_expecting(
+    online: &Online,
+    fetcher: &mut impl Fetcher,
+    previous: Option<&IndexEntry>,
+    url: &str,
+    expected: Option<Hash>,
+) -> UrlResult {
     // The validators are only worth sending when the blob they stand for
     // is still in the store.
     let known = match previous {
@@ -221,9 +270,9 @@ pub(crate) fn sync_url_status(
     };
     let partial = Partial::of(online, url).map_err(|error| (None, error))?;
     let resume = partial.held();
-    let result = match attempt(online, fetcher, known, url, &partial, resume) {
+    let result = match attempt(online, fetcher, known, (url, expected), &partial, resume) {
         Err(Failure::Fetch(FetchError::RangeIgnored)) => {
-            attempt(online, fetcher, known, url, &partial, None)
+            attempt(online, fetcher, known, (url, expected), &partial, None)
         }
         other => other,
     };
@@ -250,6 +299,16 @@ pub(crate) fn sync_url_status(
 /// What [`sync_url_status`] gives for one URL.
 pub(crate) type UrlResult = Result<Option<IndexEntry>, (Option<u16>, String)>;
 
+/// One URL for [`sync_urls`].
+pub(crate) struct UrlJob {
+    /// The URL.
+    pub url: String,
+    /// Its fetch index entry, for the validators.
+    pub previous: Option<IndexEntry>,
+    /// The SHA-256 its body must have, when published in advance.
+    pub expected: Option<Hash>,
+}
+
 /// [`sync_url_status`] for each of `jobs` (a URL and its fetch index entry,
 /// if any), at most `[sync] fetch_concurrency` at once per host (B25,
 /// DESIGN §3.5): the results in the order of `jobs`.
@@ -262,20 +321,15 @@ pub(crate) type UrlResult = Result<Option<IndexEntry>, (Option<u16>, String)>;
 pub(crate) fn sync_urls(
     online: &Online,
     fetcher: &mut impl Fetcher,
-    jobs: &[(String, Option<IndexEntry>)],
+    jobs: &[UrlJob],
 ) -> Vec<UrlResult> {
     let limit = online.config.fetch_concurrency;
-    let sequential = |fetcher: &mut dyn FnMut(&str, Option<&IndexEntry>) -> UrlResult| {
-        jobs.iter()
-            .map(|(url, previous)| fetcher(url, previous.as_ref()))
-            .collect::<Vec<_>>()
-    };
     if limit <= 1 || jobs.len() <= 1 {
-        return sequential(&mut |url, previous| sync_url_status(online, fetcher, previous, url));
+        return jobs.iter().map(|job| one(online, fetcher, job)).collect();
     }
     let mut hosts: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for (at, (url, _)) in jobs.iter().enumerate() {
-        hosts.entry(host_of(url)).or_default().push(at);
+    for (at, job) in jobs.iter().enumerate() {
+        hosts.entry(host_of(&job.url)).or_default().push(at);
     }
     // One fork per worker, made here, before any thread starts.
     let mut workers: Vec<(Box<dyn Fetcher + Send>, &Queue)> = Vec::new();
@@ -286,9 +340,7 @@ pub(crate) fn sync_urls(
     for (queue, ats) in queues.iter().zip(hosts.values()) {
         for _ in 0..limit.min(ats.len()) {
             let Some(fork) = fetcher.fork() else {
-                return sequential(&mut |url, previous| {
-                    sync_url_status(online, fetcher, previous, url)
-                });
+                return jobs.iter().map(|job| one(online, fetcher, job)).collect();
             };
             workers.push((fork, queue));
         }
@@ -302,8 +354,7 @@ pub(crate) fn sync_urls(
                 loop {
                     let next = queue.lock().map_or(None, |mut queue| queue.pop());
                     let Some(at) = next else { break };
-                    let (url, previous) = &jobs[at];
-                    let result = sync_url_status(online, &mut fork, previous.as_ref(), url);
+                    let result = one(online, &mut fork, &jobs[at]);
                     if let Ok(mut results) = results.lock() {
                         results[at] = Some(result);
                     }
@@ -317,6 +368,17 @@ pub(crate) fn sync_urls(
         .into_iter()
         .map(|result| result.unwrap_or_else(|| Err((None, "not fetched".to_string()))))
         .collect()
+}
+
+/// One job of [`sync_urls`].
+fn one(online: &Online, fetcher: &mut impl Fetcher, job: &UrlJob) -> UrlResult {
+    sync_url_expecting(
+        online,
+        fetcher,
+        job.previous.as_ref(),
+        &job.url,
+        job.expected,
+    )
 }
 
 /// The jobs one host has left, by their place in the list, next last.
@@ -347,7 +409,7 @@ fn attempt(
     online: &Online,
     fetcher: &mut impl Fetcher,
     known: Option<&IndexEntry>,
-    url: &str,
+    (url, expected): (&str, Option<Hash>),
     partial: &Partial,
     resume: Option<Resume>,
 ) -> Result<Option<IndexEntry>, Failure> {
@@ -359,7 +421,7 @@ fn attempt(
         url: url.to_string(),
         etag: known.and_then(|entry| entry.etag.clone()),
         last_modified: known.and_then(|entry| entry.last_modified.clone()),
-        expected_sha256: None,
+        expected_sha256: expected,
         range_from,
         if_range,
     };
@@ -386,11 +448,20 @@ fn attempt(
             Err(Failure::Local("304 without a validator".to_string()))
         };
     }
-    let reader = fs::File::open(&partial.data).map_err(local)?;
-    online
-        .store
-        .insert_reader(&response.sha256, Some(response.size), reader)
-        .map_err(local)?;
+    // A file the store keeps as a file is moved there, not copied: a large
+    // `pool/` file never takes twice its size on disk (B6).
+    if response.size >= agm_core::store::DEFAULT_INLINE_MAX as u64 {
+        online
+            .store
+            .adopt_file(&response.sha256, &partial.data)
+            .map_err(local)?;
+    } else {
+        let reader = fs::File::open(&partial.data).map_err(local)?;
+        online
+            .store
+            .insert_reader(&response.sha256, Some(response.size), reader)
+            .map_err(local)?;
+    }
     Ok(Some(IndexEntry {
         url: url.to_string(),
         etag: response.headers.etag,
@@ -1024,7 +1095,7 @@ fn record_transitions(online: &Online, volumes: &[BuiltVolume]) -> Result<(), St
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{self, Read};
 
     use super::*;
@@ -1068,6 +1139,11 @@ mod tests {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
             Err(io::Error::new(io::ErrorKind::ConnectionReset, "reset"))
         }
+    }
+
+    thread_local! {
+        /// The free space the space check sees, when a test sets it.
+        pub(crate) static FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     }
 
     /// The fixed time every sync in these tests runs at.
