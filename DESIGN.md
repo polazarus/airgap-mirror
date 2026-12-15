@@ -332,8 +332,10 @@ Dependencies are shared, so marginal cost falls as the set grows. A root whose c
 
 Sites without feedback can't say what they use, so the selection must not churn: a package that falls out of the top 5000 shouldn't vanish from every site the next week.
 
-- **Sticky selection:** a version in the previous snapshot stays selected, with its closure, for at least `stick` (default 26 weeks) after it stops being chosen.
-- **Explicit removal:** `drop` in the configuration removes a version at once, overriding `stick`. So does upstream deletion; yanking doesn't. A pin or lockfile entry that names a dropped version is skipped too, and the report lists it as a conflict.
+- **Sticky selection, by snapshot count** (decision 40): a version in the previous snapshot stays selected, with its closure, until `stick` snapshots of the repository (default 26) have not chosen it. Each selected version carries the number of snapshots since it was last chosen, in the selection the plan records; a version chosen again starts over at 0.
+  - **Only a new snapshot ages a version.** A plan first runs with the counters as recorded; if its served files equal the live snapshot's, it prints `unchanged` and records nothing. Otherwise the counters of the versions not chosen go up by one, those that reach `stick` leave, and the result is the new snapshot. So aging alone never makes a snapshot, and a pause of the online side expires nothing: sites get `stick` chances to use a version, whatever the cadence.
+  - **No clock:** the rule reads the history only, the same for every kind and every site.
+- **Explicit removal:** `drop` in the configuration removes a version at once, overriding `stick`. So does upstream deletion. A yank, or a deprecation where the kind marks one (its `docs/refs/` page says which), ends only the stickiness: the version leaves at the next new snapshot unless a pin, a lockfile entry or a request still chooses it, since clients accept a yanked version a lockfile names. A pin or lockfile entry that names a dropped version is skipped too, and the report lists it as a conflict.
 - **Requests are sticky too:** a wish or scanned lockfile entry, once added, stays like any other selection.
 - **Offline**, nothing else is ever removed by `agm`: the store follows the `keep` lists of the transitions (protocol §7.4), and every snapshot satisfies the closure rule (§7), so retention never breaks a dependency chain.
 
@@ -508,7 +510,7 @@ kind      = "cargo"
 budget    = "150GiB"
 roots     = [{ rank = "recent", top = 5000 }, { rank = "all-time", top = 3000 }]
 versions  = { policy = "cover-recent", threshold = 0.9, max = 4 }
-stick     = "26w"                                             # selected versions stay at least this long
+stick     = 26                                                # snapshots a version stays after it is last chosen
 dev_deps  = false
 pins      = ["serde@=1.0.210", "tokio@1.40", "rustls@0.23"]   # forced in, with closure
 hold      = ["openssl-sys@=0.9.103"]                          # exactly this version only
@@ -1076,7 +1078,7 @@ Decided 2026-12-08:
 11. **Bundle authentication:** post-quantum hybrid, kept OpenPGP-compatible so third parties can verify: a v6 ML-DSA-65+Ed25519 signature (RFC 9980) made with rPGP. Manual digest check as an option (§4).
 12. **Online/offline interface:** specified in [`docs/protocol.md`](docs/protocol.md) v1 (draft).
 13. **Ecosystems on day one:** Debian, Ubuntu, crates.io, PyPI, Git with LFS, rustup toolchains, uv and its Python toolchains, plus GitHub release assets.
-14. **Stable selection:** selected versions stay for at least `stick` after they stop being chosen. There is no transfer budget: oversized transitions are split across volumes, never cut (§6).
+14. **Stable selection:** selected versions stay for `stick` snapshots after they stop being chosen (decision 40). There is no transfer budget: oversized transitions are split across volumes, never cut (§6).
 15. **Determinism:** online outputs are pure functions of inputs, configuration, histories and a declared reference time, so independent sign hosts can rebuild and co-sign them (protocol §1, §9.5).
 16. **Transfer media:** exFAT, NTFS and ISO 9660 + Joliet. Every file has one readable name with a familiar extension (protocol §5.2, §5.8).
 17. **Export destination:** `agm export` writes either straight to a mounted transfer medium or to a local directory; both are supported (protocol §5.8).
@@ -1117,6 +1119,7 @@ Decided 2026-12-14:
     - **A site serves a suite from one repository** (B24, the owner's decision, 2026-12-15): a site with Debian 12 and 13 machines takes `debian-12` and `debian-13`, never `debian-13` and `debian-13-dev`, because it answers each path from one repository, and two of them at different snapshots would mix one's `InRelease` with the other's indexes. That is a site's problem only: online, two upstreams may name one suite (the sync downloads its indexes once, by their published hash, B19), and two views of one suite are both planned and exported. The snapshot root records its suites under every name it serves them (`snapshot/2`, protocol §3.1), and the site refuses an overlap when a transition applies (`view-overlap`, protocol §6.3, B20), whatever upstreams the roots name. The export cannot check it, since the online side does not know which repositories a site holds (§3.3, "Why per repository"), and `agm subscribe` cannot either, as first planned: the site learns a view's suites from its first root. A seed that would start a second view of a suite is ignored with a note, and a view subscribed before the first import is the one chosen. Cargo and PyPI each serve one index host, so a site takes one cargo repository and one PyPI repository, whatever their upstreams.
 
 39. **The online fetch engine becomes async** (2026-12-15, the owner's decision; the review of 2026-12-15, F4, [`docs/review-architecture.md`](docs/review-architecture.md)). B25 kept the sync code blocking: each worker a thread with its own fork of the client, its own runtime and connections, made again for each batch. Instead the sync runs on one tokio runtime, the server's stack, so no new crate: `Fetcher` is async, a semaphore per host (`fetch_concurrency`) and one cap over all requests bound what is in flight, and each host keeps one set of connections for the whole sync. Chosen for the long run over keeping the blocking client with longer-lived forks: more kinds and hosts fan out (apt `pool/`, cargo, git, release assets), and one runtime makes limits, timeouts and cancellation one place. Store writes stay blocking, on a blocking thread; outputs keep the job order, so determinism holds (decision 15). R61, after the online code becomes a library (R58) and before the per-kind sync interface (R59), which is async from the start.
+40. **Stickiness is counted in snapshots, not time** (2026-12-15, the owner's decision). `stick` was a duration (26 weeks) after a version stopped being chosen. It becomes a number of new snapshots of the repository (default 26), with no minimum duration: the history gives it for every kind without a clock or upstream dates, aging alone never makes a snapshot, and a pause expires nothing. An urgent extra snapshot ages every retained version by one, and a faster cadence shortens the time a version stays; the owner accepted that. A yank or a deprecation now ends stickiness, though a pin or lockfile entry still chooses a yanked version. Rejected: keeping versions on the site past the selection, which would make sites differ and need the indexes rewritten there; publication age, which not every kind's index records; "until removed", which only grows (§6.3).
 
 ## 13. Open questions
 

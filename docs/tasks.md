@@ -40,6 +40,10 @@ From [`docs/review-architecture.md`](review-architecture.md). In this order, aft
 - [ ] **R59. One sync interface per kind** (review F3). apt and cargo already share a shape (`metadata`, `Pending::missing`, `Pending::data`, `finish`, each with its own `Report`): make it one async trait in `agm-online`, with each kind's plan behind it, implemented per kind. `online_cmds::sync` and `plan` only order upstreams and views and call it. *Done when* the sync loop names no kind, and a test kind with a fake upstream is added by one configuration arm and one adapter.
 - [ ] **R60. The end-to-end tests by flow** (review F7). `src/e2e.rs` (2,728 lines) and the scale check move out of the binary, driven through `agm-online`, with the fixture sources, site setup and assertions in `agm-testutil`; scenarios split by kind and flow. R37 first. *Done when* no scenario file is over 1,000 lines and `cargo test --workspace` runs the same scenarios as before.
 
+### The planner, before phase 2c
+
+- [ ] **R62. Stickiness counted in snapshots** (decision 40, DESIGN §6.3). `agm_plan` carries a `since` time per version and a `stick_secs` window; it becomes a count of snapshots since the version was last chosen and a `stick` count (default 26), yanked versions lose their stickiness, and aging applies only when the plan makes a new snapshot (`PrevVer`, `PlanOutcome::selected`, `explain`, the `stick` field in `agm.toml`, now a number). *Done when* planner tests show a version kept for 25 new snapshots and gone at the 26th, kept through any number of unchanged plans, gone at the next new snapshot once yanked unless a pin names it, and `planner_output_is_identical_across_runs` still passes.
+
 ### Before the first deployment (DESIGN §11.3)
 
 - [ ] **D5. The guide and a dry run for the whole MVP** (decision 32). Add apt, rustup and git to `docs/operator.md` as their phases land, then dry-run the guide as D4 did: an apt subset with `apt-get install`, `rustup toolchain install` and `git clone` on the client, beside cargo. *Done when* a second run by the corrected guide goes through without a fix, and DESIGN §11.3 records it.
