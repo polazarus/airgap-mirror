@@ -75,7 +75,7 @@ pub struct ReleaseIndex {
     pub size: u64,
 }
 
-/// An error in a `Release` or `Packages` file.
+/// An error in a `Release`, `Packages` or `Sources` file.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     /// A field the format requires is absent.
@@ -462,6 +462,184 @@ fn take(
 }
 
 // ---------------------------------------------------------------------------
+// the Sources index
+// ---------------------------------------------------------------------------
+
+/// The field that lists a source package's files with their SHA-256.
+const CHECKSUMS_SHA256: &str = "Checksums-Sha256";
+
+/// One stanza of a `Sources` index: one source package version (B26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceEntry {
+    /// The `Package` field: the source package name.
+    pub package: String,
+    /// The `Version` field, as the index spells it.
+    pub version: String,
+    /// The `Directory` field: where its files are, below the archive's
+    /// base URL, e.g. `pool/main/c/curl`.
+    pub directory: String,
+    /// The `Checksums-Sha256` field: its files (`.dsc`, `.orig.tar.*`,
+    /// `.debian.tar.*`, …), in the index's order.
+    pub files: Vec<SourceFile>,
+}
+
+/// One file of a source package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceFile {
+    /// The file name, in the entry's directory.
+    pub name: String,
+    /// Its SHA-256, as 64 lowercase hex characters.
+    pub sha256: String,
+    /// Its byte length.
+    pub size: u64,
+}
+
+impl SourceEntry {
+    /// The path of `file` below the archive's base URL.
+    #[must_use]
+    pub fn path(&self, file: &SourceFile) -> String {
+        format!("{}/{}", self.directory, file.name)
+    }
+}
+
+/// Parse a `Sources` index (B26, `docs/refs/apt.md` §4.10).
+///
+/// Stanzas as in `Packages`, separated by blank lines, `#` lines ignored.
+/// This reads `Package`, `Version`, `Directory` and `Checksums-Sha256`,
+/// whose value is on the continuation lines below it, one
+/// `<sha256> <size> <name>` each; every other field is ignored, `Files`
+/// (MD5) among them.
+///
+/// # Errors
+/// Returns [`Error::MissingField`] when a stanza lacks one of those four
+/// fields or lists no file, and [`Error::Malformed`] when a `Directory`
+/// is not a relative path without `.` or `..` segments, or a checksum line
+/// is not 64 lowercase hex characters, a decimal size and a file name
+/// without `/`.
+pub fn parse_sources(text: &str) -> Result<Vec<SourceEntry>, Error> {
+    let mut entries = Vec::new();
+    let mut stanza: Option<SourceStanza> = None;
+    let mut in_checksums = false;
+    for (number, raw) in text.lines().enumerate() {
+        let line = number + 1;
+        if raw.trim().is_empty() {
+            if let Some(done) = stanza.take() {
+                entries.push(done.finish()?);
+            }
+            in_checksums = false;
+            continue;
+        }
+        if raw.starts_with('#') {
+            continue;
+        }
+        if raw.starts_with([' ', '\t']) {
+            if in_checksums && let Some(current) = stanza.as_mut() {
+                current.files.push(source_file(raw.trim(), line)?);
+            }
+            continue;
+        }
+        let Some((name, value)) = field_header(raw) else {
+            in_checksums = false;
+            continue;
+        };
+        let current = stanza.get_or_insert_with(|| SourceStanza::new(line));
+        in_checksums = name == CHECKSUMS_SHA256;
+        match name {
+            "Package" => current.package.get_or_insert_with(|| value.to_string()),
+            "Version" => current.version.get_or_insert_with(|| value.to_string()),
+            "Directory" => current.directory.get_or_insert_with(|| value.to_string()),
+            CHECKSUMS_SHA256 => {
+                current.checksums = true;
+                continue;
+            }
+            _ => continue,
+        };
+    }
+    if let Some(done) = stanza {
+        entries.push(done.finish()?);
+    }
+    Ok(entries)
+}
+
+/// A `Sources` stanza being read.
+struct SourceStanza {
+    start: usize,
+    package: Option<String>,
+    version: Option<String>,
+    directory: Option<String>,
+    checksums: bool,
+    files: Vec<SourceFile>,
+}
+
+impl SourceStanza {
+    fn new(start: usize) -> Self {
+        Self {
+            start,
+            package: None,
+            version: None,
+            directory: None,
+            checksums: false,
+            files: Vec::new(),
+        }
+    }
+
+    fn finish(self) -> Result<SourceEntry, Error> {
+        let missing = |field| Error::MissingField {
+            line: Some(self.start),
+            field,
+        };
+        let directory = self.directory.clone().ok_or_else(|| missing("Directory"))?;
+        let relative = !directory.is_empty()
+            && !directory.starts_with('/')
+            && directory
+                .split('/')
+                .all(|segment| !segment.is_empty() && segment != "." && segment != "..");
+        if !relative {
+            return Err(Error::Malformed {
+                line: self.start,
+                field: "Directory",
+                what: "expected a relative path without empty, `.` or `..` segments",
+            });
+        }
+        if !self.checksums || self.files.is_empty() {
+            return Err(missing(CHECKSUMS_SHA256));
+        }
+        Ok(SourceEntry {
+            package: self.package.clone().ok_or_else(|| missing("Package"))?,
+            version: self.version.clone().ok_or_else(|| missing("Version"))?,
+            directory,
+            files: self.files,
+        })
+    }
+}
+
+/// One `<sha256> <size> <name>` line of `Checksums-Sha256`.
+fn source_file(text: &str, line: usize) -> Result<SourceFile, Error> {
+    let malformed = |what| Error::Malformed {
+        line,
+        field: CHECKSUMS_SHA256,
+        what,
+    };
+    let mut words = text.split_whitespace();
+    let (Some(sha256), Some(size), Some(name), None) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        return Err(malformed("expected `<sha256> <size> <name>`"));
+    };
+    if Hash::from_hex(sha256).is_err() {
+        return Err(malformed("expected 64 lowercase hex characters"));
+    }
+    if name.contains('/') || name == "." || name == ".." {
+        return Err(malformed("expected a file name without `/`"));
+    }
+    Ok(SourceFile {
+        name: name.to_string(),
+        sha256: sha256.to_string(),
+        size: parse_size(size, line, CHECKSUMS_SHA256)?,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // snapshot plan
 // ---------------------------------------------------------------------------
 
@@ -562,6 +740,107 @@ pub fn add_packages(plan: &mut AptPlan, packages: &[PackageEntry], host: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SHA: &str = "0af449bf29675c37a4c6e8eea44e731563bfb3b2d9c1f521529a255a6b40529b";
+
+    fn stanza(directory: &str, checksum: &str) -> String {
+        format!(
+            "Package: p\nVersion: 1\nFiles:\n 41e498d3f318e9cc41f94806624b83c5 1 p.dsc\n\
+             Checksums-Sha256:\n{checksum}\nDirectory: {directory}\nPriority: source\n"
+        )
+    }
+
+    #[test]
+    fn a_sources_stanza_gives_its_files_below_its_directory() {
+        let text = format!(
+            "# comment\n{}\n{}",
+            stanza(
+                "pool/main/p/p",
+                &format!(" {SHA} 2568 p_1.dsc\n {SHA} 10 p_1.tar.xz")
+            ),
+            stanza("pool/main/q/q", &format!(" {SHA} 3 q.dsc"))
+        );
+        let entries = parse_sources(&text).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].directory, "pool/main/p/p");
+        assert_eq!(
+            entries[0]
+                .files
+                .iter()
+                .map(|file| entries[0].path(file))
+                .collect::<Vec<_>>(),
+            ["pool/main/p/p/p_1.dsc", "pool/main/p/p/p_1.tar.xz"]
+        );
+        assert_eq!(entries[0].files[0].size, 2568);
+        // The MD5 `Files` are not read.
+        assert!(
+            entries
+                .iter()
+                .flat_map(|entry| &entry.files)
+                .all(|file| file.sha256 == SHA)
+        );
+        assert_eq!(parse_sources(""), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_sources_stanza_that_is_not_well_formed_is_refused() {
+        let good = format!(" {SHA} 1 p.dsc");
+        for (text, field) in [
+            (stanza("/pool/p", &good), "Directory"),
+            (stanza("pool/../etc", &good), "Directory"),
+            (stanza("pool//p", &good), "Directory"),
+            (
+                stanza("pool/p", &format!(" {SHA} 1 ../p.dsc")),
+                CHECKSUMS_SHA256,
+            ),
+            (
+                stanza("pool/p", &format!(" {SHA} 1 a/p.dsc")),
+                CHECKSUMS_SHA256,
+            ),
+            (
+                stanza("pool/p", &format!(" {} 1 p.dsc", &SHA[1..])),
+                CHECKSUMS_SHA256,
+            ),
+            (
+                stanza("pool/p", &format!(" {SHA} x p.dsc")),
+                CHECKSUMS_SHA256,
+            ),
+            (stanza("pool/p", &format!(" {SHA} 1")), CHECKSUMS_SHA256),
+            (
+                stanza("pool/p", &format!(" {SHA} 1 p.dsc extra")),
+                CHECKSUMS_SHA256,
+            ),
+        ] {
+            let error = parse_sources(&text).expect_err(&text);
+            assert!(
+                matches!(error, Error::Malformed { field: f, .. } if f == field),
+                "{text}: {error}"
+            );
+        }
+        for (text, field) in [
+            (
+                "Package: p\nVersion: 1\nDirectory: pool/p\n".to_string(),
+                CHECKSUMS_SHA256,
+            ),
+            (
+                format!("Package: p\nVersion: 1\nChecksums-Sha256:\n{good}\n"),
+                "Directory",
+            ),
+            (
+                format!("Version: 1\nDirectory: pool/p\nChecksums-Sha256:\n{good}\n"),
+                "Package",
+            ),
+        ] {
+            assert_eq!(
+                parse_sources(&text),
+                Err(Error::MissingField {
+                    line: Some(1),
+                    field
+                }),
+                "{text}"
+            );
+        }
+    }
 
     /// The SHA-256 of a tag, as the archive writes it.
     fn digest(tag: &str) -> String {

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use agm_core::store::Hash;
 use agm_src_apt::{
-    Kind, MAX_INDEX, OptionalKinds, ReleaseFile, closure, decompress, parse_packages,
-    parse_release, select_indexes,
+    Kind, MAX_INDEX, OptionalKinds, ReleaseFile, SourceEntry, SourceFile, closure, decompress,
+    parse_packages, parse_release, parse_sources, select_indexes,
 };
 
 fn fixtures() -> PathBuf {
@@ -101,6 +101,143 @@ fn the_real_packages_excerpts_parse() {
     let all = fixtures().join("debian/dists/trixie/main/binary-all/Packages");
     let packages = parse_packages(&read(&all)).unwrap_or_else(|error| panic!("{error}"));
     assert!(packages.iter().all(|entry| entry.architecture == "all"));
+}
+
+/// The real `Sources` excerpts parse to the files `apt-get source` asks
+/// for (B26): every stanza, and `curl` exactly, Debian's with its
+/// `Directory` after the checksums and Ubuntu's before.
+#[test]
+fn the_real_sources_excerpts_parse() {
+    let file = |sha256: &str, size, name: &str| SourceFile {
+        name: name.to_string(),
+        sha256: sha256.to_string(),
+        size,
+    };
+    for (dir, stanzas, first, curl) in [
+        (
+            "debian/dists/trixie",
+            12,
+            "0ad",
+            SourceEntry {
+                package: "curl".to_string(),
+                version: "8.14.1-2+deb13u5".to_string(),
+                directory: "pool/main/c/curl".to_string(),
+                files: vec![
+                    file(
+                        "9a9a2c95cdc8b5d76892c70858f25eaf2dc0b0a475a1e43e0b4ad428414752df",
+                        3263,
+                        "curl_8.14.1-2+deb13u5.dsc",
+                    ),
+                    file(
+                        "6766ada7101d292b42b8b15681120acd68effa4a9660935853cf6d61f0d984d4",
+                        4_250_332,
+                        "curl_8.14.1.orig.tar.gz",
+                    ),
+                    file(
+                        "39cc2ec8ddc39d04e3e7101bbed46d858d0875cbb297a6bfa20959fa2bc7d5c7",
+                        488,
+                        "curl_8.14.1.orig.tar.gz.asc",
+                    ),
+                    file(
+                        "ebdfcfab1c2001c7a539fe2a4044dbf666a544393f191bedce9ee2d07c4ea925",
+                        72312,
+                        "curl_8.14.1-2+deb13u5.debian.tar.xz",
+                    ),
+                ],
+            },
+        ),
+        (
+            "ubuntu/dists/resolute",
+            11,
+            "aalib",
+            SourceEntry {
+                package: "curl".to_string(),
+                version: "8.18.0-1ubuntu2".to_string(),
+                directory: "pool/main/c/curl".to_string(),
+                files: vec![
+                    file(
+                        "e9274a5f8ab5271c0e0e6762d2fce194d5f98acc568e4ce816845b2dcc0cf88f",
+                        4_182_005,
+                        "curl_8.18.0.orig.tar.gz",
+                    ),
+                    file(
+                        "449692ee6cbadc99762d1daa86b3faf95d60f82b1d45ea1a33e37adda4bd194b",
+                        488,
+                        "curl_8.18.0.orig.tar.gz.asc",
+                    ),
+                    file(
+                        "078ea50868e1846bde4abbbce9e3eb0138bb6912b69fb51dac5cfd9495f99a58",
+                        60024,
+                        "curl_8.18.0-1ubuntu2.debian.tar.xz",
+                    ),
+                    file(
+                        "07e0fa94a501c5b3d276cf7bdfed98124dd507d7add95c700d932642cda6269f",
+                        3259,
+                        "curl_8.18.0-1ubuntu2.dsc",
+                    ),
+                ],
+            },
+        ),
+    ] {
+        let path = fixtures().join(dir).join("main/source/Sources");
+        let entries = parse_sources(&read(&path))
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert_eq!(entries.len(), stanzas, "{dir}");
+        let found = entries
+            .iter()
+            .find(|entry| entry.package == "curl")
+            .unwrap_or_else(|| panic!("{dir}: no curl"));
+        assert_eq!(found, &curl, "{dir}");
+        assert_eq!(
+            curl.path(&curl.files[0]),
+            format!("pool/main/c/curl/{}", curl.files[0].name)
+        );
+        assert_eq!(entries[0].package, first, "{dir}");
+        assert!(entries.iter().all(|entry| entry.files.len() >= 2), "{dir}");
+    }
+}
+
+/// Every `Sources` of the cache, when there is one, parses whole (B26),
+/// and its files' count and bytes are those `docs/refs/apt.md` §4.10
+/// gives, once each by SHA-256 across a release's suites.
+#[test]
+fn the_complete_sources_parse_and_add_up() {
+    let Some(cache) = std::env::var_os("AGM_APT_FIXTURES") else {
+        eprintln!("skipped: AGM_APT_FIXTURES names no cache (tests/fixtures/fetch.sh)");
+        return;
+    };
+    let cache = PathBuf::from(cache);
+    for suites in [
+        &[
+            "debian/dists/trixie",
+            "debian-security/dists/trixie-security",
+        ][..],
+        &["ubuntu/dists/resolute", "ubuntu/dists/resolute-security"][..],
+    ] {
+        let mut stanzas = 0;
+        let mut files = std::collections::BTreeMap::new();
+        for suite in suites {
+            let path = cache.join(suite).join("main/source/Sources.xz");
+            let bytes =
+                std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let text = decompress("Sources.xz", &bytes, MAX_INDEX).unwrap();
+            let entries = parse_sources(std::str::from_utf8(&text).unwrap())
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            stanzas += entries.len();
+            for entry in &entries {
+                for file in &entry.files {
+                    files.insert(file.sha256.clone(), file.size);
+                }
+            }
+        }
+        let bytes: u64 = files.values().sum();
+        println!(
+            "{}: {stanzas} source packages, {} files, {bytes} bytes",
+            suites.join(" + "),
+            files.len()
+        );
+        assert!(stanzas > 1000 && bytes > 1_000_000_000, "{suites:?}");
+    }
 }
 
 /// The complete metadata of the cache, when there is one: every file

@@ -85,6 +85,11 @@ pub(crate) struct ViewReport {
     pub packages: u64,
     /// Their size in bytes.
     pub package_bytes: u64,
+    /// In full mode, with `sources`: the files of every source package its
+    /// `Sources` indexes list (B26), once each.
+    pub sources: u64,
+    /// Their size in bytes.
+    pub source_bytes: u64,
     /// In subset mode: relationships nothing in the dist set satisfies.
     pub unresolved: Vec<String>,
     /// Whether its selection was written: none of its suites failed.
@@ -138,6 +143,13 @@ impl ViewReport {
                 self.package_bytes
             );
         }
+        if self.sources > 0 {
+            let _ = write!(
+                text,
+                "; {} source files, {} bytes",
+                self.sources, self.source_bytes
+            );
+        }
         if !self.unresolved.is_empty() {
             let _ = write!(
                 text,
@@ -162,8 +174,9 @@ struct File {
     sha256: String,
     /// Its size in bytes.
     size: u64,
-    /// Whether it is a `Packages` index the subset closure reads.
-    packages: bool,
+    /// The index kind, when it is an index: the closure reads `Packages`,
+    /// a full view's `pool/` list reads `Packages` and `Sources` (B26).
+    index: Option<Kind>,
 }
 
 /// One synced suite.
@@ -417,26 +430,69 @@ fn in_store(online: &Online, file: &File) -> Result<bool, String> {
 
 /// The `pool/` files of a full view: every file its suites' `Packages`
 /// indexes list, once per suite (an `Architecture: all` package is in
-/// every architecture's index).
+/// every architecture's index), and every file of every source package its
+/// `Sources` indexes list, when the view keeps `sources` (B26).
 fn full(online: &Online, suites: &mut [Suite], view: &mut ViewReport) -> Result<(), String> {
     for suite in suites.iter_mut() {
-        for file in suite.files.iter().filter(|file| file.packages) {
+        let mut sources = Vec::new();
+        for file in &suite.files {
             let where_ = format!("{}/dists/{}/{}", suite.archive, suite.name, file.path);
-            for entry in packages(online, file, &where_)? {
-                suite.pool.push(File {
-                    path: entry.filename,
-                    sha256: entry.sha256,
-                    size: entry.size,
-                    packages: false,
-                });
+            match file.index {
+                Some(Kind::Packages) => {
+                    for entry in packages(online, file, &where_)? {
+                        suite.pool.push(File {
+                            path: entry.filename,
+                            sha256: entry.sha256,
+                            size: entry.size,
+                            index: None,
+                        });
+                    }
+                }
+                Some(Kind::Sources) => {
+                    for entry in source_entries(online, file, &where_)? {
+                        for source in &entry.files {
+                            sources.push(File {
+                                path: entry.path(source),
+                                sha256: source.sha256.clone(),
+                                size: source.size,
+                                index: None,
+                            });
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         suite.pool.sort_by(|left, right| left.path.cmp(&right.path));
         suite.pool.dedup();
+        sources.sort_by(|left, right| left.path.cmp(&right.path));
+        sources.dedup();
         view.packages += u64::try_from(suite.pool.len()).unwrap_or(u64::MAX);
         view.package_bytes += suite.pool.iter().map(|file| file.size).sum::<u64>();
+        view.sources += u64::try_from(sources.len()).unwrap_or(u64::MAX);
+        view.source_bytes += sources.iter().map(|file| file.size).sum::<u64>();
+        suite.pool.extend(sources);
+        suite.pool.sort_by(|left, right| left.path.cmp(&right.path));
     }
     Ok(())
+}
+
+/// The text of the index `file`, read from the store and decompressed.
+fn index_text(online: &Online, file: &File, where_: &str) -> Result<String, String> {
+    let hash = Hash::from_hex(&file.sha256).map_err(|error| format!("{}: {error}", file.path))?;
+    let text = agm_src_apt::decompress(&file.path, &blob(online, &hash)?, MAX_INDEX)
+        .map_err(|error| format!("{where_}: {error}"))?;
+    String::from_utf8(text).map_err(|error| format!("{where_}: {error}"))
+}
+
+/// The entries of the `Sources` index `file`, read from the store (B26).
+fn source_entries(
+    online: &Online,
+    file: &File,
+    where_: &str,
+) -> Result<Vec<agm_src_apt::SourceEntry>, String> {
+    agm_src_apt::parse_sources(&index_text(online, file, where_)?)
+        .map_err(|error| format!("{where_}: {error}"))
 }
 
 /// The entries of the `Packages` index `file`, read from the store.
@@ -445,11 +501,8 @@ fn packages(
     file: &File,
     where_: &str,
 ) -> Result<Vec<agm_src_apt::PackageEntry>, String> {
-    let hash = Hash::from_hex(&file.sha256).map_err(|error| format!("{}: {error}", file.path))?;
-    let text = agm_src_apt::decompress(&file.path, &blob(online, &hash)?, MAX_INDEX)
-        .map_err(|error| format!("{where_}: {error}"))?;
-    let text = String::from_utf8(text).map_err(|error| format!("{where_}: {error}"))?;
-    agm_src_apt::parse_packages(&text).map_err(|error| format!("{where_}: {error}"))
+    agm_src_apt::parse_packages(&index_text(online, file, where_)?)
+        .map_err(|error| format!("{where_}: {error}"))
 }
 
 impl<F: Fetcher> Run<'_, F> {
@@ -524,7 +577,7 @@ impl<F: Fetcher> Run<'_, F> {
             };
             match carried {
                 Ok(mut file) => {
-                    file.packages = choice.kind == Kind::Packages;
+                    file.index = Some(choice.kind);
                     indexes += 1;
                     files.push(file);
                 }
@@ -596,7 +649,7 @@ impl<F: Fetcher> Run<'_, F> {
                 path: variant.path.clone(),
                 sha256: variant.sha256.clone(),
                 size: variant.size,
-                packages: false,
+                index: None,
             };
             // Found by its published hash: nothing to ask (B19), unless it
             // was asked ahead in this run (B25).
@@ -807,7 +860,11 @@ fn dist_set_subset(
     let mut universe = Vec::with_capacity(members.len());
     for suite in members.iter().map(|&at| &suites[at]) {
         let mut entries = Vec::new();
-        for file in suite.files.iter().filter(|file| file.packages) {
+        for file in suite
+            .files
+            .iter()
+            .filter(|file| file.index == Some(Kind::Packages))
+        {
             let where_ = format!("{}/dists/{}/{}", suite.archive, suite.name, file.path);
             entries.extend(packages(online, file, &where_)?);
         }
@@ -828,7 +885,7 @@ fn dist_set_subset(
             path: entry.filename.clone(),
             sha256: entry.sha256.clone(),
             size: entry.size,
-            packages: false,
+            index: None,
         });
     }
     view.unresolved.extend(closure.unresolved);
@@ -848,7 +905,7 @@ fn file(path: &str, fetched: &(Hash, u64)) -> File {
         path: path.to_string(),
         sha256: fetched.0.to_hex(),
         size: fetched.1,
-        packages: false,
+        index: None,
     }
 }
 
@@ -1041,7 +1098,9 @@ mod tests {
             .iter()
             .map(|&(path, body, served)| {
                 let text = format!("# {path}\n").into_bytes();
-                let body = if !path.contains("/Packages") || path.contains(".diff/") {
+                let body = if path == "main/source/Sources.xz" {
+                    xz(sources_text().as_bytes())
+                } else if !path.contains("/Packages") || path.contains(".diff/") {
                     body.to_vec()
                 } else {
                     match path.rsplit_once('.').map(|(_, extension)| extension) {
@@ -1053,6 +1112,25 @@ mod tests {
                 (path, body, served)
             })
             .collect()
+    }
+
+    /// The files of the one source package of [`FILES`]' `Sources`.
+    const SOURCE_FILES: [(&str, &[u8]); 2] = [
+        ("hello_2.10-3.dsc", b"hello dsc"),
+        ("hello_2.10.orig.tar.gz", b"hello orig"),
+    ];
+
+    /// A `Sources` index of one real-shaped stanza listing
+    /// [`SOURCE_FILES`] in `pool/main/h/hello` (B26).
+    fn sources_text() -> String {
+        let mut text = String::from(
+            "Package: hello\nBinary: hello\nVersion: 2.10-3\nFormat: 3.0 (quilt)\nFiles:\n              00000000000000000000000000000000 9 hello_2.10-3.dsc\nChecksums-Sha256:\n",
+        );
+        for (name, body) in SOURCE_FILES {
+            let _ = writeln!(text, " {} {} {name}", Hash::of(body).to_hex(), body.len());
+        }
+        text.push_str("Directory: pool/main/h/hello\nPriority: source\nSection: devel\n");
+        text
     }
 
     /// The archive of [`files`].
@@ -1196,6 +1274,11 @@ mod tests {
     fn optional_kinds_are_fetched_when_named() {
         let (dir, online) = open("optional", "indexes = [\"contents\", \"sources\"]\n");
         let mut archive = fixture(&dir);
+        for (name, body) in SOURCE_FILES {
+            archive
+                .files
+                .insert(format!("{BASE}/pool/main/h/hello/{name}"), body.to_vec());
+        }
         let repository = online.config.repositories["deb"].apt().unwrap().clone();
         let report = sync_one(&online, &repository, &mut archive);
         assert_eq!(report.failed, Vec::<String>::new());
@@ -1203,6 +1286,32 @@ mod tests {
         assert!(asked.contains(&"main/Contents-amd64.gz"), "{asked:?}");
         assert!(asked.contains(&"main/source/Sources.xz"), "{asked:?}");
         assert_eq!(report.views[0].indexes, 8);
+        // B26: a full view with `sources` lists and fetches every file
+        // its `Sources` names, below the entry's `Directory`.
+        let bytes: u64 = SOURCE_FILES.iter().map(|(_, body)| body.len() as u64).sum();
+        assert_eq!(
+            (report.views[0].sources, report.views[0].source_bytes),
+            (2, bytes)
+        );
+        assert!(
+            report.views[0]
+                .summary()
+                .ends_with(&format!("; 2 source files, {bytes} bytes"))
+        );
+        let pool = selected_pool(&online, "deb");
+        for (name, body) in SOURCE_FILES {
+            assert!(
+                archive
+                    .asked
+                    .contains(&format!("{BASE}/pool/main/h/hello/{name}")),
+                "{name}"
+            );
+            assert!(online.store.contains(&Hash::of(body)).unwrap(), "{name}");
+            assert!(
+                pool.contains(&format!("pool/main/h/hello/{name}")),
+                "{pool:?}"
+            );
+        }
     }
 
     #[test]
@@ -1344,6 +1453,19 @@ mod tests {
             .unwrap()
             .iter()
             .map(|suite| serde_json::json!([suite["archive"], suite["suite"], suite["files"]]))
+            .collect()
+    }
+
+    /// The `pool/` paths of the selection of `view`, every suite's.
+    fn selected_pool(online: &Online, view: &str) -> Vec<String> {
+        let text = fs::read_to_string(online.selection_path(view)).unwrap();
+        let selection: serde_json::Value = serde_json::from_str(&text).unwrap();
+        selection["suites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|suite| suite["pool"].as_array().unwrap().clone())
+            .map(|file| file["path"].as_str().unwrap().to_string())
             .collect()
     }
 
@@ -1646,6 +1768,9 @@ mod tests {
                 report.views[0].summary()
             );
             assert!(report.views[1].packages > 10 * report.views[0].packages);
+            // B26: with `sources`, the full view lists every source file.
+            assert!(report.views[1].sources > 1000, "{name}");
+            assert_eq!(report.views[0].sources, 0, "{name}: subset sources are B22");
             let (bytes, missing) = pending.missing(&online).unwrap();
             assert!(missing >= report.views[1].packages / 2 && bytes > 0);
             assert!(!archive.asked.iter().any(|url| url.contains("/pool/")));
