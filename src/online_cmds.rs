@@ -650,7 +650,7 @@ fn plan_http(online: &Online, http: &crate::online::HttpRepository) -> Result<Bu
 }
 
 /// Record the planned snapshot of `id`, or say that nothing changed.
-fn record(
+pub(crate) fn record(
     online: &Online,
     reference_time: &str,
     id: &str,

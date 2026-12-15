@@ -96,7 +96,7 @@ What one snapshot covers, per source type (a repository has one source type):
 | git | for each git repo of the group, its ref set (ref → commit), stored as one blob | git's commit hashes; `git fsck --connectivity-only` checks completeness |
 | LFS | files referenced by LFS pointers in the git snapshot | the git ref set |
 
-**apt grace period:** a client with stale lists may ask for `.deb`s that the new snapshot dropped. For a configurable grace period, `pool/` paths are also served from the retained previous snapshots of that source. Indexes always come from the live snapshot only. This is the same idea as Debian's by-hash directories.
+**apt grace period:** a client with stale lists may ask for `.deb`s that the new snapshot dropped. So `pool/` paths are also served from the repository's other kept roots, newest first, as long as `keep` retains them: with the default retention, the previous snapshot until the next transition (protocol §12, B27). No clock on the site, like stickiness (decision 40). Indexes always come from the live snapshot only. This is the same idea as Debian's by-hash directories.
 
 ### 3.3 State (offline → online)
 
@@ -1059,6 +1059,7 @@ Built when a deployment needs them, not before:
 - `agm site run`: import and serving in one process, swapping the served view after each import, so a site with `agm serve` updates without a restart (proposal §8); `/.agm/health`, `/.agm/metrics` and `Cache-Control` for a load balancer or a caching proxy in front (proposal §6);
 - a media station on Windows: free space is read through `statvfs`, Unix only;
 - packaging: systemd units (a timer for `sync`, `plan` and `export`, a service for `serve` stopped around each import, a timed `import --watch --once` where the static tree serves), rotation of the wishlist and blocked logs, the files' modes and owners (D2, moved out of the MVP by decision 29);
+- a longer apt grace period: `keep` retaining more than the previous root (protocol §12). Each extra root's dropped `.deb` files would be carried again in every release, since a transition assumes only what its base root reaches (protocol §5.1);
 - a single file bigger than a whole volume, travelling in parts across volumes; it is refused now (protocol §5.3), and would need the parts listed in `volume.json`.
 
 ## 12. Decisions

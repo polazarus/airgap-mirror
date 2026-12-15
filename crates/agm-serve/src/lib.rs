@@ -294,6 +294,33 @@ impl TreeView {
         }
     }
 
+    /// Resolve a request as a kept root other than the live one answers
+    /// it, in the apt grace period (protocol §12): only a grace path
+    /// ([`Kind::is_grace_path`], the `pool/` files) is looked up, and only
+    /// a file or a hole answers. Anything else, a directory included, is
+    /// [`Response::NotFound`], so the live snapshots alone decide it.
+    ///
+    /// # Errors
+    /// As [`TreeView::lookup`].
+    pub fn lookup_grace(&self, host: &str, path: &str) -> Result<Response, Error> {
+        let Some(requested) = RequestedPath::parse(path) else {
+            return Ok(Response::NotFound);
+        };
+        if requested.directory_url || !self.root.kind.is_grace_path(host, &requested.segments) {
+            return Ok(Response::NotFound);
+        }
+        match self.lookup(host, path)? {
+            answer @ (Response::File { .. } | Response::Gone(_)) => Ok(answer),
+            _ => Ok(Response::NotFound),
+        }
+    }
+
+    /// The snapshot's root document.
+    #[must_use]
+    pub fn root(&self) -> &Root {
+        &self.root
+    }
+
     /// The response for the content of the directory `node`.
     fn directory_entry(&self, node: Hash, path: &str) -> Result<Response, Error> {
         match self.find(node, DIRECTORY_ENTRY)? {
@@ -626,9 +653,13 @@ impl Lookup for TreeView {
 /// (DESIGN §11.3, "The phase 1a commands").
 ///
 /// A request goes to each view in order, and the first answer other than
-/// [`Response::NotFound`] wins, so repositories can share a host.
+/// [`Response::NotFound`] wins, so repositories can share a host. Then, if
+/// none answered, to the grace views (protocol §12): the kept roots other
+/// than the live one of the repositories with a grace period, for their
+/// grace paths only ([`TreeView::lookup_grace`]).
 pub struct SiteView {
     views: Vec<TreeView>,
+    grace: Vec<TreeView>,
 }
 
 impl SiteView {
@@ -636,7 +667,19 @@ impl SiteView {
     /// same store.
     #[must_use]
     pub fn new(views: Vec<TreeView>) -> Self {
-        Self { views }
+        Self {
+            views,
+            grace: Vec::new(),
+        }
+    }
+
+    /// Ask `grace` too, in this order, after every live view: kept roots
+    /// other than the live ones, each repository's newest first. They
+    /// must read the views' store.
+    #[must_use]
+    pub fn with_grace(mut self, grace: Vec<TreeView>) -> Self {
+        self.grace = grace;
+        self
     }
 
     /// Every host any view serves, sorted and unique.
@@ -656,6 +699,12 @@ impl Lookup for SiteView {
     fn lookup(&self, host: &str, path: &str) -> Result<Response, Error> {
         for view in &self.views {
             match view.lookup(host, path)? {
+                Response::NotFound => {}
+                answer => return Ok(answer),
+            }
+        }
+        for view in &self.grace {
+            match view.lookup_grace(host, path)? {
                 Response::NotFound => {}
                 answer => return Ok(answer),
             }
@@ -1110,6 +1159,104 @@ mod tests {
         // A path that is a bad request is not filtered; the lookup answers
         // `BadRequest` before any of this applies.
         assert!(!is_filtered(Kind::Pypi, PYPI_HOST, "simple//numpy"));
+    }
+
+    /// An apt root of `files` (`path`, bytes) below `deb.debian.org`, the
+    /// first or the one after `parent`.
+    fn apt_root(store: &Store, parent: Option<Hash>, files: &[(&str, &[u8])]) -> Hash {
+        let snapshot = files
+            .iter()
+            .map(|(path, bytes)| {
+                let (hash, size) = blob(store, bytes);
+                agm_core::build::SnapshotFile {
+                    path: format!("deb.debian.org/{path}"),
+                    hash,
+                    size,
+                }
+            })
+            .collect();
+        agm_core::build::build_snapshot(
+            store,
+            &agm_core::build::SnapshotSpec {
+                repository: "debian".to_string(),
+                kind: Kind::Apt,
+                seq: if parent.is_some() { 2 } else { 1 },
+                created: "2026-12-08T19:47:50Z".to_string(),
+                upstream_point: "test".to_string(),
+                parent,
+                files: snapshot,
+                view: Some(agm_core::root::View {
+                    upstream: "debian".to_string(),
+                    suites: vec!["https://deb.debian.org/debian/dists/trixie".to_string()],
+                }),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_kept_apt_root_serves_its_pool_after_the_live_one_and_nothing_else() {
+        let fixture = Fixture::new("grace");
+        let store = &fixture.store;
+        let old = apt_root(
+            store,
+            None,
+            &[
+                ("debian/dists/trixie/InRelease", b"release 1"),
+                ("debian/dists/trixie/main/Contents-all", b"contents 1"),
+                ("debian/pool/main/c/curl/curl_1.deb", b"curl 1"),
+                ("debian/pool/main/h/hello/hello_1.deb", b"hello 1"),
+            ],
+        );
+        let live = apt_root(
+            store,
+            Some(old),
+            &[
+                ("debian/dists/trixie/InRelease", b"release 2"),
+                ("debian/pool/main/c/curl/curl_2.deb", b"curl 2"),
+                ("debian/pool/main/h/hello/hello_1.deb", b"hello 1"),
+            ],
+        );
+        let open = |root| TreeView::open(Arc::clone(store), root).unwrap();
+        let site = SiteView::new(vec![open(live)]).with_grace(vec![open(old)]);
+        let host = "deb.debian.org";
+        let served = |path: &str| site.lookup(host, path).unwrap();
+        let bytes_of = |path: &str| {
+            let (hash, _, _) = file(served(path));
+            store.get(&hash).unwrap().unwrap()
+        };
+        // The dropped `.deb` comes from the kept root, the others from the
+        // live one; indexes only ever from the live one.
+        assert_eq!(bytes_of("/debian/pool/main/c/curl/curl_1.deb"), b"curl 1");
+        assert_eq!(bytes_of("/debian/pool/main/c/curl/curl_2.deb"), b"curl 2");
+        assert_eq!(bytes_of("/debian/dists/trixie/InRelease"), b"release 2");
+        assert_eq!(
+            served("/debian/dists/trixie/main/Contents-all"),
+            Response::NotFound
+        );
+        assert_eq!(served("/debian/pool/main/c/curl/"), Response::NotFound);
+        assert_eq!(
+            served("/debian/pool/main/c/curl/curl_0.deb"),
+            Response::NotFound
+        );
+        // A hole of the kept root answers `410` there too.
+        let curl_1 = Hash::of(b"curl 1");
+        let holes = SiteView::new(vec![open(live)])
+            .with_grace(vec![open(old).with_holes(&BTreeSet::from([curl_1]))]);
+        assert_eq!(
+            holes
+                .lookup(host, "/debian/pool/main/c/curl/curl_1.deb")
+                .unwrap(),
+            Response::Gone(curl_1)
+        );
+        // Without the kept root, the dropped `.deb` is gone.
+        let alone = SiteView::new(vec![open(live)]);
+        assert_eq!(
+            alone
+                .lookup(host, "/debian/pool/main/c/curl/curl_1.deb")
+                .unwrap(),
+            Response::NotFound
+        );
     }
 
     #[test]

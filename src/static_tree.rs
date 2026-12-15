@@ -20,7 +20,10 @@
 //! repository's live root, its missing set and its overlay, in repository
 //! order, the first repository to answer a path winning, as in
 //! [`agm_serve::SiteView`]. Filtered paths hold the overlay's files only,
-//! and `.agm-` names of a snapshot are never written.
+//! and `.agm-` names of a snapshot are never written. Then, for a kind with
+//! a grace period (apt), the `pool/` files of its other kept roots that no
+//! live snapshot answers, newest root first (protocol §12): extra files a
+//! client reaches only from older lists.
 //!
 //! A new generation is written beside the old ones, then `current` is
 //! switched to it with a rename, so a web server reading through
@@ -125,6 +128,7 @@ pub(crate) fn write(
     let store = site.store();
     let mut answers = Answers::default();
     let mut live = BTreeMap::new();
+    let mut grace = Vec::new();
     for repository in site.repositories().map_err(|error| error.to_string())? {
         let Some(state) = site.state(&repository).map_err(|error| error.to_string())? else {
             continue;
@@ -141,7 +145,17 @@ pub(crate) fn write(
             &missing,
             &mut answers,
         )?;
+        let kept: Vec<Hash> = state
+            .keep
+            .iter()
+            .copied()
+            .filter(|kept| *kept != root)
+            .collect();
+        grace.push((repository.clone(), kept, missing));
         live.insert(repository, (root, state.overlay));
+    }
+    for (repository, kept, missing) in &grace {
+        collect_grace(store, repository, kept, missing, &mut answers)?;
     }
     if live.is_empty() {
         return Err("no repository has a live snapshot; import a volume first".to_string());
@@ -210,13 +224,7 @@ fn collect(
     missing: &BTreeSet<Hash>,
     answers: &mut Answers,
 ) -> Result<(), String> {
-    let bytes = store
-        .get(&root)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("{repository}: the live root {root} is not in the store"))?;
-    let text =
-        std::str::from_utf8(&bytes).map_err(|_| format!("{repository}: the root is not UTF-8"))?;
-    let document = Root::from_cjson(text).map_err(|error| format!("{repository}: {error}"))?;
+    let document = read_root(store, repository, root)?;
     let mut leaves = Vec::new();
     let mut dirs = Vec::new();
     walk(store, document.tree, &mut leaves, &mut dirs)?;
@@ -254,6 +262,60 @@ fn collect(
         }
     }
     Ok(())
+}
+
+/// Add the grace answers of `repository` (protocol §12): the leaves of its
+/// kept roots `kept`, newest first, at grace paths no earlier answer
+/// claims, for a kind with a grace period; leaves in `missing` are holes.
+fn collect_grace(
+    store: &Store,
+    repository: &str,
+    kept: &[Hash],
+    missing: &BTreeSet<Hash>,
+    answers: &mut Answers,
+) -> Result<(), String> {
+    let mut roots = Vec::with_capacity(kept.len());
+    for root in kept {
+        let document = read_root(store, repository, *root)?;
+        if document.kind.has_grace() {
+            roots.push(document);
+        }
+    }
+    roots.sort_by_key(|document| std::cmp::Reverse(document.seq));
+    for document in roots {
+        let mut leaves = Vec::new();
+        walk(store, document.tree, &mut leaves, &mut Vec::new())?;
+        for (path, hash, content_type) in leaves {
+            let Some((host, rest)) = path.split_once('/') else {
+                continue;
+            };
+            let names: Vec<&str> = rest.split('/').collect();
+            if !document.kind.is_grace_path(host, &names) || answers.claimed(&path) {
+                continue;
+            }
+            if missing.contains(&hash) {
+                answers.holes.insert(path);
+            } else if store.contains(&hash).map_err(|error| error.to_string())? {
+                answers.files.insert(path, Served { hash, content_type });
+            } else {
+                return Err(format!(
+                    "{repository}: {path} of a kept root is neither in the store nor a hole; run `agm verify`"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The root document `root` of `repository`.
+fn read_root(store: &Store, repository: &str, root: Hash) -> Result<Root, String> {
+    let bytes = store
+        .get(&root)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{repository}: the root {root} is not in the store"))?;
+    let text =
+        std::str::from_utf8(&bytes).map_err(|_| format!("{repository}: the root is not UTF-8"))?;
+    Root::from_cjson(text).map_err(|error| format!("{repository}: {error}"))
 }
 
 /// Whether `path` (`<host>/<segments>`, a directory URL's `.` entry

@@ -92,6 +92,25 @@ impl Kind {
         }
     }
 
+    /// Whether the leaf at `host`/`names` is also served from the
+    /// repository's other kept roots, after every live snapshot (protocol
+    /// §12): the apt grace period, for its payload, the `pool/` files. A
+    /// client whose lists are older than the live snapshot asks for `.deb`
+    /// files that snapshot dropped; its indexes come from the live
+    /// snapshot only. No other kind has one: their clients read the index
+    /// before every download (decision 40).
+    #[must_use]
+    pub fn is_grace_path<S: AsRef<str>>(self, host: &str, names: &[S]) -> bool {
+        self.has_grace() && !names.is_empty() && !self.is_structural(host, names)
+    }
+
+    /// Whether this kind has a grace period ([`Kind::is_grace_path`]):
+    /// apt only.
+    #[must_use]
+    pub fn has_grace(self) -> bool {
+        self == Kind::Apt
+    }
+
     /// Whether the overlay of this kind is derived from the leaf at
     /// `host`/`names`: the raw files at the filtered paths, `agm`'s own
     /// leaves aside. Only cargo has an overlay builder yet.
@@ -257,6 +276,34 @@ mod tests {
             "linux", "debian", "dists", "trixie", "pool", "stable", "d.deb"
         ]));
         assert!(!Kind::Http.is_structural("deb.debian.org", &["debian", "dists", "x"]));
+    }
+
+    #[test]
+    fn only_apt_payload_has_a_grace_period() {
+        let grace = |kind: Kind, names: &[&str]| kind.is_grace_path("deb.debian.org", names);
+        assert!(grace(
+            Kind::Apt,
+            &["debian", "pool", "main", "c", "curl", "c.deb"]
+        ));
+        assert!(grace(
+            Kind::Apt,
+            &[
+                "linux", "debian", "dists", "trixie", "pool", "stable", "d.deb"
+            ]
+        ));
+        assert!(!grace(
+            Kind::Apt,
+            &["debian", "dists", "trixie", "InRelease"]
+        ));
+        assert!(!grace(Kind::Apt, &["debian", "pool", ".agm-refs"]));
+        assert!(!grace(Kind::Apt, &[]));
+        for kind in [Kind::Cargo, Kind::Pypi, Kind::Http] {
+            assert!(!kind.has_grace());
+            assert!(!grace(
+                kind,
+                &["debian", "pool", "main", "c", "curl", "c.deb"]
+            ));
+        }
     }
 
     #[test]

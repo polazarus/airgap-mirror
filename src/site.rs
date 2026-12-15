@@ -85,7 +85,9 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// The site to serve: the live root of every subscribed repository, with
-/// its holes, in repository order, and the CA that signs the leaves.
+/// its holes, in repository order, then the other kept roots of those with
+/// a grace period, newest first (protocol §12), and the CA that signs the
+/// leaves.
 ///
 /// # Errors
 /// Returns the message for stderr when the store has no CA, no live root,
@@ -105,11 +107,17 @@ pub(crate) fn open_site(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec
                 continue;
             };
             if let Some(root) = state.live {
+                let kept: Vec<Hash> = state
+                    .keep
+                    .into_iter()
+                    .filter(|kept| *kept != root)
+                    .collect();
                 live.push((
                     repository,
                     root,
                     state.missing.into_iter().collect::<BTreeSet<Hash>>(),
                     state.overlay,
+                    kept,
                 ));
             }
         }
@@ -122,8 +130,9 @@ pub(crate) fn open_site(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec
     // One node cache for every repository's view (DESIGN §5.3).
     let cache = Arc::new(NodeCache::default());
     let mut views = Vec::new();
+    let mut grace = Vec::new();
     let mut names = Vec::new();
-    for (repository, root, missing, overlay) in live {
+    for (repository, root, missing, overlay, kept) in live {
         let mut view = TreeView::open(Arc::clone(&store), root)
             .map_err(|error| format!("{repository}: {error}"))?
             .with_holes(&missing)
@@ -132,14 +141,40 @@ pub(crate) fn open_site(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec
         if let Some(overlay) = overlay {
             view = view.with_overlay(overlay);
         }
+        if view.root().kind.has_grace() {
+            grace.extend(grace_views(&store, &cache, &repository, &kept, &missing)?);
+        }
         views.push(view);
         names.push(repository);
     }
     Ok((
-        SiteView::new(views),
+        SiteView::new(views).with_grace(grace),
         CertResolver::new(ca, LEAF_DAYS),
         names,
     ))
+}
+
+/// The views of the kept roots `kept` of `repository` other than its live
+/// one, newest first (protocol §12): the grace period lasts as long as
+/// `keep` retains a root, which online retention decides (§7.4).
+fn grace_views(
+    store: &Arc<Store>,
+    cache: &Arc<NodeCache>,
+    repository: &str,
+    kept: &[Hash],
+    missing: &BTreeSet<Hash>,
+) -> Result<Vec<TreeView>, String> {
+    let mut views = Vec::with_capacity(kept.len());
+    for root in kept {
+        views.push(
+            TreeView::open(Arc::clone(store), *root)
+                .map_err(|error| format!("{repository}: kept root {root}: {error}"))?
+                .with_holes(missing)
+                .with_cache(Arc::clone(cache)),
+        );
+    }
+    views.sort_by_key(|view| std::cmp::Reverse(view.root().seq));
+    Ok(views)
 }
 
 /// The two request logs as files, one line per request (protocol §7.1.1,

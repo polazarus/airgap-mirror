@@ -787,7 +787,7 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
 - At the end of each import run (§6.3 step 8), remove every main-store blob not reachable from the kept roots of any subscribed repository, and drop from `M` what they no longer reach, so the store invariant holds again.
 - `agm unsubscribe <repository>` drops its kept roots; GC then removes what only it used.
 - Git repos no longer in any kept root are deleted. In the others, `refs/agm/kept/` is set to the refs of the current kept roots, the incoming refs of applied transitions are deleted, then `git gc --prune=now` removes what no ref reaches (§3.4).
-- **Retention is decided online** through `keep`, per repository. That includes how many previous roots to keep for rollback and for the apt grace period.
+- **Retention is decided online** through `keep`, per repository. That includes how many previous roots to keep for rollback and for the apt grace period (§12), which lasts as long as `keep` retains a root.
 - Any manual change to the main store outside `agm import` breaks the invariant. It requires tier-2 recovery for the repositories concerned, and `agm status` says so.
 
 ## 8. In-flight rounds
@@ -1007,7 +1007,7 @@ candidate-<id>/
 - **Paths:** a URL path is percent-decoded and split on `/`. A trailing `/` selects the `.` entry. A path with a segment starting with `.agm-` is a `404`.
 - **Lookup:** the server keeps, for each host, the subscribed repositories whose live snapshot tree has that host at its top level. Several can share one: `github.com` is used by `git`, `uv` and `github-release`. For a request it tries, in this order:
   1. each repository's overlay tree, then its live snapshot tree, in a priority order configured offline. Under a **filtered path** (§3.3), only the overlay is consulted: a path missing there is a `404`, never the raw upstream file;
-  2. for apt repositories within their grace period, the retained roots, for `pool/` paths only.
+  2. the **grace period** of apt (B27): each apt repository's other kept roots (its `keep`, §7.4), newest first, for payload paths only (§3.3: the `pool/` files, never `dists/`). There only a file or a hole answers; a directory is left to step 1. A client whose lists are older than the live snapshot still gets the `.deb` files the live snapshot dropped, and never an index of an older snapshot. The period lasts as long as `keep` retains the root: with the default retention (§5.6), until the next transition. The static tree writes the same answers.
 
   The first leaf found wins.
   - Its hash in the missing set → `410 Gone`.
