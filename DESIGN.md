@@ -391,6 +391,8 @@ Limit: if two pinned roots genuinely conflict (pip allows one version per packag
 - **Recommended mode: `full`.** Mirror an entire suite × component × arch. The served index is upstream's signed index unchanged, so a full mirror means every package apt lists is actually installable. Debian 13 main amd64 is 120 GB, Ubuntu 26.04 main and universe amd64 150 GB ([`docs/refs/apt.md`](docs/refs/apt.md) §1.2).
 - **Every index kind clients ask for is carried**, because the upstream `InRelease` is kept and apt fails a source when a listed index it wants is missing (study B1, [`docs/refs/apt.md`](docs/refs/apt.md) §2.2): `Packages`, translations, DEP-11 and `cnf` by default; `Sources`, `Contents`, DEP-11 icons and installer indexes on request (`indexes`); never pdiffs. One compressed variant of each, and its `by-hash` names.
 - **`subset` mode** (for tight budgets) closes the `pins` over their dependencies (B5; popcon roots are phase 2c). apt then lists packages that aren't present, and only those fail.
+- **`newest` mode** (B16, for vendor repositories that keep every version they published, `docs/refs/apt.md` §6): `versions = N` carries the newest N versions of each package name in each `Packages`, by Debian version order (a `~rc` sorts before its release), and of each source package in `Sources`. The index is upstream's, unchanged: apt installs the newest unless pinned, and asking for an older version gets `404`.
+- **The keyring travels** (B16): each apt snapshot holds the keyring its suites were verified against at `<archive>/.agm-keyring` for every name of every archive, structural and never served, so the setup page (R52) can hand it to clients. `agm plan` reads it from `keyring` and refuses one changed since the sync verified the suites.
 - Relationships followed in `subset` mode: `Pre-Depends`, `Depends` and `Recommends` (apt installs Recommends by default).
 - For `a | b`: every alternative. For any name: the package of that name and every provider of it, whatever version the relationship asks for. Multi-arch qualifiers (`:any`, `:native`) are dropped and the name is taken in every architecture of the repository, `all` included.
 - Always included: `Essential: yes` and `Priority: required`.
@@ -588,6 +590,8 @@ roots    = [{ component = "main" }, { rank = "popcon-inst", top = 8000 }]   # ph
 
 [repository.vscode]
 from     = "vscode"
+mode     = "newest"                   # the newest 3 of each package; the index unchanged
+versions = 3
 
 [repository.rust-toolchains]
 kind       = "rustup"
@@ -645,7 +649,7 @@ metadata_retention = "3y"     # structural blobs, for recovery
 keep_catchups      = false    # protocol §4.0
 ```
 
-**Upstreams and views, as parsed** (B18). A view (`from`) takes `mode` (`full`, the default, or `subset`), `pins`, and the narrowing fields `releases`, `suites` (templates, as the upstream writes them), `components`, `arch`, `languages` and `indexes`; `kind` may be left out, and if given must be the upstream's. A cargo upstream takes `base_url` and `names_refresh`; a cargo view takes the selection fields below. A repository without `from` takes both sets, as before. `agm config show` prints each upstream's releases with their archives and suites as the templates expand, and what each repository keeps.
+**Upstreams and views, as parsed** (B18). A view (`from`) takes `mode` (`full`, the default, `subset`, or `newest` with `versions`, B16), `pins`, and the narrowing fields `releases`, `suites` (templates, as the upstream writes them), `components`, `arch`, `languages` and `indexes`; `kind` may be left out, and if given must be the upstream's. A cargo upstream takes `base_url` and `names_refresh`; a cargo view takes the selection fields below. A repository without `from` takes both sets, as before. `agm config show` prints each upstream's releases with their archives and suites as the templates expand, and what each repository keeps.
 
 **Upstreams, as synced** (B19). `agm sync` syncs each upstream once, with all its views: each apt suite is verified once and each URL asked once, however many views carry them, and each view's selection is then written from that one state, so two views of one suite list the same `dists/` files. An apt index or a `.crate` file already in the store under the SHA-256 that `Release` or the index `cksum` gives is not asked at all (§3.5): the same suite served by two archives, as Ubuntu's `-security` pocket is, downloads each index once, and a second sync asks only for `InRelease`, `Release`, `Release.gpg` and the cargo index files. A view that fails (a suite that does not verify, a pin that cannot be selected) keeps its previous selection; the other views of its upstream are written.
 

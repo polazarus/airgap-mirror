@@ -72,7 +72,7 @@ pub(crate) struct AptRepository {
     pub id: String,
     /// The upstream it is a view of: its own id when it has no `from`.
     pub upstream: String,
-    /// `full` or `subset`.
+    /// `full`, `subset` or `newest`.
     pub mode: AptMode,
     /// The dist sets, one per release, each with its archives, suites and
     /// what they carry.
@@ -91,6 +91,9 @@ pub(crate) enum AptMode {
     Full,
     /// The closure of `pins` (B5).
     Subset,
+    /// The newest N versions of each package, by name, in each index
+    /// (B16, `docs/refs/apt.md` §6): for vendors that keep every version.
+    Newest(u32),
 }
 
 /// One archive of an apt dist set: a base URL and the suites below it.
@@ -405,16 +408,46 @@ fn apt_pins(id: &str, pins: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The mode of an apt view: `full` (the default) or `subset`.
-fn apt_mode(id: &str, mode: Option<&str>) -> Result<AptMode, String> {
-    match mode.unwrap_or("full") {
-        "full" => Ok(AptMode::Full),
-        "subset" => Ok(AptMode::Subset),
-        "newest" => Err(format!(
-            "repository {id}: mode \"newest\" comes with task B16; use \"full\" or \"subset\""
+/// The mode of an apt view: `full` (the default), `subset`, or `newest`
+/// with `versions`, which no other mode takes.
+fn apt_mode(id: &str, mode: Option<&str>, versions: Option<u32>) -> Result<AptMode, String> {
+    let mode = match mode.unwrap_or("full") {
+        "full" => AptMode::Full,
+        "subset" => AptMode::Subset,
+        "newest" => match versions {
+            Some(0) => return Err(format!("repository {id}: `versions` is at least 1")),
+            Some(versions) => return Ok(AptMode::Newest(versions)),
+            None => {
+                return Err(format!(
+                    "repository {id}: mode \"newest\" needs `versions`, how many of each package"
+                ));
+            }
+        },
+        other => {
+            return Err(format!(
+                "repository {id}: mode {other:?} is not \"full\", \"subset\" or \"newest\""
+            ));
+        }
+    };
+    match versions {
+        Some(_) => Err(format!(
+            "repository {id}: `versions` goes with mode \"newest\""
         )),
-        other => Err(format!(
-            "repository {id}: mode {other:?} is not \"full\" or \"subset\""
+        None => Ok(mode),
+    }
+}
+
+/// The `versions` of an apt repository, taken out of `table`: a positive
+/// integer, for mode `newest` (B16). Cargo's `versions`, a policy, is a
+/// phase 2c field.
+fn apt_versions(id: &str, table: &mut toml::Table) -> Result<Option<u32>, String> {
+    match table.remove("versions") {
+        None => Ok(None),
+        Some(toml::Value::Integer(versions)) => u32::try_from(versions)
+            .map(Some)
+            .map_err(|_| format!("repository {id}: `versions` is a count, 1 or more")),
+        Some(_) => Err(format!(
+            "repository {id}: `versions` is a count, for mode \"newest\""
         )),
     }
 }
@@ -439,15 +472,20 @@ const APT_2C: &str = "phase 2b mirrors suites in full or from pins";
 fn apt_view(
     id: &str,
     upstream: &AptUpstream,
-    mode: Option<&str>,
+    (mode, versions): (Option<&str>, Option<u32>),
     pins: Vec<String>,
     releases: Option<&[String]>,
     narrowing: &crate::upstream::Narrowing,
 ) -> Result<AptRepository, String> {
-    let mode = apt_mode(id, mode)?;
-    if mode == AptMode::Full && !pins.is_empty() {
+    let mode = apt_mode(id, mode, versions)?;
+    if mode != AptMode::Subset && !pins.is_empty() {
         return Err(format!(
-            "repository {id}: `pins` select a subset; mode \"full\" carries every package"
+            "repository {id}: `pins` select a subset; mode \"{}\" carries every package",
+            if mode == AptMode::Full {
+                "full"
+            } else {
+                "newest"
+            }
         ));
     }
     apt_pins(id, &pins)?;
@@ -465,6 +503,7 @@ fn apt_view(
 /// An `apt` repository without `from`: its own upstream, and a view of
 /// all of it.
 fn apt_own(id: &str, mut table: toml::Table) -> Result<(AptUpstream, AptRepository), String> {
+    let versions = apt_versions(id, &mut table)?;
     refuse_phase_2c(id, &table, APT_2C)?;
     let mode = match table.remove("mode") {
         None => None,
@@ -485,7 +524,7 @@ fn apt_own(id: &str, mut table: toml::Table) -> Result<(AptUpstream, AptReposito
     let view = apt_view(
         id,
         &upstream,
-        mode.as_deref(),
+        (mode.as_deref(), versions),
         pins,
         None,
         &crate::upstream::Narrowing::default(),
@@ -494,7 +533,12 @@ fn apt_own(id: &str, mut table: toml::Table) -> Result<(AptUpstream, AptReposito
 }
 
 /// An `apt` repository with `from`: a view of `upstream`.
-fn apt_from(id: &str, upstream: &AptUpstream, table: toml::Table) -> Result<AptRepository, String> {
+fn apt_from(
+    id: &str,
+    upstream: &AptUpstream,
+    mut table: toml::Table,
+) -> Result<AptRepository, String> {
+    let versions = apt_versions(id, &mut table)?;
     refuse_phase_2c(id, &table, APT_2C)?;
     let who = format!("repository {id}");
     let fields: crate::upstream::AptViewFields = toml::Value::Table(table)
@@ -504,7 +548,7 @@ fn apt_from(id: &str, upstream: &AptUpstream, table: toml::Table) -> Result<AptR
     apt_view(
         id,
         upstream,
-        fields.mode.as_deref(),
+        (fields.mode.as_deref(), versions),
         fields.pins,
         releases.as_deref(),
         &narrowing,
@@ -990,6 +1034,9 @@ impl Config {
                     let mode = match apt.mode {
                         AptMode::Full => "full".to_string(),
                         AptMode::Subset => format!("subset of {} pins", apt.pins.len()),
+                        AptMode::Newest(versions) => {
+                            format!("newest {versions} versions of each package")
+                        }
                     };
                     let _ = writeln!(text, "repository {id} (apt), from {}, {mode}", apt.upstream);
                     text.push_str(&crate::upstream::show_dist_sets(&apt.dist_sets, "  "));
@@ -1516,16 +1563,47 @@ base_url  = "https://static.crates.io"
         assert!(set.indexes.contents && !set.indexes.sources);
         assert!(matches!(config.upstreams["debian"], Upstream::Apt(_)));
         assert!(config.repositories["debian"].cargo().is_none());
+        let newest = APT.replace("mode = \"full\"", "mode = \"newest\"\nversions = 3");
+        let config = Config::parse(&newest).expect("parse");
+        assert_eq!(
+            config.repositories["debian"].apt().unwrap().mode,
+            AptMode::Newest(3)
+        );
     }
 
     #[test]
     fn an_apt_configuration_is_checked() {
         for (from, to, expected) in [
-            ("mode = \"full\"", "mode = \"newest\"", "B16"),
+            ("mode = \"full\"", "mode = \"newest\"", "needs `versions`"),
+            (
+                "mode = \"full\"",
+                "mode = \"newest\"\nversions = 0",
+                "at least 1",
+            ),
+            (
+                "mode = \"full\"",
+                "mode = \"newest\"\nversions = -1",
+                "a count",
+            ),
+            (
+                "mode = \"full\"",
+                "mode = \"newest\"\nversions = \"3\"",
+                "a count",
+            ),
+            (
+                "mode = \"full\"",
+                "mode = \"full\"\nversions = 3",
+                "goes with mode \"newest\"",
+            ),
+            (
+                "mode = \"full\"",
+                "mode = \"newest\"\nversions = 3\npins = [\"code\"]",
+                "select a subset",
+            ),
             (
                 "mode = \"full\"",
                 "mode = \"some\"",
-                "not \"full\" or \"subset\"",
+                "not \"full\", \"subset\" or \"newest\"",
             ),
             (
                 "https://deb.debian.org/debian/",

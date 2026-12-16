@@ -129,12 +129,15 @@ fn third_party_repositories_parse_and_plan() {
                 size: entry.size,
             })
             .collect();
-        let planned = plan_snapshot(&[SyncedSuite {
-            archives: vec![repository.url.to_string()],
-            suite: repository.suite.to_string(),
-            files: vec![inrelease, index],
-            pool: pool.clone(),
-        }])
+        let planned = plan_snapshot(
+            &[SyncedSuite {
+                archives: vec![repository.url.to_string()],
+                suite: repository.suite.to_string(),
+                files: vec![inrelease, index],
+                pool: pool.clone(),
+            }],
+            None,
+        )
         .unwrap_or_else(|error| panic!("{name}: {error}"));
         let base = repository.url.trim_start_matches("https://");
         for file in &pool {

@@ -29,12 +29,14 @@ use agm_core::store::Hash;
 pub mod affected;
 pub mod closure;
 pub mod decompress;
+pub mod newest;
 pub mod select;
 pub mod version;
 
 pub use affected::{Affected, affected};
 pub use closure::{Closure, closure};
 pub use decompress::{MAX_INDEX, decompress};
+pub use newest::newest;
 pub use select::{
     IndexChoice, Kind, Listed, OptionalKinds, VARIANT_SUFFIXES, listed_index, select_indexes,
 };
@@ -873,11 +875,17 @@ pub struct SyncedSuite {
     pub pool: Vec<PlanFile>,
 }
 
+/// The leaf name of the keyring a view's suites were verified against, in
+/// each archive's base beside `dists/` (B16, protocol §3.3): structural,
+/// never served, for the setup page to hand to clients (R52).
+pub const KEYRING_LEAF: &str = ".agm-keyring";
+
 /// The files of an apt snapshot (B7, protocol §3.3): for every suite and
 /// every name its archive is served under, `<host>/<base>/dists/<suite>/`
 /// with its files as synced, each index also at
-/// `<dir>/by-hash/SHA256/<hex>`, and the `pool/` files below the base.
-/// Sorted by path, each path once.
+/// `<dir>/by-hash/SHA256/<hex>`, the `pool/` files below the base, and
+/// `keyring`, when given, at `<host>/<base>/`[`KEYRING_LEAF`] (its `path`
+/// is not read). Sorted by path, each path once.
 ///
 /// apt asks `by-hash` for the strongest hash `Release` lists, which is
 /// SHA256 on every archive of `docs/refs/apt.md` §1 (none lists SHA512),
@@ -887,7 +895,10 @@ pub struct SyncedSuite {
 /// Returns [`Error::Archive`] for an archive URL `agm_core::url` refuses,
 /// and [`Error::TwoFiles`] when two files with different contents would be
 /// served at one path.
-pub fn plan_snapshot(suites: &[SyncedSuite]) -> Result<Vec<PlanFile>, Error> {
+pub fn plan_snapshot(
+    suites: &[SyncedSuite],
+    keyring: Option<&PlanFile>,
+) -> Result<Vec<PlanFile>, Error> {
     let mut files: BTreeMap<String, PlanFile> = BTreeMap::new();
     let mut add = |path: String, file: &PlanFile| -> Result<(), Error> {
         if let Some(existing) = files.get(&path) {
@@ -911,6 +922,9 @@ pub fn plan_snapshot(suites: &[SyncedSuite]) -> Result<Vec<PlanFile>, Error> {
             let base = agm_core::url::served_path(archive).map_err(|_| Error::Archive {
                 url: archive.clone(),
             })?;
+            if let Some(keyring) = keyring {
+                add(format!("{base}/{KEYRING_LEAF}"), keyring)?;
+            }
             let dists = format!("{base}/dists/{}", suite.suite);
             for file in &suite.files {
                 add(format!("{dists}/{}", file.path), file)?;
@@ -988,11 +1002,13 @@ mod tests {
 
     #[test]
     fn a_plan_serves_each_suite_under_every_name_with_by_hash_and_pool() {
-        let plan = plan_snapshot(&[trixie()]).unwrap();
+        let keyring = plan_file("unread", "keyring", 4);
+        let plan = plan_snapshot(&[trixie()], Some(&keyring)).unwrap();
         let mut expected = Vec::new();
         for host in ["deb.debian.org", "ftp.debian.org"] {
             let dists = format!("{host}/debian/dists/trixie");
             expected.extend([
+                (format!("{host}/debian/.agm-keyring"), "keyring"),
                 (format!("{dists}/Contents-amd64.gz"), "contents"),
                 (format!("{dists}/InRelease"), "inrelease"),
                 (format!("{dists}/Release"), "release"),
@@ -1047,7 +1063,7 @@ mod tests {
         // planned once.
         let mut updates = trixie();
         updates.suite = "trixie-updates".to_string();
-        let plan = plan_snapshot(&[trixie(), updates.clone()]).unwrap();
+        let plan = plan_snapshot(&[trixie(), updates.clone()], None).unwrap();
         let debs = plan
             .iter()
             .filter(|file| file.path.contains("/pool/"))
@@ -1056,7 +1072,7 @@ mod tests {
         // The same path with another content is an error, not a choice.
         updates.pool[0].sha256 = digest("other");
         assert_eq!(
-            plan_snapshot(&[trixie(), updates]),
+            plan_snapshot(&[trixie(), updates], None),
             Err(Error::TwoFiles {
                 path: "deb.debian.org/debian/pool/main/c/curl/curl_1_amd64.deb".to_string()
             })
@@ -1064,7 +1080,7 @@ mod tests {
         let mut bad = trixie();
         bad.archives = vec!["http://deb.debian.org/debian".to_string()];
         assert_eq!(
-            plan_snapshot(&[bad]),
+            plan_snapshot(&[bad], None),
             Err(Error::Archive {
                 url: "http://deb.debian.org/debian".to_string()
             })

@@ -209,7 +209,7 @@ count × entry, sorted by name bytes, strictly increasing:
 
 | Kind | Top-level hosts | Notes |
 |---|---|---|
-| `apt` | the hosts of its archives and the other names each is served under, e.g. `deb.debian.org` and `security.debian.org` | `dists/<suite>/…`: `InRelease`, `Release`, `Release.gpg`, one compressed variant of each configured index kind (`docs/refs/apt.md` §4), and their `by-hash/<Hash>/<hex>` names; and `pool/…` |
+| `apt` | the hosts of its archives and the other names each is served under, e.g. `deb.debian.org` and `security.debian.org` | `dists/<suite>/…`: `InRelease`, `Release`, `Release.gpg`, one compressed variant of each configured index kind (`docs/refs/apt.md` §4), and their `by-hash/<Hash>/<hex>` names; `pool/…`; and `.agm-keyring` at each archive's base, the keyring its suites were verified against (B16) |
 | `cargo` | `index.crates.io`, `static.crates.io` | sparse index files (`config.json` included), `.crate` files, and `index.crates.io/.agm-names` |
 | `pypi` | `pypi.org`, `files.pythonhosted.org` | the JSON API pages (`/pypi/<p>/json`) as raw metadata, `simple/<p>/.` pages, distribution files, `.metadata` files, and `pypi.org/.agm-names` |
 | `rustup` | `static.rust-lang.org`, `sh.rustup.rs` | manifests with `.sha256` and `.asc`, components, rustup binaries |

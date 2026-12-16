@@ -759,8 +759,10 @@ fn an_apt_snapshot_is_byte_identical_across_runs() {
             .collect(),
     };
     let suites = vec![suite("trixie", &mut add), suite("trixie-updates", &mut add)];
+    // The keyring travels at each archive's base (B16).
+    let keyring = add("unread", b"a keyring".to_vec());
     let spec = |suites: &[SyncedSuite]| {
-        let files = plan_snapshot(suites)
+        let files = plan_snapshot(suites, Some(&keyring))
             .expect("a plan")
             .into_iter()
             .map(|file| SnapshotFile {
@@ -818,6 +820,8 @@ fn an_apt_snapshot_is_byte_identical_across_runs() {
             .find(|entry| entry.package == "curl")
             .unwrap();
         let path = format!("{host}/debian/{}", curl.filename);
+        assert!(paths.iter().any(|(served, _, _)| *served == path), "{path}");
+        let path = format!("{host}/debian/.agm-keyring");
         assert!(paths.iter().any(|(served, _, _)| *served == path), "{path}");
     }
     let _ = fs::remove_dir_all(&dir);

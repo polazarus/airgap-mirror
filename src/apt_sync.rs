@@ -43,7 +43,7 @@ use crate::online_cmds::{UrlJob, UrlResult, sync_url_status, sync_urls};
 use crate::upstream::{DistSet, Languages};
 
 /// The format tag of an apt selection document.
-pub(crate) const SELECTION_FORMAT: &str = "apt-selection/1";
+pub(crate) const SELECTION_FORMAT: &str = "apt-selection/2";
 
 /// What one sync of an apt upstream did: its fetches, once for all its
 /// views, and one line per view.
@@ -276,19 +276,17 @@ pub(crate) fn metadata(
         return Ok(Pending::default());
     };
     // Every view takes the keyring of its upstream.
-    let keyring_path = if first.keyring.is_absolute() {
-        first.keyring.clone()
-    } else {
-        online.dir.join(&first.keyring)
+    let keyring = read_keyring(online, first)?;
+    let keyring_file = File {
+        path: agm_src_apt::KEYRING_LEAF.to_string(),
+        sha256: Hash::of(&keyring).to_hex(),
+        size: keyring.len() as u64,
+        index: None,
     };
     let mut run = Run {
         online,
         fetcher,
-        keyring: agm_core::fsio::read_bounded(
-            &keyring_path,
-            agm_sign::upstream::MAX_KEYRING as u64,
-        )
-        .map_err(|error| format!("keyring {}: {error}", keyring_path.display()))?,
+        keyring,
         index: online.fetch_index(upstream)?,
         asked: BTreeMap::new(),
         verified: BTreeMap::new(),
@@ -307,10 +305,15 @@ pub(crate) fn metadata(
         if let Some(mut suites) = suites {
             let failures = report.failed.len();
             // An index that cannot be read fails this view only.
-            let listed = if view.mode == AptMode::Subset {
-                subset(online, view, &mut suites, &mut view_report, &mut report)
-            } else {
-                full(online, &mut suites, &mut view_report)
+            let listed = match view.mode {
+                AptMode::Subset => subset(online, view, &mut suites, &mut view_report, &mut report),
+                AptMode::Full => full(online, &mut suites, &mut view_report, None),
+                AptMode::Newest(versions) => full(
+                    online,
+                    &mut suites,
+                    &mut view_report,
+                    Some(usize::try_from(versions).unwrap_or(usize::MAX)),
+                ),
             };
             if let Err(error) = listed {
                 report.fail(format!("{}: {error}", view.id));
@@ -324,7 +327,20 @@ pub(crate) fn metadata(
     Ok(Pending {
         report,
         views: closed,
+        keyring: Some(keyring_file),
     })
+}
+
+/// The keyring of `repository`'s upstream, as configured: a path below the
+/// online directory, or absolute; bounded.
+fn read_keyring(online: &Online, repository: &AptRepository) -> Result<Vec<u8>, String> {
+    let path = if repository.keyring.is_absolute() {
+        repository.keyring.clone()
+    } else {
+        online.dir.join(&repository.keyring)
+    };
+    agm_core::fsio::read_bounded(&path, agm_sign::upstream::MAX_KEYRING as u64)
+        .map_err(|error| format!("keyring {}: {error}", path.display()))
 }
 
 /// An apt upstream between the phases (B23): the report so far, and each
@@ -335,6 +351,9 @@ pub(crate) struct Pending {
     report: Report,
     /// The views, by id.
     views: BTreeMap<String, (AptRepository, Vec<Suite>)>,
+    /// The keyring the suites were verified against, which the selection
+    /// records (B16); `None` when there was no view.
+    keyring: Option<File>,
 }
 
 impl Pending {
@@ -417,8 +436,8 @@ impl Pending {
             }
         }
         let saved = failed.is_empty();
-        if saved {
-            save_selection(online, &view, &suites)?;
+        if saved && let Some(keyring) = &self.keyring {
+            save_selection(online, &view, &suites, keyring)?;
         } else {
             self.report.fail(format!(
                 "{id}: {} pool files failed, the first {}; its previous selection stays",
@@ -452,14 +471,31 @@ fn in_store(online: &Online, file: &File) -> Result<bool, String> {
 /// indexes list, once per suite (an `Architecture: all` package is in
 /// every architecture's index), and every file of every source package its
 /// `Sources` indexes list, when the view keeps `sources` (B26).
-fn full(online: &Online, suites: &mut [Suite], view: &mut ViewReport) -> Result<(), String> {
+fn full(
+    online: &Online,
+    suites: &mut [Suite],
+    view: &mut ViewReport,
+    newest: Option<usize>,
+) -> Result<(), String> {
     for suite in suites.iter_mut() {
         let mut sources = Vec::new();
         for file in &suite.files {
             let where_ = format!("{}/dists/{}/{}", suite.archive, suite.name, file.path);
             match file.index {
                 Some(Kind::Packages) => {
-                    for entry in packages(online, file, &where_)? {
+                    let mut entries = packages(online, file, &where_)?;
+                    if let Some(versions) = newest {
+                        entries = agm_src_apt::newest(
+                            &entries,
+                            versions,
+                            |entry| entry.package.as_str(),
+                            |entry| entry.version.as_str(),
+                        )
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                    }
+                    for entry in entries {
                         suite.pool.push(File {
                             path: entry.filename,
                             sha256: entry.sha256,
@@ -469,7 +505,19 @@ fn full(online: &Online, suites: &mut [Suite], view: &mut ViewReport) -> Result<
                     }
                 }
                 Some(Kind::Sources) => {
-                    for entry in source_entries(online, file, &where_)? {
+                    let mut entries = source_entries(online, file, &where_)?;
+                    if let Some(versions) = newest {
+                        entries = agm_src_apt::newest(
+                            &entries,
+                            versions,
+                            |entry| entry.package.as_str(),
+                            |entry| entry.version.as_str(),
+                        )
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                    }
+                    for entry in entries {
                         for source in &entry.files {
                             sources.push(File {
                                 path: entry.path(source),
@@ -1016,6 +1064,7 @@ fn save_selection(
     online: &Online,
     repository: &AptRepository,
     suites: &[Suite],
+    keyring: &File,
 ) -> Result<(), String> {
     use serde_json::{Map, Value};
     fn files(files: &[File]) -> Value {
@@ -1032,7 +1081,6 @@ fn save_selection(
                 .collect(),
         )
     }
-    let subset = repository.mode == AptMode::Subset;
     let mut sorted: Vec<&Suite> = suites.iter().collect();
     sorted.sort_by(|left, right| {
         (left.archive.as_str(), left.name.as_str())
@@ -1057,8 +1105,15 @@ fn save_selection(
         "agm".to_string(),
         Value::String(SELECTION_FORMAT.to_string()),
     );
-    let mode = if subset { "subset" } else { "full" };
+    let mut signed = Map::new();
+    signed.insert("sha256".to_string(), Value::String(keyring.sha256.clone()));
+    signed.insert("size".to_string(), Value::from(keyring.size));
+    object.insert("keyring".to_string(), Value::Object(signed));
+    let (mode, versions) = mode_fields(repository.mode);
     object.insert("mode".to_string(), Value::String(mode.to_string()));
+    if let Some(versions) = versions {
+        object.insert("versions".to_string(), Value::from(versions));
+    }
     object.insert(
         "repository".to_string(),
         Value::String(repository.id.clone()),
@@ -1074,11 +1129,22 @@ fn save_selection(
         .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
+/// The `mode` and `versions` a selection records for `mode`.
+fn mode_fields(mode: AptMode) -> (&'static str, Option<u32>) {
+    match mode {
+        AptMode::Full => ("full", None),
+        AptMode::Subset => ("subset", None),
+        AptMode::Newest(versions) => ("newest", Some(versions)),
+    }
+}
+
 /// `agm plan` for an apt view (B7): the snapshot of its selection, every
 /// suite under its archive's base URL and every `also` name, with the
 /// `by-hash` names of its indexes and its `pool/` files
 /// (`agm_src_apt::plan_snapshot`); a `snapshot/2` root naming the upstream
-/// and the suites served (protocol §3.1).
+/// and the suites served (protocol §3.1). The keyring travels with it at
+/// each archive's base (`.agm-keyring`, B16): read from the configured
+/// path, it must be the one the selection was verified against.
 ///
 /// # Errors
 /// Returns the message for stderr when the selection cannot be read or does
@@ -1100,8 +1166,21 @@ pub(crate) fn plan(
         Err(error) => return Err(format!("reading {}: {error}", path.display())),
     };
     let where_ = path.display().to_string();
-    let suites = read_selection(&text, repository).map_err(|error| format!("{where_}: {error}"))?;
-    let planned = agm_src_apt::plan_snapshot(&suites)
+    let (suites, keyring) =
+        read_selection(&text, repository).map_err(|error| format!("{where_}: {error}"))?;
+    let bytes = read_keyring(online, repository)?;
+    let hash = Hash::of(&bytes);
+    if hash.to_hex() != keyring.sha256 {
+        return Err(format!(
+            "{}: the keyring changed since `agm sync` verified the suites; run `agm sync`",
+            repository.id
+        ));
+    }
+    online
+        .store
+        .insert(&hash, &bytes)
+        .map_err(|error| error.to_string())?;
+    let planned = agm_src_apt::plan_snapshot(&suites, Some(&keyring))
         .map_err(|error| format!("{}: {error}", repository.id))?;
     let mut files = Vec::with_capacity(planned.len());
     for file in planned {
@@ -1135,35 +1214,71 @@ pub(crate) fn plan(
     }))
 }
 
-/// The suites of a selection document (`apt-selection/1`, written by
+/// The object `value`, with no field but `fields`.
+fn object<'a>(
+    value: &'a serde_json::Value,
+    what: &str,
+    fields: &[&str],
+) -> Result<&'a serde_json::Map<String, serde_json::Value>, String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("{what}: not an object"))?;
+    if let Some(key) = object.keys().find(|key| !fields.contains(&key.as_str())) {
+        return Err(format!("{what}: unknown field {key:?}"));
+    }
+    Ok(object)
+}
+
+/// The string `field` of `object`.
+fn string(
+    object: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+) -> Result<String, String> {
+    object
+        .get(field)
+        .and_then(serde_json::Value::as_str)
+        .map(ToString::to_string)
+        .ok_or_else(|| format!("{field} is missing or not a string"))
+}
+
+/// The keyring a selection's top object records, once its mode is
+/// checked against `repository`'s (B16).
+fn selection_keyring(
+    top: &serde_json::Map<String, serde_json::Value>,
+    repository: &AptRepository,
+) -> Result<agm_src_apt::PlanFile, String> {
+    use serde_json::Value;
+    let (mode, versions) = mode_fields(repository.mode);
+    if string(top, "mode")? != mode
+        || top.get("versions").map(Value::as_u64)
+            != versions.map(|versions| Some(u64::from(versions)))
+    {
+        return Err("written for another mode; run `agm sync`".to_string());
+    }
+    let signed = object(
+        top.get("keyring").ok_or("keyring is missing")?,
+        "the keyring",
+        &["sha256", "size"],
+    )?;
+    Ok(agm_src_apt::PlanFile {
+        path: agm_src_apt::KEYRING_LEAF.to_string(),
+        sha256: string(signed, "sha256")?,
+        size: signed
+            .get("size")
+            .and_then(Value::as_u64)
+            .ok_or("the keyring: size is missing")?,
+    })
+}
+
+/// The suites of a selection document (`apt-selection/2`, written by
 /// [`save_selection`]), each with every name its archive is served under,
 /// from the configuration. Strict: every field known, the repository and
 /// upstream the configured ones, every archive a configured one.
 fn read_selection(
     text: &str,
     repository: &AptRepository,
-) -> Result<Vec<agm_src_apt::SyncedSuite>, String> {
+) -> Result<(Vec<agm_src_apt::SyncedSuite>, agm_src_apt::PlanFile), String> {
     use serde_json::Value;
-    fn object<'a>(
-        value: &'a Value,
-        what: &str,
-        fields: &[&str],
-    ) -> Result<&'a serde_json::Map<String, Value>, String> {
-        let object = value
-            .as_object()
-            .ok_or_else(|| format!("{what}: not an object"))?;
-        if let Some(key) = object.keys().find(|key| !fields.contains(&key.as_str())) {
-            return Err(format!("{what}: unknown field {key:?}"));
-        }
-        Ok(object)
-    }
-    fn string(object: &serde_json::Map<String, Value>, field: &str) -> Result<String, String> {
-        object
-            .get(field)
-            .and_then(Value::as_str)
-            .map(ToString::to_string)
-            .ok_or_else(|| format!("{field} is missing or not a string"))
-    }
     fn files(value: Option<&Value>, what: &str) -> Result<Vec<agm_src_apt::PlanFile>, String> {
         let list = value
             .and_then(Value::as_array)
@@ -1186,11 +1301,20 @@ fn read_selection(
     let top = object(
         &value,
         "the selection",
-        &["agm", "mode", "repository", "suites", "upstream"],
+        &[
+            "agm",
+            "keyring",
+            "mode",
+            "repository",
+            "suites",
+            "upstream",
+            "versions",
+        ],
     )?;
     if string(top, "agm")? != SELECTION_FORMAT {
-        return Err(format!("not an {SELECTION_FORMAT}"));
+        return Err(format!("not an {SELECTION_FORMAT}; run `agm sync`"));
     }
+    let keyring = selection_keyring(top, repository)?;
     if string(top, "repository")? != repository.id
         || string(top, "upstream")? != repository.upstream
     {
@@ -1224,7 +1348,7 @@ fn read_selection(
             pool: files(suite.get("pool"), "pool")?,
         });
     }
-    Ok(suites)
+    Ok((suites, keyring))
 }
 
 #[cfg(test)]
@@ -1447,7 +1571,7 @@ mod tests {
         );
         let selection = fs::read_to_string(online.selection_path("deb")).unwrap();
         assert!(
-            selection.starts_with("{\"agm\":\"apt-selection/1\""),
+            selection.starts_with("{\"agm\":\"apt-selection/2\""),
             "{selection}"
         );
         assert!(
@@ -1889,6 +2013,131 @@ mod tests {
     /// suites, whose tree serves `dists/` as synced, each index under its
     /// `by-hash` name, and the `pool/` files; the metadata travels
     /// structural, the `.deb` files as payload; a second plan is unchanged.
+    /// A suite like VS Code's for B16, as its archive serves it: 301
+    /// versions of `code` and 2 of `code-insiders` in one `Packages.gz`,
+    /// with their `.deb` files; and that `Packages.gz`.
+    fn vendor_suite(dir: &Path) -> (Archive, Vec<u8>) {
+        let mut debs = Vec::new();
+        // `1.0.0` to `1.299.0`, newest first, and a `~rc` that sorts
+        // between `1.298.0` and `1.299.0`, so it is among the newest 3.
+        for minor in (0..300).rev() {
+            debs.push(("code".to_string(), format!("1.{minor}.0-1")));
+        }
+        debs.push(("code".to_string(), "1.299.0~rc1-1".to_string()));
+        debs.push(("code-insiders".to_string(), "1.0-1".to_string()));
+        debs.push(("code-insiders".to_string(), "1.1-1".to_string()));
+        let mut text = String::new();
+        let mut pool = BTreeMap::new();
+        for (name, version) in &debs {
+            let filename = format!("pool/main/c/{name}/{name}_{version}_amd64.deb");
+            let body = format!("{name} {version}").into_bytes();
+            let _ = write!(
+                text,
+                "Package: {name}\nVersion: {version}\nArchitecture: amd64\n\
+                 Filename: {filename}\nSize: {}\nSHA256: {}\n\n",
+                body.len(),
+                Hash::of(&body).to_hex()
+            );
+            pool.insert(format!("{BASE}/{filename}"), body);
+        }
+        let packages = gz(text.as_bytes());
+        let mut archive = suite(
+            dir,
+            &[("main/binary-amd64/Packages.gz", packages.as_slice(), true)],
+        );
+        archive.files.extend(pool);
+        (archive, packages)
+    }
+
+    /// B16: a vendor suite like VS Code's, which lists every version it
+    /// ever published (`docs/refs/apt.md` §6): 300 versions of `code` and
+    /// 2 of `code-insiders`. `mode = "newest"` with `versions = 3` fetches
+    /// and plans the newest 3 of each, by Debian version order, serves the
+    /// `Packages` unchanged, and carries the keyring at the archive's base,
+    /// structural.
+    #[test]
+    fn a_newest_view_plans_the_newest_versions_and_its_keyring() {
+        let dir = agm_testutil::TestDir::new("apt-sync-newest");
+        fs::write(
+            dir.join(crate::online::CONFIG_FILE),
+            format!(
+                "[repository.deb]\nkind = \"apt\"\nmode = \"newest\"\nversions = 3\n\
+                 archives = [{{ url = \"{BASE}/\", suites = [\"stable\"] }}]\n\
+                 components = [\"main\"]\narch = [\"amd64\"]\nkeyring = \"keyring.asc\"\n"
+            ),
+        )
+        .unwrap();
+        let online = Online::open(&dir).unwrap();
+        let (mut archive, packages) = vendor_suite(&dir);
+        let repository = online.config.repositories["deb"].apt().unwrap().clone();
+        let report = sync_one(&online, &repository, &mut archive);
+        assert_eq!(report.failed, Vec::<String>::new());
+        let fetched: Vec<&str> = archive
+            .asked
+            .iter()
+            .filter_map(|url| url.strip_prefix(&format!("{BASE}/pool/main/c/")))
+            .collect();
+        assert_eq!(
+            fetched.len(),
+            5,
+            "the newest 3 of code and both of code-insiders: {fetched:?}"
+        );
+        let lines = crate::online_cmds::plan(&online, "2026-12-16T00:00:00Z").unwrap();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("(1 suites, 5 pool files)")),
+            "{lines:?}"
+        );
+        let root = online
+            .store
+            .snapshots("deb")
+            .unwrap()
+            .unwrap()
+            .latest()
+            .unwrap()
+            .root;
+        let structural = agm_export::declared_structural(&online.store, root).unwrap();
+        let text = String::from_utf8(online.store.get(&root).unwrap().unwrap()).unwrap();
+        let document = agm_core::root::Root::from_cjson(&text).unwrap();
+        let mut leaves = Vec::new();
+        crate::static_tree::walk(&online.store, document.tree, &mut leaves, &mut Vec::new())
+            .unwrap();
+        let host = BASE.trim_start_matches("https://");
+        let mut planned: Vec<&str> = leaves
+            .iter()
+            .filter_map(|(path, _, _)| path.strip_prefix(&format!("{host}/pool/main/c/")))
+            .collect();
+        planned.sort_unstable();
+        assert_eq!(
+            planned,
+            [
+                "code-insiders/code-insiders_1.0-1_amd64.deb",
+                "code-insiders/code-insiders_1.1-1_amd64.deb",
+                "code/code_1.298.0-1_amd64.deb",
+                "code/code_1.299.0-1_amd64.deb",
+                "code/code_1.299.0~rc1-1_amd64.deb",
+            ]
+        );
+        // The index is upstream's, listing all 303.
+        let index = leaves
+            .iter()
+            .find(|(path, _, _)| path.ends_with("/dists/stable/main/binary-amd64/Packages.gz"))
+            .unwrap();
+        assert_eq!(index.1, Hash::of(&packages));
+        let keyring = fs::read(dir.join("keyring.asc")).unwrap();
+        let leaf = leaves
+            .iter()
+            .find(|(path, _, _)| *path == format!("{host}/.agm-keyring"))
+            .unwrap_or_else(|| panic!("no keyring in {leaves:?}"));
+        assert_eq!(leaf.1, Hash::of(&keyring));
+        assert!(structural.contains(&leaf.1), "the keyring is structural");
+        // A keyring changed since the sync is refused at plan time.
+        fs::write(dir.join("keyring.asc"), b"another keyring").unwrap();
+        let error = crate::online_cmds::plan(&online, "2026-12-17T00:00:00Z").unwrap_err();
+        assert!(error.contains("keyring changed"), "{error}");
+    }
+
     #[test]
     fn a_synced_view_plans_a_snapshot_that_serves_its_suite() {
         use agm_serve::{Response, TreeView};

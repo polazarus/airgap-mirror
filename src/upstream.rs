@@ -336,7 +336,8 @@ pub(crate) struct AptViewFields {
         reason = "read to be refused when unknown, and checked by the caller"
     )]
     kind: Option<String>,
-    /// `full` (the default) or `subset`.
+    /// `full` (the default), `subset` or `newest` (whose `versions` the
+    /// caller takes out of the table first).
     pub mode: Option<String>,
     /// The packages a subset carries with their closure.
     #[serde(default)]
