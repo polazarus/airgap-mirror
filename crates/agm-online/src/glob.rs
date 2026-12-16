@@ -15,7 +15,7 @@
 /// Both are `/`-separated and relative; a leading or trailing `/` is
 /// significant.
 #[must_use]
-pub(crate) fn matches(pattern: &str, path: &str) -> bool {
+pub fn matches(pattern: &str, path: &str) -> bool {
     if path.is_empty() {
         // A file always has a name; the empty path is the root.
         return false;

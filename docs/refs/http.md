@@ -39,7 +39,7 @@ Covered by §3; a host that sends no validator would make every sync download it
 
 ## 6. Checking against the real thing
 
-- **L1:** `agm_src_http::downloads` tests (`304`, conditional headers, a resumed prefix, a `206` from another offset or a whole object refused) and `online_cmds` tests (`an_interrupted_download_resumes_where_it_stopped`, `a_changed_object_starts_over`, `a_download_without_a_validator_is_not_resumed`) against a local HTTPS server.
+- **L1:** `agm_src_http::downloads` tests (`304`, conditional headers, a resumed prefix, a `206` from another offset or a whole object refused) and `agm_online::sync` tests (`an_interrupted_download_resumes_where_it_stopped`, `a_changed_object_starts_over`, `a_download_without_a_validator_is_not_resumed`) against a local HTTPS server.
 - **L3:** every real sync goes through this path; the table of §2 is rerun with `curl -sIL <url> | grep -i '^etag\|^last-modified\|^accept-ranges'` on each host a new kind adds.
 
 ## 7. Watch

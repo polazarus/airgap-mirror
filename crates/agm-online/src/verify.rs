@@ -16,12 +16,13 @@ use std::collections::BTreeSet;
 use agm_core::store::Hash;
 use agm_src_http::Fetcher;
 
-use crate::online::Online;
-use crate::online_cmds::sync_url;
+use crate::Error;
+use crate::dir::Online;
+use crate::sync::sync_url;
 
 /// What [`verify`] found and did.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct ScrubReport {
+pub struct ScrubReport {
     /// Blobs re-hashed.
     pub blobs: u64,
     /// Bytes read.
@@ -38,7 +39,8 @@ pub(crate) struct ScrubReport {
 
 impl ScrubReport {
     /// Whether the store is whole after the scrub.
-    pub(crate) fn ok(&self) -> bool {
+    #[must_use]
+    pub fn ok(&self) -> bool {
         self.problems.is_empty()
     }
 }
@@ -47,14 +49,14 @@ impl ScrubReport {
 /// re-fetch what is damaged where a URL still serves it.
 ///
 /// # Errors
-/// Returns the message for stderr when the store, a history or a fetch
+/// Returns an error when the store, a history or a fetch
 /// index cannot be read or written. Damage is in the report instead.
-pub(crate) fn verify(online: &Online, fetcher: &mut impl Fetcher) -> Result<ScrubReport, String> {
+pub fn verify(online: &Online, fetcher: &mut impl Fetcher) -> Result<ScrubReport, Error> {
     let mut report = ScrubReport::default();
     // One read transaction for every lookup: one each costs more than the
     // lookup (check C5).
-    let blobs = online.store.reader().map_err(|error| error.to_string())?;
-    for hash in blobs.list().map_err(|error| error.to_string())? {
+    let blobs = online.store.reader()?;
+    for hash in blobs.list()? {
         report.blobs += 1;
         let intact = match blobs.open_blob(&hash) {
             Ok(Some(blob)) => match Hash::of_reader(blob) {
@@ -71,16 +73,8 @@ pub(crate) fn verify(online: &Online, fetcher: &mut impl Fetcher) -> Result<Scru
         }
     }
     let mut seen = BTreeSet::new();
-    for id in online
-        .store
-        .histories()
-        .map_err(|error| error.to_string())?
-    {
-        let Some(history) = online
-            .store
-            .snapshots(&id)
-            .map_err(|error| error.to_string())?
-        else {
+    for id in online.store.histories()? {
+        let Some(history) = online.store.snapshots(&id)? else {
             continue;
         };
         for snapshot in &history.snapshots {
@@ -93,7 +87,7 @@ pub(crate) fn verify(online: &Online, fetcher: &mut impl Fetcher) -> Result<Scru
         }
     }
     for hash in seen {
-        if !blobs.contains(&hash).map_err(|error| error.to_string())? {
+        if !blobs.contains(&hash)? {
             report.missing.push(hash);
         }
     }
@@ -120,13 +114,13 @@ fn refetch(
     online: &Online,
     fetcher: &mut impl Fetcher,
     hash: Hash,
-) -> Result<Result<(), String>, String> {
+) -> Result<Result<(), String>, Error> {
     let mut tried = Vec::new();
     for repository in online
         .config
         .repositories
         .values()
-        .filter_map(super::online::Repository::http)
+        .filter_map(crate::config::Repository::http)
     {
         let mut index = online.fetch_index(&repository.id)?;
         for url in &repository.urls {
@@ -135,10 +129,7 @@ fn refetch(
             }
             // The damaged copy must go first: the store does not replace
             // a blob it already holds.
-            online
-                .store
-                .remove(&hash)
-                .map_err(|error| error.to_string())?;
+            online.store.remove(&hash)?;
             match sync_url(online, fetcher, None, url) {
                 Ok(Some(entry)) => {
                     let same = entry.sha256 == hash;
@@ -172,7 +163,7 @@ mod tests {
     use agm_src_http::{FetchError, FetchSpec, Headers, IndexEntry};
 
     use super::*;
-    use crate::online_cmds::plan;
+    use crate::release::plan;
 
     const URL: &str = "https://example.org/tool.tar.gz";
 
@@ -200,7 +191,7 @@ mod tests {
     fn online(tag: &str) -> (agm_testutil::TestDir, Online) {
         let dir = agm_testutil::TestDir::new(&format!("online-verify-{tag}"));
         fs::write(
-            dir.join(crate::online::CONFIG_FILE),
+            dir.join(crate::config::CONFIG_FILE),
             format!("[repository.tools]\nkind = \"http\"\nurls = [\"{URL}\"]\n"),
         )
         .unwrap();

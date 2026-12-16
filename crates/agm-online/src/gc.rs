@@ -23,11 +23,13 @@ use agm_core::history::Snapshot;
 use agm_core::store::Hash;
 use jiff::Timestamp;
 
-use crate::online::{Online, Retired, RetiredSnapshot, before};
+use crate::Error;
+use crate::config::before;
+use crate::dir::{Online, Retired, RetiredSnapshot};
 
 /// What [`gc`] did.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct GcReport {
+pub struct GcReport {
     /// Snapshots that left their history.
     pub retired: u64,
     /// Retired snapshots past `metadata_retention`, now forgotten.
@@ -44,33 +46,26 @@ pub(crate) struct GcReport {
 /// online store no longer needs.
 ///
 /// # Errors
-/// Returns the message for stderr when a history, a release list or the
+/// Returns an error when a history, a release list or the
 /// store cannot be read or written, or when a kept root or tree node
 /// cannot be read: nothing is removed then.
-pub(crate) fn gc(online: &Online, now: Timestamp) -> Result<GcReport, String> {
+pub fn gc(online: &Online, now: Timestamp) -> Result<GcReport, Error> {
     let mut report = GcReport::default();
     let retired = retain(online, now, &mut report)?;
     let marked = mark(online, &retired)?;
     // One transaction for the sweep, not a commit per blob (check C5).
-    let mut txn = online
-        .store
-        .begin_write()
-        .map_err(|error| error.to_string())?;
-    for hash in online.store.list().map_err(|error| error.to_string())? {
+    let mut txn = online.store.begin_write()?;
+    for hash in online.store.list()? {
         if marked.contains(&hash) {
             report.kept += 1;
             continue;
         }
-        let size = online
-            .store
-            .size(&hash)
-            .map_err(|error| error.to_string())?
-            .unwrap_or(0);
-        txn.remove(&hash).map_err(|error| error.to_string())?;
+        let size = online.store.size(&hash)?.unwrap_or(0);
+        txn.remove(&hash)?;
         report.removed += 1;
         report.bytes_freed += size;
     }
-    txn.commit().map_err(|error| error.to_string())?;
+    txn.commit()?;
     Ok(report)
 }
 
@@ -81,22 +76,14 @@ pub(crate) fn gc(online: &Online, now: Timestamp) -> Result<GcReport, String> {
 ///
 /// `retired.json` is written before the histories, so a crash in between
 /// leaves a snapshot listed twice at worst, which is harmless.
-fn retain(online: &Online, now: Timestamp, report: &mut GcReport) -> Result<Retired, String> {
+fn retain(online: &Online, now: Timestamp, report: &mut GcReport) -> Result<Retired, Error> {
     let cutoff = before(now, online.config.retention())?;
     let metadata_cutoff = before(now, online.config.metadata_retention())?;
     let pinned = pinned(online)?;
     let mut retired = online.retired()?;
     let mut trimmed = Vec::new();
-    for id in online
-        .store
-        .histories()
-        .map_err(|error| error.to_string())?
-    {
-        let Some(mut history) = online
-            .store
-            .history(&id)
-            .map_err(|error| error.to_string())?
-        else {
+    for id in online.store.histories()? {
+        let Some(mut history) = online.store.history(&id)? else {
             continue;
         };
         let latest = history.latest().map(|snapshot| snapshot.seq);
@@ -121,7 +108,7 @@ fn retain(online: &Online, now: Timestamp, report: &mut GcReport) -> Result<Reti
         });
         history
             .validate()
-            .map_err(|error| format!("{id}: trimming the history: {error}"))?;
+            .map_err(|error| Error::state(id.clone(), format!("trimming the history: {error}")))?;
         report.retired += go.len() as u64;
         retired
             .snapshots
@@ -142,36 +129,27 @@ fn retain(online: &Online, now: Timestamp, report: &mut GcReport) -> Result<Reti
         online.save_retired(&retired)?;
     }
     if !trimmed.is_empty() {
-        let mut txn = online
-            .store
-            .begin_write()
-            .map_err(|error| error.to_string())?;
+        let mut txn = online.store.begin_write()?;
         for history in &trimmed {
-            txn.put_history(history)
-                .map_err(|error| error.to_string())?;
+            txn.put_history(history)?;
         }
-        txn.commit().map_err(|error| error.to_string())?;
+        txn.commit()?;
     }
     Ok(retired)
 }
 
 /// Every blob the online store keeps (the module documentation).
-fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, String> {
+fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, Error> {
     let damaged = |error: agm_export::Error| {
-        format!("the online store is damaged, nothing was removed: {error}")
+        Error::state(
+            "the online store",
+            format!("damaged, nothing was removed: {error}"),
+        )
     };
-    let blobs = online.store.reader().map_err(|error| error.to_string())?;
+    let blobs = online.store.reader()?;
     let mut marked: BTreeSet<Hash> = BTreeSet::new();
-    for id in online
-        .store
-        .histories()
-        .map_err(|error| error.to_string())?
-    {
-        let Some(history) = online
-            .store
-            .snapshots(&id)
-            .map_err(|error| error.to_string())?
-        else {
+    for id in online.store.histories()? {
+        let Some(history) = online.store.snapshots(&id)? else {
             continue;
         };
         for snapshot in &history.snapshots {
@@ -189,7 +167,7 @@ fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, String> {
         .config
         .repositories
         .values()
-        .filter_map(super::online::Repository::http)
+        .filter_map(crate::config::Repository::http)
     {
         let index = online.fetch_index(&repository.id)?;
         marked.extend(
@@ -206,7 +184,7 @@ fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, String> {
 
 /// The snapshots the last `overlap` releases of each channel name: the
 /// bases of its next release.
-fn pinned(online: &Online) -> Result<BTreeSet<(String, u64)>, String> {
+fn pinned(online: &Online) -> Result<BTreeSet<(String, u64)>, Error> {
     let mut pinned = BTreeSet::new();
     for (name, channel) in &online.config.channels {
         let list = online.releases(name)?;
@@ -237,7 +215,7 @@ mod tests {
     use agm_src_http::IndexEntry;
 
     use super::*;
-    use crate::online_cmds::{ExportKind, export, plan};
+    use crate::release::{ExportKind, export, plan};
 
     const URL: &str = "https://example.org/tool.tar.gz";
 
@@ -245,7 +223,7 @@ mod tests {
     fn online(tag: &str) -> (agm_testutil::TestDir, Online) {
         let dir = agm_testutil::TestDir::new(&format!("online-gc-{tag}"));
         fs::write(
-            dir.join(crate::online::CONFIG_FILE),
+            dir.join(crate::config::CONFIG_FILE),
             format!(
                 "[repository.tools]\nkind = \"http\"\nurls = [\"{URL}\"]\n\n\
                  [channel.weekly]\ncadence = \"weekly\"\noverlap = 1\nseed = \"yearly\"\n\n\
@@ -382,7 +360,8 @@ mod tests {
         let tree = agm_core::root::Root::from_cjson(&text).unwrap().tree;
         online.store.remove(&tree).unwrap();
         let error = gc(&online, day(1)).unwrap_err();
-        assert!(error.contains("nothing was removed"), "{error}");
+        assert!(matches!(error, crate::Error::State { .. }), "{error:?}");
+        assert!(error.to_string().contains("nothing was removed"), "{error}");
         assert!(has(&online, &stray));
     }
 }

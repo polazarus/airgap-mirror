@@ -18,7 +18,7 @@ const RELEASE: &str = "{release}";
 
 /// An upstream, by its source kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Upstream {
+pub enum Upstream {
     /// An apt upstream: archives, suites and the scope they carry.
     Apt(AptUpstream),
     /// A cargo upstream: the crates.io index and its download host.
@@ -27,7 +27,8 @@ pub(crate) enum Upstream {
 
 impl Upstream {
     /// The source kind, as `kind` names it.
-    pub(crate) fn kind(&self) -> &'static str {
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
         match self {
             Self::Apt(_) => "apt",
             Self::Cargo(_) => "cargo",
@@ -38,7 +39,7 @@ impl Upstream {
 /// A cargo upstream: where crates are downloaded and how often the name
 /// list is read (A7).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CargoUpstream {
+pub struct CargoUpstream {
     /// The upstream id.
     pub id: String,
     /// The base URL of the `.crate` downloads.
@@ -49,7 +50,7 @@ pub(crate) struct CargoUpstream {
 
 /// An apt upstream, as configured: templates, not yet expanded.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AptUpstream {
+pub struct AptUpstream {
     /// The upstream id.
     pub id: String,
     /// The releases `{release}` expands to; empty when no suite names it.
@@ -69,7 +70,7 @@ pub(crate) struct AptUpstream {
 
 /// One archive of an apt upstream: a base URL and its suite templates.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ArchiveTemplate {
+pub struct ArchiveTemplate {
     /// The base URL, `https://`, without a trailing `/`.
     pub url: String,
     /// The suite templates.
@@ -80,7 +81,7 @@ pub(crate) struct ArchiveTemplate {
 
 /// What an apt upstream, or one of its releases, carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Scope {
+pub struct Scope {
     /// Every suite template of the archives, in order, each once.
     pub suites: Vec<String>,
     /// The components, as the paths below `dists/<suite>/` name them.
@@ -95,7 +96,7 @@ pub(crate) struct Scope {
 
 /// The translations an apt upstream or view carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Languages {
+pub enum Languages {
     /// Every `Translation-*` the `Release` lists.
     All,
     /// These languages only; clients then set `Acquire::Languages` (R52).
@@ -104,7 +105,8 @@ pub(crate) enum Languages {
 
 impl Languages {
     /// Whether `language`'s translation is carried.
-    pub(crate) fn has(&self, language: &str) -> bool {
+    #[must_use]
+    pub fn has(&self, language: &str) -> bool {
         match self {
             Self::All => true,
             Self::Only(list) => list.iter().any(|kept| kept == language),
@@ -136,7 +138,7 @@ impl std::fmt::Display for Languages {
 
 /// What a release override or a view keeps: `None` keeps everything.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Narrowing {
+pub struct Narrowing {
     /// The suite templates kept.
     pub suites: Option<Vec<String>>,
     /// The components kept.
@@ -152,11 +154,11 @@ pub(crate) struct Narrowing {
 /// One dist set: the suites of one release, with what they carry
 /// (DESIGN §7.3). The closure of a subset runs over one dist set.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DistSet {
+pub struct DistSet {
     /// The release, or `None` when the upstream's suites name none.
     pub release: Option<String>,
     /// The archives, each with the suites of this release.
-    pub archives: Vec<crate::online::AptArchive>,
+    pub archives: Vec<crate::config::AptArchive>,
     /// The components.
     pub components: Vec<String>,
     /// The architectures; an archive gives those its `Release` lists.
@@ -206,7 +208,7 @@ impl AptUpstream {
                     .map(|template| expand(template, name.map(String::as_str)))
                     .collect();
                 if !suites.is_empty() {
-                    archives.push(crate::online::AptArchive {
+                    archives.push(crate::config::AptArchive {
                         url: archive.url.clone(),
                         suites,
                         also: archive.also.clone(),
@@ -408,7 +410,7 @@ pub(crate) fn apt_upstream(
     }
     unique(who, "release", &fields.releases)?;
     for release in &fields.releases {
-        if !crate::online::is_path_word(release, false) {
+        if !crate::config::is_path_word(release, false) {
             return Err(format!("{who}: {release:?} is not a release name"));
         }
     }
@@ -420,13 +422,13 @@ pub(crate) fn apt_upstream(
     }
     unique(who, "component", &fields.components)?;
     for component in &fields.components {
-        if !crate::online::is_path_word(component, true) {
+        if !crate::config::is_path_word(component, true) {
             return Err(format!("{who}: {component:?} is not a component"));
         }
     }
     unique(who, "architecture", &fields.arch)?;
     for arch in &fields.arch {
-        if !crate::online::is_path_word(arch, false) || arch == "all" {
+        if !crate::config::is_path_word(arch, false) || arch == "all" {
             return Err(format!(
                 "{who}: {arch:?} is not an architecture (`all` is always added)"
             ));
@@ -491,7 +493,7 @@ fn archives(
     let mut templates: Vec<String> = Vec::new();
     for archive in fields {
         let url =
-            crate::online::archive_url(&archive.url).map_err(|error| format!("{who}: {error}"))?;
+            crate::config::archive_url(&archive.url).map_err(|error| format!("{who}: {error}"))?;
         if archive.suites.is_empty() {
             return Err(format!("{who}: archive {url} has no suites"));
         }
@@ -505,7 +507,7 @@ fn archives(
         let mut also = Vec::with_capacity(archive.also.len());
         for other in &archive.also {
             also.push(
-                crate::online::archive_url(other).map_err(|error| format!("{who}: {error}"))?,
+                crate::config::archive_url(other).map_err(|error| format!("{who}: {error}"))?,
             );
         }
         for base in std::iter::once(&url).chain(&also) {
@@ -527,7 +529,7 @@ fn archives(
 fn check_template(who: &str, template: &str, releases: bool) -> Result<(), String> {
     let named = template.contains(RELEASE);
     let plain = template.replace(RELEASE, "x");
-    if !crate::online::is_path_word(&plain, true) {
+    if !crate::config::is_path_word(&plain, true) {
         return Err(format!(
             "{who}: {template:?} is not a suite name ({RELEASE} is the only placeholder)"
         ));
@@ -557,7 +559,7 @@ fn languages(who: &str, field: LanguagesField) -> Result<Languages, String> {
             }
             unique(who, "language", &list)?;
             for language in &list {
-                if !crate::online::is_path_word(language, false) {
+                if !crate::config::is_path_word(language, false) {
                     return Err(format!("{who}: {language:?} is not a language"));
                 }
             }
@@ -640,6 +642,7 @@ fn subset(
 }
 
 /// The lines `agm config show` prints for an apt upstream's dist sets.
+#[must_use]
 pub(crate) fn show_dist_sets(sets: &[DistSet], indent: &str) -> String {
     let mut text = String::new();
     for set in sets {

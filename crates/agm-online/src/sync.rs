@@ -1,28 +1,21 @@
 //! `agm sync`, `agm plan` and `agm export` for the `http` kind (DESIGN
 //! §11.3, "The phase 1a commands").
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use agm_core::build::{SnapshotFile, SnapshotSpec, build_snapshot};
-use agm_core::history::{History, RecordRef, Snapshot};
-use agm_core::root::{Kind, Root};
 use agm_core::store::Hash;
-use agm_core::volume::{Base, Transition, bundle_id};
-use agm_export::media::Media;
-use agm_export::{
-    BuiltVolume, WriteOptions, carried_files, declared_structural, plan_volumes, read_back,
-    write_volume,
-};
 use agm_src_http::{FetchError, FetchSpec, Fetcher, Headers, IndexEntry, fetch_resumable};
 
-use crate::online::{Online, Release, ReleaseSnapshot, Repository};
+use crate::config::Repository;
+use crate::dir::Online;
+use crate::error::{Error, FetchFailure};
 
 /// What `agm sync` did.
 #[derive(Debug, Default)]
-pub(crate) struct SyncReport {
+pub struct SyncReport {
     /// URLs whose body was fetched and stored.
     pub fetched: u64,
     /// URLs the server said were unchanged.
@@ -46,15 +39,15 @@ pub(crate) struct SyncReport {
 ///    that view only. An `http` repository's URLs are its data.
 ///
 /// # Errors
-/// Returns the message for stderr when a fetch index or the store cannot
+/// Returns an error when a fetch index or the store cannot
 /// be read or written, or the data does not fit. A failed URL or view is
 /// in the report instead.
-pub(crate) fn sync(
+pub fn sync(
     online: &Online,
     now: jiff::Timestamp,
     fetcher: &mut impl Fetcher,
-) -> Result<SyncReport, String> {
-    sync_within(online, now, fetcher, free_space)
+) -> Result<SyncReport, Error> {
+    sync_within(online, now, fetcher, crate::release::free_space)
 }
 
 /// [`sync`], with `free` reading the free space of the store's directory
@@ -66,14 +59,14 @@ pub(crate) fn sync_within(
     online: &Online,
     now: jiff::Timestamp,
     fetcher: &mut impl Fetcher,
-    free: impl FnOnce(&Path) -> Result<u64, String>,
-) -> Result<SyncReport, String> {
+    free: impl FnOnce(&Path) -> Result<u64, Error>,
+) -> Result<SyncReport, Error> {
     let mut report = SyncReport::default();
     let config = &online.config;
     let in_order = || config.order.iter().map(|id| &config.repositories[id]);
     // The metadata phase, upstream by upstream, when its first view comes.
-    let mut apt: BTreeMap<&str, crate::apt_sync::Pending> = BTreeMap::new();
-    let mut cargo: BTreeMap<&str, crate::cargo_sync::Pending> = BTreeMap::new();
+    let mut apt: BTreeMap<&str, crate::apt::Pending> = BTreeMap::new();
+    let mut cargo: BTreeMap<&str, crate::cargo::Pending> = BTreeMap::new();
     let mut upstreams: Vec<&str> = Vec::new();
     for repository in in_order() {
         let Some(upstream) = repository.upstream() else {
@@ -88,22 +81,22 @@ pub(crate) fn sync_within(
                 .filter_map(Repository::apt)
                 .filter(|other| other.upstream == upstream)
                 .collect();
-            match crate::apt_sync::metadata(online, upstream, &views, fetcher) {
+            match crate::apt::metadata(online, upstream, &views, fetcher) {
                 Ok(pending) => {
                     apt.insert(upstream, pending);
                 }
-                Err(error) => report.failed.push(error),
+                Err(error) => report.failed.push(error.to_string()),
             }
         } else if repository.cargo().is_some() {
             let views: Vec<_> = in_order()
                 .filter_map(Repository::cargo)
                 .filter(|other| other.upstream == upstream)
                 .collect();
-            match crate::cargo_sync::metadata(online, &views, now, fetcher) {
+            match crate::cargo::metadata(online, &views, now, fetcher) {
                 Ok(pending) => {
                     cargo.insert(upstream, pending);
                 }
-                Err(error) => report.failed.push(error),
+                Err(error) => report.failed.push(error.to_string()),
             }
         }
     }
@@ -165,8 +158,8 @@ pub(crate) fn sync_within(
 fn add_upstream(
     report: &mut SyncReport,
     upstream: &str,
-    apt: Option<crate::apt_sync::Pending>,
-    cargo: Option<crate::cargo_sync::Pending>,
+    apt: Option<crate::apt::Pending>,
+    cargo: Option<crate::cargo::Pending>,
 ) {
     if let Some(pending) = apt {
         let apt_report = pending.finish();
@@ -206,9 +199,9 @@ fn add_upstream(
 fn check_space(
     needed: u64,
     unknown: u64,
-    free: impl FnOnce() -> Result<u64, String>,
+    free: impl FnOnce() -> Result<u64, Error>,
     report: &mut SyncReport,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     if unknown > 0 {
         report.notes.push(format!(
             "data phase: {unknown} files whose size the metadata does not give"
@@ -217,17 +210,11 @@ fn check_space(
     if needed == 0 {
         return Ok(());
     }
-    space_refusal(needed, free()?).map_or(Ok(()), Err)
-}
-
-/// The refusal when `needed` bytes do not fit in `free`.
-fn space_refusal(needed: u64, free: u64) -> Option<String> {
-    (needed > free).then(|| {
-        format!(
-            "the data phase needs {needed} bytes and the store has {free} free; nothing was \
-             downloaded past the metadata: free space or narrow the views"
-        )
-    })
+    let free = free()?;
+    if needed > free {
+        return Err(Error::NoSpace { needed, free });
+    }
+    Ok(())
 }
 
 /// Fetch one URL into the store: `None` when it is unchanged.
@@ -236,30 +223,41 @@ fn space_refusal(needed: u64, free: u64) -> Option<String> {
 /// sync continues it with `Range` and `If-Range` (DESIGN §3.5). When the
 /// server will not continue it, because the object changed or the server
 /// ignores ranges, the download starts over at once.
+///
+/// # Errors
+/// Returns [`Error::Fetch`] when the fetch fails or the store cannot keep
+/// the file.
 pub(crate) fn sync_url(
     online: &Online,
     fetcher: &mut impl Fetcher,
     previous: Option<&IndexEntry>,
     url: &str,
-) -> Result<Option<IndexEntry>, String> {
-    sync_url_status(online, fetcher, previous, url).map_err(|(_, message)| message)
+) -> Result<Option<IndexEntry>, Error> {
+    Ok(sync_url_status(online, fetcher, previous, url)?)
 }
 
 /// [`sync_url`], with the HTTP status of a failure that had one, so a
 /// caller can tell a `404` from other failures (the apt sync tries the
 /// next listed compression on a `404`, `docs/refs/apt.md` §4.3).
+///
+/// # Errors
+/// As [`sync_url`], with the status in the [`FetchFailure`].
 pub(crate) fn sync_url_status(
     online: &Online,
     fetcher: &mut impl Fetcher,
     previous: Option<&IndexEntry>,
     url: &str,
-) -> Result<Option<IndexEntry>, (Option<u16>, String)> {
+) -> UrlResult {
     sync_url_expecting(online, fetcher, previous, url, None)
 }
 
 /// [`sync_url_status`] for a file whose SHA-256 is published in advance
 /// (an apt `pool/` file, B6): a body that does not hash to `expected` is
 /// refused and never stored (DESIGN §3.5, "Check on arrival").
+///
+/// # Errors
+/// As [`sync_url_status`]; a body that does not hash to `expected` is a
+/// failure with no status.
 pub(crate) fn sync_url_expecting(
     online: &Online,
     fetcher: &mut impl Fetcher,
@@ -267,17 +265,22 @@ pub(crate) fn sync_url_expecting(
     url: &str,
     expected: Option<Hash>,
 ) -> UrlResult {
+    let failure = |status: Option<u16>, message: String| FetchFailure {
+        url: url.to_string(),
+        status,
+        message,
+    };
     // The validators are only worth sending when the blob they stand for
     // is still in the store.
     let known = match previous {
         Some(entry) => online
             .store
             .contains(&entry.sha256)
-            .map_err(|error| (None, error.to_string()))?
+            .map_err(|error| failure(None, error.to_string()))?
             .then_some(entry),
         None => None,
     };
-    let partial = Partial::of(online, url).map_err(|error| (None, error))?;
+    let partial = Partial::of(online, url).map_err(|error| failure(None, error.to_string()))?;
     let resume = partial.held();
     let result = match attempt(online, fetcher, known, (url, expected), &partial, resume) {
         Err(Failure::Fetch(FetchError::RangeIgnored)) => {
@@ -291,22 +294,22 @@ pub(crate) fn sync_url_expecting(
             Ok(entry)
         }
         // A transfer that broke off is continued by the next sync.
-        Err(Failure::Fetch(error @ FetchError::Io(_))) => Err((None, error.to_string())),
-        Err(failure) => {
+        Err(Failure::Fetch(error @ FetchError::Io(_))) => Err(failure(None, error.to_string())),
+        Err(failed) => {
             partial.discard();
-            Err(match failure {
+            Err(match failed {
                 Failure::Fetch(FetchError::Status { status }) => {
-                    (Some(status), FetchError::Status { status }.to_string())
+                    failure(Some(status), FetchError::Status { status }.to_string())
                 }
-                Failure::Fetch(error) => (None, error.to_string()),
-                Failure::Local(message) => (None, message),
+                Failure::Fetch(error) => failure(None, error.to_string()),
+                Failure::Local(message) => failure(None, message),
             })
         }
     }
 }
 
 /// What [`sync_url_status`] gives for one URL.
-pub(crate) type UrlResult = Result<Option<IndexEntry>, (Option<u16>, String)>;
+pub(crate) type UrlResult = Result<Option<IndexEntry>, FetchFailure>;
 
 /// One URL for [`sync_urls`].
 pub(crate) struct UrlJob {
@@ -375,7 +378,16 @@ pub(crate) fn sync_urls(
         .into_inner()
         .unwrap_or_default()
         .into_iter()
-        .map(|result| result.unwrap_or_else(|| Err((None, "not fetched".to_string()))))
+        .zip(jobs)
+        .map(|(result, job)| {
+            result.unwrap_or_else(|| {
+                Err(FetchFailure {
+                    url: job.url.clone(),
+                    status: None,
+                    message: "not fetched".to_string(),
+                })
+            })
+        })
         .collect()
 }
 
@@ -508,9 +520,10 @@ struct PartialMeta {
 
 impl Partial {
     /// The partial download of `url`, named by the URL's SHA-256.
-    fn of(online: &Online, url: &str) -> Result<Self, String> {
+    fn of(online: &Online, url: &str) -> Result<Self, Error> {
         let dir = online.tmp().join("partial");
-        fs::create_dir_all(&dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
+        fs::create_dir_all(&dir)
+            .map_err(|error| Error::io(format!("creating {}", dir.display()), error))?;
         let name = Hash::of(url.as_bytes()).to_hex();
         Ok(Self {
             data: dir.join(&name),
@@ -562,544 +575,6 @@ impl Partial {
         let _ = fs::remove_file(&self.meta);
         let _ = fs::remove_file(&self.data);
     }
-}
-
-/// Build the snapshot of each repository's fetch index and record it when
-/// its tree changed (DESIGN §11.3). Returns one line per repository.
-///
-/// # Errors
-/// Returns the message for stderr when a fetch index, a history or the
-/// store cannot be read or written, or a snapshot cannot be built.
-pub(crate) fn plan(online: &Online, reference_time: &str) -> Result<Vec<String>, String> {
-    let mut lines = Vec::new();
-    for repository in online.config.repositories.values() {
-        let built = match repository {
-            Repository::Http(http) => plan_http(online, http)?,
-            Repository::Cargo(cargo) => crate::cargo_sync::plan(online, cargo)?,
-            Repository::Apt(apt) => crate::apt_sync::plan(online, apt)?,
-        };
-        let planned = match built {
-            Built::Skip(line) => {
-                lines.push(line);
-                continue;
-            }
-            Built::Go(planned) => planned,
-        };
-        lines.push(record(online, reference_time, repository.id(), planned)?);
-    }
-    Ok(lines)
-}
-
-/// What a repository's planner produced.
-pub(crate) enum Built {
-    /// Nothing to plan, with the line that says why.
-    Skip(String),
-    /// The files of the next snapshot, and what identified the upstream.
-    Go(Planned),
-}
-
-/// One repository's files, ready to be a snapshot.
-pub(crate) struct Planned {
-    /// The files the snapshot serves.
-    pub files: Vec<agm_core::build::SnapshotFile>,
-    /// Free text identifying the upstream state (DESIGN §3.2).
-    pub upstream_point: String,
-    /// What the plan line adds, such as the URLs not fetched yet.
-    pub note: String,
-    /// The source kind of the snapshot.
-    pub kind: Kind,
-    /// The upstream, when the repository is a view of another (decision
-    /// 38, protocol §3.1); apt always names it, with its suites (B7).
-    pub view: Option<agm_core::root::View>,
-}
-
-/// Plan an `http` repository from its fetch index.
-fn plan_http(online: &Online, http: &crate::online::HttpRepository) -> Result<Built, String> {
-    let index = online.fetch_index(&http.id)?;
-    let mut files = Vec::new();
-    let mut absent = 0;
-    for url in &http.urls {
-        match index.get(url) {
-            Some(entry) => files.push(SnapshotFile {
-                path: agm_core::url::served_path(url)
-                    .map_err(|error| format!("{}: {error}", http.id))?
-                    .to_string(),
-                hash: entry.sha256,
-                size: entry.size,
-            }),
-            None => absent += 1,
-        }
-    }
-    if files.is_empty() {
-        return Ok(Built::Skip(format!(
-            "{}: nothing fetched yet; run `agm sync`",
-            http.id
-        )));
-    }
-    Ok(Built::Go(Planned {
-        files,
-        upstream_point: Hash::of(index.to_cjson().as_bytes()).to_hex(),
-        note: if absent > 0 {
-            format!(" ({absent} URLs not fetched yet)")
-        } else {
-            String::new()
-        },
-        kind: Kind::Http,
-        view: None,
-    }))
-}
-
-/// Record the planned snapshot of `id`, or say that nothing changed.
-pub(crate) fn record(
-    online: &Online,
-    reference_time: &str,
-    id: &str,
-    planned: Planned,
-) -> Result<String, String> {
-    let mut history = online
-        .store
-        .snapshots(id)
-        .map_err(|error| error.to_string())?
-        .unwrap_or_else(|| History::new(id));
-    let latest = history.latest().cloned();
-    let seq = latest.as_ref().map_or(1, |snapshot| snapshot.seq + 1);
-    let root = build_snapshot(
-        &online.store,
-        &SnapshotSpec {
-            repository: id.to_string(),
-            kind: planned.kind,
-            seq,
-            created: reference_time.to_string(),
-            upstream_point: planned.upstream_point,
-            parent: latest.as_ref().map(|snapshot| snapshot.root),
-            files: planned.files,
-            view: planned.view.clone(),
-        },
-    )
-    .map_err(|error| format!("{id}: {error}"))?;
-    let unchanged = match &latest {
-        // A new upstream is a new snapshot, even over the same tree: the
-        // site checks it (B20).
-        Some(snapshot) => {
-            let (before, now) = (root_of(online, snapshot.root)?, root_of(online, root)?);
-            before.tree == now.tree && before.view == now.view
-        }
-        None => false,
-    };
-    if unchanged {
-        let seq = latest.map_or(0, |snapshot| snapshot.seq);
-        return Ok(format!("{id}: unchanged at #{seq}{}", planned.note));
-    }
-    history
-        .push_snapshot(Snapshot {
-            seq,
-            root,
-            created: reference_time.to_string(),
-        })
-        .map_err(|error| format!("{id}: {error}"))?;
-    let mut txn = online
-        .store
-        .begin_write()
-        .map_err(|error| error.to_string())?;
-    txn.put_snapshots(&history)
-        .map_err(|error| error.to_string())?;
-    txn.commit().map_err(|error| error.to_string())?;
-    Ok(format!("{id}: #{seq} {root}{}", planned.note))
-}
-
-/// The root document `root`.
-fn root_of(online: &Online, root: Hash) -> Result<Root, String> {
-    let bytes = online
-        .store
-        .get(&root)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("the root {root} is not in the store"))?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| format!("the root {root} is not text"))?;
-    Root::from_cjson(text).map_err(|error| format!("the root {root}: {error}"))
-}
-
-/// What `agm export` writes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ExportKind {
-    /// The next release of this channel (protocol §5.6).
-    Channel(String),
-    /// A seed: every repository from nothing.
-    Seed,
-}
-
-/// Write the volumes of a channel release or a seed to `to` (DESIGN
-/// §11.3), read them back, and record what they carried.
-///
-/// With a nonzero `volume_size`, no volume holds more than that many
-/// bytes: transitions are spread over volumes, and one too big for a
-/// volume is split into carry transitions (protocol §5.3). Otherwise
-/// there is one volume.
-///
-/// # Errors
-/// Returns the message for stderr when the channel is unknown, nothing
-/// changed, or a volume cannot be planned, written or read back.
-#[cfg(test)]
-pub(crate) fn export(
-    online: &Online,
-    kind: &ExportKind,
-    to: &Path,
-    reference_time: &str,
-    volume_size: u64,
-) -> Result<Vec<BuiltVolume>, String> {
-    export_to(online, kind, to, reference_time, volume_size, None)
-}
-
-/// [`export`] for a transfer medium (protocol §5.8): the volumes are
-/// checked against its rules before they are written, and no bigger than
-/// it holds. On exFAT and NTFS that is the free space at `to`, so the
-/// export must fit in one volume there.
-///
-/// # Errors
-/// As [`export`], and when a volume would not fit its medium.
-pub(crate) fn export_to(
-    online: &Online,
-    kind: &ExportKind,
-    to: &Path,
-    reference_time: &str,
-    volume_size: u64,
-    media: Option<Media>,
-) -> Result<Vec<BuiltVolume>, String> {
-    let volume_size = media_volume_size(to, volume_size, media)?;
-    let current = latest_snapshots(online)?;
-    let mut releases = None;
-    let mut transitions = Vec::new();
-    // The leaves the kept roots' sources declare structural (protocol §3.3).
-    let mut declared = BTreeSet::new();
-    match kind {
-        ExportKind::Seed => {
-            for (id, snapshot) in &current {
-                transitions.push(transition(
-                    online,
-                    id,
-                    vec![None],
-                    *snapshot,
-                    &mut declared,
-                )?);
-            }
-        }
-        ExportKind::Channel(name) => {
-            let channel = online
-                .config
-                .channels
-                .get(name)
-                .ok_or_else(|| format!("no channel {name:?} in the configuration"))?;
-            let list = online.releases(name)?;
-            let window = usize::try_from(channel.overlap).unwrap_or(usize::MAX);
-            let previous: Vec<&Release> = list.releases.iter().rev().take(window).collect();
-            for (id, snapshot) in &current {
-                if previous
-                    .first()
-                    .and_then(|release| release.snapshots.get(id))
-                    .is_some_and(|last| last.seq == snapshot.seq)
-                {
-                    continue;
-                }
-                let bases: BTreeMap<u64, Hash> = previous
-                    .iter()
-                    .filter_map(|release| release.snapshots.get(id))
-                    .filter(|base| base.seq < snapshot.seq)
-                    .map(|base| (base.seq, base.root))
-                    .collect();
-                let bases: Vec<Option<Base>> = if bases.is_empty() {
-                    vec![None]
-                } else {
-                    bases
-                        .into_iter()
-                        .map(|(seq, root)| Some(Base { seq, root }))
-                        .collect()
-                };
-                transitions.push(transition(online, id, bases, *snapshot, &mut declared)?);
-            }
-            releases = Some(list);
-        }
-    }
-    if transitions.is_empty() {
-        return Err(match kind {
-            ExportKind::Seed => "no repository has a snapshot yet; run `agm plan`".to_string(),
-            ExportKind::Channel(name) => {
-                format!("nothing changed since the last release of {name}; no volume written")
-            }
-        });
-    }
-    let bundle = bundle_id(reference_time, &transitions).map_err(|error| error.to_string())?;
-    // The plan and the volumes read in one transaction (check C5).
-    let blobs = online.store.reader().map_err(|error| error.to_string())?;
-    let mut plans = plan_volumes(
-        &blobs,
-        &bundle,
-        reference_time,
-        transitions,
-        &declared,
-        volume_size,
-    )
-    .map_err(|error| format!("planning the volumes: {error}"))?;
-    // Every volume carries every signed trust statement (protocol §9.3).
-    let trust = crate::trust_chain::carried(&online.dir)?;
-    for plan in &mut plans {
-        plan.trust.clone_from(&trust);
-    }
-    let built = write_volumes(online, plans, to, volume_size, media)?;
-    // The history records each transition whole: carries are only how it
-    // travels (protocol §5.3). The records are written from the volumes
-    // that were just built, so the file list is never held twice.
-    record_transitions(online, &built)?;
-    if let Some(mut list) = releases {
-        list.releases.push(Release {
-            n: list.releases.len() as u64 + 1,
-            created: reference_time.to_string(),
-            bundle,
-            snapshots: current,
-        });
-        online.save_releases(&list)?;
-    }
-    Ok(built)
-}
-
-/// The latest snapshot of each configured repository that has one.
-fn latest_snapshots(online: &Online) -> Result<BTreeMap<String, ReleaseSnapshot>, String> {
-    let mut current = BTreeMap::new();
-    for id in online.config.repositories.keys() {
-        let history = online
-            .store
-            .snapshots(id)
-            .map_err(|error| error.to_string())?;
-        if let Some(latest) = history.as_ref().and_then(History::latest) {
-            current.insert(
-                id.clone(),
-                ReleaseSnapshot {
-                    seq: latest.seq,
-                    root: latest.root,
-                },
-            );
-        }
-    }
-    Ok(current)
-}
-
-/// The most bytes per volume: `volume_size` (0: no limit), and no more
-/// than the medium holds (protocol §5.8).
-fn media_volume_size(to: &Path, volume_size: u64, media: Option<Media>) -> Result<u64, String> {
-    Ok(match media {
-        None => volume_size,
-        Some(media) => {
-            let free = if media.sized_by_free_space() {
-                fs::create_dir_all(to)
-                    .map_err(|error| format!("creating {}: {error}", to.display()))?;
-                free_space(to)?
-            } else {
-                0
-            };
-            let fits = media.volume_bytes(free);
-            if fits == 0 {
-                return Err(format!("{} has no room for a volume", to.display()));
-            }
-            if volume_size == 0 {
-                fits
-            } else {
-                volume_size.min(fits)
-            }
-        }
-    })
-}
-
-/// The bytes free for an unprivileged user at `path`.
-#[cfg(unix)]
-fn free_space(path: &Path) -> Result<u64, String> {
-    let stat = nix::sys::statvfs::statvfs(path)
-        .map_err(|error| format!("reading the free space of {}: {error}", path.display()))?;
-    #[allow(
-        clippy::useless_conversion,
-        reason = "the field types are u32 on some Unix systems"
-    )]
-    let free = u64::from(stat.blocks_available()).saturating_mul(u64::from(stat.fragment_size()));
-    Ok(free)
-}
-
-#[cfg(not(unix))]
-fn free_space(path: &Path) -> Result<u64, String> {
-    Err(format!(
-        "cannot read the free space of {} here; give --volume-size",
-        path.display()
-    ))
-}
-
-/// Write each planned volume below `to`, at most `volume_size` bytes
-/// each (0: no limit), and read each back (protocol §5.8).
-fn write_volumes(
-    online: &Online,
-    plans: Vec<agm_export::VolumePlan>,
-    to: &Path,
-    volume_size: u64,
-    media: Option<Media>,
-) -> Result<Vec<BuiltVolume>, String> {
-    if let Some(media) = media
-        && media.sized_by_free_space()
-        && plans.len() > 1
-    {
-        return Err(format!(
-            "the export needs {} volumes of the free space at {}; export to a directory with \
-             --volume-size and copy each volume to its own medium",
-            plans.len(),
-            to.display()
-        ));
-    }
-    fs::create_dir_all(to).map_err(|error| format!("creating {}: {error}", to.display()))?;
-    let mut options = WriteOptions {
-        max_volume_bytes: volume_size,
-        ..WriteOptions::default()
-    };
-    if let Some(media) = media {
-        media.apply(&mut options);
-    }
-    // Every blob is read in one transaction (check C5).
-    let blobs = online.store.reader().map_err(|error| error.to_string())?;
-    let mut built = Vec::with_capacity(plans.len());
-    for plan in plans {
-        let number = plan.volume;
-        let volume = write_volume(plan, &blobs, to, &options)
-            .map_err(|error| format!("writing volume {number}: {error}"))?;
-        let read =
-            read_back(&volume).map_err(|error| format!("reading volume {number} back: {error}"))?;
-        if !read.missing.is_empty() || !read.bad.is_empty() {
-            return Err(format!(
-                "volume {number} reads back with {} files missing and {} bad",
-                read.missing.len(),
-                read.bad.len()
-            ));
-        }
-        built.push(volume);
-    }
-    Ok(built)
-}
-
-/// The transition of `id` to `snapshot` from `bases`: `keep` is the
-/// result and the newest base (protocol §5.6), and its files are what
-/// some base lacks (protocol §5.1). The leaves its source declares
-/// structural are left out of its files and added to `declared`.
-fn transition(
-    online: &Online,
-    id: &str,
-    bases: Vec<Option<Base>>,
-    snapshot: ReleaseSnapshot,
-    declared: &mut BTreeSet<Hash>,
-) -> Result<Transition, String> {
-    let mut keep = vec![snapshot.root];
-    if let Some(Some(newest)) = bases.last() {
-        keep.push(newest.root);
-    }
-    // This transition's own declared leaves decide its payload; the union
-    // over the export is what the volumes carry as structural.
-    let mut own = BTreeSet::new();
-    for root in &keep {
-        own.extend(
-            declared_structural(&online.store, *root).map_err(|error| format!("{id}: {error}"))?,
-        );
-    }
-    let files = carried_files(&online.store, &keep, &bases, &own)
-        .map_err(|error| format!("{id}: {error}"))?;
-    declared.extend(own);
-    Ok(Transition {
-        repository: id.to_string(),
-        bases,
-        result: Base {
-            seq: snapshot.seq,
-            root: snapshot.root,
-        },
-        keep,
-        needs: Vec::new(),
-        files,
-    })
-}
-
-/// Record the export's transitions in their histories (protocol §4.0).
-fn record_transitions(online: &Online, volumes: &[BuiltVolume]) -> Result<(), String> {
-    // The transitions of one repository and one result snapshot travel
-    // together: an export writes one transition per repository, and one too
-    // big for a volume is split into carries, which are only how its files
-    // travel (protocol §5.3). The pieces of each are collected in the order
-    // they were written, carries first.
-    let mut groups: BTreeMap<(String, u64), Vec<&Transition>> = BTreeMap::new();
-    for volume in volumes {
-        for transition in &volume.manifest.transitions {
-            groups
-                .entry((transition.repository.clone(), transition.result.seq))
-                .or_default()
-                .push(transition);
-        }
-    }
-    let mut txn = online
-        .store
-        .begin_write()
-        .map_err(|error| error.to_string())?;
-    for ((repository, _), pieces) in groups {
-        if pieces.len() == 1 {
-            let transition = pieces[0];
-            let tid = transition.tid().map_err(|error| error.to_string())?;
-            if online
-                .store
-                .has_transition(&repository, &tid)
-                .map_err(|error| error.to_string())?
-            {
-                continue;
-            }
-            txn.put_transition(
-                &repository,
-                RecordRef {
-                    bases: &transition.bases,
-                    result: transition.result,
-                    keep: &transition.keep,
-                    tid: &tid,
-                    files: &transition.files,
-                },
-            )
-            .map_err(|error| format!("{repository}: {error}"))?;
-            continue;
-        }
-        // A split transition: its files are the carries' in volume order,
-        // then its own, which a main transition has none of.
-        let main = pieces
-            .iter()
-            .find(|transition| !transition.needs.is_empty())
-            .ok_or_else(|| format!("{repository}: a split transition lost its main piece"))?;
-        let mut files = Vec::new();
-        for piece in pieces.iter().filter(|piece| piece.needs.is_empty()) {
-            files.extend(piece.files.iter().cloned());
-        }
-        files.extend(main.files.iter().cloned());
-        let whole = Transition {
-            repository: main.repository.clone(),
-            bases: main.bases.clone(),
-            result: main.result,
-            keep: main.keep.clone(),
-            needs: Vec::new(),
-            files,
-        };
-        let tid = whole.tid().map_err(|error| error.to_string())?;
-        if online
-            .store
-            .has_transition(&repository, &tid)
-            .map_err(|error| error.to_string())?
-        {
-            continue;
-        }
-        txn.put_transition(
-            &repository,
-            RecordRef {
-                bases: &whole.bases,
-                result: whole.result,
-                keep: &whole.keep,
-                tid: &tid,
-                files: &whole.files,
-            },
-        )
-        .map_err(|error| format!("{repository}: {error}"))?;
-    }
-    txn.commit().map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -1170,7 +645,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(
-            dir.join(crate::online::CONFIG_FILE),
+            dir.join(crate::config::CONFIG_FILE),
             format!("[repository.tools]\nkind = \"http\"\nurls = [\"{URL}\"]\n"),
         )
         .unwrap();
@@ -1240,7 +715,7 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
         }
         fs::write(
-            dir.join(crate::online::CONFIG_FILE),
+            dir.join(crate::config::CONFIG_FILE),
             format!(
                 "[repository.tools]\nkind = \"http\"\nurls = [\"{URL}\"]\n\n\
                  [repository.zz]\nkind = \"cargo\"\npins = [\"aa@1\"]\n\n\
@@ -1414,7 +889,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(
-            dir.join(crate::online::CONFIG_FILE),
+            dir.join(crate::config::CONFIG_FILE),
             format!(
                 "[sync]\nfetch_concurrency = {limit}\n\n\
                  [repository.zz]\nkind = \"cargo\"\npins = [\"aa@1\"]\n"
@@ -1454,7 +929,7 @@ mod tests {
         };
         let report = sync(&online, now(), &mut fetcher).unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
-        plan(&online, "2026-12-08T19:47:50Z").unwrap();
+        crate::release::plan(&online, "2026-12-08T19:47:50Z").unwrap();
         let root = online
             .store
             .snapshots("zz")
@@ -1489,28 +964,38 @@ mod tests {
 
     #[test]
     fn data_that_does_not_fit_is_refused() {
-        assert_eq!(space_refusal(10, 10), None);
+        let mut report = SyncReport::default();
+        assert!(check_space(10, 0, || Ok(10), &mut report).is_ok());
+        let refused = check_space(11, 0, || Ok(10), &mut report).unwrap_err();
+        assert!(matches!(
+            refused,
+            Error::NoSpace {
+                needed: 11,
+                free: 10
+            }
+        ));
         assert_eq!(
-            space_refusal(11, 10).as_deref(),
-            Some(
-                "the data phase needs 11 bytes and the store has 10 free; nothing was downloaded \
-                 past the metadata: free space or narrow the views"
-            )
+            refused.to_string(),
+            "the data phase needs 11 bytes and the store has 10 free; nothing was downloaded \
+             past the metadata: free space or narrow the views"
         );
         // The free space is read only when some bytes are needed, and an
         // error reading it stops the sync.
         let mut report = SyncReport::default();
-        let unread = || -> Result<u64, String> { panic!("read with nothing needed") };
-        assert_eq!(check_space(0, 3, unread, &mut report), Ok(()));
+        let unread = || -> Result<u64, Error> { panic!("read with nothing needed") };
+        assert!(check_space(0, 3, unread, &mut report).is_ok());
         assert_eq!(
             report.notes,
             ["data phase: 3 files whose size the metadata does not give"]
         );
-        assert_eq!(check_space(5, 0, || Ok(5), &mut report), Ok(()));
-        assert_eq!(
-            check_space(5, 0, || Err("no statvfs".to_string()), &mut report),
-            Err("no statvfs".to_string())
+        assert!(check_space(5, 0, || Ok(5), &mut report).is_ok());
+        let unreadable = check_space(
+            5,
+            0,
+            || Err(Error::Export("no statvfs".to_string())),
+            &mut report,
         );
+        assert_eq!(unreadable.unwrap_err().to_string(), "no statvfs");
         assert!(check_space(6, 0, || Ok(5), &mut report).is_err());
     }
 
@@ -1524,7 +1009,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(
-            dir.join(crate::online::CONFIG_FILE),
+            dir.join(crate::config::CONFIG_FILE),
             "[repository.crates-io]\nkind = \"cargo\"\n",
         )
         .unwrap();

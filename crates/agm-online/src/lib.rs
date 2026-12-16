@@ -1,0 +1,25 @@
+//! The online side of `agm` (DESIGN §3.5, §11.2): the configuration, the
+//! online directory, the two-phase sync of each upstream and its views,
+//! planning snapshots and exporting channel releases, and the online
+//! store's retention and verification.
+//!
+//! The `agm` binary parses arguments, calls this library and prints what it
+//! returns; errors are typed ([`Error`]) and become messages there.
+
+pub mod apt;
+pub mod cargo;
+pub mod config;
+mod db_dump;
+pub mod dir;
+mod error;
+pub mod gc;
+mod glob;
+pub mod release;
+pub mod statements;
+pub mod sync;
+pub mod upstream;
+pub mod verify;
+
+pub use config::Config;
+pub use dir::Online;
+pub use error::{Error, FetchFailure};

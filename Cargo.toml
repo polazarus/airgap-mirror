@@ -18,6 +18,7 @@ members = [
     "crates/agm-src-ghrel",
     "crates/agm-serve",
     "crates/agm-testutil",
+    "crates/agm-online",
 ]
 resolver = "3"
 
@@ -44,18 +45,14 @@ workspace = true
 agm-archive = { path = "crates/agm-archive" }
 agm-core = { path = "crates/agm-core" }
 agm-import = { path = "crates/agm-import" }
-agm-plan = { path = "crates/agm-plan" }
 agm-sign = { path = "crates/agm-sign" }
 agm-export = { path = "crates/agm-export" }
 agm-pki = { path = "crates/agm-pki" }
 agm-serve = { path = "crates/agm-serve" }
 agm-src-apt = { path = "crates/agm-src-apt" }
-agm-src-cargo = { path = "crates/agm-src-cargo" }
 agm-src-http = { path = "crates/agm-src-http" }
+agm-online = { path = "crates/agm-online" }
 bytes = "1"
-# The crates.io db dump is a `.tar.gz` (A7, DESIGN §11.1).
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-tar = { version = "0.4", default-features = false }
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 # The online HTTP client (DESIGN §11.3, "The phase 1a commands"): the same
@@ -70,7 +67,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["net", "rt-multi-thread", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-toml = "0.9"
 
 # Free space of a transfer medium (`agm export --media exfat|ntfs`);
 # already in the tree through zip.
@@ -78,7 +74,10 @@ toml = "0.9"
 nix = { version = "0.32", default-features = false, features = ["fs"] }
 
 [dev-dependencies]
+# The shrunk suites' `.deb` files (B9) are gzip.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 agm-plan = { path = "crates/agm-plan" }
+agm-src-cargo = { path = "crates/agm-src-cargo" }
 agm-testutil = { path = "crates/agm-testutil" }
 # B10: the shrunk suite's archive key, which apt's `sqv` verifies.
 agm-sign = { path = "crates/agm-sign", features = ["interop-keys"] }

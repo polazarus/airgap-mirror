@@ -14,25 +14,17 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
 mod access_log;
-mod apt_sync;
 mod backup;
 #[cfg(test)]
 mod bench;
 mod bootstrap;
-mod cargo_sync;
 mod client;
 mod copy;
-mod db_dump;
 #[cfg(test)]
 mod e2e;
-mod glob;
 mod holes;
 mod import;
 mod media_cmds;
-mod online;
-mod online_cmds;
-mod online_gc;
-mod online_verify;
 #[cfg(test)]
 mod scale;
 #[cfg(test)]
@@ -42,7 +34,6 @@ mod static_tree;
 #[cfg(test)]
 mod test_signing;
 mod trust_chain;
-mod upstream;
 mod validity;
 mod watch;
 mod web_config;
@@ -96,7 +87,7 @@ enum OnlineSubcommands {
     /// Fetch upstream sources into the online store.
     Sync {
         /// Online directory that holds agm.toml.
-        #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
+        #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
         online: PathBuf,
         /// Extra PEM root certificates to trust, for example a proxy's.
         #[arg(long, value_name = "PATH")]
@@ -112,7 +103,7 @@ enum OnlineSubcommands {
         #[arg(long, value_name = "TIME")]
         reference_time: Option<String>,
         /// Online directory that holds agm.toml.
-        #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
+        #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
         online: PathBuf,
     },
     /// Export a channel release or seed to a transfer medium.
@@ -128,7 +119,7 @@ enum OnlineSubcommands {
         to: PathBuf,
         /// Most bytes per volume, such as 4GB or 700MiB; a bigger export
         /// is split across volumes. No limit when absent.
-        #[arg(long, value_name = "SIZE", value_parser = online::parse_size)]
+        #[arg(long, value_name = "SIZE", value_parser = agm_online::config::parse_size)]
         volume_size: Option<u64>,
         /// The transfer medium: exfat or ntfs (sized to the free space at
         /// --to), or iso:cd, iso:dvd, iso:dvd-dl, iso:bd25, iso:bd50,
@@ -141,7 +132,7 @@ enum OnlineSubcommands {
         #[arg(long, value_name = "TIME")]
         reference_time: Option<String>,
         /// Online directory that holds agm.toml.
-        #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
+        #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
         online: PathBuf,
     },
     /// Write the bootstrap directory of a first medium: agm binaries, the
@@ -213,7 +204,7 @@ enum ConfigCommands {
     /// its templates expand, and what each repository keeps of them.
     Show {
         /// Online directory that holds agm.toml.
-        #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
+        #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
         online: PathBuf,
     },
 }
@@ -236,7 +227,7 @@ enum StatementCommands {
         #[arg(long, value_name = "PATH", group = "change")]
         set_policy: Option<PathBuf>,
         /// Online directory that holds agm.toml.
-        #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
+        #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
         online: PathBuf,
     },
     /// Sign the statement at an epoch; each signer signs once.
@@ -248,7 +239,7 @@ enum StatementCommands {
         #[arg(long, value_name = "PATH")]
         key: PathBuf,
         /// Online directory that holds agm.toml.
-        #[arg(long, value_name = "DIR", default_value = online::DEFAULT_ONLINE)]
+        #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
         online: PathBuf,
     },
 }
@@ -684,8 +675,8 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
             online,
         } => {
             let kind = match channel {
-                Some(name) => online_cmds::ExportKind::Channel(name.clone()),
-                None => online_cmds::ExportKind::Seed,
+                Some(name) => agm_online::release::ExportKind::Channel(name.clone()),
+                None => agm_online::release::ExportKind::Seed,
             };
             run_export(
                 online,
@@ -1138,9 +1129,9 @@ fn run_online_verify(
     ca_file: Option<&Path>,
     connect_to: Option<std::net::SocketAddr>,
 ) -> ExitCode {
-    let report = match online::Online::open(dir).and_then(|online| {
+    let report = match message(agm_online::dir::Online::open(dir)).and_then(|online| {
         let mut fetcher = client::HttpFetcher::new(ca_file, connect_to)?;
-        online_verify::verify(&online, &mut fetcher)
+        message(agm_online::verify::verify(&online, &mut fetcher))
     }) {
         Ok(report) => report,
         Err(message) => return fail(&message),
@@ -1159,8 +1150,8 @@ fn run_online_verify(
 
 /// Apply the online history retention and collect the online store.
 fn run_online_gc(dir: &Path) -> ExitCode {
-    let report = match online::Online::open(dir)
-        .and_then(|online| online_gc::gc(&online, jiff::Timestamp::now()))
+    let report = match agm_online::dir::Online::open(dir)
+        .and_then(|online| agm_online::gc::gc(&online, jiff::Timestamp::now()))
     {
         Ok(report) => report,
         Err(message) => return fail(&message),
@@ -1624,7 +1615,7 @@ fn run_statement(command: &StatementCommands) -> ExitCode {
                         "give one of --add, --revoke, --set-groups, --set-policy".to_string()
                     );
                 }
-                trust_chain::add(online, statement)
+                message(agm_online::statements::add(online, statement))
             })();
             match statement {
                 Ok(statement) => finish(write_stdout(&format!(
@@ -1641,7 +1632,8 @@ fn run_statement(command: &StatementCommands) -> ExitCode {
                 .map_err(|error| format!("reading {}: {error}", key.display()))
                 .and_then(|text| SigningKey::from_armored(&text).map_err(|error| error.to_string()))
                 .and_then(|key| {
-                    trust_chain::sign(online, *epoch, &key).map(|()| key.fingerprint())
+                    message(agm_online::statements::sign(online, *epoch, &key))
+                        .map(|()| key.fingerprint())
                 });
             match result {
                 Ok(fingerprint) => finish(write_stdout(&format!(
@@ -1758,9 +1750,15 @@ fn run_self_update(store: &Path, repository: &str, path: Option<&str>) -> ExitCo
     }
 }
 
+/// The message of an online error, for stderr: `agm-online` returns typed
+/// errors, and the binary prints them (DESIGN §11.2).
+fn message<T>(result: Result<T, agm_online::Error>) -> Result<T, String> {
+    result.map_err(|error| error.to_string())
+}
+
 /// Parse a media profile for `--media` (protocol §5.8).
 fn parse_media(text: &str) -> Result<agm_export::media::Media, String> {
-    agm_export::media::Media::parse(text, online::parse_size)
+    agm_export::media::Media::parse(text, |size| message(agm_online::config::parse_size(size)))
 }
 
 /// Generate a signing key, write its secret key and certificate, and
@@ -2028,9 +2026,13 @@ fn run_sync(
     ca_file: Option<&Path>,
     connect_to: Option<std::net::SocketAddr>,
 ) -> ExitCode {
-    let result = online::Online::open(dir).and_then(|online| {
+    let result = message(agm_online::dir::Online::open(dir)).and_then(|online| {
         let mut fetcher = client::HttpFetcher::new(ca_file, connect_to)?;
-        online_cmds::sync(&online, jiff::Timestamp::now(), &mut fetcher)
+        message(agm_online::sync::sync(
+            &online,
+            jiff::Timestamp::now(),
+            &mut fetcher,
+        ))
     });
     match result {
         Ok(report) => {
@@ -2061,11 +2063,12 @@ fn run_sync(
 fn run_config_show(dir: &Path) -> ExitCode {
     // The configuration alone: the store is not opened, so this runs
     // beside a sync.
-    let path = dir.join(online::CONFIG_FILE);
+    let path = dir.join(agm_online::config::CONFIG_FILE);
     let result = std::fs::read_to_string(&path)
         .map_err(|error| format!("reading {}: {error}", path.display()))
         .and_then(|text| {
-            online::Config::parse(&text).map_err(|error| format!("{}: {error}", path.display()))
+            agm_online::config::Config::parse(&text)
+                .map_err(|error| format!("{}: {error}", path.display()))
         });
     match result {
         Ok(config) => {
@@ -2078,7 +2081,10 @@ fn run_config_show(dir: &Path) -> ExitCode {
 
 fn run_plan(dir: &Path, given: Option<&str>) -> ExitCode {
     let result = reference_time(given).and_then(|time| {
-        online::Online::open(dir).and_then(|online| online_cmds::plan(&online, &time))
+        message(
+            agm_online::dir::Online::open(dir)
+                .and_then(|online| agm_online::release::plan(&online, &time)),
+        )
     });
     match result {
         Ok(lines) => {
@@ -2093,15 +2099,16 @@ fn run_plan(dir: &Path, given: Option<&str>) -> ExitCode {
 
 fn run_export(
     dir: &Path,
-    kind: &online_cmds::ExportKind,
+    kind: &agm_online::release::ExportKind,
     to: &Path,
     volume_size: u64,
     media: Option<agm_export::media::Media>,
     given: Option<&str>,
 ) -> ExitCode {
     let result = reference_time(given).and_then(|time| {
-        online::Online::open(dir)
-            .and_then(|online| online_cmds::export_to(&online, kind, to, &time, volume_size, media))
+        message(agm_online::dir::Online::open(dir).and_then(|online| {
+            agm_online::release::export_to(&online, kind, to, &time, volume_size, media)
+        }))
     });
     match result {
         Ok(volumes) => {

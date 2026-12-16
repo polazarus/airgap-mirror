@@ -2,25 +2,23 @@
 //! channel release lists (DESIGN §11.3, "The phase 1a commands").
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use agm_core::store::{Hash, Store};
 use agm_plan::{Cargo, Dep};
-use agm_src_http::FetchIndex;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
+use crate::Error;
 use crate::upstream::{AptUpstream, CargoUpstream, Upstream};
 
 /// The online directory when `--online` is not given.
-pub(crate) const DEFAULT_ONLINE: &str = "./agm-online";
+pub const DEFAULT_ONLINE: &str = "./agm-online";
 
 /// The configuration file in the online directory (DESIGN §10).
-pub(crate) const CONFIG_FILE: &str = "agm.toml";
+pub const CONFIG_FILE: &str = "agm.toml";
 
 /// One `[repository.<id>]` the phase 1a commands can mirror.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct HttpRepository {
+pub struct HttpRepository {
     /// The repository id.
     pub id: String,
     /// The URLs to mirror, each `https://`.
@@ -36,7 +34,7 @@ pub(crate) struct HttpRepository {
 /// Popularity, budgets, version policies and stickiness are phase 2c and
 /// are refused by name.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CargoRepository {
+pub struct CargoRepository {
     /// The repository id.
     pub id: String,
     /// The upstream it is a view of: its own id when it has no `from`
@@ -67,7 +65,7 @@ pub(crate) struct CargoRepository {
 /// One `[repository.<id>]` of kind `apt`, resolved against its upstream
 /// (DESIGN §7.3, §10; `docs/refs/apt.md` §4; decision 38).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AptRepository {
+pub struct AptRepository {
     /// The repository id.
     pub id: String,
     /// The upstream it is a view of: its own id when it has no `from`.
@@ -89,7 +87,7 @@ pub(crate) struct AptRepository {
 
 /// How much of a suite an apt repository carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AptMode {
+pub enum AptMode {
     /// Every package the configured indexes list.
     Full,
     /// The closure of `pins` (B5).
@@ -101,7 +99,7 @@ pub(crate) enum AptMode {
 
 /// One archive of an apt dist set: a base URL and the suites below it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AptArchive {
+pub struct AptArchive {
     /// The base URL, `https://`, without a trailing `/`: the parent of
     /// `dists/` and `pool/`.
     pub url: String,
@@ -113,7 +111,7 @@ pub(crate) struct AptArchive {
 
 /// A repository this build can configure, by its source kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Repository {
+pub enum Repository {
     /// An `http` repository: explicit URLs.
     Http(HttpRepository),
     /// A `cargo` repository: crates.io, from explicit lists.
@@ -124,7 +122,8 @@ pub(crate) enum Repository {
 
 impl Repository {
     /// The repository id.
-    pub(crate) fn id(&self) -> &str {
+    #[must_use]
+    pub fn id(&self) -> &str {
         match self {
             Self::Http(repository) => &repository.id,
             Self::Cargo(repository) => &repository.id,
@@ -135,7 +134,8 @@ impl Repository {
     /// Whether the repository is a subset of its upstream, whose data
     /// phase comes before the full ones' (B23): an apt subset, and every
     /// cargo repository until phase 2c brings a full one.
-    pub(crate) fn is_subset(&self) -> bool {
+    #[must_use]
+    pub fn is_subset(&self) -> bool {
         match self {
             Self::Http(_) => false,
             Self::Cargo(_) => true,
@@ -144,7 +144,8 @@ impl Repository {
     }
 
     /// The upstream an apt or cargo repository is a view of.
-    pub(crate) fn upstream(&self) -> Option<&str> {
+    #[must_use]
+    pub fn upstream(&self) -> Option<&str> {
         match self {
             Self::Http(_) => None,
             Self::Cargo(repository) => Some(&repository.upstream),
@@ -153,7 +154,8 @@ impl Repository {
     }
 
     /// The `http` repository, when this is one.
-    pub(crate) fn http(&self) -> Option<&HttpRepository> {
+    #[must_use]
+    pub fn http(&self) -> Option<&HttpRepository> {
         match self {
             Self::Http(repository) => Some(repository),
             Self::Cargo(_) | Self::Apt(_) => None,
@@ -161,7 +163,8 @@ impl Repository {
     }
 
     /// The `apt` repository, when this is one.
-    pub(crate) fn apt(&self) -> Option<&AptRepository> {
+    #[must_use]
+    pub fn apt(&self) -> Option<&AptRepository> {
         match self {
             Self::Apt(repository) => Some(repository),
             Self::Http(_) | Self::Cargo(_) => None,
@@ -172,7 +175,8 @@ impl Repository {
     ///
     /// A2 only parses the selection; A4's closure and A5's sync read it.
     #[allow(dead_code, reason = "read by the closure and the sync of phase 2a")]
-    pub(crate) fn cargo(&self) -> Option<&CargoRepository> {
+    #[must_use]
+    pub fn cargo(&self) -> Option<&CargoRepository> {
         match self {
             Self::Cargo(repository) => Some(repository),
             Self::Http(_) | Self::Apt(_) => None,
@@ -183,7 +187,7 @@ impl Repository {
 /// One `[channel.<c>]` (protocol §5.6).
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Channel {
+pub struct Channel {
     /// The operator's schedule, for example `weekly`; not checked here.
     pub cadence: String,
     /// How many previous releases a release applies to.
@@ -204,7 +208,7 @@ struct HistoryFields {
 /// `[history]` (DESIGN §10), enforced by `agm gc --online`, its defaults
 /// applied.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct HistoryConfig {
+pub struct HistoryConfig {
     /// How long transitions and roots are kept (default 180 days).
     pub retention: jiff::SpanFieldwise,
     /// How long structural blobs are kept (default 3 years).
@@ -236,7 +240,7 @@ impl HistoryConfig {
 
 /// The configuration of the phase 1a commands.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Config {
+pub struct Config {
     /// The upstreams, by id: the `[upstream.<id>]` tables, and each apt or
     /// cargo repository without `from` under its own id (decision 38).
     pub upstreams: BTreeMap<String, Upstream>,
@@ -575,6 +579,10 @@ fn apt_from(
 }
 
 /// An archive's base URL: `https://host[/path]`, without a trailing `/`.
+///
+/// # Errors
+/// Returns the message when `url` is not an `https://` URL with a host
+/// and a path.
 pub(crate) fn archive_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim_end_matches('/');
     let path = agm_core::url::served_path(trimmed).map_err(|error| {
@@ -593,6 +601,7 @@ pub(crate) fn archive_url(url: &str) -> Result<String, String> {
 
 /// Whether `word` is a suite, component or architecture name: letters,
 /// digits, `-`, `.`, `_`, `+`, and `/` inside when `slash` allows it.
+#[must_use]
 pub(crate) fn is_path_word(word: &str, slash: bool) -> bool {
     !word.is_empty()
         && !word.starts_with(['/', '.'])
@@ -910,10 +919,15 @@ impl Config {
     /// Parse `agm.toml`.
     ///
     /// # Errors
-    /// Returns the message for stderr when the text is not valid TOML, has
-    /// an unknown field, names a kind this build cannot mirror yet, or has
-    /// an invalid repository id, URL or channel.
-    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+    /// Returns [`Error::Config`] when the text is not valid TOML, has an
+    /// unknown field, names a kind this build cannot mirror yet, or has an
+    /// invalid repository id, URL or channel.
+    pub fn parse(text: &str) -> Result<Self, Error> {
+        Self::parse_text(text).map_err(Error::Config)
+    }
+
+    /// [`Config::parse`], with the message.
+    fn parse_text(text: &str) -> Result<Self, String> {
         let file: ConfigFile = toml::from_str(text).map_err(|error| error.to_string())?;
         let mut upstreams = BTreeMap::new();
         for (id, table) in file.upstream {
@@ -1005,7 +1019,7 @@ impl Config {
 
     /// What `agm config show` prints: each upstream with its expanded
     /// archives and suites, then each repository with what it keeps.
-    pub(crate) fn show(&self) -> String {
+    pub fn show(&self) -> String {
         use std::fmt::Write as _;
         let mut text = String::new();
         for (id, upstream) in &self.upstreams {
@@ -1071,13 +1085,15 @@ impl Config {
 
     /// `[history] retention`: how long snapshots stay in a history
     /// (default 180 days).
-    pub(crate) fn retention(&self) -> jiff::Span {
+    #[must_use]
+    pub fn retention(&self) -> jiff::Span {
         self.history.retention.0
     }
 
     /// `[history] metadata_retention`: how long the structural blobs of
     /// a snapshot that left its history stay (default 3 years).
-    pub(crate) fn metadata_retention(&self) -> jiff::Span {
+    #[must_use]
+    pub fn metadata_retention(&self) -> jiff::Span {
         self.history.metadata_retention.0
     }
 }
@@ -1101,25 +1117,25 @@ pub(crate) fn parse_span(text: &str) -> Result<jiff::Span, String> {
 /// The instant `span` before `now`, counted in UTC calendar units.
 ///
 /// # Errors
-/// Returns a message when the result is out of range.
-pub(crate) fn before(now: jiff::Timestamp, span: jiff::Span) -> Result<jiff::Timestamp, String> {
+/// Returns [`Error::Config`] when the result is out of range.
+pub fn before(now: jiff::Timestamp, span: jiff::Span) -> Result<jiff::Timestamp, Error> {
     let utc = jiff::tz::TimeZone::UTC;
     utc.to_datetime(now)
         .checked_sub(span)
         .and_then(|civil| utc.to_timestamp(civil))
-        .map_err(|error| format!("{span} before {now}: {error}"))
+        .map_err(|error| Error::Config(format!("{span} before {now}: {error}")))
 }
 
 /// The instant `span` after `now`, counted in UTC calendar units.
 ///
 /// # Errors
-/// Returns a message when the result is out of range.
-pub(crate) fn after(now: jiff::Timestamp, span: jiff::Span) -> Result<jiff::Timestamp, String> {
+/// Returns [`Error::Config`] when the result is out of range.
+pub fn after(now: jiff::Timestamp, span: jiff::Span) -> Result<jiff::Timestamp, Error> {
     let utc = jiff::tz::TimeZone::UTC;
     utc.to_datetime(now)
         .checked_add(span)
         .and_then(|civil| utc.to_timestamp(civil))
-        .map_err(|error| format!("{span} after {now}: {error}"))
+        .map_err(|error| Error::Config(format!("{span} after {now}: {error}")))
 }
 
 /// Check that `url` can be mirrored and served: `https://`, a host, a
@@ -1132,277 +1148,19 @@ fn check_url(url: &str) -> Result<(), String> {
     }
 }
 
-/// The online directory, opened.
-pub(crate) struct Online {
-    /// The directory.
-    pub dir: PathBuf,
-    /// Its configuration.
-    pub config: Config,
-    /// Its blob store.
-    pub store: Store,
-}
-
-impl Online {
-    /// Open the online directory `dir`, reading its configuration and
-    /// creating the store and subdirectories when absent.
-    ///
-    /// # Errors
-    /// Returns the message for stderr when the configuration cannot be read
-    /// or parsed, or the store cannot be opened.
-    pub(crate) fn open(dir: &Path) -> Result<Self, String> {
-        let path = dir.join(CONFIG_FILE);
-        let text = fs::read_to_string(&path)
-            .map_err(|error| format!("reading {}: {error}", path.display()))?;
-        let config =
-            Config::parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
-        for sub in ["fetch-index", "names", "releases", "selection", "tmp"] {
-            fs::create_dir_all(dir.join(sub))
-                .map_err(|error| format!("creating {}: {error}", dir.join(sub).display()))?;
-        }
-        let store = Store::open(&dir.join("store")).map_err(|error| error.to_string())?;
-        Ok(Self {
-            dir: dir.to_path_buf(),
-            config,
-            store,
-        })
-    }
-
-    /// The directory for downloads in progress.
-    pub(crate) fn tmp(&self) -> PathBuf {
-        self.dir.join("tmp")
-    }
-
-    /// The fetch index of `repository`, empty when there is none yet: for
-    /// apt and cargo, of an upstream (decision 38); for `http`, of the
-    /// repository.
-    ///
-    /// # Errors
-    /// Returns the message for stderr when the file cannot be read or parsed.
-    pub(crate) fn fetch_index(&self, repository: &str) -> Result<FetchIndex, String> {
-        let path = self.fetch_index_path(repository);
-        match fs::read_to_string(&path) {
-            Ok(text) => FetchIndex::from_cjson(&text)
-                .map_err(|error| format!("{}: {error}", path.display())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(FetchIndex::new()),
-            Err(error) => Err(format!("reading {}: {error}", path.display())),
-        }
-    }
-
-    /// Replace the fetch index of `repository`.
-    ///
-    /// # Errors
-    /// Returns the message for stderr when the file cannot be written.
-    pub(crate) fn save_fetch_index(
-        &self,
-        repository: &str,
-        index: &FetchIndex,
-    ) -> Result<(), String> {
-        let path = self.fetch_index_path(repository);
-        agm_core::fsio::write_atomic(&path, index.to_cjson().as_bytes())
-            .map_err(|error| format!("writing {}: {error}", path.display()))
-    }
-
-    fn fetch_index_path(&self, repository: &str) -> PathBuf {
-        self.dir
-            .join("fetch-index")
-            .join(format!("{repository}.json"))
-    }
-
-    /// The path of the names document of a cargo upstream (A7, decision 38).
-    pub(crate) fn names_path(&self, upstream: &str) -> PathBuf {
-        self.dir.join("names").join(format!("{upstream}.json"))
-    }
-
-    /// The path of the selection document of a `cargo` or `apt` repository
-    /// (A5, B4): keyed by the view, not the upstream (decision 38).
-    ///
-    /// `agm plan` reads it to plan the snapshot (A6); it is online state,
-    /// not something that crosses the gap.
-    pub(crate) fn selection_path(&self, repository: &str) -> PathBuf {
-        self.dir
-            .join("selection")
-            .join(format!("{repository}.json"))
-    }
-
-    /// The release list of `channel`, empty when there is none yet.
-    ///
-    /// # Errors
-    /// Returns the message for stderr when the file cannot be read or parsed.
-    pub(crate) fn releases(&self, channel: &str) -> Result<ReleaseList, String> {
-        let path = self.releases_path(channel);
-        match fs::read_to_string(&path) {
-            Ok(text) => {
-                let list: ReleaseList = serde_json::from_str(&text)
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
-                if list.agm != RELEASES_FORMAT || list.channel != channel {
-                    return Err(format!(
-                        "{}: not the release list of {channel}",
-                        path.display()
-                    ));
-                }
-                Ok(list)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ReleaseList {
-                agm: RELEASES_FORMAT.to_string(),
-                channel: channel.to_string(),
-                releases: Vec::new(),
-            }),
-            Err(error) => Err(format!("reading {}: {error}", path.display())),
-        }
-    }
-
-    /// Replace the release list of its channel.
-    ///
-    /// # Errors
-    /// Returns the message for stderr when the file cannot be written.
-    pub(crate) fn save_releases(&self, list: &ReleaseList) -> Result<(), String> {
-        let path = self.releases_path(&list.channel);
-        let mut text = serde_json::to_string_pretty(list).map_err(|error| error.to_string())?;
-        text.push('\n');
-        agm_core::fsio::write_atomic(&path, text.as_bytes())
-            .map_err(|error| format!("writing {}: {error}", path.display()))
-    }
-
-    /// The snapshots that left their history, whose structural blobs stay
-    /// for `metadata_retention` (DESIGN §3.5).
-    ///
-    /// # Errors
-    /// Returns the message for stderr when the file cannot be read or parsed.
-    pub(crate) fn retired(&self) -> Result<Retired, String> {
-        let path = self.dir.join(RETIRED_FILE);
-        match fs::read_to_string(&path) {
-            Ok(text) => {
-                let retired: Retired = serde_json::from_str(&text)
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
-                if retired.agm != RETIRED_FORMAT {
-                    return Err(format!(
-                        "{}: not a list of retired snapshots",
-                        path.display()
-                    ));
-                }
-                Ok(retired)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Retired {
-                agm: RETIRED_FORMAT.to_string(),
-                snapshots: Vec::new(),
-            }),
-            Err(error) => Err(format!("reading {}: {error}", path.display())),
-        }
-    }
-
-    /// Replace the list of retired snapshots.
-    ///
-    /// # Errors
-    /// Returns the message for stderr when the file cannot be written.
-    pub(crate) fn save_retired(&self, retired: &Retired) -> Result<(), String> {
-        let path = self.dir.join(RETIRED_FILE);
-        let mut text = serde_json::to_string_pretty(retired).map_err(|error| error.to_string())?;
-        text.push('\n');
-        agm_core::fsio::write_atomic(&path, text.as_bytes())
-            .map_err(|error| format!("writing {}: {error}", path.display()))
-    }
-
-    fn releases_path(&self, channel: &str) -> PathBuf {
-        self.dir.join("releases").join(format!("{channel}.json"))
-    }
-}
-
-/// The file of retired snapshots in the online directory.
-const RETIRED_FILE: &str = "retired.json";
-
-/// The format tag of [`Retired`].
-pub(crate) const RETIRED_FORMAT: &str = "retired/1";
-
-/// The snapshots that left their history (DESIGN §3.5), oldest first.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Retired {
-    /// Always [`RETIRED_FORMAT`].
-    pub agm: String,
-    /// The retired snapshots.
-    pub snapshots: Vec<RetiredSnapshot>,
-}
-
-/// One snapshot that left its history.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RetiredSnapshot {
-    /// Its repository.
-    pub repository: String,
-    /// Its sequence number.
-    pub seq: u64,
-    /// Its root id, as hex.
-    #[serde(with = "hash_hex")]
-    pub root: Hash,
-    /// Its creation time, RFC 3339 UTC.
-    pub created: String,
-}
-
-/// The format tag of a release list.
-pub(crate) const RELEASES_FORMAT: &str = "releases/1";
-
-/// A channel's releases, oldest first (protocol §5.6, "Online memory").
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ReleaseList {
-    /// Always [`RELEASES_FORMAT`].
-    pub agm: String,
-    /// The channel name.
-    pub channel: String,
-    /// The releases, `n` = 1, 2, ….
-    pub releases: Vec<Release>,
-}
-
-/// One release `R_n`: the snapshot of every repository at that point.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Release {
-    /// The release number.
-    pub n: u64,
-    /// The reference time of the export, RFC 3339 UTC.
-    pub created: String,
-    /// The bundle id of the volume that carried it.
-    pub bundle: String,
-    /// The snapshot of each repository, by id.
-    pub snapshots: BTreeMap<String, ReleaseSnapshot>,
-}
-
-/// A repository's snapshot in a release.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ReleaseSnapshot {
-    /// The snapshot's sequence number.
-    pub seq: u64,
-    /// Its root id, as hex.
-    #[serde(with = "hash_hex")]
-    pub root: Hash,
-}
-
-/// A [`Hash`] as 64 lowercase hex characters.
-mod hash_hex {
-    use agm_core::store::Hash;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub(super) fn serialize<S: Serializer>(hash: &Hash, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&hash.to_hex())
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Hash, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Hash::from_hex(&text).map_err(serde::de::Error::custom)
-    }
-}
-
 /// A byte count such as `700MiB`, `4.7GB` or `1048576`: decimal units
 /// (`kB`, `MB`, `GB`, `TB`) count in powers of 1000, binary ones (`KiB`,
 /// `MiB`, `GiB`, `TiB`) in powers of 1024. Media capacities are sold in
 /// decimal units, so `4.7GB` is a DVD.
 ///
 /// # Errors
-/// Returns a message when the text is not a positive size.
-pub(crate) fn parse_size(text: &str) -> Result<u64, String> {
+/// Returns [`Error::Config`] when the text is not a positive size.
+pub fn parse_size(text: &str) -> Result<u64, Error> {
+    size(text).map_err(Error::Config)
+}
+
+/// [`parse_size`], with the message.
+fn size(text: &str) -> Result<u64, String> {
     let split = text
         .find(|c: char| !(c.is_ascii_digit() || c == '.'))
         .unwrap_or(text.len());
@@ -1450,11 +1208,11 @@ mod tests {
 
     #[test]
     fn sizes_parse_in_decimal_and_binary_units() {
-        assert_eq!(parse_size("1048576"), Ok(1_048_576));
-        assert_eq!(parse_size("700MiB"), Ok(700 << 20));
-        assert_eq!(parse_size("4.7GB"), Ok(4_700_000_000));
-        assert_eq!(parse_size("25 GB"), Ok(25_000_000_000));
-        assert_eq!(parse_size("1.5KiB"), Ok(1536));
+        assert_eq!(size("1048576"), Ok(1_048_576));
+        assert_eq!(size("700MiB"), Ok(700 << 20));
+        assert_eq!(size("4.7GB"), Ok(4_700_000_000));
+        assert_eq!(size("25 GB"), Ok(25_000_000_000));
+        assert_eq!(size("1.5KiB"), Ok(1536));
         for bad in ["", "0", "GB", "1XB", "1.2.3GB", "99999999999TB"] {
             assert!(parse_size(bad).is_err(), "{bad}");
         }
@@ -1491,7 +1249,7 @@ base_url  = "https://static.crates.io"
     #[test]
     fn a_cargo_configuration_parses() {
         use agm_plan::{Cargo, Ecosystem};
-        let config = Config::parse(CARGO).expect("parse");
+        let config = Config::parse_text(CARGO).expect("parse");
         let cargo = config.repositories["crates-top5000"]
             .cargo()
             .expect("a cargo repository");
@@ -1530,7 +1288,7 @@ base_url  = "https://static.crates.io"
 
     #[test]
     fn a_cargo_repository_defaults_to_the_static_download_host() {
-        let config = Config::parse("[repository.c]\nkind = \"cargo\"\n").expect("parse");
+        let config = Config::parse_text("[repository.c]\nkind = \"cargo\"\n").expect("parse");
         let cargo = config.repositories["c"]
             .cargo()
             .expect("a cargo repository");
@@ -1549,7 +1307,7 @@ base_url  = "https://static.crates.io"
             ("exclude", "[\"windows-*\"]"),
         ] {
             let text = format!("[repository.x]\nkind = \"cargo\"\n{field} = {value}\n");
-            let error = Config::parse(&text).expect_err(field);
+            let error = Config::parse_text(&text).expect_err(field);
             assert!(
                 error.contains(field) && error.contains("phase 2c"),
                 "{field}: {error}"
@@ -1568,7 +1326,7 @@ base_url  = "https://static.crates.io"
 
     #[test]
     fn an_apt_configuration_parses() {
-        let config = Config::parse(APT).expect("parse");
+        let config = Config::parse_text(APT).expect("parse");
         let apt = config.repositories["debian"]
             .apt()
             .expect("an apt repository");
@@ -1587,7 +1345,7 @@ base_url  = "https://static.crates.io"
         assert!(matches!(config.upstreams["debian"], Upstream::Apt(_)));
         assert!(config.repositories["debian"].cargo().is_none());
         let newest = APT.replace("mode = \"full\"", "mode = \"newest\"\nversions = 3");
-        let config = Config::parse(&newest).expect("parse");
+        let config = Config::parse_text(&newest).expect("parse");
         assert_eq!(
             config.repositories["debian"].apt().unwrap().mode,
             AptMode::Newest(3)
@@ -1598,7 +1356,7 @@ base_url  = "https://static.crates.io"
                 "mode = \"subset\"\npins = [\"curl\"]\nbuild_deps = true",
             )
             .replace("indexes = [\"contents\"]", "indexes = [\"sources\"]");
-        let config = Config::parse(&build).expect("parse");
+        let config = Config::parse_text(&build).expect("parse");
         assert!(config.repositories["debian"].apt().unwrap().build_deps);
     }
 
@@ -1703,7 +1461,7 @@ base_url  = "https://static.crates.io"
         ] {
             assert!(APT.contains(from), "{from}");
             let text = APT.replacen(from, to, 1);
-            let error = Config::parse(&text).expect_err(to);
+            let error = Config::parse_text(&text).expect_err(to);
             assert!(error.contains(expected), "{to}: {error}");
         }
     }
@@ -1718,7 +1476,7 @@ base_url  = "https://static.crates.io"
             ("[\"serde@1\", \"serde@2\"]", "names \"serde\" twice"),
         ] {
             let text = format!("[repository.x]\nkind = \"cargo\"\npins = {entries}\n");
-            let error = Config::parse(&text).expect_err(entries);
+            let error = Config::parse_text(&text).expect_err(entries);
             assert!(error.contains(expected), "{entries}: {error}");
         }
     }
@@ -1727,7 +1485,7 @@ base_url  = "https://static.crates.io"
     fn a_crate_cannot_be_pinned_and_held() {
         let text = "[repository.x]\nkind = \"cargo\"\n\
                     pins = [\"serde@1\"]\nhold = [\"serde@=1.0.210\"]\n";
-        let error = Config::parse(text).expect_err("pinned and held");
+        let error = Config::parse_text(text).expect_err("pinned and held");
         assert!(error.contains("pinned and held"), "{error}");
     }
 
@@ -1742,7 +1500,7 @@ base_url  = "https://static.crates.io"
             "inputs/ab]/Cargo.lock",
         ] {
             let text = format!("[repository.x]\nkind = \"cargo\"\nlockfiles = [{bad:?}]\n");
-            let error = Config::parse(&text).expect_err(bad);
+            let error = Config::parse_text(&text).expect_err(bad);
             assert!(error.contains("lockfiles"), "{bad}: {error}");
         }
         for good in [
@@ -1751,7 +1509,7 @@ base_url  = "https://static.crates.io"
             "inputs/[ab]/Cargo.lock",
         ] {
             let text = format!("[repository.x]\nkind = \"cargo\"\nlockfiles = [{good:?}]\n");
-            Config::parse(&text).unwrap_or_else(|e| panic!("{good}: {e}"));
+            Config::parse_text(&text).unwrap_or_else(|e| panic!("{good}: {e}"));
         }
     }
 
@@ -1763,25 +1521,26 @@ base_url  = "https://static.crates.io"
             "",
         ] {
             let text = format!("[repository.x]\nkind = \"cargo\"\nbase_url = {bad:?}\n");
-            let error = Config::parse(&text).expect_err(bad);
+            let error = Config::parse_text(&text).expect_err(bad);
             assert!(error.contains("base_url"), "{bad}: {error}");
         }
     }
 
     #[test]
     fn names_refresh_defaults_to_seven_days_and_takes_a_duration() {
-        let config = Config::parse("[repository.c]\nkind = \"cargo\"\n").expect("parse");
+        let config = Config::parse_text("[repository.c]\nkind = \"cargo\"\n").expect("parse");
         let cargo = config.repositories["c"].cargo().expect("cargo");
         assert_eq!(cargo.names_refresh, jiff::Span::new().days(7));
-        let config = Config::parse("[repository.c]\nkind = \"cargo\"\nnames_refresh = \"14d\"\n")
-            .expect("parse");
+        let config =
+            Config::parse_text("[repository.c]\nkind = \"cargo\"\nnames_refresh = \"14d\"\n")
+                .expect("parse");
         assert_eq!(
             config.repositories["c"].cargo().unwrap().names_refresh,
             jiff::Span::new().days(14)
         );
         for bad in ["\"soon\"", "\"0d\"", "\"-3d\""] {
             let text = format!("[repository.c]\nkind = \"cargo\"\nnames_refresh = {bad}\n");
-            let error = Config::parse(&text).expect_err(bad);
+            let error = Config::parse_text(&text).expect_err(bad);
             assert!(error.contains("names_refresh"), "{bad}: {error}");
         }
     }
@@ -1789,7 +1548,7 @@ base_url  = "https://static.crates.io"
     #[test]
     fn dev_deps_is_a_bool() {
         let text = "[repository.x]\nkind = \"cargo\"\ndev_deps = \"yes\"\n";
-        let error = Config::parse(text).expect_err("a string is not a bool");
+        let error = Config::parse_text(text).expect_err("a string is not a bool");
         assert!(error.contains("dev_deps"), "{error}");
     }
 
@@ -1800,7 +1559,7 @@ base_url  = "https://static.crates.io"
             ("[\"serde\", \"serde\"]", "names \"serde\" twice"),
         ] {
             let text = format!("[repository.x]\nkind = \"cargo\"\ndrop = {entries}\n");
-            let error = Config::parse(&text).expect_err(entries);
+            let error = Config::parse_text(&text).expect_err(entries);
             assert!(error.contains(expected), "{entries}: {error}");
         }
     }
@@ -1809,7 +1568,7 @@ base_url  = "https://static.crates.io"
     /// `[upstream.*]`, and every repository with `from` less its `roots`
     /// line (phase 2c).
     fn design_example() -> String {
-        let design = include_str!("../DESIGN.md");
+        let design = include_str!("../../../DESIGN.md");
         let start = design.find("## 10. Configuration").expect("§10");
         let block = &design[start..];
         let block = &block[block.find("```toml\n").expect("a toml block") + 8..];
@@ -1843,16 +1602,18 @@ base_url  = "https://static.crates.io"
     #[test]
     fn fetch_concurrency_is_8_unless_set_within_1_to_64() {
         let http = "[repository.tools]\nkind = \"http\"\nurls = [\"https://example.org/x\"]\n";
-        assert_eq!(Config::parse(http).unwrap().fetch_concurrency, 8);
-        let with =
-            |value: &str| Config::parse(&format!("[sync]\nfetch_concurrency = {value}\n{http}"));
+        assert_eq!(Config::parse_text(http).unwrap().fetch_concurrency, 8);
+        let with = |value: &str| {
+            Config::parse_text(&format!("[sync]\nfetch_concurrency = {value}\n{http}"))
+        };
         assert_eq!(with("1").unwrap().fetch_concurrency, 1);
         assert_eq!(with("64").unwrap().fetch_concurrency, 64);
         for bad in ["0", "65"] {
             let error = with(bad).expect_err(bad);
             assert!(error.contains("must be 1 to 64"), "{error}");
         }
-        let error = Config::parse(&format!("[sync]\nparallel = 2\n{http}")).expect_err("unknown");
+        let error =
+            Config::parse_text(&format!("[sync]\nparallel = 2\n{http}")).expect_err("unknown");
         assert!(error.contains("unknown field"), "{error}");
     }
 
@@ -1866,13 +1627,13 @@ base_url  = "https://static.crates.io"
              components = [\"main\"]\narch = [\"amd64\"]\nkeyring = \"k\"\n",
             design_example()
         );
-        let config = Config::parse(&text).expect("parse");
+        let config = Config::parse_text(&text).expect("parse");
         assert!(config.upstreams.contains_key("security"));
     }
 
     #[test]
     fn the_design_example_parses_and_prints_its_suites() {
-        let config = Config::parse(&design_example()).expect("parse");
+        let config = Config::parse_text(&design_example()).expect("parse");
         assert_eq!(
             config.upstreams.keys().collect::<Vec<_>>(),
             ["debian", "ubuntu", "vscode"]
@@ -1964,20 +1725,20 @@ base_url  = "https://static.crates.io"
         ] {
             assert_eq!(base.matches(from).count().min(1), 1, "{from}");
             let text = base.replacen(from, to, 1);
-            let error = Config::parse(&text).expect_err(to);
+            let error = Config::parse_text(&text).expect_err(to);
             assert!(error.contains(expected), "{to}: {error}");
         }
         // A repository without `from` is its own upstream: the names collide.
         let text = format!("{base}\n{APT}").replace("[repository.debian]", "[repository.ubuntu]");
-        let error = Config::parse(&text).expect_err("collision");
+        let error = Config::parse_text(&text).expect_err("collision");
         assert!(error.contains("[upstream.ubuntu] exists too"), "{error}");
-        let error = Config::parse("[upstream.x]\nkind = \"http\"\n").expect_err("http");
+        let error = Config::parse_text("[upstream.x]\nkind = \"http\"\n").expect_err("http");
         assert!(error.contains("`apt` and `cargo` do"), "{error}");
     }
 
     #[test]
     fn cargo_views_share_their_upstream() {
-        let config = Config::parse(
+        let config = Config::parse_text(
             "[upstream.crates-io]\nkind = \"cargo\"\nnames_refresh = \"1d\"\n\
              [repository.a]\nfrom = \"crates-io\"\npins = [\"serde@1\"]\n\
              [repository.b]\nfrom = \"crates-io\"\nkind = \"cargo\"\ndev_deps = true\n\
@@ -1995,7 +1756,7 @@ base_url  = "https://static.crates.io"
         assert_eq!(config.repositories["own"].upstream(), Some("own"));
         let shown = config.show();
         assert!(shown.contains("names every 1d\n"), "{shown}");
-        let error = Config::parse(
+        let error = Config::parse_text(
             "[upstream.crates-io]\nkind = \"cargo\"\n\
              [repository.a]\nfrom = \"crates-io\"\nbase_url = \"https://x.org\"\n",
         )
@@ -2008,7 +1769,7 @@ base_url  = "https://static.crates.io"
         let text = format!(
             "{CARGO}\n[repository.misc]\nkind = \"http\"\nurls = [\"https://example.org/a\"]\n"
         );
-        let config = Config::parse(&text).expect("parse");
+        let config = Config::parse_text(&text).expect("parse");
         let mut ids: Vec<&str> = config.repositories.keys().map(String::as_str).collect();
         assert_eq!(ids, ["crates-top5000", "misc"]);
         ids.clear();
@@ -2018,7 +1779,7 @@ base_url  = "https://static.crates.io"
 
     #[test]
     fn an_http_configuration_parses() {
-        let config = Config::parse(CONFIG).expect("parse");
+        let config = Config::parse_text(CONFIG).expect("parse");
         assert_eq!(
             config.repositories["misc"].http().unwrap().urls,
             vec![
@@ -2036,7 +1797,7 @@ base_url  = "https://static.crates.io"
         );
         for bad in ["0d", "-3d", "soon"] {
             let text = format!("[history]\nretention = \"{bad}\"\n");
-            let error = Config::parse(&text).expect_err(bad);
+            let error = Config::parse_text(&text).expect_err(bad);
             assert!(error.contains("history.retention"), "{error}");
         }
     }
@@ -2045,11 +1806,12 @@ base_url  = "https://static.crates.io"
     fn other_kinds_name_their_phase() {
         // cargo (A2) and apt (B4) parse now; the kinds after them name
         // their phase. An apt table without its fields names the first.
-        let error = Config::parse("[repository.c]\nkind = \"rustup\"\n").expect_err("rustup");
+        let error = Config::parse_text("[repository.c]\nkind = \"rustup\"\n").expect_err("rustup");
         assert!(error.contains("phase 3"), "{error}");
-        let error = Config::parse("[repository.c]\nkind = \"apt\"\n").expect_err("apt");
+        let error = Config::parse_text("[repository.c]\nkind = \"apt\"\n").expect_err("apt");
         assert!(error.contains("missing field"), "{error}");
-        let error = Config::parse("[repository.c]\nkind = \"ftp\"\n").expect_err("unknown kind");
+        let error =
+            Config::parse_text("[repository.c]\nkind = \"ftp\"\n").expect_err("unknown kind");
         assert!(error.contains("unknown kind"), "{error}");
     }
 
@@ -2078,31 +1840,8 @@ base_url  = "https://static.crates.io"
             ),
             ("[mirror]\nx = 1\n", "mirror"),
         ] {
-            let error = Config::parse(text).expect_err(text);
+            let error = Config::parse_text(text).expect_err(text);
             assert!(error.contains(needle), "{text}: {error}");
         }
-    }
-
-    #[test]
-    fn a_release_list_roundtrips() {
-        let list = ReleaseList {
-            agm: RELEASES_FORMAT.to_string(),
-            channel: "weekly".to_string(),
-            releases: vec![Release {
-                n: 1,
-                created: "2026-12-08T19:47:50Z".to_string(),
-                bundle: "20261208T1947Z-3f2a9c1e".to_string(),
-                snapshots: BTreeMap::from([(
-                    "misc".to_string(),
-                    ReleaseSnapshot {
-                        seq: 1,
-                        root: Hash::of(b"root"),
-                    },
-                )]),
-            }],
-        };
-        let text = serde_json::to_string(&list).unwrap();
-        assert_eq!(serde_json::from_str::<ReleaseList>(&text).unwrap(), list);
-        assert!(serde_json::from_str::<ReleaseList>(&text.replace("\"n\"", "\"m\"")).is_err());
     }
 }

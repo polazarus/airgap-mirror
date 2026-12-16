@@ -189,7 +189,7 @@ mod tests {
     /// The small dump fixture, as bytes.
     fn fixture() -> Vec<u8> {
         let path = format!(
-            "{}/tests/fixtures/cargo/db-dump.tar.gz",
+            "{}/../../tests/fixtures/cargo/db-dump.tar.gz",
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::read(&path).unwrap_or_else(|e| panic!("reading {path}: {e}"))

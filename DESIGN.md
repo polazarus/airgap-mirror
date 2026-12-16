@@ -699,6 +699,8 @@ crates/
   agm-pki/        offline CA, leaf issuing, client trust-setup generation
   agm-serve/      HTTPS server, SNI certificates, tree lookup, overlays, git http, logs
   agm-plan/       deterministic planner, closure, budget, reports
+  agm-online/     the online side: configuration, online directory, the two-phase sync of each
+                  upstream (apt, cargo, http), plan, export, trust statements, online GC and verify
   agm-src-http/   generic URL source, fetch index
   agm-src-cargo/  index files, the overlay filter; lockfiles and the registry behind `online`
   agm-src-pypi/
@@ -708,8 +710,10 @@ crates/
   agm-src-uv/
   agm-src-ghrel/  GitHub release assets
   agm-testutil/   test support (temporary directories), a dev-dependency only
-  agm/            CLI binary
+  agm/            CLI binary: arguments, the HTTP client, the site commands, printing
 ```
+
+**The online core is a library** (R58, the review of 2026-12-15, F1). `agm-online` holds what runs on the online host, so tests under its `tests/` drive sync, plan and export without the binary, and later binaries or harnesses can link it. Its errors are typed (`agm_online::Error`): the variant says what failed (the configuration, a file of the online directory, the store, a fetch with its URL and HTTP status, what an upstream serves, a view's selection, a plan that needs a sync, an export, the space for the data phase, a trust statement), with what a caller acts on beside the message; only `main.rs` turns them into text. Private parsers (the configuration, a selection, the db dump) build messages that the boundary wraps in their variant. The site side (import, the static tree, trust on a site, validity) is still in the binary: the review left an `agm-site` library optional, and no task asks for it yet.
 
 **One description per kind** (R57). What a kind declares about its paths is in `agm_core::served` alone: its fixed index host, the leaves that travel structural, the paths only an overlay answers, the overlay's input, and its files' readable names and extensions (protocol §3.3, §5.2). Serving, the static tree, export and the import overlay call it, and one test checks on a stored tree, for every kind, that the four agree. A site's import uses `agm-src-cargo` without its `online` feature: the overlay filter and the closure check, and the planner's version rules (`agm-plan`, which needs only `semver`), but not the lockfile parser, the registry or `toml`.
 

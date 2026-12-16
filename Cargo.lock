@@ -97,6 +97,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "agm-online"
+version = "0.1.0"
+dependencies = [
+ "agm-core",
+ "agm-export",
+ "agm-plan",
+ "agm-serve",
+ "agm-sign",
+ "agm-src-apt",
+ "agm-src-cargo",
+ "agm-src-http",
+ "agm-testutil",
+ "flate2",
+ "jiff",
+ "lzma-rust2",
+ "nix",
+ "serde",
+ "serde_json",
+ "tar",
+ "toml",
+]
+
+[[package]]
 name = "agm-pki"
 version = "0.1.0"
 dependencies = [
@@ -220,6 +243,7 @@ dependencies = [
  "agm-core",
  "agm-export",
  "agm-import",
+ "agm-online",
  "agm-pki",
  "agm-plan",
  "agm-serve",
@@ -241,10 +265,8 @@ dependencies = [
  "rustls-native-certs",
  "serde",
  "serde_json",
- "tar",
  "tokio",
  "tokio-rustls",
- "toml",
 ]
 
 [[package]]

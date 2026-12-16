@@ -43,8 +43,10 @@ use agm_src_cargo::{
 };
 use agm_src_http::{FetchIndex, FetchSpec, Fetcher};
 
-use crate::online::{CargoRepository, Online};
-use crate::online_cmds::{UrlJob, sync_url, sync_url_status, sync_urls};
+use crate::config::CargoRepository;
+use crate::dir::Online;
+use crate::error::{Error, FetchFailure};
+use crate::sync::{UrlJob, sync_url, sync_url_status, sync_urls};
 
 // The sparse index's host, where the index files and `config.json` live,
 // and the configuration file every crates.io snapshot carries (protocol
@@ -62,7 +64,7 @@ pub(crate) const NAMES_FORMAT: &str = "cargo-names/1";
 
 /// What one sync of a cargo repository did.
 #[derive(Debug, Default)]
-pub(crate) struct Report {
+pub struct Report {
     /// Whether the crates.io database dump was read for the name list.
     pub names: bool,
     /// Notes for the operator, such as a dump that could not be fetched.
@@ -104,13 +106,12 @@ impl Report {
 ///
 /// # Errors
 /// As [`metadata`] and [`Pending::data`].
-#[cfg(test)]
-pub(crate) fn sync(
+pub fn sync(
     online: &Online,
     views: &[&CargoRepository],
     now: jiff::Timestamp,
     fetcher: &mut impl Fetcher,
-) -> Result<Report, String> {
+) -> Result<Report, Error> {
     let mut pending = metadata(online, views, now, fetcher)?;
     for view in views {
         pending.data(online, &view.id, fetcher)?;
@@ -127,17 +128,17 @@ pub(crate) fn sync(
 /// its selection is left as it was, and the other views go on.
 ///
 /// # Errors
-/// Returns the message for stderr when the fetch index or the store cannot
+/// Returns an error when the fetch index or the store cannot
 /// be read or written, or the names document cannot be.
-pub(crate) fn metadata(
+pub fn metadata(
     online: &Online,
     views: &[&CargoRepository],
     now: jiff::Timestamp,
     fetcher: &mut impl Fetcher,
-) -> Result<Pending, String> {
+) -> Result<Pending, Error> {
     let mut report = Report::default();
     let Some(first) = views.first() else {
-        return Err("a cargo upstream with no view".to_string());
+        return Err(Error::Config("a cargo upstream with no view".to_string()));
     };
     refresh_names(online, first, now, fetcher, &mut report)?;
     // The fetch index and the name list are the upstream's (decision 38).
@@ -162,7 +163,7 @@ pub(crate) fn metadata(
                 Ok(wants) => {
                     closed.insert(view.id.clone(), wants);
                 }
-                Err(error) => report.failed.push(error),
+                Err(error) => report.failed.push(error.to_string()),
             }
         }
     });
@@ -177,7 +178,7 @@ pub(crate) fn metadata(
 
 /// A `cargo` upstream between the phases (B23): its run, and the `.crate`
 /// files of each view whose closure is complete.
-pub(crate) struct Pending {
+pub struct Pending {
     /// The upstream id.
     upstream: String,
     /// What the views share.
@@ -192,17 +193,16 @@ impl Pending {
     /// The `.crate` files the views still need that the store lacks, each
     /// counted once: the index gives no size, so only their number is
     /// known.
-    pub(crate) fn missing(&self, online: &Online) -> Result<u64, String> {
+    ///
+    /// # Errors
+    /// Returns [`Error::Upstream`] when a checksum is not a SHA-256, or
+    /// [`Error::Store`] when the store cannot be read.
+    pub fn missing(&self, online: &Online) -> Result<u64, Error> {
         let mut missing = BTreeSet::new();
         for want in self.closed.values().flatten() {
             let hash = Hash::from_hex(&want.cksum)
-                .map_err(|error| format!("{}: cksum: {error}", want.url))?;
-            if online
-                .store
-                .size(&hash)
-                .map_err(|error| error.to_string())?
-                .is_none()
-            {
+                .map_err(|error| Error::upstream(&want.url, format!("cksum: {error}")))?;
+            if online.store.size(&hash)?.is_none() {
                 missing.insert(hash);
             }
         }
@@ -216,14 +216,14 @@ impl Pending {
     /// version says upstream moved since its index file was read.
     ///
     /// # Errors
-    /// Returns the message for stderr when the fetch index cannot be
+    /// Returns an error when the fetch index cannot be
     /// written. A view that fails is in the report instead.
-    pub(crate) fn data(
+    pub fn data(
         &mut self,
         online: &Online,
         id: &str,
         fetcher: &mut impl Fetcher,
-    ) -> Result<(), String> {
+    ) -> Result<(), Error> {
         let Some(wants) = self.closed.remove(id) else {
             return Ok(());
         };
@@ -244,7 +244,8 @@ impl Pending {
     }
 
     /// The report, once every view had its data phase.
-    pub(crate) fn finish(self) -> Report {
+    #[must_use]
+    pub fn finish(self) -> Report {
         self.report
     }
 }
@@ -271,7 +272,7 @@ struct Run {
     /// Each index file read, parsed.
     entries: BTreeMap<String, Vec<CrateEntry>>,
     /// Why each URL asked ahead failed (B25), for the view that reads it.
-    failed: BTreeMap<String, String>,
+    failed: BTreeMap<String, FetchFailure>,
 }
 
 /// The closure of one view of the upstream, and the `.crate` files it
@@ -282,7 +283,7 @@ fn sync_view(
     fetcher: &mut impl Fetcher,
     run: &mut Run,
     report: &mut Report,
-) -> Result<Vec<Want>, String> {
+) -> Result<Vec<Want>, Error> {
     let requested = mandatory(online, repository)?;
 
     // The index files, to a fixed point over the requirements the
@@ -369,8 +370,8 @@ fn prefetch(
                 report.index_files += 1;
             }
             Ok(None) => report.unchanged += 1,
-            Err((_, message)) => {
-                run.failed.insert(url, message);
+            Err(failure) => {
+                run.failed.insert(url, failure);
             }
         }
     }
@@ -387,7 +388,7 @@ fn follow_one(
     report: &mut Report,
     (entries, followed, wanted): Closure<'_>,
     (name, req, follow): (String, String, bool),
-) -> Result<(), String> {
+) -> Result<(), Error> {
     if !is_valid_crate_name(&name) {
         report.failed.push(format!("{name:?} is not a crate name"));
         return Ok(());
@@ -397,11 +398,12 @@ fn follow_one(
     }
     if !entries.contains_key(&name) {
         if !run.entries.contains_key(&name) {
-            let layout = index_path(&name).map_err(|error| error.to_string())?;
+            let layout =
+                index_path(&name).map_err(|error| Error::selection(&repository.id, error))?;
             let url = format!("https://{CARGO_INDEX_HOST}/{layout}");
             fetch(online, fetcher, run, &url, report)?;
             let text = stored(online, &run.index, &url)?;
-            let parsed = parse_index_file(&text).map_err(|error| format!("{url}: {error}"))?;
+            let parsed = parse_index_file(&text).map_err(|error| Error::upstream(&url, error))?;
             run.entries.insert(name.clone(), parsed);
         }
         entries.insert(name.clone(), run.entries[&name].clone());
@@ -409,8 +411,12 @@ fn follow_one(
     // The dependencies of the version this requirement resolves to,
     // under the repository's own rules (drop and holds included).
     let parsed = &entries[&name];
-    let req_parsed = Cargo::parse_req(&req)
-        .ok_or_else(|| format!("{name}: {req:?} is not a Cargo requirement"))?;
+    let req_parsed = Cargo::parse_req(&req).ok_or_else(|| {
+        Error::selection(
+            &repository.id,
+            format!("{name}: {req:?} is not a Cargo requirement"),
+        )
+    })?;
     let hold = repository.hold.iter().find(|hold| hold.name == name);
     if !follow {
         return Ok(());
@@ -449,9 +455,10 @@ fn select(
     requested: &Requested,
     entries: &BTreeMap<String, Vec<CrateEntry>>,
     report: &mut Report,
-) -> Result<Vec<Want>, String> {
+) -> Result<Vec<Want>, Error> {
     let all: Vec<CrateEntry> = entries.values().flatten().cloned().collect();
-    let mut registry = registry(&all, repository.dev_deps).map_err(|error| error.to_string())?;
+    let mut registry = registry(&all, repository.dev_deps)
+        .map_err(|error| Error::selection(&repository.id, error))?;
     for hold in &repository.hold {
         if !registry.restrict_to(hold) {
             report.failed.push(format!(
@@ -507,14 +514,16 @@ fn select(
     if !missing.is_empty() {
         // The report is not returned with the error, so the error names
         // what is missing and why: the first few, and how many in all.
-        return Err(format!(
-            "repository {}: the closure is incomplete; nothing was saved.\n\
+        return Err(Error::selection(
+            &repository.id,
+            format!(
+                "the closure is incomplete; nothing was saved.\n\
              Not selected ({}):\n  {}\nUnresolved ({}):\n  {}",
-            repository.id,
-            missing.len(),
-            first_few(&missing),
-            outcome.unresolved.len(),
-            first_few(&outcome.unresolved.iter().cloned().collect::<Vec<_>>()),
+                missing.len(),
+                first_few(&missing),
+                outcome.unresolved.len(),
+                first_few(&outcome.unresolved.iter().cloned().collect::<Vec<_>>()),
+            ),
         ));
     }
     for unresolved in &outcome.unresolved {
@@ -530,7 +539,8 @@ fn select(
     }
 
     // One `.crate` file per selected version, for the data phase.
-    base_url_host(&repository.base_url).map_err(|error| error.to_string())?;
+    base_url_host(&repository.base_url)
+        .map_err(|error| Error::Config(format!("{}: {error}", repository.id)))?;
     versions.extend(outcome.selected.into_keys());
     let mut wants = Vec::with_capacity(versions.len());
     for ver in versions {
@@ -538,7 +548,7 @@ fn select(
         wants.push(Want {
             cksum: checksum(entries, &ver.name, &version)?,
             url: crate_url(&ver.name, &version, &repository.base_url)
-                .map_err(|error| error.to_string())?,
+                .map_err(|error| Error::Config(format!("{}: {error}", repository.id)))?,
             name: ver.name,
             version,
         });
@@ -553,7 +563,7 @@ fn fetch_crates(
     fetcher: &mut impl Fetcher,
     run: &mut Run,
     report: &mut Report,
-) -> Result<Vec<Selected>, String> {
+) -> Result<Vec<Selected>, Error> {
     let mut selected = Vec::new();
     for Want {
         name,
@@ -571,7 +581,7 @@ fn fetch_crates(
         let entry = run
             .index
             .get(url)
-            .ok_or_else(|| format!("{url}: not in the fetch index after its fetch"))?;
+            .ok_or_else(|| Error::state(url.as_str(), "not in the fetch index after its fetch"))?;
         if entry.sha256.to_hex() != *cksum {
             report
                 .failed
@@ -615,11 +625,16 @@ fn first_few(lines: &[String]) -> String {
 /// The upstream point is the hash of the selection document: the snapshot
 /// says exactly which selection it is of, and two runs over the same store
 /// give the same root (A6's determinism test).
+///
+/// # Errors
+/// Returns [`Error::Plan`] when the selection does not make a snapshot or
+/// names a file not fetched yet, or an error reading the selection, the
+/// fetch index or the store.
 pub(crate) fn plan(
     online: &Online,
     repository: &CargoRepository,
-) -> Result<crate::online_cmds::Built, String> {
-    use crate::online_cmds::{Built, Planned};
+) -> Result<crate::release::Built, Error> {
+    use crate::release::{Built, Planned};
     let Some((_text, selected)) = read_selection(online, &repository.id)? else {
         return Ok(Built::Skip(format!(
             "{}: nothing synced yet; run `agm sync`",
@@ -647,7 +662,7 @@ pub(crate) fn plan(
         .map(|selected| (selected.name.clone(), selected.version.clone()))
         .collect();
     let planned = agm_src_cargo::plan_snapshot(&entries, &pinned, &repository.base_url)
-        .map_err(|error| format!("{}: {error}", repository.id))?;
+        .map_err(|error| Error::plan(&repository.id, error))?;
     let index = online.fetch_index(&repository.upstream)?;
     // The name list of the db dump, when one has been read (A7); otherwise
     // the plan's own list, the crates the index files know.
@@ -657,7 +672,7 @@ pub(crate) fn plan(
         let (hash, size) = if file.path.ends_with(".agm-names") {
             if let Some(state) = &names {
                 let hash = Hash::from_hex(&state.sha256)
-                    .map_err(|_| format!("{}: not a hash", file.path))?;
+                    .map_err(|_| Error::state(file.path.as_str(), "not a hash"))?;
                 (hash, state.size)
             } else {
                 // The name list is built here, so its hash and size are
@@ -665,26 +680,26 @@ pub(crate) fn plan(
                 // would name a leaf that is not there.
                 let bytes = agm_src_cargo::names_bytes(&planned.names);
                 let hash = Hash::of(&bytes);
-                online
-                    .store
-                    .insert(&hash, &bytes)
-                    .map_err(|error| error.to_string())?;
+                online.store.insert(&hash, &bytes)?;
                 (hash, u64::try_from(bytes.len()).unwrap_or(u64::MAX))
             }
         } else {
             let url = format!("https://{}", file.path);
             let entry = index.get(&url).ok_or_else(|| {
-                format!(
-                    "{}: not fetched yet; run `agm sync` before `agm plan`",
-                    file.path
+                Error::plan(
+                    &repository.id,
+                    format!(
+                        "{}: not fetched yet; run `agm sync` before `agm plan`",
+                        file.path
+                    ),
                 )
             })?;
             if let Some(planned) = &file.sha256
                 && *planned != entry.sha256.to_hex()
             {
-                return Err(format!(
-                    "{}: the fetched blob is not the planned one",
-                    file.path
+                return Err(Error::plan(
+                    &repository.id,
+                    format!("{}: the fetched blob is not the planned one", file.path),
                 ));
             }
             (entry.sha256, entry.size)
@@ -740,61 +755,76 @@ fn upstream_point(files: &[agm_core::build::SnapshotFile]) -> String {
 fn read_selection(
     online: &Online,
     repository: &str,
-) -> Result<Option<(String, Vec<Selected>)>, String> {
+) -> Result<Option<(String, Vec<Selected>)>, Error> {
     let path = online.selection_path(repository);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("reading {}: {error}", path.display())),
+        Err(error) => return Err(Error::io(format!("reading {}", path.display()), error)),
     };
-    let value = cjson::from_cjson(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    let value = cjson::from_cjson(&text)
+        .map_err(|error| Error::state(path.display().to_string(), error))?;
     let object = value
         .as_object()
-        .ok_or_else(|| format!("{}: not a selection", path.display()))?;
+        .ok_or_else(|| Error::state(path.display().to_string(), "not a selection"))?;
     for key in object.keys() {
         if !["agm", "repository", "crates"].contains(&key.as_str()) {
-            return Err(format!("{}: unknown field {key:?}", path.display()));
+            return Err(Error::state(
+                path.display().to_string(),
+                format!("unknown field {key:?}"),
+            ));
         }
     }
-    let string = |field: &str| -> Result<String, String> {
+    let string = |field: &str| -> Result<String, Error> {
         object
             .get(field)
             .and_then(serde_json::Value::as_str)
             .map(ToString::to_string)
-            .ok_or_else(|| format!("{}: {field} is missing", path.display()))
+            .ok_or_else(|| Error::state(path.display().to_string(), format!("{field} is missing")))
     };
     if string("agm")? != SELECTION_FORMAT {
-        return Err(format!("{}: not a {}", path.display(), SELECTION_FORMAT));
+        return Err(Error::state(
+            path.display().to_string(),
+            format!("not a {SELECTION_FORMAT}"),
+        ));
     }
     if string("repository")? != repository {
-        return Err(format!(
-            "{}: the selection of another repository",
-            path.display()
+        return Err(Error::state(
+            path.display().to_string(),
+            "the selection of another repository",
         ));
     }
     let crates = object
         .get("crates")
         .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| format!("{}: crates is missing", path.display()))?;
+        .ok_or_else(|| Error::state(path.display().to_string(), "crates is missing"))?;
     let mut selected = Vec::with_capacity(crates.len());
     for (index, entry) in crates.iter().enumerate() {
-        let object = entry
-            .as_object()
-            .ok_or_else(|| format!("{}: crates[{index}] is not an object", path.display()))?;
+        let object = entry.as_object().ok_or_else(|| {
+            Error::state(
+                path.display().to_string(),
+                format!("crates[{index}] is not an object"),
+            )
+        })?;
         for key in object.keys() {
             if !["name", "version", "cksum"].contains(&key.as_str()) {
-                return Err(format!(
-                    "{}: crates[{index}] has an unknown field {key:?}",
-                    path.display()
+                return Err(Error::state(
+                    path.display().to_string(),
+                    format!("crates[{index}] has an unknown field {key:?}"),
                 ));
             }
         }
-        let field = |name: &str| -> Result<String, String> {
+        let field = |name: &str| -> Result<String, Error> {
             object
                 .get(name)
                 .and_then(serde_json::Value::as_str)
                 .map(ToString::to_string)
-                .ok_or_else(|| format!("{}: crates[{index}].{name} is missing", path.display()))
+                .ok_or_else(|| {
+                    Error::state(
+                        path.display().to_string(),
+                        format!("crates[{index}].{name} is missing"),
+                    )
+                })
         };
         selected.push(Selected {
             name: field("name")?,
@@ -813,13 +843,10 @@ fn in_store(
     index: &mut FetchIndex,
     url: &str,
     cksum: &str,
-) -> Result<bool, String> {
-    let hash = Hash::from_hex(cksum).map_err(|error| format!("{url}: cksum: {error}"))?;
-    let Some(size) = online
-        .store
-        .size(&hash)
-        .map_err(|error| error.to_string())?
-    else {
+) -> Result<bool, Error> {
+    let hash =
+        Hash::from_hex(cksum).map_err(|error| Error::upstream(url, format!("cksum: {error}")))?;
+    let Some(size) = online.store.size(&hash)? else {
         return Ok(false);
     };
     if index.get(url).is_none_or(|entry| entry.sha256 != hash) {
@@ -842,10 +869,10 @@ fn fetch(
     run: &mut Run,
     url: &str,
     report: &mut Report,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     if !run.asked.insert(url.to_string()) {
         return match run.failed.get(url) {
-            Some(message) => Err(message.clone()),
+            Some(failure) => Err(Error::Fetch(failure.clone())),
             None => Ok(()),
         };
     }
@@ -874,7 +901,7 @@ fn fetch_data(
     run: &mut Run,
     url: &str,
     report: &mut Report,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     if !run.asked.insert(url.to_string()) {
         return Ok(());
     }
@@ -889,24 +916,30 @@ fn fetch_data(
             report.unchanged += 1;
             Ok(())
         }
-        Err((Some(404), _)) => Err(format!(
-            "{url}: 404 Not Found: upstream moved since its index file was read"
-        )),
-        Err((_, message)) => Err(format!("{url}: {message}")),
+        Err(FetchFailure {
+            status: Some(404), ..
+        }) => Err(Error::Fetch(FetchFailure {
+            url: url.to_string(),
+            status: Some(404),
+            message: format!("{url}: 404 Not Found: upstream moved since its index file was read"),
+        })),
+        Err(failure) => Err(Error::Fetch(FetchFailure {
+            message: format!("{url}: {}", failure.message),
+            ..failure
+        })),
     }
 }
 
 /// The text of the blob the fetch index holds for `url`.
-fn stored(online: &Online, index: &FetchIndex, url: &str) -> Result<String, String> {
+fn stored(online: &Online, index: &FetchIndex, url: &str) -> Result<String, Error> {
     let entry = index
         .get(url)
-        .ok_or_else(|| format!("{url}: not in the fetch index"))?;
+        .ok_or_else(|| Error::state(url, "not in the fetch index"))?;
     let bytes = online
         .store
-        .get(&entry.sha256)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("{url}: its blob is not in the store"))?;
-    String::from_utf8(bytes).map_err(|_| format!("{url}: not UTF-8"))
+        .get(&entry.sha256)?
+        .ok_or_else(|| Error::state(url, "its blob is not in the store"))?;
+    String::from_utf8(bytes).map_err(|_| Error::upstream(url, "not UTF-8"))
 }
 
 /// The version a requirement resolves to: the newest match that is not
@@ -945,25 +978,31 @@ fn checksum(
     entries: &BTreeMap<String, Vec<CrateEntry>>,
     name: &str,
     version: &str,
-) -> Result<String, String> {
+) -> Result<String, Error> {
     entries
         .get(name)
         .and_then(|versions| versions.iter().find(|entry| entry.version == version))
         .map(|entry| entry.checksum.clone())
-        .ok_or_else(|| format!("{name} {version}: not in an index file the sync read"))
+        .ok_or_else(|| {
+            Error::state(
+                format!("{name} {version}"),
+                "not in an index file the sync read",
+            )
+        })
 }
 
 /// The pins and lockfile entries of a repository (A2, A3).
-fn mandatory(online: &Online, repository: &CargoRepository) -> Result<Requested, String> {
+fn mandatory(online: &Online, repository: &CargoRepository) -> Result<Requested, Error> {
     let mut locked = Vec::new();
     for pattern in &repository.lockfiles {
         for path in expand(&online.dir, pattern)? {
             let text = fs::read_to_string(&path)
-                .map_err(|error| format!("reading {}: {error}", path.display()))?;
-            let lockfile =
-                parse_lockfile(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+                .map_err(|error| Error::io(format!("reading {}", path.display()), error))?;
+            let lockfile = parse_lockfile(&text)
+                .map_err(|error| Error::state(path.display().to_string(), error))?;
             locked.extend(
-                lockfile_deps(&lockfile).map_err(|error| format!("{}: {error}", path.display()))?,
+                lockfile_deps(&lockfile)
+                    .map_err(|error| Error::state(path.display().to_string(), error))?,
             );
         }
     }
@@ -989,7 +1028,7 @@ struct Requested {
 /// Only the directory before the pattern's first wildcard is walked, so
 /// `inputs/**/Cargo.lock` never looks at the store. The walk is bounded:
 /// [`MAX_DEPTH`] levels and [`MAX_FILES`] files.
-fn expand(dir: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
+fn expand(dir: &Path, pattern: &str) -> Result<Vec<PathBuf>, Error> {
     // The directory before the pattern's first wildcard: `inputs` for
     // `inputs/**/Cargo.lock`, the online directory for `Cargo.lock` or
     // `*/Cargo.lock`. The walk never enters the store that way.
@@ -1011,26 +1050,26 @@ fn expand(dir: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
     let mut considered = 0usize;
     while let Some((directory, depth)) = stack.pop() {
         if depth > MAX_DEPTH {
-            return Err(format!(
+            return Err(Error::Config(format!(
                 "{}: a lockfiles glob goes deeper than {MAX_DEPTH} directories",
                 directory.display()
-            ));
+            )));
         }
         let entries = fs::read_dir(&directory)
-            .map_err(|error| format!("reading {}: {error}", directory.display()))?;
+            .map_err(|error| Error::io(format!("reading {}", directory.display()), error))?;
         for entry in entries {
-            let entry =
-                entry.map_err(|error| format!("reading {}: {error}", directory.display()))?;
+            let entry = entry
+                .map_err(|error| Error::io(format!("reading {}", directory.display()), error))?;
             considered += 1;
             if considered > MAX_FILES {
-                return Err(format!(
+                return Err(Error::Config(format!(
                     "{}: a lockfiles glob considers more than {MAX_FILES} files",
                     directory.display()
-                ));
+                )));
             }
             let kind = entry
                 .file_type()
-                .map_err(|error| format!("reading {}: {error}", entry.path().display()))?;
+                .map_err(|error| Error::io(format!("reading {}", entry.path().display()), error))?;
             if kind.is_dir() {
                 stack.push((entry.path(), depth + 1));
                 continue;
@@ -1041,7 +1080,7 @@ fn expand(dir: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
             let relative = entry
                 .path()
                 .strip_prefix(dir)
-                .map_err(|_| "a path outside the online directory".to_string())?
+                .map_err(|_| Error::Config("a path outside the online directory".to_string()))?
                 .to_string_lossy()
                 .into_owned();
             if crate::glob::matches(pattern, &relative) {
@@ -1080,14 +1119,14 @@ fn refresh_names(
     now: jiff::Timestamp,
     fetcher: &mut impl Fetcher,
     report: &mut Report,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     if let Some(state) = names_state(online, &repository.upstream)? {
         let refresh = repository.names_refresh.0;
         let read_at: jiff::Timestamp = state
             .read_at
             .parse()
-            .map_err(|error| format!("{}: names read_at: {error}", repository.id))?;
-        if crate::online::after(read_at, refresh).is_ok_and(|next| now < next) {
+            .map_err(|error| Error::state(&repository.id, format!("names read_at: {error}")))?;
+        if crate::config::after(read_at, refresh).is_ok_and(|next| now < next) {
             return Ok(());
         }
     }
@@ -1118,13 +1157,11 @@ fn refresh_names(
         return Ok(());
     }
     let mut names = Vec::new();
-    let crates = crate::db_dump::read(body, &mut |name| names.push(name.to_string()))?;
+    let crates = crate::db_dump::read(body, &mut |name| names.push(name.to_string()))
+        .map_err(|error| Error::upstream(crate::db_dump::DUMP_URL, error))?;
     let bytes = agm_src_cargo::names_bytes(&names);
     let hash = Hash::of(&bytes);
-    online
-        .store
-        .insert(&hash, &bytes)
-        .map_err(|error| error.to_string())?;
+    online.store.insert(&hash, &bytes)?;
     save_names_state(
         online,
         &NamesState {
@@ -1144,42 +1181,49 @@ fn refresh_names(
 }
 
 /// The names document of `repository`, when the dump has been read.
-fn names_state(online: &Online, repository: &str) -> Result<Option<NamesState>, String> {
+fn names_state(online: &Online, repository: &str) -> Result<Option<NamesState>, Error> {
     let path = online.names_path(repository);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("reading {}: {error}", path.display())),
+        Err(error) => return Err(Error::io(format!("reading {}", path.display()), error)),
     };
-    let value = cjson::from_cjson(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    let value = cjson::from_cjson(&text)
+        .map_err(|error| Error::state(path.display().to_string(), error))?;
     let object = value
         .as_object()
-        .ok_or_else(|| format!("{}: not a names document", path.display()))?;
+        .ok_or_else(|| Error::state(path.display().to_string(), "not a names document"))?;
     for key in object.keys() {
         if !["agm", "repository", "sha256", "size", "crates", "read_at"].contains(&key.as_str()) {
-            return Err(format!("{}: unknown field {key:?}", path.display()));
+            return Err(Error::state(
+                path.display().to_string(),
+                format!("unknown field {key:?}"),
+            ));
         }
     }
-    let string = |field: &str| -> Result<String, String> {
+    let string = |field: &str| -> Result<String, Error> {
         object
             .get(field)
             .and_then(serde_json::Value::as_str)
             .map(ToString::to_string)
-            .ok_or_else(|| format!("{}: {field} is missing", path.display()))
+            .ok_or_else(|| Error::state(path.display().to_string(), format!("{field} is missing")))
     };
-    let integer = |field: &str| -> Result<u64, String> {
+    let integer = |field: &str| -> Result<u64, Error> {
         object
             .get(field)
             .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| format!("{}: {field} is missing", path.display()))
+            .ok_or_else(|| Error::state(path.display().to_string(), format!("{field} is missing")))
     };
     if string("agm")? != NAMES_FORMAT {
-        return Err(format!("{}: not a {NAMES_FORMAT}", path.display()));
+        return Err(Error::state(
+            path.display().to_string(),
+            format!("not a {NAMES_FORMAT}"),
+        ));
     }
     if string("repository")? != repository {
-        return Err(format!(
-            "{}: the names of another repository",
-            path.display()
+        return Err(Error::state(
+            path.display().to_string(),
+            "the names of another repository",
         ));
     }
     Ok(Some(NamesState {
@@ -1191,7 +1235,7 @@ fn names_state(online: &Online, repository: &str) -> Result<Option<NamesState>, 
 }
 
 /// Write the names document of `repository`.
-fn save_names_state(online: &Online, state: &NamesState, repository: &str) -> Result<(), String> {
+fn save_names_state(online: &Online, state: &NamesState, repository: &str) -> Result<(), Error> {
     let mut object = serde_json::Map::new();
     object.insert(
         "agm".to_string(),
@@ -1211,11 +1255,11 @@ fn save_names_state(online: &Online, state: &NamesState, repository: &str) -> Re
         "read_at".to_string(),
         serde_json::Value::String(state.read_at.clone()),
     );
-    let text =
-        cjson::to_cjson(&serde_json::Value::Object(object)).map_err(|error| error.to_string())?;
+    let text = cjson::to_cjson(&serde_json::Value::Object(object))
+        .map_err(|error| Error::state(repository, error))?;
     let path = online.names_path(repository);
     agm_core::fsio::write_atomic(&path, text.as_bytes())
-        .map_err(|error| format!("writing {}: {error}", path.display()))
+        .map_err(|error| Error::io(format!("writing {}", path.display()), error))
 }
 
 /// One selected version, as the selection document lists it.
@@ -1241,7 +1285,7 @@ fn save_selection(
     online: &Online,
     repository: &str,
     selected: &mut [Selected],
-) -> Result<(), String> {
+) -> Result<(), Error> {
     selected.sort_by(|left, right| {
         left.name
             .cmp(&right.name)
@@ -1280,9 +1324,9 @@ fn save_selection(
                 .collect(),
         ),
     );
-    let text =
-        cjson::to_cjson(&serde_json::Value::Object(object)).map_err(|error| error.to_string())?;
+    let text = cjson::to_cjson(&serde_json::Value::Object(object))
+        .map_err(|error| Error::state(repository, error))?;
     let path = online.selection_path(repository);
     agm_core::fsio::write_atomic(&path, text.as_bytes())
-        .map_err(|error| format!("writing {}: {error}", path.display()))
+        .map_err(|error| Error::io(format!("writing {}", path.display()), error))
 }

@@ -39,8 +39,9 @@ use agm_import::ImportStore;
 use agm_serve::{NodeCache, Response, TreeView};
 use agm_src_http::IndexEntry;
 
-use crate::online::{CONFIG_FILE, Online};
-use crate::online_cmds::{ExportKind, export, plan};
+use agm_online::config::CONFIG_FILE;
+use agm_online::dir::Online;
+use agm_online::release::{ExportKind, export, plan};
 
 const HOST: &str = "index.example";
 const BATCH: usize = 20_000;
@@ -392,7 +393,7 @@ fn scale_check() {
     drop(store);
 
     if let Some(online) = &online {
-        let report = crate::online_gc::gc(online, "2026-12-15T00:00:00Z".parse().unwrap()).unwrap();
+        let report = agm_online::gc::gc(online, "2026-12-15T00:00:00Z".parse().unwrap()).unwrap();
         clock.lap(
             "online gc",
             &format!("{report:?}").chars().take(60).collect::<String>(),
@@ -401,7 +402,12 @@ fn scale_check() {
 }
 
 /// A server answering from a map of URLs, `404` for the rest.
-struct Files(std::collections::BTreeMap<String, Vec<u8>>);
+/// A fake upstream: a body per URL, and the URLs asked for.
+#[derive(Default)]
+struct Files {
+    files: std::collections::BTreeMap<String, Vec<u8>>,
+    asked: Vec<String>,
+}
 
 impl agm_src_http::Fetcher for Files {
     fn get<'a>(
@@ -409,7 +415,8 @@ impl agm_src_http::Fetcher for Files {
         spec: &agm_src_http::FetchSpec,
     ) -> Result<(agm_src_http::Headers, Box<dyn std::io::Read + 'a>), agm_src_http::FetchError>
     {
-        let body = self.0.get(&spec.url).cloned();
+        self.asked.push(spec.url.clone());
+        let body = self.files.get(&spec.url).cloned();
         let headers = agm_src_http::Headers {
             etag: None,
             last_modified: None,
@@ -422,6 +429,97 @@ impl agm_src_http::Fetcher for Files {
             Box::new(std::io::Cursor::new(body.unwrap_or_default())),
         ))
     }
+}
+
+/// B9: the shrunk Debian suites (`crate::shrunk`) sync as the real
+/// ones do, at the real count: the same indexes, every package, each
+/// `pool/` file a minimal `.deb` the view lacks; `InRelease` verifies
+/// against the test key. A test build makes the 107,603 stanzas' `.deb`
+/// files in minutes, a release build in seconds, so it runs as
+/// `scale_check` does: `cargo test --release --bin agm
+/// the_shrunk_suites -- --ignored`, with `AGM_APT_FIXTURES`.
+#[test]
+#[ignore = "a scale test: run it in release, with AGM_APT_FIXTURES"]
+fn the_shrunk_suites_sync_at_the_real_count() {
+    let Some(cache) = std::env::var_os("AGM_APT_FIXTURES") else {
+        eprintln!("skipped: AGM_APT_FIXTURES names no cache (tests/fixtures/fetch.sh)");
+        return;
+    };
+    let cache = std::path::PathBuf::from(cache);
+    let dir = agm_testutil::TestDir::new("apt-shrunk");
+    let key = agm_sign::SigningKey::generate("Shrunk archive <test@example.org>").unwrap();
+    fs::write(dir.join("keyring.asc"), key.certificate_armored().unwrap()).unwrap();
+    let sign = |text: &str| -> Result<(String, Vec<u8>), String> {
+        Ok((
+            key.sign_cleartext(text)
+                .map_err(|error| error.to_string())?,
+            key.sign_detached(text.as_bytes())
+                .map_err(|error| error.to_string())?,
+        ))
+    };
+    let mut archive = Files::default();
+    let mut debs = 0;
+    for (url, local, suite) in [
+        ("https://deb.debian.org/debian", "debian", "trixie"),
+        (
+            "https://deb.debian.org/debian-security",
+            "debian-security",
+            "trixie-security",
+        ),
+    ] {
+        let shrunk =
+            crate::shrunk::shrink(&cache.join(local).join("dists").join(suite), suite, &sign)
+                .unwrap();
+        assert_eq!(
+            shrunk.listed + 3 + shrunk.debs,
+            shrunk.files.len(),
+            "{suite}"
+        );
+        debs += shrunk.debs;
+        eprintln!(
+            "{suite}: {} stanzas, {} .deb files, {} bytes in all",
+            shrunk.stanzas,
+            shrunk.debs,
+            shrunk.files.values().map(Vec::len).sum::<usize>()
+        );
+        for (path, bytes) in shrunk.files {
+            archive.files.insert(format!("{url}/{path}"), bytes);
+        }
+    }
+    fs::write(
+        dir.join(CONFIG_FILE),
+        "[repository.full]\nkind = \"apt\"\nmode = \"full\"\narchives = [\n\
+         { url = \"https://deb.debian.org/debian\", suites = [\"trixie\"] },\n\
+         { url = \"https://deb.debian.org/debian-security\", suites = [\"trixie-security\"] },\n\
+         ]\ncomponents = [\"main\"]\narch = [\"amd64\"]\n\
+         indexes = [\"icons\", \"installer\"]\nkeyring = \"keyring.asc\"\n",
+    )
+    .unwrap();
+    let online = Online::open(&dir).unwrap();
+    let full = online.config.repositories["full"].apt().unwrap().clone();
+    let pending = agm_online::apt::metadata(&online, "full", &[&full], &mut archive).unwrap();
+    let report = pending.report();
+    assert_eq!(report.failed, Vec::<String>::new());
+    let view = &report.views[0];
+    // The real suites give 71,531 packages, and 61 indexes without
+    // `sources` (the real sync test, metadata pinned 2026-12-14): the
+    // shrunk suite makes no source file.
+    assert_eq!((view.suites, view.indexes), (2, 61), "{}", view.summary());
+    assert_eq!(view.packages, 71_531, "{}", view.summary());
+    // The installer's `.udeb` files are made too, and not counted.
+    assert!(debs as u64 > view.packages, "{debs}");
+    let (bytes, missing) = pending.missing(&online).unwrap();
+    // Counted once per SHA-256: a version both suites list is one file.
+    assert!(
+        missing <= view.packages && missing * 100 > view.packages * 95,
+        "{missing}"
+    );
+    assert!(bytes < 100 * view.packages * 10, "{bytes}");
+    assert!(!archive.asked.iter().any(|url| url.contains("/pool/")));
+    eprintln!(
+        "shrunk: {}; the data phase would fetch {missing} files, {bytes} bytes",
+        view.summary()
+    );
 }
 
 /// B11: the shrunk Debian suite (B9) through the whole pipeline at the
@@ -500,8 +598,15 @@ fn shrunk_suite_pipeline() {
     .unwrap();
     let online = Online::open(&online_dir).unwrap();
     let time = "2026-12-14T00:00:00Z";
-    let report =
-        crate::online_cmds::sync(&online, time.parse().unwrap(), &mut Files(files)).unwrap();
+    let report = agm_online::sync::sync(
+        &online,
+        time.parse().unwrap(),
+        &mut Files {
+            files,
+            asked: Vec::new(),
+        },
+    )
+    .unwrap();
     assert_eq!(report.failed, Vec::<String>::new());
     clock.lap(
         "sync (metadata and data)",

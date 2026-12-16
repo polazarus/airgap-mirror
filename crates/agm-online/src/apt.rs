@@ -38,8 +38,10 @@ use agm_core::store::Hash;
 use agm_src_apt::{IndexChoice, Kind, MAX_INDEX, parse_release, select_indexes};
 use agm_src_http::{FetchIndex, Fetcher, IndexEntry};
 
-use crate::online::{AptMode, AptRepository, Online};
-use crate::online_cmds::{UrlJob, UrlResult, sync_url_status, sync_urls};
+use crate::config::{AptMode, AptRepository};
+use crate::dir::Online;
+use crate::error::{Error, FetchFailure};
+use crate::sync::{UrlJob, UrlResult, sync_url_status, sync_urls};
 use crate::upstream::{DistSet, Languages};
 
 /// The format tag of an apt selection document.
@@ -48,7 +50,7 @@ pub(crate) const SELECTION_FORMAT: &str = "apt-selection/2";
 /// What one sync of an apt upstream did: its fetches, once for all its
 /// views, and one line per view.
 #[derive(Debug, Default)]
-pub(crate) struct Report {
+pub struct Report {
     /// Files whose body was fetched.
     pub fetched: u64,
     /// Files the server said were unchanged.
@@ -71,7 +73,7 @@ pub(crate) struct Report {
 
 /// What one sync gave one view.
 #[derive(Debug, Default)]
-pub(crate) struct ViewReport {
+pub struct ViewReport {
     /// The view.
     pub id: String,
     /// Suites synced.
@@ -107,7 +109,7 @@ pub(crate) struct ViewReport {
 impl Report {
     /// The upstream's line.
     #[must_use]
-    pub(crate) fn summary(&self) -> String {
+    pub fn summary(&self) -> String {
         let mut text = format!(
             "{} fetched, {} unchanged, {} already in the store",
             self.fetched, self.unchanged, self.known
@@ -140,7 +142,7 @@ impl Report {
 impl ViewReport {
     /// The view's line.
     #[must_use]
-    pub(crate) fn summary(&self) -> String {
+    pub fn summary(&self) -> String {
         let mut text = format!("{} suites, {} indexes", self.suites, self.indexes);
         if self.packages > 0 {
             let _ = write!(
@@ -228,12 +230,12 @@ struct Run<'a, F: Fetcher> {
     index: FetchIndex,
     /// What each URL asked gave: its hash and size, `None` for a `404`, or
     /// why it failed.
-    asked: BTreeMap<String, Result<Option<(Hash, u64)>, String>>,
+    asked: BTreeMap<String, Result<Option<(Hash, u64)>, Error>>,
     /// Each `dists/<suite>` verified, or why it failed.
-    verified: BTreeMap<String, Result<Verified, String>>,
+    verified: BTreeMap<String, Result<Verified, Error>>,
     /// Each index carried, by its `dists/<suite>/<base>`: the variant
     /// taken, or why none was.
-    carried: BTreeMap<String, Result<File, String>>,
+    carried: BTreeMap<String, Result<File, Error>>,
     report: Report,
 }
 
@@ -243,13 +245,12 @@ struct Run<'a, F: Fetcher> {
 ///
 /// # Errors
 /// As [`metadata`] and [`Pending::data`].
-#[cfg(test)]
-pub(crate) fn sync(
+pub fn sync(
     online: &Online,
     upstream: &str,
     views: &[&AptRepository],
     fetcher: &mut impl Fetcher,
-) -> Result<Report, String> {
+) -> Result<Report, Error> {
     let mut pending = metadata(online, upstream, views, fetcher)?;
     for view in views {
         pending.data(online, &view.id, fetcher)?;
@@ -264,14 +265,14 @@ pub(crate) fn sync(
 /// phase.
 ///
 /// # Errors
-/// Returns the message for stderr when the keyring, the fetch index or the
+/// Returns an error when the keyring, the fetch index or the
 /// store cannot be read, or the fetch index written.
-pub(crate) fn metadata(
+pub fn metadata(
     online: &Online,
     upstream: &str,
     views: &[&AptRepository],
     fetcher: &mut impl Fetcher,
-) -> Result<Pending, String> {
+) -> Result<Pending, Error> {
     let Some(first) = views.first() else {
         return Ok(Pending::default());
     };
@@ -333,20 +334,20 @@ pub(crate) fn metadata(
 
 /// The keyring of `repository`'s upstream, as configured: a path below the
 /// online directory, or absolute; bounded.
-fn read_keyring(online: &Online, repository: &AptRepository) -> Result<Vec<u8>, String> {
+fn read_keyring(online: &Online, repository: &AptRepository) -> Result<Vec<u8>, Error> {
     let path = if repository.keyring.is_absolute() {
         repository.keyring.clone()
     } else {
         online.dir.join(&repository.keyring)
     };
     agm_core::fsio::read_bounded(&path, agm_sign::upstream::MAX_KEYRING as u64)
-        .map_err(|error| format!("keyring {}: {error}", path.display()))
+        .map_err(|error| Error::Config(format!("keyring {}: {error}", path.display())))
 }
 
 /// An apt upstream between the phases (B23): the report so far, and each
 /// view whose metadata is complete, with its suites and `pool/` files.
 #[derive(Default)]
-pub(crate) struct Pending {
+pub struct Pending {
     /// The report so far.
     report: Report,
     /// The views, by id.
@@ -357,12 +358,18 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    /// The report so far: what the metadata phase found.
+    #[must_use]
+    pub fn report(&self) -> &Report {
+        &self.report
+    }
+
     /// The `pool/` files the views list that the store lacks, each counted
     /// once by its SHA-256: their bytes and their number.
     ///
     /// # Errors
-    /// Returns the message for stderr when the store cannot be read.
-    pub(crate) fn missing(&self, online: &Online) -> Result<(u64, u64), String> {
+    /// Returns an error when the store cannot be read.
+    pub fn missing(&self, online: &Online) -> Result<(u64, u64), Error> {
         let mut missing: BTreeMap<&str, u64> = BTreeMap::new();
         for (_, suites) in self.views.values() {
             for file in suites.iter().flat_map(|suite| &suite.pool) {
@@ -385,14 +392,14 @@ impl Pending {
     /// indexes were read.
     ///
     /// # Errors
-    /// Returns the message for stderr when the store cannot be read or the
+    /// Returns an error when the store cannot be read or the
     /// selection written. A view that fails is in the report instead.
-    pub(crate) fn data(
+    pub fn data(
         &mut self,
         online: &Online,
         id: &str,
         fetcher: &mut impl Fetcher,
-    ) -> Result<(), String> {
+    ) -> Result<(), Error> {
         let Some((view, suites)) = self.views.remove(id) else {
             return Ok(());
         };
@@ -408,7 +415,7 @@ impl Pending {
                     continue;
                 }
                 let expected = Hash::from_hex(&file.sha256)
-                    .map_err(|error| format!("{}: {error}", file.path))?;
+                    .map_err(|error| Error::upstream(&file.path, error))?;
                 jobs.push((
                     UrlJob {
                         url: format!("{}/{}", suite.archive, file.path),
@@ -428,11 +435,13 @@ impl Pending {
                     self.report.pool_fetched += 1;
                     self.report.pool_bytes += size;
                 }
-                Err((Some(404), _)) => failed.push(format!(
+                Err(FetchFailure {
+                    status: Some(404), ..
+                }) => failed.push(format!(
                     "{}: 404 Not Found: upstream moved since its indexes were read",
                     job.url
                 )),
-                Err((_, message)) => failed.push(format!("{}: {message}", job.url)),
+                Err(failure) => failed.push(format!("{}: {}", job.url, failure.message)),
             }
         }
         let saved = failed.is_empty();
@@ -452,19 +461,16 @@ impl Pending {
     }
 
     /// The report, once every view had its data phase.
-    pub(crate) fn finish(self) -> Report {
+    #[must_use]
+    pub fn finish(self) -> Report {
         self.report
     }
 }
 
 /// Whether the store holds `file` by its SHA-256, at its size.
-fn in_store(online: &Online, file: &File) -> Result<bool, String> {
-    let hash = Hash::from_hex(&file.sha256).map_err(|error| format!("{}: {error}", file.path))?;
-    Ok(online
-        .store
-        .size(&hash)
-        .map_err(|error| error.to_string())?
-        == Some(file.size))
+fn in_store(online: &Online, file: &File) -> Result<bool, Error> {
+    let hash = Hash::from_hex(&file.sha256).map_err(|error| Error::upstream(&file.path, error))?;
+    Ok(online.store.size(&hash)? == Some(file.size))
 }
 
 /// The `pool/` files of a full view: every file its suites' `Packages`
@@ -476,7 +482,7 @@ fn full(
     suites: &mut [Suite],
     view: &mut ViewReport,
     newest: Option<usize>,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     for suite in suites.iter_mut() {
         let mut sources = Vec::new();
         for file in &suite.files {
@@ -546,11 +552,11 @@ fn full(
 }
 
 /// The text of the index `file`, read from the store and decompressed.
-fn index_text(online: &Online, file: &File, where_: &str) -> Result<String, String> {
-    let hash = Hash::from_hex(&file.sha256).map_err(|error| format!("{}: {error}", file.path))?;
+fn index_text(online: &Online, file: &File, where_: &str) -> Result<String, Error> {
+    let hash = Hash::from_hex(&file.sha256).map_err(|error| Error::upstream(&file.path, error))?;
     let text = agm_src_apt::decompress(&file.path, &blob(online, &hash)?, MAX_INDEX)
-        .map_err(|error| format!("{where_}: {error}"))?;
-    String::from_utf8(text).map_err(|error| format!("{where_}: {error}"))
+        .map_err(|error| Error::upstream(where_, error))?;
+    String::from_utf8(text).map_err(|error| Error::upstream(where_, error))
 }
 
 /// The entries of the `Sources` index `file`, read from the store (B26).
@@ -558,9 +564,9 @@ fn source_entries(
     online: &Online,
     file: &File,
     where_: &str,
-) -> Result<Vec<agm_src_apt::SourceEntry>, String> {
+) -> Result<Vec<agm_src_apt::SourceEntry>, Error> {
     agm_src_apt::parse_sources(&index_text(online, file, where_)?)
-        .map_err(|error| format!("{where_}: {error}"))
+        .map_err(|error| Error::upstream(where_, error))
 }
 
 /// The entries of the `Packages` index `file`, read from the store.
@@ -568,9 +574,9 @@ fn packages(
     online: &Online,
     file: &File,
     where_: &str,
-) -> Result<Vec<agm_src_apt::PackageEntry>, String> {
+) -> Result<Vec<agm_src_apt::PackageEntry>, Error> {
     agm_src_apt::parse_packages(&index_text(online, file, where_)?)
-        .map_err(|error| format!("{where_}: {error}"))
+        .map_err(|error| Error::upstream(where_, error))
 }
 
 impl<F: Fetcher> Run<'_, F> {
@@ -665,7 +671,7 @@ impl<F: Fetcher> Run<'_, F> {
 
     /// `InRelease` of `dists`, verified against the keyring, and `Release`
     /// and `Release.gpg` when served: once per run.
-    fn verify(&mut self, dists: &str) -> Result<Verified, String> {
+    fn verify(&mut self, dists: &str) -> Result<Verified, Error> {
         if let Some(verified) = self.verified.get(dists) {
             return verified.clone();
         }
@@ -674,26 +680,26 @@ impl<F: Fetcher> Run<'_, F> {
         verified
     }
 
-    fn verify_now(&mut self, dists: &str) -> Result<Verified, String> {
+    fn verify_now(&mut self, dists: &str) -> Result<Verified, Error> {
         let mut files = Vec::new();
         let in_release = self
             .fetch(&format!("{dists}/InRelease"))?
-            .ok_or_else(|| "InRelease is not served".to_string())?;
+            .ok_or_else(|| Error::upstream(format!("{dists}/InRelease"), "not served"))?;
         let signed = blob(self.online, &in_release.0)?;
         let (text, _signers) = agm_sign::upstream::verify_cleartext(&signed, &self.keyring)
-            .map_err(|error| format!("InRelease: {error}"))?;
-        let release = parse_release(&text).map_err(|error| format!("InRelease: {error}"))?;
+            .map_err(|error| Error::upstream("InRelease", error))?;
+        let release = parse_release(&text).map_err(|error| Error::upstream("InRelease", error))?;
         files.push(file("InRelease", &in_release));
 
         // `Release` and `Release.gpg`, for clients that ask for them: the
         // same publication as `InRelease`, or the sync is retried.
         if let Some(plain) = self.fetch(&format!("{dists}/Release"))? {
             if blob(self.online, &plain.0)? != text.as_bytes() {
-                return Err(
-                    "Release is not the text InRelease signs: the archive changed during the \
-                     sync; sync again"
-                        .to_string(),
-                );
+                return Err(Error::upstream(
+                    "Release",
+                    "not the text InRelease signs: the archive changed during the sync; sync \
+                     again",
+                ));
             }
             files.push(file("Release", &plain));
             if let Some(signature) = self.fetch(&format!("{dists}/Release.gpg"))? {
@@ -702,7 +708,7 @@ impl<F: Fetcher> Run<'_, F> {
                     text.as_bytes(),
                     &self.keyring,
                 )
-                .map_err(|error| format!("Release.gpg: {error}"))?;
+                .map_err(|error| Error::upstream("Release.gpg", error))?;
                 files.push(file("Release.gpg", &signature));
             }
         }
@@ -711,7 +717,7 @@ impl<F: Fetcher> Run<'_, F> {
 
     /// The first variant of `choice` that is in the store or that upstream
     /// serves, checked against `Release`.
-    fn index_file(&mut self, dists: &str, choice: &IndexChoice) -> Result<File, String> {
+    fn index_file(&mut self, dists: &str, choice: &IndexChoice) -> Result<File, Error> {
         for variant in &choice.variants {
             let listed = File {
                 path: variant.path.clone(),
@@ -723,14 +729,9 @@ impl<F: Fetcher> Run<'_, F> {
             // was asked ahead in this run (B25).
             let url = format!("{dists}/{}", variant.path);
             let hash = Hash::from_hex(&variant.sha256)
-                .map_err(|error| format!("{}: {error}", variant.path))?;
+                .map_err(|error| Error::upstream(&variant.path, error))?;
             if !self.asked.contains_key(&url)
-                && self
-                    .online
-                    .store
-                    .size(&hash)
-                    .map_err(|error| error.to_string())?
-                    == Some(variant.size)
+                && self.online.store.size(&hash)? == Some(variant.size)
             {
                 self.report.known += 1;
                 return Ok(listed);
@@ -739,19 +740,25 @@ impl<F: Fetcher> Run<'_, F> {
                 continue;
             };
             if hash.to_hex() != variant.sha256 || size != variant.size {
-                return Err(format!(
-                    "{}: not the file Release lists (size {size}, listed {})",
-                    variant.path, variant.size
+                return Err(Error::upstream(
+                    &variant.path,
+                    format!(
+                        "not the file Release lists (size {size}, listed {})",
+                        variant.size
+                    ),
                 ));
             }
             return Ok(listed);
         }
-        Err("no variant Release lists is served".to_string())
+        Err(Error::upstream(
+            &choice.base,
+            "no variant Release lists is served",
+        ))
     }
 
     /// Fetch `url` into the store, once per run: its hash and size, or
     /// `None` on a `404`.
-    fn fetch(&mut self, url: &str) -> Result<Option<(Hash, u64)>, String> {
+    fn fetch(&mut self, url: &str) -> Result<Option<(Hash, u64)>, Error> {
         if let Some(asked) = self.asked.get(url) {
             return asked.clone();
         }
@@ -760,7 +767,7 @@ impl<F: Fetcher> Run<'_, F> {
         asked
     }
 
-    fn fetch_now(&mut self, url: &str) -> Result<Option<(Hash, u64)>, String> {
+    fn fetch_now(&mut self, url: &str) -> Result<Option<(Hash, u64)>, Error> {
         let previous = self.index.get(url).cloned();
         let result = sync_url_status(self.online, self.fetcher, previous.as_ref(), url);
         self.record(url, previous, result)
@@ -864,7 +871,7 @@ impl<F: Fetcher> Run<'_, F> {
         url: &str,
         previous: Option<IndexEntry>,
         result: UrlResult,
-    ) -> Result<Option<(Hash, u64)>, String> {
+    ) -> Result<Option<(Hash, u64)>, Error> {
         match result {
             Ok(Some(entry)) => {
                 self.report.fetched += 1;
@@ -875,14 +882,19 @@ impl<F: Fetcher> Run<'_, F> {
             Ok(None) => {
                 self.report.unchanged += 1;
                 let entry =
-                    previous.ok_or_else(|| format!("{url}: unchanged, but never fetched"))?;
+                    previous.ok_or_else(|| Error::state(url, "unchanged, but never fetched"))?;
                 Ok(Some((entry.sha256, entry.size)))
             }
-            Err((Some(404), _)) => {
+            Err(FetchFailure {
+                status: Some(404), ..
+            }) => {
                 self.report.missing_variants += 1;
                 Ok(None)
             }
-            Err((_, error)) => Err(format!("{url}: {error}")),
+            Err(failure) => Err(Error::Fetch(FetchFailure {
+                message: format!("{url}: {}", failure.message),
+                ..failure
+            })),
         }
     }
 }
@@ -897,7 +909,7 @@ fn subset(
     suites: &mut [Suite],
     view: &mut ViewReport,
     report: &mut Report,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     for (set, dist_set) in repository.dist_sets.iter().enumerate() {
         let members: Vec<usize> = (0..suites.len())
             .filter(|&at| suites[at].set == set)
@@ -924,7 +936,7 @@ fn dist_set_subset(
     members: &[usize],
     view: &mut ViewReport,
     report: &mut Report,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     let mut universe = Vec::with_capacity(members.len());
     for suite in members.iter().map(|&at| &suites[at]) {
         let mut entries = Vec::new();
@@ -939,7 +951,7 @@ fn dist_set_subset(
         universe.push(entries);
     }
     let mut closure = agm_src_apt::closure(&universe, &repository.pins)
-        .map_err(|error| format!("{label}: {error}"))?;
+        .map_err(|error| Error::selection(label, error))?;
     let sources = members
         .first()
         .is_some_and(|&first| repository.dist_sets[suites[first].set].indexes.sources);
@@ -990,7 +1002,7 @@ fn build_closure(
     members: &[usize],
     universe: &[Vec<agm_src_apt::PackageEntry>],
     runtime: &agm_src_apt::Closure,
-) -> Result<agm_src_apt::Closure, String> {
+) -> Result<agm_src_apt::Closure, Error> {
     let sources = sources_of(online, suites, members)?;
     let binaries: Vec<&agm_src_apt::PackageEntry> = runtime
         .selected
@@ -998,13 +1010,13 @@ fn build_closure(
         .map(|&(suite, index)| &universe[suite][index])
         .collect();
     let selection = agm_src_apt::select_sources(&binaries, &sources)
-        .map_err(|error| format!("{label}: {error}"))?;
+        .map_err(|error| Error::selection(label, error))?;
     let arch = &repository.dist_sets[suites[members[0]].set].arch;
     let mut groups = Vec::new();
     for &(suite, index) in &selection.selected {
         let entry = &sources[suite][index];
         for (text, names) in
-            agm_src_apt::build_roots(entry, arch).map_err(|error| format!("{label}: {error}"))?
+            agm_src_apt::build_roots(entry, arch).map_err(|error| Error::selection(label, error))?
         {
             groups.push((
                 format!("{} (source): Build-Depends {text}", entry.package),
@@ -1015,7 +1027,7 @@ fn build_closure(
     let mut pins = repository.pins.clone();
     pins.push(BUILD_ESSENTIAL.to_string());
     let mut closure = agm_src_apt::closure_from(universe, &pins, &groups)
-        .map_err(|error| format!("{label}: {error}"))?;
+        .map_err(|error| Error::selection(label, error))?;
     // A dist set without `build-essential` (a vendor's) is reported, not
     // failed: the closure's pins are the configured ones.
     if closure
@@ -1041,7 +1053,7 @@ fn sources_of(
     online: &Online,
     suites: &[Suite],
     members: &[usize],
-) -> Result<Vec<Vec<agm_src_apt::SourceEntry>>, String> {
+) -> Result<Vec<Vec<agm_src_apt::SourceEntry>>, Error> {
     let mut sources = Vec::with_capacity(members.len());
     for suite in members.iter().map(|&at| &suites[at]) {
         let mut entries = Vec::new();
@@ -1070,10 +1082,10 @@ fn subset_sources(
     members: &[usize],
     binaries: &[&agm_src_apt::PackageEntry],
     view: &mut ViewReport,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     let sources = sources_of(online, suites, members)?;
     let selection = agm_src_apt::select_sources(binaries, &sources)
-        .map_err(|error| format!("{label}: {error}"))?;
+        .map_err(|error| Error::selection(label, error))?;
     let mut files = Vec::new();
     for &(suite, index) in &selection.selected {
         let entry = &sources[suite][index];
@@ -1124,12 +1136,11 @@ fn file(path: &str, fetched: &(Hash, u64)) -> File {
 }
 
 /// The bytes of a stored blob.
-fn blob(online: &Online, hash: &Hash) -> Result<Vec<u8>, String> {
+fn blob(online: &Online, hash: &Hash) -> Result<Vec<u8>, Error> {
     online
         .store
-        .get(hash)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("blob {hash} is not in the store"))
+        .get(hash)?
+        .ok_or_else(|| Error::state(format!("blob {hash}"), "not in the store"))
 }
 
 /// Write the selection of `repository` for `agm plan` (B7): its mode, and
@@ -1140,7 +1151,7 @@ fn save_selection(
     repository: &AptRepository,
     suites: &[Suite],
     keyring: &File,
-) -> Result<(), String> {
+) -> Result<(), Error> {
     use serde_json::{Map, Value};
     fn files(files: &[File]) -> Value {
         Value::Array(
@@ -1198,10 +1209,11 @@ fn save_selection(
         "upstream".to_string(),
         Value::String(repository.upstream.clone()),
     );
-    let text = cjson::to_cjson(&Value::Object(object)).map_err(|error| error.to_string())?;
     let path = online.selection_path(&repository.id);
+    let text = cjson::to_cjson(&Value::Object(object))
+        .map_err(|error| Error::state(path.display().to_string(), error))?;
     agm_core::fsio::write_atomic(&path, text.as_bytes())
-        .map_err(|error| format!("writing {}: {error}", path.display()))
+        .map_err(|error| Error::io(format!("writing {}", path.display()), error))
 }
 
 /// The `mode` and `versions` a selection records for `mode`.
@@ -1222,13 +1234,13 @@ fn mode_fields(mode: AptMode) -> (&'static str, Option<u32>) {
 /// path, it must be the one the selection was verified against.
 ///
 /// # Errors
-/// Returns the message for stderr when the selection cannot be read or does
+/// Returns an error when the selection cannot be read or does
 /// not match the configuration, or a file it names is not in the store.
 pub(crate) fn plan(
     online: &Online,
     repository: &AptRepository,
-) -> Result<crate::online_cmds::Built, String> {
-    use crate::online_cmds::{Built, Planned};
+) -> Result<crate::release::Built, Error> {
+    use crate::release::{Built, Planned};
     let path = online.selection_path(&repository.id);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -1238,36 +1250,33 @@ pub(crate) fn plan(
                 repository.id
             )));
         }
-        Err(error) => return Err(format!("reading {}: {error}", path.display())),
+        Err(error) => return Err(Error::io(format!("reading {}", path.display()), error)),
     };
     let where_ = path.display().to_string();
-    let (suites, keyring) =
-        read_selection(&text, repository).map_err(|error| format!("{where_}: {error}"))?;
+    let (suites, keyring) = read_selection(&text, repository)
+        .map_err(|error| Error::plan(&repository.id, format!("{where_}: {error}")))?;
     let bytes = read_keyring(online, repository)?;
     let hash = Hash::of(&bytes);
     if hash.to_hex() != keyring.sha256 {
-        return Err(format!(
-            "{}: the keyring changed since `agm sync` verified the suites; run `agm sync`",
-            repository.id
+        return Err(Error::plan(
+            &repository.id,
+            "the keyring changed since `agm sync` verified the suites; run `agm sync`",
         ));
     }
-    online
-        .store
-        .insert(&hash, &bytes)
-        .map_err(|error| error.to_string())?;
+    online.store.insert(&hash, &bytes)?;
     let planned = agm_src_apt::plan_snapshot(&suites, Some(&keyring))
-        .map_err(|error| format!("{}: {error}", repository.id))?;
+        .map_err(|error| Error::plan(&repository.id, error))?;
     let mut files = Vec::with_capacity(planned.len());
     for file in planned {
-        let hash = Hash::from_hex(&file.sha256).map_err(|error| format!("{where_}: {error}"))?;
-        let held = online
-            .store
-            .size(&hash)
-            .map_err(|error| error.to_string())?;
+        let hash = Hash::from_hex(&file.sha256).map_err(|error| Error::state(&where_, error))?;
+        let held = online.store.size(&hash)?;
         if held != Some(file.size) {
-            return Err(format!(
-                "{}: {} is not in the store; run `agm sync` before `agm plan`",
-                repository.id, file.path
+            return Err(Error::plan(
+                &repository.id,
+                format!(
+                    "{} is not in the store; run `agm sync` before `agm plan`",
+                    file.path
+                ),
             ));
         }
         files.push(agm_core::build::SnapshotFile {
@@ -1464,11 +1473,43 @@ mod tests {
 
     const BASE: &str = "https://archive.example.org/debian";
 
+    /// Every leaf below the tree `tree`, as `(path, hash)`.
+    fn leaves(store: &agm_core::store::Store, tree: Hash) -> Vec<(String, Hash)> {
+        use agm_core::tree::{EntryKind, Node};
+        let mut out = Vec::new();
+        let mut stack = vec![(tree, String::new())];
+        while let Some((hash, prefix)) = stack.pop() {
+            match Node::decode(&store.get(&hash).unwrap().unwrap()).unwrap() {
+                Node::Directory(entries) => {
+                    for entry in entries {
+                        let path = if prefix.is_empty() {
+                            entry.name.clone()
+                        } else {
+                            format!("{prefix}/{}", entry.name)
+                        };
+                        match entry.kind {
+                            EntryKind::Tree => stack.push((entry.hash, path)),
+                            EntryKind::File => out.push((path, entry.hash)),
+                        }
+                    }
+                }
+                Node::Bucket { children, .. } => {
+                    stack.extend(
+                        children
+                            .into_iter()
+                            .map(|child| (child.hash, prefix.clone())),
+                    );
+                }
+            }
+        }
+        out
+    }
+
     /// An online directory with one apt repository of `main` for amd64.
     fn open(tag: &str, extra: &str) -> (agm_testutil::TestDir, Online) {
         let dir = agm_testutil::TestDir::new(&format!("apt-sync-{tag}"));
         fs::write(
-            dir.join(crate::online::CONFIG_FILE),
+            dir.join(crate::config::CONFIG_FILE),
             format!(
                 "[repository.deb]\nkind = \"apt\"\nmode = \"full\"\n\
                  archives = [{{ url = \"{BASE}/\", suites = [\"stable\"] }}]\n\
@@ -1847,9 +1888,9 @@ mod tests {
     #[test]
     fn a_subset_selects_the_closure_of_its_pins() {
         let (dir, online) = open("subset", "");
-        let config = fs::read_to_string(dir.join(crate::online::CONFIG_FILE)).unwrap();
+        let config = fs::read_to_string(dir.join(crate::config::CONFIG_FILE)).unwrap();
         let config = config.replace("mode = \"full\"", "mode = \"subset\"\npins = [\"curl\"]");
-        fs::write(dir.join(crate::online::CONFIG_FILE), &config).unwrap();
+        fs::write(dir.join(crate::config::CONFIG_FILE), &config).unwrap();
         drop(online);
         let online = Online::open(&dir).unwrap();
         let packages = packages_gz();
@@ -1871,7 +1912,7 @@ mod tests {
 
         // A pin the dist set does not have fails, and keeps the selection.
         fs::write(
-            dir.join(crate::online::CONFIG_FILE),
+            dir.join(crate::config::CONFIG_FILE),
             config.replace("[\"curl\"]", "[\"curl\", \"wget\"]"),
         )
         .unwrap();
@@ -1895,12 +1936,12 @@ mod tests {
     fn a_subset_with_sources_carries_the_source_of_each_binary() {
         use std::io::Write as _;
         let (dir, online) = open("subset-sources", "");
-        let config = fs::read_to_string(dir.join(crate::online::CONFIG_FILE)).unwrap();
+        let config = fs::read_to_string(dir.join(crate::config::CONFIG_FILE)).unwrap();
         let config = config.replace(
             "mode = \"full\"",
             "mode = \"subset\"\npins = [\"curl\"]\nindexes = [\"sources\"]",
         );
-        fs::write(dir.join(crate::online::CONFIG_FILE), &config).unwrap();
+        fs::write(dir.join(crate::config::CONFIG_FILE), &config).unwrap();
         drop(online);
         let online = Online::open(&dir).unwrap();
         let mut text = String::new();
@@ -1981,12 +2022,12 @@ mod tests {
     fn a_subset_with_build_deps_carries_what_building_needs() {
         use std::io::Write as _;
         let (dir, online) = open("subset-build-deps", "");
-        let config = fs::read_to_string(dir.join(crate::online::CONFIG_FILE)).unwrap();
+        let config = fs::read_to_string(dir.join(crate::config::CONFIG_FILE)).unwrap();
         let config = config.replace(
             "mode = \"full\"",
             "mode = \"subset\"\npins = [\"curl\"]\nindexes = [\"sources\"]\nbuild_deps = true",
         );
-        fs::write(dir.join(crate::online::CONFIG_FILE), &config).unwrap();
+        fs::write(dir.join(crate::config::CONFIG_FILE), &config).unwrap();
         drop(online);
         let online = Online::open(&dir).unwrap();
         let names = [
@@ -2087,7 +2128,7 @@ mod tests {
         files.push(("main/binary-amd64/Packages.gz", &packages, true));
         let mut archive = suite(&dir, &files);
         serve_pool(&mut archive, &PACKAGES);
-        let report = crate::online_cmds::sync(
+        let report = crate::sync::sync(
             &online,
             "2026-12-15T00:00:00Z".parse().unwrap(),
             &mut archive,
@@ -2140,11 +2181,8 @@ mod tests {
         (dir, online, archive)
     }
 
-    fn sync_all(
-        online: &Online,
-        archive: &mut Archive,
-    ) -> Result<crate::online_cmds::SyncReport, String> {
-        crate::online_cmds::sync(online, "2026-12-15T00:00:00Z".parse().unwrap(), archive)
+    fn sync_all(online: &Online, archive: &mut Archive) -> Result<crate::sync::SyncReport, Error> {
+        crate::sync::sync(online, "2026-12-15T00:00:00Z".parse().unwrap(), archive)
     }
 
     /// [`sync_all`] with a store that has `free` bytes free.
@@ -2152,8 +2190,8 @@ mod tests {
         online: &Online,
         archive: &mut Archive,
         free: u64,
-    ) -> Result<crate::online_cmds::SyncReport, String> {
-        crate::online_cmds::sync_within(
+    ) -> Result<crate::sync::SyncReport, Error> {
+        crate::sync::sync_within(
             online,
             "2026-12-15T00:00:00Z".parse().unwrap(),
             archive,
@@ -2211,7 +2249,7 @@ mod tests {
     fn a_newest_view_plans_the_newest_versions_and_its_keyring() {
         let dir = agm_testutil::TestDir::new("apt-sync-newest");
         fs::write(
-            dir.join(crate::online::CONFIG_FILE),
+            dir.join(crate::config::CONFIG_FILE),
             format!(
                 "[repository.deb]\nkind = \"apt\"\nmode = \"newest\"\nversions = 3\n\
                  archives = [{{ url = \"{BASE}/\", suites = [\"stable\"] }}]\n\
@@ -2234,7 +2272,7 @@ mod tests {
             5,
             "the newest 3 of code and both of code-insiders: {fetched:?}"
         );
-        let lines = crate::online_cmds::plan(&online, "2026-12-16T00:00:00Z").unwrap();
+        let lines = crate::release::plan(&online, "2026-12-16T00:00:00Z").unwrap();
         assert!(
             lines
                 .iter()
@@ -2252,13 +2290,11 @@ mod tests {
         let structural = agm_export::declared_structural(&online.store, root).unwrap();
         let text = String::from_utf8(online.store.get(&root).unwrap().unwrap()).unwrap();
         let document = agm_core::root::Root::from_cjson(&text).unwrap();
-        let mut leaves = Vec::new();
-        crate::static_tree::walk(&online.store, document.tree, &mut leaves, &mut Vec::new())
-            .unwrap();
+        let leaves = leaves(&online.store, document.tree);
         let host = BASE.trim_start_matches("https://");
         let mut planned: Vec<&str> = leaves
             .iter()
-            .filter_map(|(path, _, _)| path.strip_prefix(&format!("{host}/pool/main/c/")))
+            .filter_map(|(path, _)| path.strip_prefix(&format!("{host}/pool/main/c/")))
             .collect();
         planned.sort_unstable();
         assert_eq!(
@@ -2274,20 +2310,24 @@ mod tests {
         // The index is upstream's, listing all 303.
         let index = leaves
             .iter()
-            .find(|(path, _, _)| path.ends_with("/dists/stable/main/binary-amd64/Packages.gz"))
+            .find(|(path, _)| path.ends_with("/dists/stable/main/binary-amd64/Packages.gz"))
             .unwrap();
         assert_eq!(index.1, Hash::of(&packages));
         let keyring = fs::read(dir.join("keyring.asc")).unwrap();
         let leaf = leaves
             .iter()
-            .find(|(path, _, _)| *path == format!("{host}/.agm-keyring"))
+            .find(|(path, _)| *path == format!("{host}/.agm-keyring"))
             .unwrap_or_else(|| panic!("no keyring in {leaves:?}"));
         assert_eq!(leaf.1, Hash::of(&keyring));
         assert!(structural.contains(&leaf.1), "the keyring is structural");
         // A keyring changed since the sync is refused at plan time.
         fs::write(dir.join("keyring.asc"), b"another keyring").unwrap();
-        let error = crate::online_cmds::plan(&online, "2026-12-17T00:00:00Z").unwrap_err();
-        assert!(error.contains("keyring changed"), "{error}");
+        let error = crate::release::plan(&online, "2026-12-17T00:00:00Z").unwrap_err();
+        assert!(
+            matches!(&error, crate::Error::Plan { repository, message }
+                if repository == "deb" && message.contains("keyring changed")),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -2297,7 +2337,7 @@ mod tests {
             full_and_subset("plan", &["curl", "libc6", "base-files", "unrelated"]);
         let report = sync_all(&online, &mut archive).unwrap();
         assert_eq!(report.failed, Vec::<String>::new());
-        let lines = crate::online_cmds::plan(&online, "2026-12-15T00:00:00Z").unwrap();
+        let lines = crate::release::plan(&online, "2026-12-15T00:00:00Z").unwrap();
         assert!(
             lines.iter().any(|line| line.starts_with("deb: #1 ")),
             "{lines:?}"
@@ -2334,7 +2374,7 @@ mod tests {
         );
         let structural = agm_export::declared_structural(&online.store, root).unwrap();
         // Nothing changed upstream: nothing to record.
-        let again = crate::online_cmds::plan(&online, "2026-12-16T00:00:00Z").unwrap();
+        let again = crate::release::plan(&online, "2026-12-16T00:00:00Z").unwrap();
         assert!(
             again.contains(&"deb: unchanged at #1 (1 suites, 4 pool files)".to_string()),
             "{again:?}"
@@ -2436,8 +2476,12 @@ mod tests {
             .map(|name| format!("{name}.deb").len() as u64)
             .sum::<u64>();
         let error = sync_with_free(&online, &mut archive, needed - 1).unwrap_err();
+        assert!(
+            matches!(error, crate::Error::NoSpace { needed: n, free } if n == needed && free == needed - 1),
+            "{error:?}"
+        );
         assert_eq!(
-            error,
+            error.to_string(),
             format!(
                 "the data phase needs {needed} bytes and the store has {} free; nothing was \
                  downloaded past the metadata: free space or narrow the views",
@@ -2457,12 +2501,12 @@ mod tests {
         // security.ubuntu.com, byte for byte (`docs/refs/apt.md` §4.7).
         const OTHER: &str = "https://security.example.org/debian";
         let (dir, online) = open("twice", "");
-        let config = fs::read_to_string(dir.join(crate::online::CONFIG_FILE)).unwrap();
+        let config = fs::read_to_string(dir.join(crate::config::CONFIG_FILE)).unwrap();
         let config = config.replace(
             "suites = [\"stable\"] }]",
             &format!("suites = [\"stable\"] }}, {{ url = \"{OTHER}/\", suites = [\"stable\"] }}]"),
         );
-        fs::write(dir.join(crate::online::CONFIG_FILE), config).unwrap();
+        fs::write(dir.join(crate::config::CONFIG_FILE), config).unwrap();
         drop(online);
         let online = Online::open(&dir).unwrap();
         let mut archive = fixture(&dir);
@@ -2507,7 +2551,7 @@ mod tests {
         };
         let cache = PathBuf::from(cache);
         let keyrings =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/agm-sign/tests/fixtures/upstream");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../agm-sign/tests/fixtures/upstream");
         for (name, archives, keyring) in [
             (
                 "debian",
@@ -2570,7 +2614,7 @@ mod tests {
                  keyring = \"{}\"\n",
                 keyrings.join(keyring).display()
             );
-            fs::write(dir.join(crate::online::CONFIG_FILE), config).unwrap();
+            fs::write(dir.join(crate::config::CONFIG_FILE), config).unwrap();
             let online = Online::open(&dir).unwrap();
             let subset = online.config.repositories["real"].apt().unwrap().clone();
             let full = online.config.repositories["full"].apt().unwrap().clone();
@@ -2597,97 +2641,6 @@ mod tests {
             }
             eprintln!("{name}: the data phase would fetch {missing} files, {bytes} bytes");
         }
-    }
-
-    /// B9: the shrunk Debian suites (`crate::shrunk`) sync as the real
-    /// ones do, at the real count: the same indexes, every package, each
-    /// `pool/` file a minimal `.deb` the view lacks; `InRelease` verifies
-    /// against the test key. A test build makes the 107,603 stanzas' `.deb`
-    /// files in minutes, a release build in seconds, so it runs as
-    /// `scale_check` does: `cargo test --release --bin agm
-    /// the_shrunk_suites -- --ignored`, with `AGM_APT_FIXTURES`.
-    #[test]
-    #[ignore = "a scale test: run it in release, with AGM_APT_FIXTURES"]
-    fn the_shrunk_suites_sync_at_the_real_count() {
-        let Some(cache) = std::env::var_os("AGM_APT_FIXTURES") else {
-            eprintln!("skipped: AGM_APT_FIXTURES names no cache (tests/fixtures/fetch.sh)");
-            return;
-        };
-        let cache = PathBuf::from(cache);
-        let dir = agm_testutil::TestDir::new("apt-shrunk");
-        let key = agm_sign::SigningKey::generate("Shrunk archive <test@example.org>").unwrap();
-        fs::write(dir.join("keyring.asc"), key.certificate_armored().unwrap()).unwrap();
-        let sign = |text: &str| -> Result<(String, Vec<u8>), String> {
-            Ok((
-                key.sign_cleartext(text)
-                    .map_err(|error| error.to_string())?,
-                key.sign_detached(text.as_bytes())
-                    .map_err(|error| error.to_string())?,
-            ))
-        };
-        let mut archive = Archive::default();
-        let mut debs = 0;
-        for (url, local, suite) in [
-            ("https://deb.debian.org/debian", "debian", "trixie"),
-            (
-                "https://deb.debian.org/debian-security",
-                "debian-security",
-                "trixie-security",
-            ),
-        ] {
-            let shrunk =
-                crate::shrunk::shrink(&cache.join(local).join("dists").join(suite), suite, &sign)
-                    .unwrap();
-            assert_eq!(
-                shrunk.listed + 3 + shrunk.debs,
-                shrunk.files.len(),
-                "{suite}"
-            );
-            debs += shrunk.debs;
-            eprintln!(
-                "{suite}: {} stanzas, {} .deb files, {} bytes in all",
-                shrunk.stanzas,
-                shrunk.debs,
-                shrunk.files.values().map(Vec::len).sum::<usize>()
-            );
-            for (path, bytes) in shrunk.files {
-                archive.files.insert(format!("{url}/{path}"), bytes);
-            }
-        }
-        fs::write(
-            dir.join(crate::online::CONFIG_FILE),
-            "[repository.full]\nkind = \"apt\"\nmode = \"full\"\narchives = [\n\
-             { url = \"https://deb.debian.org/debian\", suites = [\"trixie\"] },\n\
-             { url = \"https://deb.debian.org/debian-security\", suites = [\"trixie-security\"] },\n\
-             ]\ncomponents = [\"main\"]\narch = [\"amd64\"]\n\
-             indexes = [\"icons\", \"installer\"]\nkeyring = \"keyring.asc\"\n",
-        )
-        .unwrap();
-        let online = Online::open(&dir).unwrap();
-        let full = online.config.repositories["full"].apt().unwrap().clone();
-        let pending = metadata(&online, "full", &[&full], &mut archive).unwrap();
-        let report = &pending.report;
-        assert_eq!(report.failed, Vec::<String>::new());
-        let view = &report.views[0];
-        // The real suites give 71,531 packages, and 61 indexes without
-        // `sources` (the real sync test, metadata pinned 2026-12-14): the
-        // shrunk suite makes no source file.
-        assert_eq!((view.suites, view.indexes), (2, 61), "{}", view.summary());
-        assert_eq!(view.packages, 71_531, "{}", view.summary());
-        // The installer's `.udeb` files are made too, and not counted.
-        assert!(debs as u64 > view.packages, "{debs}");
-        let (bytes, missing) = pending.missing(&online).unwrap();
-        // Counted once per SHA-256: a version both suites list is one file.
-        assert!(
-            missing <= view.packages && missing * 100 > view.packages * 95,
-            "{missing}"
-        );
-        assert!(bytes < 100 * view.packages * 10, "{bytes}");
-        assert!(!archive.asked.iter().any(|url| url.contains("/pool/")));
-        eprintln!(
-            "shrunk: {}; the data phase would fetch {missing} files, {bytes} bytes",
-            view.summary()
-        );
     }
 
     /// B22: the subset of `curl` of the real suites carries what `apt-get

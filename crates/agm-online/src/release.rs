@@ -1,0 +1,559 @@
+//! `agm plan` and `agm export`: snapshots of the synced views, and the
+//! channel releases that carry them (DESIGN §11.3, "The phase 1a commands").
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use agm_core::build::{SnapshotFile, SnapshotSpec, build_snapshot};
+use agm_core::history::{History, RecordRef, Snapshot};
+use agm_core::root::{Kind, Root};
+use agm_core::store::Hash;
+use agm_core::volume::{Base, Transition, bundle_id};
+use agm_export::media::Media;
+use agm_export::{
+    BuiltVolume, WriteOptions, carried_files, declared_structural, plan_volumes, read_back,
+    write_volume,
+};
+
+use crate::Error;
+use crate::config::Repository;
+use crate::dir::{Online, Release, ReleaseSnapshot};
+
+/// Build the snapshot of each repository's fetch index and record it when
+/// its tree changed (DESIGN §11.3). Returns one line per repository.
+///
+/// # Errors
+/// Returns an error when a fetch index, a history or the
+/// store cannot be read or written, or a snapshot cannot be built.
+pub fn plan(online: &Online, reference_time: &str) -> Result<Vec<String>, Error> {
+    let mut lines = Vec::new();
+    for repository in online.config.repositories.values() {
+        let built = match repository {
+            Repository::Http(http) => plan_http(online, http)?,
+            Repository::Cargo(cargo) => crate::cargo::plan(online, cargo)?,
+            Repository::Apt(apt) => crate::apt::plan(online, apt)?,
+        };
+        let planned = match built {
+            Built::Skip(line) => {
+                lines.push(line);
+                continue;
+            }
+            Built::Go(planned) => planned,
+        };
+        lines.push(record(online, reference_time, repository.id(), planned)?);
+    }
+    Ok(lines)
+}
+
+/// What a repository's planner produced.
+pub enum Built {
+    /// Nothing to plan, with the line that says why.
+    Skip(String),
+    /// The files of the next snapshot, and what identified the upstream.
+    Go(Planned),
+}
+
+/// One repository's files, ready to be a snapshot.
+pub struct Planned {
+    /// The files the snapshot serves.
+    pub files: Vec<agm_core::build::SnapshotFile>,
+    /// Free text identifying the upstream state (DESIGN §3.2).
+    pub upstream_point: String,
+    /// What the plan line adds, such as the URLs not fetched yet.
+    pub note: String,
+    /// The source kind of the snapshot.
+    pub kind: Kind,
+    /// The upstream, when the repository is a view of another (decision
+    /// 38, protocol §3.1); apt always names it, with its suites (B7).
+    pub view: Option<agm_core::root::View>,
+}
+
+/// Plan an `http` repository from its fetch index.
+fn plan_http(online: &Online, http: &crate::config::HttpRepository) -> Result<Built, Error> {
+    let index = online.fetch_index(&http.id)?;
+    let mut files = Vec::new();
+    let mut absent = 0;
+    for url in &http.urls {
+        match index.get(url) {
+            Some(entry) => files.push(SnapshotFile {
+                path: agm_core::url::served_path(url)
+                    .map_err(|error| Error::Config(format!("{}: {error}", http.id)))?
+                    .to_string(),
+                hash: entry.sha256,
+                size: entry.size,
+            }),
+            None => absent += 1,
+        }
+    }
+    if files.is_empty() {
+        return Ok(Built::Skip(format!(
+            "{}: nothing fetched yet; run `agm sync`",
+            http.id
+        )));
+    }
+    Ok(Built::Go(Planned {
+        files,
+        upstream_point: Hash::of(index.to_cjson().as_bytes()).to_hex(),
+        note: if absent > 0 {
+            format!(" ({absent} URLs not fetched yet)")
+        } else {
+            String::new()
+        },
+        kind: Kind::Http,
+        view: None,
+    }))
+}
+
+/// Record the planned snapshot of `id`, or say that nothing changed.
+///
+/// # Errors
+/// Returns [`Error::Plan`] when the history cannot take the snapshot, or
+/// [`Error::Store`] when the store cannot be written.
+pub fn record(
+    online: &Online,
+    reference_time: &str,
+    id: &str,
+    planned: Planned,
+) -> Result<String, Error> {
+    let mut history = online
+        .store
+        .snapshots(id)?
+        .unwrap_or_else(|| History::new(id));
+    let latest = history.latest().cloned();
+    let seq = latest.as_ref().map_or(1, |snapshot| snapshot.seq + 1);
+    let root = build_snapshot(
+        &online.store,
+        &SnapshotSpec {
+            repository: id.to_string(),
+            kind: planned.kind,
+            seq,
+            created: reference_time.to_string(),
+            upstream_point: planned.upstream_point,
+            parent: latest.as_ref().map(|snapshot| snapshot.root),
+            files: planned.files,
+            view: planned.view.clone(),
+        },
+    )
+    .map_err(|error| Error::plan(id, error))?;
+    let unchanged = match &latest {
+        // A new upstream is a new snapshot, even over the same tree: the
+        // site checks it (B20).
+        Some(snapshot) => {
+            let (before, now) = (root_of(online, snapshot.root)?, root_of(online, root)?);
+            before.tree == now.tree && before.view == now.view
+        }
+        None => false,
+    };
+    if unchanged {
+        let seq = latest.map_or(0, |snapshot| snapshot.seq);
+        return Ok(format!("{id}: unchanged at #{seq}{}", planned.note));
+    }
+    history
+        .push_snapshot(Snapshot {
+            seq,
+            root,
+            created: reference_time.to_string(),
+        })
+        .map_err(|error| Error::plan(id, error))?;
+    let mut txn = online.store.begin_write()?;
+    txn.put_snapshots(&history)?;
+    txn.commit()?;
+    Ok(format!("{id}: #{seq} {root}{}", planned.note))
+}
+
+/// The root document `root`.
+fn root_of(online: &Online, root: Hash) -> Result<Root, Error> {
+    let bytes = online
+        .store
+        .get(&root)?
+        .ok_or_else(|| Error::state(format!("the root {root}"), "not in the store"))?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| Error::state(format!("the root {root}"), "not text"))?;
+    Root::from_cjson(text).map_err(|error| Error::state(format!("the root {root}"), error))
+}
+
+/// What `agm export` writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportKind {
+    /// The next release of this channel (protocol §5.6).
+    Channel(String),
+    /// A seed: every repository from nothing.
+    Seed,
+}
+
+/// Write the volumes of a channel release or a seed to `to` (DESIGN
+/// §11.3), read them back, and record what they carried.
+///
+/// With a nonzero `volume_size`, no volume holds more than that many
+/// bytes: transitions are spread over volumes, and one too big for a
+/// volume is split into carry transitions (protocol §5.3). Otherwise
+/// there is one volume.
+///
+/// # Errors
+/// Returns an error when the channel is unknown, nothing
+/// changed, or a volume cannot be planned, written or read back.
+pub fn export(
+    online: &Online,
+    kind: &ExportKind,
+    to: &Path,
+    reference_time: &str,
+    volume_size: u64,
+) -> Result<Vec<BuiltVolume>, Error> {
+    export_to(online, kind, to, reference_time, volume_size, None)
+}
+
+/// [`export`] for a transfer medium (protocol §5.8): the volumes are
+/// checked against its rules before they are written, and no bigger than
+/// it holds. On exFAT and NTFS that is the free space at `to`, so the
+/// export must fit in one volume there.
+///
+/// # Errors
+/// As [`export`], and when a volume would not fit its medium.
+pub fn export_to(
+    online: &Online,
+    kind: &ExportKind,
+    to: &Path,
+    reference_time: &str,
+    volume_size: u64,
+    media: Option<Media>,
+) -> Result<Vec<BuiltVolume>, Error> {
+    let volume_size = media_volume_size(to, volume_size, media)?;
+    let current = latest_snapshots(online)?;
+    let mut releases = None;
+    let mut transitions = Vec::new();
+    // The leaves the kept roots' sources declare structural (protocol §3.3).
+    let mut declared = BTreeSet::new();
+    match kind {
+        ExportKind::Seed => {
+            for (id, snapshot) in &current {
+                transitions.push(transition(
+                    online,
+                    id,
+                    vec![None],
+                    *snapshot,
+                    &mut declared,
+                )?);
+            }
+        }
+        ExportKind::Channel(name) => {
+            let channel = online.config.channels.get(name).ok_or_else(|| {
+                Error::Config(format!("no channel {name:?} in the configuration"))
+            })?;
+            let list = online.releases(name)?;
+            let window = usize::try_from(channel.overlap).unwrap_or(usize::MAX);
+            let previous: Vec<&Release> = list.releases.iter().rev().take(window).collect();
+            for (id, snapshot) in &current {
+                if previous
+                    .first()
+                    .and_then(|release| release.snapshots.get(id))
+                    .is_some_and(|last| last.seq == snapshot.seq)
+                {
+                    continue;
+                }
+                let bases: BTreeMap<u64, Hash> = previous
+                    .iter()
+                    .filter_map(|release| release.snapshots.get(id))
+                    .filter(|base| base.seq < snapshot.seq)
+                    .map(|base| (base.seq, base.root))
+                    .collect();
+                let bases: Vec<Option<Base>> = if bases.is_empty() {
+                    vec![None]
+                } else {
+                    bases
+                        .into_iter()
+                        .map(|(seq, root)| Some(Base { seq, root }))
+                        .collect()
+                };
+                transitions.push(transition(online, id, bases, *snapshot, &mut declared)?);
+            }
+            releases = Some(list);
+        }
+    }
+    if transitions.is_empty() {
+        return Err(Error::Export(match kind {
+            ExportKind::Seed => "no repository has a snapshot yet; run `agm plan`".to_string(),
+            ExportKind::Channel(name) => {
+                format!("nothing changed since the last release of {name}; no volume written")
+            }
+        }));
+    }
+    let bundle = bundle_id(reference_time, &transitions)
+        .map_err(|error| Error::Export(error.to_string()))?;
+    // The plan and the volumes read in one transaction (check C5).
+    let blobs = online.store.reader()?;
+    let mut plans = plan_volumes(
+        &blobs,
+        &bundle,
+        reference_time,
+        transitions,
+        &declared,
+        volume_size,
+    )
+    .map_err(|error| Error::Export(format!("planning the volumes: {error}")))?;
+    // Every volume carries every signed trust statement (protocol §9.3).
+    let trust = crate::statements::carried(&online.dir)?;
+    for plan in &mut plans {
+        plan.trust.clone_from(&trust);
+    }
+    let built = write_volumes(online, plans, to, volume_size, media)?;
+    // The history records each transition whole: carries are only how it
+    // travels (protocol §5.3). The records are written from the volumes
+    // that were just built, so the file list is never held twice.
+    record_transitions(online, &built)?;
+    if let Some(mut list) = releases {
+        list.releases.push(Release {
+            n: list.releases.len() as u64 + 1,
+            created: reference_time.to_string(),
+            bundle,
+            snapshots: current,
+        });
+        online.save_releases(&list)?;
+    }
+    Ok(built)
+}
+
+/// The latest snapshot of each configured repository that has one.
+fn latest_snapshots(online: &Online) -> Result<BTreeMap<String, ReleaseSnapshot>, Error> {
+    let mut current = BTreeMap::new();
+    for id in online.config.repositories.keys() {
+        let history = online.store.snapshots(id)?;
+        if let Some(latest) = history.as_ref().and_then(History::latest) {
+            current.insert(
+                id.clone(),
+                ReleaseSnapshot {
+                    seq: latest.seq,
+                    root: latest.root,
+                },
+            );
+        }
+    }
+    Ok(current)
+}
+
+/// The most bytes per volume: `volume_size` (0: no limit), and no more
+/// than the medium holds (protocol §5.8).
+fn media_volume_size(to: &Path, volume_size: u64, media: Option<Media>) -> Result<u64, Error> {
+    Ok(match media {
+        None => volume_size,
+        Some(media) => {
+            let free = if media.sized_by_free_space() {
+                fs::create_dir_all(to)
+                    .map_err(|error| Error::io(format!("creating {}", to.display()), error))?;
+                free_space(to)?
+            } else {
+                0
+            };
+            let fits = media.volume_bytes(free);
+            if fits == 0 {
+                return Err(Error::Export(format!(
+                    "{} has no room for a volume",
+                    to.display()
+                )));
+            }
+            if volume_size == 0 {
+                fits
+            } else {
+                volume_size.min(fits)
+            }
+        }
+    })
+}
+
+/// The bytes free for an unprivileged user at `path`.
+#[cfg(unix)]
+pub(crate) fn free_space(path: &Path) -> Result<u64, Error> {
+    let stat = nix::sys::statvfs::statvfs(path).map_err(|error| {
+        Error::io(
+            format!("reading the free space of {}", path.display()),
+            std::io::Error::from(error),
+        )
+    })?;
+    #[allow(
+        clippy::useless_conversion,
+        reason = "the field types are u32 on some Unix systems"
+    )]
+    let free = u64::from(stat.blocks_available()).saturating_mul(u64::from(stat.fragment_size()));
+    Ok(free)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn free_space(path: &Path) -> Result<u64, Error> {
+    Err(Error::Export(format!(
+        "cannot read the free space of {} here; give --volume-size",
+        path.display()
+    )))
+}
+
+/// Write each planned volume below `to`, at most `volume_size` bytes
+/// each (0: no limit), and read each back (protocol §5.8).
+fn write_volumes(
+    online: &Online,
+    plans: Vec<agm_export::VolumePlan>,
+    to: &Path,
+    volume_size: u64,
+    media: Option<Media>,
+) -> Result<Vec<BuiltVolume>, Error> {
+    if let Some(media) = media
+        && media.sized_by_free_space()
+        && plans.len() > 1
+    {
+        return Err(Error::Export(format!(
+            "the export needs {} volumes of the free space at {}; export to a directory with \
+             --volume-size and copy each volume to its own medium",
+            plans.len(),
+            to.display()
+        )));
+    }
+    fs::create_dir_all(to)
+        .map_err(|error| Error::io(format!("creating {}", to.display()), error))?;
+    let mut options = WriteOptions {
+        max_volume_bytes: volume_size,
+        ..WriteOptions::default()
+    };
+    if let Some(media) = media {
+        media.apply(&mut options);
+    }
+    // Every blob is read in one transaction (check C5).
+    let blobs = online.store.reader()?;
+    let mut built = Vec::with_capacity(plans.len());
+    for plan in plans {
+        let number = plan.volume;
+        let volume = write_volume(plan, &blobs, to, &options)
+            .map_err(|error| Error::Export(format!("writing volume {number}: {error}")))?;
+        let read = read_back(&volume)
+            .map_err(|error| Error::Export(format!("reading volume {number} back: {error}")))?;
+        if !read.missing.is_empty() || !read.bad.is_empty() {
+            return Err(Error::Export(format!(
+                "volume {number} reads back with {} files missing and {} bad",
+                read.missing.len(),
+                read.bad.len()
+            )));
+        }
+        built.push(volume);
+    }
+    Ok(built)
+}
+
+/// The transition of `id` to `snapshot` from `bases`: `keep` is the
+/// result and the newest base (protocol §5.6), and its files are what
+/// some base lacks (protocol §5.1). The leaves its source declares
+/// structural are left out of its files and added to `declared`.
+fn transition(
+    online: &Online,
+    id: &str,
+    bases: Vec<Option<Base>>,
+    snapshot: ReleaseSnapshot,
+    declared: &mut BTreeSet<Hash>,
+) -> Result<Transition, Error> {
+    let mut keep = vec![snapshot.root];
+    if let Some(Some(newest)) = bases.last() {
+        keep.push(newest.root);
+    }
+    // This transition's own declared leaves decide its payload; the union
+    // over the export is what the volumes carry as structural.
+    let mut own = BTreeSet::new();
+    for root in &keep {
+        own.extend(
+            declared_structural(&online.store, *root)
+                .map_err(|error| Error::Export(format!("{id}: {error}")))?,
+        );
+    }
+    let files = carried_files(&online.store, &keep, &bases, &own)
+        .map_err(|error| Error::Export(format!("{id}: {error}")))?;
+    declared.extend(own);
+    Ok(Transition {
+        repository: id.to_string(),
+        bases,
+        result: Base {
+            seq: snapshot.seq,
+            root: snapshot.root,
+        },
+        keep,
+        needs: Vec::new(),
+        files,
+    })
+}
+
+/// Record the export's transitions in their histories (protocol §4.0).
+fn record_transitions(online: &Online, volumes: &[BuiltVolume]) -> Result<(), Error> {
+    // The transitions of one repository and one result snapshot travel
+    // together: an export writes one transition per repository, and one too
+    // big for a volume is split into carries, which are only how its files
+    // travel (protocol §5.3). The pieces of each are collected in the order
+    // they were written, carries first.
+    let mut groups: BTreeMap<(String, u64), Vec<&Transition>> = BTreeMap::new();
+    for volume in volumes {
+        for transition in &volume.manifest.transitions {
+            groups
+                .entry((transition.repository.clone(), transition.result.seq))
+                .or_default()
+                .push(transition);
+        }
+    }
+    let mut txn = online.store.begin_write()?;
+    for ((repository, _), pieces) in groups {
+        if pieces.len() == 1 {
+            let transition = pieces[0];
+            let tid = transition
+                .tid()
+                .map_err(|error| Error::Export(error.to_string()))?;
+            if online.store.has_transition(&repository, &tid)? {
+                continue;
+            }
+            txn.put_transition(
+                &repository,
+                RecordRef {
+                    bases: &transition.bases,
+                    result: transition.result,
+                    keep: &transition.keep,
+                    tid: &tid,
+                    files: &transition.files,
+                },
+            )
+            .map_err(|error| Error::Export(format!("{repository}: {error}")))?;
+            continue;
+        }
+        // A split transition: its files are the carries' in volume order,
+        // then its own, which a main transition has none of.
+        let main = pieces
+            .iter()
+            .find(|transition| !transition.needs.is_empty())
+            .ok_or_else(|| {
+                Error::Export(format!(
+                    "{repository}: a split transition lost its main piece"
+                ))
+            })?;
+        let mut files = Vec::new();
+        for piece in pieces.iter().filter(|piece| piece.needs.is_empty()) {
+            files.extend(piece.files.iter().cloned());
+        }
+        files.extend(main.files.iter().cloned());
+        let whole = Transition {
+            repository: main.repository.clone(),
+            bases: main.bases.clone(),
+            result: main.result,
+            keep: main.keep.clone(),
+            needs: Vec::new(),
+            files,
+        };
+        let tid = whole
+            .tid()
+            .map_err(|error| Error::Export(error.to_string()))?;
+        if online.store.has_transition(&repository, &tid)? {
+            continue;
+        }
+        txn.put_transition(
+            &repository,
+            RecordRef {
+                bases: &whole.bases,
+                result: whole.result,
+                keep: &whole.keep,
+                tid: &tid,
+                files: &whole.files,
+            },
+        )
+        .map_err(|error| Error::Export(format!("{repository}: {error}")))?;
+    }
+    Ok(txn.commit()?)
+}

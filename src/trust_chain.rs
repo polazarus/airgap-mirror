@@ -1,11 +1,6 @@
-//! Trust statements (protocol §9.3): made and signed online, carried by
-//! every volume, applied offline before the volume's own signatures are
-//! checked.
-//!
-//! Online, `<online>/trust-statements.json` lists every statement since
-//! epoch 1. `agm statement add` appends an unsigned one at the next epoch,
-//! `agm statement sign` adds a signature to it, and `agm export` carries
-//! the statements up to the first unsigned one.
+//! Trust statements (protocol §9.3), offline: applied before the volume's
+//! own signatures are checked. They are made and signed online
+//! (`agm_online::statements`) and carried by every volume.
 //!
 //! Offline, the trust index, the groups and the policy are three files.
 //! A change to them is first written whole to `trust/applying.json` and
@@ -15,150 +10,18 @@
 //! until `agm trust accept-policy`.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use agm_sign::{Chain, SigningKey, Statement, TrustState};
+use agm_sign::{Chain, Statement, TrustState};
 use serde_json::{Map, Value};
 
 use crate::{TRUST_DIR, read_policy, read_trust, save_policy, save_trust};
-
-/// The statement list in the online directory.
-const STATEMENTS_FILE: &str = "trust-statements.json";
-
-/// The format tag of the statement list.
-const STATEMENTS_FORMAT: &str = "trust-statements/1";
 
 /// The journal of a trust change, below [`TRUST_DIR`].
 const JOURNAL_FILE: &str = "applying.json";
 
 /// The statement waiting for the operator, below [`TRUST_DIR`].
 const PENDING_FILE: &str = "pending.json";
-
-// ---- Online ----
-
-fn statements_path(online_dir: &Path) -> PathBuf {
-    online_dir.join(STATEMENTS_FILE)
-}
-
-/// Every statement of the online directory, by epoch.
-///
-/// # Errors
-/// Returns the message for stderr when the list cannot be read or parsed.
-pub(crate) fn statements(online_dir: &Path) -> Result<Vec<Statement>, String> {
-    let path = statements_path(online_dir);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("reading {}: {error}", path.display())),
-    };
-    let value: Value =
-        serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
-    let (Some(STATEMENTS_FORMAT), Some(Value::Array(items)), 2) = (
-        value.get("agm").and_then(Value::as_str),
-        value.get("statements"),
-        value.as_object().map_or(0, Map::len),
-    ) else {
-        return Err(format!(
-            "{}: not a {STATEMENTS_FORMAT} list",
-            path.display()
-        ));
-    };
-    let list = agm_sign::parse_statements(items)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    for (index, statement) in list.iter().enumerate() {
-        if statement.epoch != index as u64 + 1 {
-            return Err(format!(
-                "{}: the epochs must run 1, 2, …; found {}",
-                path.display(),
-                statement.epoch
-            ));
-        }
-    }
-    Ok(list)
-}
-
-fn save_statements(online_dir: &Path, list: &[Statement]) -> Result<(), String> {
-    let items = list
-        .iter()
-        .map(Statement::to_value)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?;
-    let mut object = Map::new();
-    object.insert("agm".to_string(), Value::from(STATEMENTS_FORMAT));
-    object.insert("statements".to_string(), Value::Array(items));
-    let mut text =
-        serde_json::to_string_pretty(&Value::Object(object)).map_err(|error| error.to_string())?;
-    text.push('\n');
-    let path = statements_path(online_dir);
-    agm_core::fsio::write_atomic(&path, text.as_bytes())
-        .map_err(|error| format!("writing {}: {error}", path.display()))
-}
-
-/// Append an unsigned statement at the next epoch, and return it.
-///
-/// # Errors
-/// Returns the message for stderr when the previous statement is not
-/// signed yet, or the statement is incomplete.
-pub(crate) fn add(online_dir: &Path, mut statement: Statement) -> Result<Statement, String> {
-    let mut list = statements(online_dir)?;
-    if list.last().is_some_and(|last| last.sigs.is_empty()) {
-        return Err("the last statement is not signed yet; `agm statement sign` it first".into());
-    }
-    statement.epoch = list.len() as u64 + 1;
-    statement.sigs.clear();
-    statement.signed_body().map_err(|error| error.to_string())?;
-    list.push(statement.clone());
-    save_statements(online_dir, &list)?;
-    Ok(statement)
-}
-
-/// Sign the statement at `epoch` with `key`, once per key.
-///
-/// # Errors
-/// Returns the message for stderr when there is no such statement, the key
-/// signed it already, or the signature file would grow past its bound.
-pub(crate) fn sign(online_dir: &Path, epoch: u64, key: &SigningKey) -> Result<(), String> {
-    let mut list = statements(online_dir)?;
-    let statement = list
-        .iter_mut()
-        .find(|statement| statement.epoch == epoch)
-        .ok_or_else(|| format!("no statement at epoch {epoch}"))?;
-    let body = statement.signed_body().map_err(|error| error.to_string())?;
-    if !statement.sigs.is_empty() {
-        let certificate = key
-            .certificate_armored()
-            .map_err(|error| error.to_string())?;
-        match agm_sign::verify_detached(&statement.sigs, &body, &certificate, &[]) {
-            Ok(_) => return Err(format!("{} signed it already", key.fingerprint())),
-            Err(agm_sign::Error::NotSignedByCertificate) => {}
-            Err(error) => return Err(error.to_string()),
-        }
-    }
-    statement.sigs.extend(
-        key.sign_detached(&body)
-            .map_err(|error| error.to_string())?,
-    );
-    if statement.sigs.len() > agm_sign::MAX_SIGNATURE {
-        return Err(format!(
-            "the signatures would exceed {} bytes",
-            agm_sign::MAX_SIGNATURE
-        ));
-    }
-    save_statements(online_dir, &list)
-}
-
-/// What a volume carries: the statements up to the first unsigned one, as
-/// `volume.json` values.
-///
-/// # Errors
-/// Returns the message for stderr when the list cannot be read.
-pub(crate) fn carried(online_dir: &Path) -> Result<Vec<Value>, String> {
-    statements(online_dir)?
-        .iter()
-        .take_while(|statement| !statement.sigs.is_empty())
-        .map(|statement| statement.to_value().map_err(|error| error.to_string()))
-        .collect()
-}
 
 // ---- Offline ----
 

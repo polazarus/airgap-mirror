@@ -19,8 +19,10 @@ use agm_serve::{Lookup, Response, TreeView};
 use agm_src_http::{FetchSpec, fetch};
 
 use crate::client::HttpFetcher;
-use crate::online::{CONFIG_FILE, Online};
-use crate::online_cmds::{ExportKind, export, plan, sync};
+use agm_online::config::CONFIG_FILE;
+use agm_online::dir::Online;
+use agm_online::release::{ExportKind, export, plan};
+use agm_online::sync::sync;
 
 mod apt_clients;
 
@@ -745,8 +747,8 @@ fn a_key_rotation_travels_in_volumes() {
     // it, and is still signed by the old key.
     let mut add = Statement::new(0, Action::Add);
     add.cert = Some(new.certificate_armored().unwrap());
-    crate::trust_chain::add(&online_dir, add).unwrap();
-    crate::trust_chain::sign(&online_dir, 1, old).unwrap();
+    agm_online::statements::add(&online_dir, add).unwrap();
+    agm_online::statements::sign(&online_dir, 1, old).unwrap();
     new_upstream(&online, &dir, 1, b"one", "2026-12-07T00:00:00Z");
     let week1 = release_unsigned(&online, &dir, 1, "2026-12-07T00:00:00Z");
     crate::test_signing::sign_with(&week1, old);
@@ -757,8 +759,8 @@ fn a_key_rotation_travels_in_volumes() {
     // signed by the new key only.
     let mut revoke = Statement::new(0, Action::Revoke);
     revoke.cert = Some(old.certificate_armored().unwrap());
-    crate::trust_chain::add(&online_dir, revoke).unwrap();
-    crate::trust_chain::sign(&online_dir, 2, &new).unwrap();
+    agm_online::statements::add(&online_dir, revoke).unwrap();
+    agm_online::statements::sign(&online_dir, 2, &new).unwrap();
     new_upstream(&online, &dir, 2, b"two", "2026-12-14T00:00:00Z");
     let week2 = release_unsigned(&online, &dir, 2, "2026-12-14T00:00:00Z");
     crate::test_signing::sign_with(&week2, &new);
@@ -788,20 +790,20 @@ fn a_key_rotation_travels_in_volumes() {
     };
     let mut add = Statement::new(0, Action::Add);
     add.cert = Some(third.certificate_armored().unwrap());
-    crate::trust_chain::add(&online_dir, add).unwrap();
-    crate::trust_chain::sign(&online_dir, 3, &new).unwrap();
+    agm_online::statements::add(&online_dir, add).unwrap();
+    agm_online::statements::sign(&online_dir, 3, &new).unwrap();
     let mut tighten = Statement::new(0, Action::SetPolicy);
     tighten.policy = Some(policy(2));
-    crate::trust_chain::add(&online_dir, tighten).unwrap();
-    crate::trust_chain::sign(&online_dir, 4, &new).unwrap();
+    agm_online::statements::add(&online_dir, tighten).unwrap();
+    agm_online::statements::sign(&online_dir, 4, &new).unwrap();
     let mut loosen = Statement::new(0, Action::SetPolicy);
     loosen.policy = Some(policy(1));
-    crate::trust_chain::add(&online_dir, loosen).unwrap();
+    agm_online::statements::add(&online_dir, loosen).unwrap();
     // Epoch 5 is under the two-signer policy of epoch 4.
-    crate::trust_chain::sign(&online_dir, 5, &new).unwrap();
-    crate::trust_chain::sign(&online_dir, 5, &third).unwrap();
+    agm_online::statements::sign(&online_dir, 5, &new).unwrap();
+    agm_online::statements::sign(&online_dir, 5, &third).unwrap();
     assert!(
-        crate::trust_chain::sign(&online_dir, 5, &third).is_err(),
+        agm_online::statements::sign(&online_dir, 5, &third).is_err(),
         "signed twice"
     );
     new_upstream(&online, &dir, 3, b"three", "2026-12-21T00:00:00Z");
@@ -972,7 +974,7 @@ fn an_export_for_a_medium_is_sized_and_checked_for_it() {
     // A capacity too small for the release's biggest file is refused
     // before anything is written.
     let tiny = Media::Iso { capacity: 1000 };
-    let error = crate::online_cmds::export_to(
+    let error = agm_online::release::export_to(
         &online,
         &kind,
         &dir.join("tiny"),
@@ -981,11 +983,15 @@ fn an_export_for_a_medium_is_sized_and_checked_for_it() {
         Some(tiny),
     )
     .unwrap_err();
-    assert!(error.contains("planning"), "{error}");
+    assert!(matches!(error, agm_online::Error::Export(_)), "{error:?}");
+    assert!(error.to_string().contains("planning"), "{error}");
 
     // A CD holds it; exFAT is sized by the free space at the destination.
-    let cd = Media::parse("iso:cd", crate::online::parse_size).unwrap();
-    let on_cd = crate::online_cmds::export_to(
+    let cd = Media::parse("iso:cd", |size| {
+        agm_online::config::parse_size(size).map_err(|error| error.to_string())
+    })
+    .unwrap();
+    let on_cd = agm_online::release::export_to(
         &online,
         &kind,
         &dir.join("cd"),
@@ -1001,7 +1007,7 @@ fn an_export_for_a_medium_is_sized_and_checked_for_it() {
     assert_eq!((seq(&site), missing(&site)), (1, 0));
 
     // The release is recorded now; a seed always has something to carry.
-    let on_exfat = crate::online_cmds::export_to(
+    let on_exfat = agm_online::release::export_to(
         &online,
         &ExportKind::Seed,
         &dir.join("exfat"),
@@ -1460,7 +1466,7 @@ fn a_cargo_sync_leaves_out_what_a_yanked_dependency_breaks() {
             .cargo()
             .unwrap()
             .clone();
-        let result = crate::cargo_sync::sync(
+        let result = agm_online::cargo::sync(
             &online,
             &[&repository],
             SYNC_TIME.parse().unwrap(),
@@ -1530,7 +1536,7 @@ fn cargo_views_share_one_download(dir: &Path, upstream: &Upstream, alone: u64) {
     .unwrap();
     let online = Online::open(&online_dir).unwrap();
     let report =
-        crate::online_cmds::sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher())
+        agm_online::sync::sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher())
             .unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert_eq!(report.fetched, alone, "{:?}", report.notes);
@@ -1548,7 +1554,7 @@ fn cargo_views_share_one_download(dir: &Path, upstream: &Upstream, alone: u64) {
 
     // B20: the view's root names its upstream (snapshot/2); the upstream's
     // own repository keeps snapshot/1.
-    crate::online_cmds::plan(&online, "2026-12-08T19:47:50Z").unwrap();
+    agm_online::release::plan(&online, "2026-12-08T19:47:50Z").unwrap();
     for (repository, upstream) in [("crates-io", None), ("crates-lock", Some("crates-io"))] {
         let root = online
             .store
@@ -1589,7 +1595,7 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
         .clone();
     let mut fetcher = upstream.fetcher();
 
-    let report = crate::cargo_sync::sync(
+    let report = agm_online::cargo::sync(
         &online,
         &[&repository],
         SYNC_TIME.parse().unwrap(),
@@ -1618,7 +1624,7 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
     // nothing, and finds the crates in the store by their cksum without
     // asking (B19); the dump is inside its refresh window, so it is not
     // read again (A7).
-    let report = crate::cargo_sync::sync(
+    let report = agm_online::cargo::sync(
         &online,
         &[&repository],
         SYNC_TIME.parse().unwrap(),
@@ -1635,7 +1641,7 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
     );
 
     // A6: the snapshot of that selection.
-    let lines = crate::online_cmds::plan(&online, "2026-12-08T19:47:50Z").unwrap();
+    let lines = agm_online::release::plan(&online, "2026-12-08T19:47:50Z").unwrap();
     assert_eq!(lines.len(), 1);
     assert!(lines[0].contains("#1 "), "{lines:?}");
     assert!(lines[0].contains("names from the db dump"), "{lines:?}");
@@ -1656,14 +1662,14 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
     );
 
     // The same inputs and the same store give the same tree: nothing new.
-    let lines = crate::online_cmds::plan(&online, "2026-12-09T00:00:00Z").unwrap();
+    let lines = agm_online::release::plan(&online, "2026-12-09T00:00:00Z").unwrap();
     assert!(lines[0].contains("unchanged at #1"), "{lines:?}");
 
     a_cargo_seed_carries_its_index_as_structural(&online, &dir, root);
 
     // Eight days later the dump is due again (default `names_refresh`).
     let later: jiff::Timestamp = "2026-12-15T00:00:00Z".parse().unwrap();
-    let report = crate::cargo_sync::sync(&online, &[&repository], later, &mut fetcher).unwrap();
+    let report = agm_online::cargo::sync(&online, &[&repository], later, &mut fetcher).unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(report.names, "the dump is read again after eight days");
     let _ = fs::remove_dir_all(&dir);
@@ -2631,7 +2637,7 @@ fn without_a_dump_the_names_come_from_the_index_files() {
         .expect("a cargo repository")
         .clone();
     let mut fetcher = upstream.fetcher();
-    let synced = crate::cargo_sync::sync(
+    let synced = agm_online::cargo::sync(
         &online,
         &[&repository],
         SYNC_TIME.parse().unwrap(),
@@ -2645,7 +2651,7 @@ fn without_a_dump_the_names_come_from_the_index_files() {
         "{:?}",
         synced.notes
     );
-    let lines = crate::online_cmds::plan(&online, SYNC_TIME).unwrap();
+    let lines = agm_online::release::plan(&online, SYNC_TIME).unwrap();
     assert!(lines[0].contains("names from the index files"), "{lines:?}");
     let history = online
         .store
@@ -2772,11 +2778,11 @@ fn an_apt_site_serves_a_dropped_deb_while_the_root_that_had_it_is_kept() {
             })
             .collect();
         let time = format!("2026-12-{:02}T00:00:00Z", 6 + 7 * week);
-        let line = crate::online_cmds::record(
+        let line = agm_online::release::record(
             &online,
             &time,
             "deb",
-            crate::online_cmds::Planned {
+            agm_online::release::Planned {
                 files,
                 upstream_point: format!("week {week}"),
                 note: String::new(),
