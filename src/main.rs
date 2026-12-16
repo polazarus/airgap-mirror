@@ -1078,9 +1078,7 @@ fn run_import(
     }
     // Staged copies of what applied, and volumes that waited too long, go
     // (protocol §6.3 step 8, §6.4).
-    match ImportStore::open(store_dir)
-        .and_then(|store| store.prune_staging(jiff::Timestamp::now(), pending_retention))
-    {
+    match import::end_run(store_dir, jiff::Timestamp::now(), pending_retention) {
         Ok(pruned) if pruned.volumes > 0 => write_stderr(&format!(
             "dropped {} staged volumes older than the pending retention",
             pruned.volumes

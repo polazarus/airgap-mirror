@@ -18,7 +18,6 @@ From [`docs/review-architecture.md`](review-architecture.md). In this order, now
 ### The site store
 
 - [ ] **R63. Import collects the main store.** Protocol §7.4 says each import run ends by removing every main-store blob no kept root reaches, and the operator guide says import runs `agm gc`, but `agm import` only prunes staging: blobs of roots that left `keep` stay until someone runs `agm gc` (found by B27's test, which runs it). Run the collection at the end of each import run that applied a transition, in the same order as `agm gc`, or change both docs if it should stay a separate command. *Done when* a site that moves from snapshot 1 to 3 by two imports no longer holds a blob only 1 reached, without `agm gc`.
-- [ ] **R64. Import prunes its own applied copies.** `agm import` leaves the blobs of the volume it just applied in staging until the next import prunes them (protocol §6.2; seen in C5 and in B11, where the site holds 161 MiB of store and 141 MiB of staging after a full release). For a full apt suite that is a second 150 GB on the site. Decide with protocol §6.3 whether an applied transition's staging copies can go at the end of the run that applies it (a volume still waiting keeps its own), and correct the operator guide's §10 accordingly. *Done when* a site after a full import holds only its store, or the guide gives the reason it does not.
 
 ### The planner, before phase 2c
 
@@ -106,6 +105,10 @@ Each line is one commit; `git log` has the details.
 - **R55** the configuration holds parsed values: `[history]` retentions and cargo's `names_refresh` as `jiff` spans with their defaults applied, an apt upstream's expanded dist sets; no reader falls back to a default; the space check is given the free space (`sync_within`), so the test-only `FREE` hook is gone.
 - **R56** one URL rule, one bounded read, one atomic write, in `agm-core` (`url`, `fsio`): `https://`, a plain lower-case host with no port or user, no query, fragment, space, control character or dot segment (protocol §3.2); the five source crates' `url_without_scheme`, the binary's URL checks, two `read_bounded` and three `write_atomic` use them; cargo and PyPI URLs with a port, and upper-case hosts anywhere, are now refused; `agm-serve`'s module comment corrected.
 - **R57** one description per kind, `agm_core::served`: index host, structural leaves, filtered paths, the overlay's input, payload names and extensions; serving, the static tree, export (structural now decided per path, ready for apt's `dists/`) and the import overlay read it, and one test checks on a stored tree that all four agree for every kind; the crates.io host is written once; `agm-import` uses `agm-src-cargo` without its new `online` feature, so no lockfile parser or `toml` on a site.
+
+### The site store (R63–)
+
+- **R64** import already drops the staging copies of what it applied at the end of each run (protocol §6.3 step 8): B11 had called `import::run` without that end; `import::end_run` is now shared by `agm import` and the scale runs, which assert that staging holds no blob afterwards (B11: site 162 MiB, staging 0), and the operator guide's §10 counts the store plus the largest release during an import.
 
 ### References (R53–)
 

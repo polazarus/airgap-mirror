@@ -180,6 +180,27 @@ struct Collected {
     ignored: u64,
 }
 
+/// End an import run over the store in `store_dir`, after its volumes: drop
+/// the staged volumes older than `retention` at `now`, then every staged
+/// blob no remaining staged volume lists (protocol §6.3 step 8, §6.4).
+///
+/// [`run`] forgets a volume once none of its transitions can apply any
+/// more, so this is what drops the staging copies of what applied: after a
+/// run, staging holds only the volumes still waiting, and their blobs.
+///
+/// # Errors
+/// Returns the message for stderr when the store cannot be opened or
+/// staging cannot be read or pruned.
+pub(crate) fn end_run(
+    store_dir: &Path,
+    now: Timestamp,
+    retention: jiff::SignedDuration,
+) -> Result<agm_import::import::Pruned, String> {
+    ImportStore::open(store_dir)
+        .and_then(|store| store.prune_staging(now, retention))
+        .map_err(|error| error.to_string())
+}
+
 /// Import the volume in `volume_dir` into the store in `store_dir`, and
 /// report what each transition did.
 ///
@@ -1367,6 +1388,21 @@ mod tests {
             assert!(imported.store().contains(&root).expect("contains the root"));
             let verification = imported.verify().expect("verify the store");
             assert!(verification.ok(), "{:?}", verification.problems);
+        }
+
+        // The end of the run drops the staging copies of what applied: the
+        // site holds only its store (protocol §6.3 step 8, R64). The
+        // structural blobs left staging as they were committed; the payload
+        // file's copy is the one left.
+        let now = Timestamp::now();
+        let pruned =
+            super::end_run(&site, now, jiff::SignedDuration::from_hours(24)).expect("end the run");
+        assert_eq!((pruned.volumes, pruned.blobs), (0, 1));
+        {
+            let imported = ImportStore::open(&site).expect("open the site");
+            assert_eq!(imported.staged_volumes().expect("list"), Vec::new());
+            assert_eq!(imported.staged_count().expect("count"), 0);
+            assert!(imported.verify().expect("verify the store").ok());
         }
 
         // A second import of the same volume is a replay: nothing moves and

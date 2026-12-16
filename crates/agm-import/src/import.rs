@@ -106,6 +106,14 @@ impl ImportStore {
         self.staging.contains(hash).unwrap_or(false)
     }
 
+    /// How many blobs staging holds.
+    ///
+    /// # Errors
+    /// Returns an error if the staging store cannot be read.
+    pub fn staged_count(&self) -> Result<u64, Error> {
+        Ok(self.staging.list()?.len() as u64)
+    }
+
     /// Copy `bytes` into staging under `hash`, leaving the main store
     /// untouched.
     ///
@@ -872,6 +880,7 @@ mod tests {
         // volume lists goes.
         let pruned = store.prune_staging(now, retention).unwrap();
         assert_eq!((pruned.volumes, pruned.blobs), (0, 1));
+        assert_eq!(store.staged_count().unwrap(), 1);
         assert!(store.staged(&Hash::of(listed)));
         assert!(!store.staged(&Hash::of(applied)));
         assert_eq!(store.staged_volumes().unwrap().len(), 1);
@@ -880,6 +889,7 @@ mod tests {
         let later = now + jiff::SignedDuration::from_hours(91 * 24);
         let pruned = store.prune_staging(later, retention).unwrap();
         assert_eq!((pruned.volumes, pruned.blobs), (1, 1));
+        assert_eq!(store.staged_count().unwrap(), 0);
         assert!(!store.staged(&Hash::of(listed)));
         assert_eq!(store.staged_volumes().unwrap(), Vec::new());
     }

@@ -294,6 +294,7 @@ fn scale_check() {
     crate::test_signing::trust(&site);
     let report = crate::import::run(&first, &site, true).unwrap();
     assert!(report.ok(), "{:?}", report.notes);
+    end_import(&site);
     if let Some(online) = &online {
         println!("  online store: {:?}", online.store.space().unwrap());
     }
@@ -336,6 +337,7 @@ fn scale_check() {
         );
         let report = crate::import::run(&second, &site, true).unwrap();
         assert!(report.ok(), "{:?}", report.notes);
+        end_import(&site);
         clock.lap("import release #2", "");
     }
 
@@ -524,6 +526,7 @@ fn shrunk_suite_pipeline() {
         .unwrap();
     let imported = crate::import::run(&volume, &site, true).unwrap();
     assert!(imported.ok(), "{:?}", imported.notes);
+    end_import(&site);
     clock.lap(
         "import, full release",
         &format!("site {} MiB", size_mib(&site)),
@@ -580,4 +583,18 @@ fn shrunk_suite_pipeline() {
         size_mib(&site.join(agm_import::import::STORE_DIR)),
         size_mib(&site.join(agm_import::import::STAGING_DIR)),
     );
+}
+
+/// End the import run as `agm import` does, and check that staging holds
+/// no blob afterwards: every volume applied (protocol §6.3 step 8, R64).
+fn end_import(site: &Path) {
+    crate::import::end_run(
+        site,
+        jiff::Timestamp::now(),
+        jiff::SignedDuration::from_hours(90 * 24),
+    )
+    .unwrap();
+    let store = ImportStore::open(site).unwrap();
+    assert_eq!(store.staged_volumes().unwrap(), Vec::new());
+    assert_eq!(store.staged_count().unwrap(), 0, "staging holds no blob");
 }
