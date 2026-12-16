@@ -240,6 +240,72 @@ fn the_complete_sources_parse_and_add_up() {
     }
 }
 
+/// B22, on the complete `main` of each dist set (pinned 2026-12-14). Debian
+/// lists every binary's source, and every `Built-Using` version, 1,717
+/// references of which only as `Extra-Source-Only` stanzas. Ubuntu keeps
+/// older binaries, kernels mostly, beside a newer source version, a few
+/// binaries have their source in another component, and 300 `Built-Using`
+/// versions are gone: all reported, not fetched.
+#[test]
+fn every_binary_finds_its_source_and_stale_built_using_is_reported() {
+    let Some(cache) = std::env::var_os("AGM_APT_FIXTURES") else {
+        eprintln!("skipped: AGM_APT_FIXTURES names no cache (tests/fixtures/fetch.sh)");
+        return;
+    };
+    let cache = PathBuf::from(cache);
+    let read = |path: &Path| {
+        let bytes =
+            std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let name = path.file_name().unwrap().to_str().unwrap();
+        String::from_utf8(decompress(name, &bytes, MAX_INDEX).unwrap()).unwrap()
+    };
+    for (suites, missing, stale) in [
+        (
+            &[
+                "debian/dists/trixie",
+                "debian-security/dists/trixie-security",
+            ][..],
+            0,
+            0,
+        ),
+        (
+            &["ubuntu/dists/resolute", "ubuntu/dists/resolute-security"][..],
+            1958,
+            300,
+        ),
+    ] {
+        let mut binaries = Vec::new();
+        let mut sources = Vec::new();
+        for suite in suites {
+            let dir = cache.join(suite).join("main");
+            for packages in ["binary-amd64/Packages.xz", "binary-all/Packages.xz"] {
+                if dir.join(packages).is_file() {
+                    binaries.extend(parse_packages(&read(&dir.join(packages))).unwrap());
+                }
+            }
+            sources.push(parse_sources(&read(&dir.join("source/Sources.xz"))).unwrap());
+        }
+        let all: Vec<&agm_src_apt::PackageEntry> = binaries.iter().collect();
+        let selection = agm_src_apt::select_sources(&all, &sources).unwrap();
+        println!(
+            "{}: {} binaries, {} source packages, {} sources missing, {} stale Built-Using \
+             (first: {:?})",
+            suites.join(" + "),
+            all.len(),
+            selection.selected.len(),
+            selection.missing.len(),
+            selection.missing_built_using.len(),
+            selection.missing_built_using.first()
+        );
+        assert!(selection.selected.len() > 1000, "{suites:?}");
+        assert_eq!(
+            (selection.missing.len(), selection.missing_built_using.len()),
+            (missing, stale),
+            "{suites:?}"
+        );
+    }
+}
+
 /// The complete metadata of the cache, when there is one: every file
 /// `fetch.sh` kept matches the size and SHA-256 its `InRelease` lists, and
 /// each kind of `docs/refs/apt.md` §4 is there.

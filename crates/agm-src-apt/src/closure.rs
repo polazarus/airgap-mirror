@@ -188,6 +188,8 @@ mod tests {
             sha256: "0".repeat(64),
             size: 1,
             relations,
+            source: String::new(),
+            built_using: String::new(),
         }
     }
 

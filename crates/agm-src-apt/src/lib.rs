@@ -381,6 +381,73 @@ pub struct PackageEntry {
     pub size: u64,
     /// What the subset closure reads (B5): relationships and flags.
     pub relations: Relations,
+    /// The `Source` field as the index spells it: `name` or `name
+    /// (version)`; empty when the source package has the binary's name and
+    /// version (B22). See [`PackageEntry::source`].
+    pub source: String,
+    /// The `Built-Using` field as the index spells it: the source packages,
+    /// each `name (= version)`, whose code the binary includes (B22).
+    pub built_using: String,
+}
+
+impl PackageEntry {
+    /// The source package this binary is built from, as `(name, version)`
+    /// (Debian Policy §5.6.1): the `Source` field, with the binary's own
+    /// version when it gives none, and the binary's name and version when
+    /// there is no field.
+    ///
+    /// # Errors
+    /// Returns [`Error::Malformed`] when the field is not `name` or `name
+    /// (version)`.
+    pub fn source(&self) -> Result<(String, String), Error> {
+        if self.source.is_empty() {
+            return Ok((self.package.clone(), self.version.clone()));
+        }
+        let malformed = Error::Malformed {
+            line: 0,
+            field: "Source",
+            what: "expected `name` or `name (version)`",
+        };
+        match self.source.split_once(' ') {
+            None => Ok((self.source.clone(), self.version.clone())),
+            Some((name, rest)) => {
+                let version = rest
+                    .strip_prefix('(')
+                    .and_then(|rest| rest.strip_suffix(')'))
+                    .filter(|version| !version.is_empty() && !version.contains([' ', '(', ')']))
+                    .ok_or(malformed)?;
+                Ok((name.to_string(), version.to_string()))
+            }
+        }
+    }
+
+    /// The source packages of `Built-Using`, as `(name, version)` (Debian
+    /// Policy §7.8): each item is `name (= version)`.
+    ///
+    /// # Errors
+    /// Returns [`Error::Malformed`] for an item of another form.
+    pub fn built_using(&self) -> Result<Vec<(String, String)>, Error> {
+        let mut sources = Vec::new();
+        for item in self.built_using.split(',').map(str::trim) {
+            if item.is_empty() {
+                continue;
+            }
+            let parsed = item.split_once(" (= ").and_then(|(name, rest)| {
+                let version = rest.strip_suffix(')')?.trim();
+                (!name.is_empty()
+                    && !version.is_empty()
+                    && !name.contains(' ')
+                    && !version.contains(' '))
+                .then(|| (name.to_string(), version.to_string()))
+            });
+            sources.push(parsed.ok_or(Error::Malformed {
+                line: 0,
+                field: "Built-Using",
+                what: "expected `name (= version)` items",
+            })?);
+        }
+        Ok(sources)
+    }
 }
 
 /// The fields of a `Packages` stanza the subset closure reads (B5), as the
@@ -416,6 +483,8 @@ fn package_field(name: &str) -> Option<&'static str> {
         "Provides" => Some("Provides"),
         "Essential" => Some("Essential"),
         "Priority" => Some("Priority"),
+        "Source" => Some("Source"),
+        "Built-Using" => Some("Built-Using"),
         _ => None,
     }
 }
@@ -491,6 +560,8 @@ fn finish_stanza(
         essential: optional("Essential") == "yes",
         priority: optional("Priority"),
     };
+    let source = optional("Source");
+    let built_using = optional("Built-Using");
     Ok(PackageEntry {
         package,
         version,
@@ -499,6 +570,8 @@ fn finish_stanza(
         sha256,
         size,
         relations,
+        source,
+        built_using,
     })
 }
 
@@ -689,6 +762,73 @@ fn source_file(text: &str, line: usize) -> Result<SourceFile, Error> {
         name: name.to_string(),
         sha256: sha256.to_string(),
         size: parse_size(size, line, CHECKSUMS_SHA256)?,
+    })
+}
+
+/// The source packages of a set of binaries (B22).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceSelection {
+    /// The source packages found, as `(suite, index)` into the `sources`
+    /// given, sorted and unique.
+    pub selected: Vec<(usize, usize)>,
+    /// The `Source` of a binary that no `Sources` lists, as `name version
+    /// (source of binary)`, sorted and unique.
+    pub missing: Vec<String>,
+    /// The `Built-Using` versions no `Sources` lists, as `name version
+    /// (built into binary)`, sorted and unique: the suite has moved on
+    /// from them, and `pool/` may not have them either.
+    pub missing_built_using: Vec<String>,
+}
+
+/// The source packages `apt-get source` needs for `binaries`, and those
+/// their `Built-Using` names, looked up by name and exact version in the
+/// `Sources` indexes `sources` (one list per suite, the first suite that
+/// lists a version wins); what none lists is reported, never guessed.
+///
+/// # Errors
+/// Returns [`Error::Malformed`] for a `Source` or `Built-Using` field this
+/// crate cannot read.
+pub fn select_sources(
+    binaries: &[&PackageEntry],
+    sources: &[Vec<SourceEntry>],
+) -> Result<SourceSelection, Error> {
+    let mut by_version: BTreeMap<(&str, &str), (usize, usize)> = BTreeMap::new();
+    for (suite, entries) in sources.iter().enumerate() {
+        for (index, entry) in entries.iter().enumerate() {
+            by_version
+                .entry((entry.package.as_str(), entry.version.as_str()))
+                .or_insert((suite, index));
+        }
+    }
+    let mut selected = std::collections::BTreeSet::new();
+    let mut missing = std::collections::BTreeSet::new();
+    let mut missing_built_using = std::collections::BTreeSet::new();
+    for binary in binaries {
+        let (name, version) = binary.source()?;
+        match by_version.get(&(name.as_str(), version.as_str())) {
+            Some(&found) => {
+                selected.insert(found);
+            }
+            None => {
+                missing.insert(format!("{name} {version} (source of {})", binary.package));
+            }
+        }
+        for (name, version) in binary.built_using()? {
+            match by_version.get(&(name.as_str(), version.as_str())) {
+                Some(&found) => {
+                    selected.insert(found);
+                }
+                None => {
+                    missing_built_using
+                        .insert(format!("{name} {version} (built into {})", binary.package));
+                }
+            }
+        }
+    }
+    Ok(SourceSelection {
+        selected: selected.into_iter().collect(),
+        missing: missing.into_iter().collect(),
+        missing_built_using: missing_built_using.into_iter().collect(),
     })
 }
 
@@ -1209,6 +1349,7 @@ SHA256:
     fn packages_text() -> String {
         format!(
             "Package: libc6
+Source: glibc
 Version: 2.41-12
 Architecture: amd64
 Maintainer: GNU Libc Maintainers <debian-glibc@lists.debian.org>
@@ -1235,6 +1376,62 @@ SHA256: {}
     }
 
     #[test]
+    fn source_and_built_using_are_read_strictly() {
+        let entry = |source: &str, built_using: &str| PackageEntry {
+            package: "libfoo1".to_string(),
+            version: "1:2.0-3+b1".to_string(),
+            architecture: "amd64".to_string(),
+            filename: "pool/main/f/foo/libfoo1.deb".to_string(),
+            sha256: "0".repeat(64),
+            size: 1,
+            relations: Relations::default(),
+            source: source.to_string(),
+            built_using: built_using.to_string(),
+        };
+        let pair = |name: &str, version: &str| (name.to_string(), version.to_string());
+        assert_eq!(entry("", "").source(), Ok(pair("libfoo1", "1:2.0-3+b1")));
+        assert_eq!(entry("foo", "").source(), Ok(pair("foo", "1:2.0-3+b1")));
+        assert_eq!(
+            entry("foo (1:2.0-3)", "").source(),
+            Ok(pair("foo", "1:2.0-3"))
+        );
+        for bad in ["foo ()", "foo 1:2.0-3", "foo (1 2)"] {
+            assert!(entry(bad, "").source().is_err(), "{bad}");
+        }
+        assert_eq!(
+            entry("", "gcc-14 (= 14.2.0-19), rustc-web (= 1.85.0+dfsg1-1)").built_using(),
+            Ok(vec![
+                pair("gcc-14", "14.2.0-19"),
+                pair("rustc-web", "1.85.0+dfsg1-1")
+            ])
+        );
+        assert_eq!(entry("", "").built_using(), Ok(vec![]));
+        for bad in ["gcc-14 (>= 14)", "gcc-14", "gcc-14 (= )"] {
+            assert!(entry("", bad).built_using().is_err(), "{bad}");
+        }
+        // A binNMU's source has its own version; missing ones are reported.
+        let source = |package: &str, version: &str| SourceEntry {
+            package: package.to_string(),
+            version: version.to_string(),
+            directory: format!("pool/main/{package}"),
+            files: Vec::new(),
+        };
+        let sources = vec![
+            vec![source("foo", "1:2.0-3"), source("gcc-14", "14.2.0-19")],
+            vec![source("foo", "1:2.0-3")],
+        ];
+        let binary = entry("foo (1:2.0-3)", "gcc-14 (= 14.2.0-19), gcc-13 (= 13.3.0-1)");
+        let other = entry("bar", "");
+        let selection = select_sources(&[&binary, &other, &binary], &sources).unwrap();
+        assert_eq!(selection.selected, [(0, 0), (0, 1)]);
+        assert_eq!(selection.missing, ["bar 1:2.0-3+b1 (source of libfoo1)"]);
+        assert_eq!(
+            selection.missing_built_using,
+            ["gcc-13 13.3.0-1 (built into libfoo1)"]
+        );
+    }
+
+    #[test]
     fn parses_a_packages_index_with_two_stanzas() {
         let packages = parse_packages(&packages_text()).expect("the index parses");
         assert_eq!(packages.len(), 2);
@@ -1251,7 +1448,17 @@ SHA256: {}
                     depends: "libcrypt1 (>= 1:4.4.10-10)".to_string(),
                     ..Relations::default()
                 },
+                source: "glibc".to_string(),
+                built_using: String::new(),
             }
+        );
+        assert_eq!(
+            packages[0].source(),
+            Ok(("glibc".to_string(), "2.41-12".to_string()))
+        );
+        assert_eq!(
+            packages[1].source(),
+            Ok(("bash".to_string(), "5.2.37-2".to_string()))
         );
         assert_eq!(packages[1].package, "bash");
         assert_eq!(packages[1].architecture, "all");

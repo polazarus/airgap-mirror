@@ -85,13 +85,21 @@ pub(crate) struct ViewReport {
     pub packages: u64,
     /// Their size in bytes.
     pub package_bytes: u64,
-    /// In full mode, with `sources`: the files of every source package its
-    /// `Sources` indexes list (B26), once each.
+    /// With `sources`: the files of every source package its `Sources`
+    /// indexes list in full mode (B26), of the source packages of the
+    /// selected binaries and their `Built-Using` in subset mode (B22),
+    /// once each.
     pub sources: u64,
     /// Their size in bytes.
     pub source_bytes: u64,
     /// In subset mode: relationships nothing in the dist set satisfies.
     pub unresolved: Vec<String>,
+    /// In subset mode, with `sources`: source packages of selected
+    /// binaries that no `Sources` of the dist set lists (B22).
+    pub missing_sources: Vec<String>,
+    /// In subset mode, with `sources`: `Built-Using` versions no `Sources`
+    /// of the dist set lists any more (B22), reported, not fetched.
+    pub missing_built_using: Vec<String>,
     /// Whether its selection was written: none of its suites failed.
     pub saved: bool,
 }
@@ -157,6 +165,18 @@ impl ViewReport {
                 self.unresolved.len(),
                 self.unresolved[0]
             );
+        }
+        for (missing, what) in [
+            (&self.missing_sources, "source packages"),
+            (&self.missing_built_using, "Built-Using versions"),
+        ] {
+            if let Some(first) = missing.first() {
+                let _ = write!(
+                    text,
+                    ", {} {what} no Sources lists (first: {first})",
+                    missing.len()
+                );
+            }
         }
         if !self.saved {
             text.push_str("; failed, its selection is unchanged");
@@ -889,6 +909,77 @@ fn dist_set_subset(
         });
     }
     view.unresolved.extend(closure.unresolved);
+    let sources = members
+        .first()
+        .is_some_and(|&first| repository.dist_sets[suites[first].set].indexes.sources);
+    if sources {
+        let binaries: Vec<&agm_src_apt::PackageEntry> = closure
+            .selected
+            .iter()
+            .map(|&(suite, index)| &universe[suite][index])
+            .collect();
+        subset_sources(online, label, suites, members, &binaries, view)?;
+    }
+    Ok(())
+}
+
+/// The source packages of a subset's binaries `binaries` and of their
+/// `Built-Using` (B22, DESIGN §7.3), looked up in the `Sources` indexes of
+/// the dist set's suites at `members`, every component the view carries:
+/// their files join the suite that lists them; what none lists is
+/// reported.
+fn subset_sources(
+    online: &Online,
+    label: &str,
+    suites: &mut [Suite],
+    members: &[usize],
+    binaries: &[&agm_src_apt::PackageEntry],
+    view: &mut ViewReport,
+) -> Result<(), String> {
+    let mut sources = Vec::with_capacity(members.len());
+    for suite in members.iter().map(|&at| &suites[at]) {
+        let mut entries = Vec::new();
+        for file in suite
+            .files
+            .iter()
+            .filter(|file| file.index == Some(Kind::Sources))
+        {
+            let where_ = format!("{}/dists/{}/{}", suite.archive, suite.name, file.path);
+            entries.extend(source_entries(online, file, &where_)?);
+        }
+        sources.push(entries);
+    }
+    let selection = agm_src_apt::select_sources(binaries, &sources)
+        .map_err(|error| format!("{label}: {error}"))?;
+    let mut files = Vec::new();
+    for &(suite, index) in &selection.selected {
+        let entry = &sources[suite][index];
+        for source in &entry.files {
+            files.push((
+                members[suite],
+                File {
+                    path: entry.path(source),
+                    sha256: source.sha256.clone(),
+                    size: source.size,
+                    index: None,
+                },
+            ));
+        }
+    }
+    // A file shared by two source versions (an `.orig.tar`) counts once.
+    files.sort_by(|left, right| (left.0, &left.1.path).cmp(&(right.0, &right.1.path)));
+    files.dedup();
+    let mut counted = std::collections::BTreeSet::new();
+    for (at, file) in files {
+        if counted.insert(file.path.clone()) {
+            view.sources += 1;
+            view.source_bytes += file.size;
+        }
+        suites[at].pool.push(file);
+    }
+    view.missing_sources.extend(selection.missing);
+    view.missing_built_using
+        .extend(selection.missing_built_using);
     Ok(())
 }
 
@@ -1597,6 +1688,92 @@ mod tests {
         );
     }
 
+    /// B22: with `sources`, a subset carries the source package of each
+    /// selected binary and of its `Built-Using`, by the `Source` field or
+    /// the binary's own name and version; what no `Sources` lists is
+    /// reported, never fetched.
+    #[test]
+    fn a_subset_with_sources_carries_the_source_of_each_binary() {
+        use std::io::Write as _;
+        let (dir, online) = open("subset-sources", "");
+        let config = fs::read_to_string(dir.join(crate::online::CONFIG_FILE)).unwrap();
+        let config = config.replace(
+            "mode = \"full\"",
+            "mode = \"subset\"\npins = [\"curl\"]\nindexes = [\"sources\"]",
+        );
+        fs::write(dir.join(crate::online::CONFIG_FILE), &config).unwrap();
+        drop(online);
+        let online = Online::open(&dir).unwrap();
+        let mut text = String::new();
+        for (name, extra) in [
+            (
+                "curl",
+                "Source: hello (2.10-3)\nDepends: libc6\n\
+                 Built-Using: hello (= 2.10-3), gcc-14 (= 14.2.0-19)\n",
+            ),
+            ("libc6", ""),
+            ("unrelated", "Source: hello (2.10-3)\n"),
+        ] {
+            let body = format!("{name}.deb");
+            let _ = write!(
+                text,
+                "Package: {name}\nVersion: 1.0-1\nArchitecture: amd64\n{extra}\
+                 Filename: pool/main/{name}_1.0-1_amd64.deb\nSize: {}\nSHA256: {}\n\n",
+                body.len(),
+                Hash::of(body.as_bytes()).to_hex()
+            );
+        }
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(text.as_bytes()).unwrap();
+        let packages = encoder.finish().unwrap();
+        let sources = xz(sources_text().as_bytes());
+        let mut archive = suite(
+            &dir,
+            &[
+                ("main/binary-amd64/Packages.gz", &packages, true),
+                ("main/source/Sources.xz", &sources, true),
+            ],
+        );
+        serve_pool(&mut archive, &["curl", "libc6"]);
+        for (name, body) in SOURCE_FILES {
+            archive
+                .files
+                .insert(format!("{BASE}/pool/main/h/hello/{name}"), body.to_vec());
+        }
+        let repository = online.config.repositories["deb"].apt().unwrap().clone();
+        let report = sync_one(&online, &repository, &mut archive);
+        assert_eq!(report.failed, Vec::<String>::new());
+        let view = &report.views[0];
+        assert_eq!((view.packages, view.sources), (2, 2), "{}", view.summary());
+        assert_eq!(view.missing_sources, ["libc6 1.0-1 (source of libc6)"]);
+        assert_eq!(
+            view.missing_built_using,
+            ["gcc-14 14.2.0-19 (built into curl)"]
+        );
+        assert!(
+            view.summary().contains(
+                "1 Built-Using versions no Sources lists (first: gcc-14 14.2.0-19 (built into curl))"
+            ),
+            "{}",
+            view.summary()
+        );
+        assert_eq!(
+            selected_pool(&online, "deb"),
+            [
+                "pool/main/curl_1.0-1_amd64.deb",
+                "pool/main/h/hello/hello_2.10-3.dsc",
+                "pool/main/h/hello/hello_2.10.orig.tar.gz",
+                "pool/main/libc6_1.0-1_amd64.deb",
+            ]
+        );
+        assert!(
+            archive
+                .asked
+                .iter()
+                .any(|url| url.ends_with("/pool/main/h/hello/hello_2.10-3.dsc"))
+        );
+    }
+
     /// The `files` of each suite of a selection, by archive and suite.
     fn selected_files(online: &Online, view: &str) -> Vec<serde_json::Value> {
         let text = fs::read_to_string(online.selection_path(view)).unwrap();
@@ -2010,7 +2187,7 @@ mod tests {
             assert!(report.views[1].packages > 10 * report.views[0].packages);
             // B26: with `sources`, the full view lists every source file.
             assert!(report.views[1].sources > 1000, "{name}");
-            assert_eq!(report.views[0].sources, 0, "{name}: subset sources are B22");
+            curl_subset_has_its_sources(name, &pending);
             let (bytes, missing) = pending.missing(&online).unwrap();
             assert!(missing >= report.views[1].packages / 2 && bytes > 0);
             assert!(!archive.asked.iter().any(|url| url.contains("/pool/")));
@@ -2019,6 +2196,37 @@ mod tests {
             }
             eprintln!("{name}: the data phase would fetch {missing} files, {bytes} bytes");
         }
+    }
+
+    /// B22: the subset of `curl` of the real suites carries what `apt-get
+    /// source` asks for each binary of the closure, nothing missing: every
+    /// file of `curl`'s source package among them.
+    fn curl_subset_has_its_sources(name: &str, pending: &Pending) {
+        let subset = &pending.report.views[0];
+        assert!(subset.sources > 10, "{name}: {}", subset.summary());
+        assert_eq!(subset.missing_sources, Vec::<String>::new(), "{name}");
+        let has = |path: &Path, extension: &str| path.extension().is_some_and(|e| e == extension);
+        let curl_source: Vec<&Path> = pending.views["real"]
+            .1
+            .iter()
+            .flat_map(|suite| suite.pool.iter().map(|file| Path::new(&file.path)))
+            .filter(|path| {
+                path.to_str()
+                    .is_some_and(|text| text.contains("/c/curl/curl_"))
+                    && !has(path, "deb")
+            })
+            .collect();
+        assert!(
+            curl_source.iter().any(|path| has(path, "dsc"))
+                && curl_source.iter().any(|path| path
+                    .to_str()
+                    .is_some_and(|text| text.contains(".orig.tar."))),
+            "{name}: {curl_source:?}"
+        );
+        eprintln!(
+            "{name}: the curl subset's sources: {} files, {} bytes; missing Built-Using: {:?}",
+            subset.sources, subset.source_bytes, subset.missing_built_using
+        );
     }
 
     /// Every file below `dir`.
