@@ -978,6 +978,8 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 - **real package count, tiny payloads:** a *shrunk suite*, made by a test tool from a suite's real metadata, with every `pool/` file replaced by a minimal valid `.deb` and the indexes rewritten and signed with a test key. Full mode runs on it at the real count of packages and index files;
 - **full size:** never on a test machine (decision 28). The disk a full suite needs is computed from the shrunk suite's counts and the suite's measured `pool/` size, and the operator guide states it.
 
+*Shrunk suite (B9, 2026-12-16): `src/shrunk.rs`, a test tool.* From the B3 cache, Debian `trixie` + `trixie-security` main amd64 shrink to 107,603 `Packages` stanzas and 72,771 minimal `.deb` files (the installer's `.udeb` files among them), each about 580 bytes, which `dpkg-deb` reads: 179 MB with the kept indexes. A full view's metadata phase over it finds the real counts, 61 indexes (without `sources`: no source file is made) and 71,531 packages, and its data phase would fetch 70,350 files, 41.5 MB, where the real suite has 160 GB. Making the `.deb` files takes about 15 s in a release build and several minutes in a test build, so that test is ignored by default and run in release: `cargo test --release --bin agm the_shrunk_suites -- --ignored`, with `AGM_APT_FIXTURES`. The tool takes the signer as a parameter: `agm`'s own keys are ML-DSA+Ed25519, which apt's verifier may not take (B10).
+
 The phase:
 
 - Debian then Ubuntu, multi-host dist sets; `InRelease` checked on the fetch host; every index kind the study keeps; grace period; `agm holes --affected`;

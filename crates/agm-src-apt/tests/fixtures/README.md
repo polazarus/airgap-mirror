@@ -52,3 +52,7 @@ Sizes on 2026-12-14, 110 files in 63 s:
 | Ubuntu `resolute-security` | 35 MB | `Contents-amd64.gz` 34.8 MB |
 
 Ubuntu's `main` alone is small (`Packages.xz` 1.5 MB, DEP-11 0.4 MB, `Translation-en` 0.5 MB); its `Contents` is not per component, so a mirror of `main` that keeps `contents` carries every component's, in every pocket.
+
+## The shrunk suite
+
+`src/shrunk.rs` (B9) makes a full repository at the real package count from this cache: every `pool/` file a minimal `.deb`, `Packages` rewritten, `Release` regenerated and signed by the test's key. It needs `AGM_APT_FIXTURES` and runs in release: `cargo test --release --bin agm the_shrunk_suites -- --ignored`. The cache leaves out Debian's `Contents-source` (95 MB, B21).

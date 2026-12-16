@@ -35,6 +35,8 @@ mod online_gc;
 mod online_verify;
 #[cfg(test)]
 mod scale;
+#[cfg(test)]
+mod shrunk;
 mod site;
 mod static_tree;
 #[cfg(test)]
