@@ -339,6 +339,42 @@ fn the_real_suites_select_the_kinds_of_the_study() {
         ]
     );
     eprintln!("debian, every kind: {:?}", count(&debian, every));
+    // B21: `Contents-source` with `contents` and `sources`, not with one.
+    let source_contents = |optional| {
+        select_indexes(
+            &debian,
+            &["main".to_string()],
+            &["amd64".to_string()],
+            optional,
+        )
+        .into_iter()
+        .filter(|choice| choice.kind == Kind::ContentsSource)
+        .map(|choice| (choice.base, choice.variants[0].path.clone()))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        source_contents(every),
+        [(
+            "main/Contents-source".to_string(),
+            "main/Contents-source.gz".to_string()
+        )]
+    );
+    for one in [
+        OptionalKinds {
+            contents: true,
+            ..OptionalKinds::default()
+        },
+        OptionalKinds {
+            sources: true,
+            ..OptionalKinds::default()
+        },
+    ] {
+        assert_eq!(source_contents(one), []);
+    }
+    assert_eq!(
+        agm_src_apt::listed_index(&debian, "main/Contents-source.gz").map(|listed| listed.kind),
+        Some(Kind::ContentsSource)
+    );
     let ubuntu = release(&fixtures().join("ubuntu/dists/resolute"));
     assert_eq!(
         count(&ubuntu, OptionalKinds::default()),
@@ -361,7 +397,7 @@ fn the_real_suites_select_the_kinds_of_the_study() {
         let first = &choice.variants[0].path;
         let expected = match choice.kind {
             Kind::Translation if !choice.base.ends_with("-en") => ".bz2",
-            Kind::Contents | Kind::Icons => ".gz",
+            Kind::Contents | Kind::ContentsSource | Kind::Icons => ".gz",
             Kind::Installer if !first.contains("debian-installer") => "",
             _ => ".xz",
         };

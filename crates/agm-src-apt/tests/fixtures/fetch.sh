@@ -36,7 +36,9 @@ fetch_suite() {
         # main only (Ubuntu also lists Contents at the top of the suite)
         $3 !~ /^main\// && $3 !~ /^Contents-/ { next }
         $3 ~ /[.]diff\/|\/by-hash\// { next }
-        # every architecture a path names must be amd64 or all
+        # every architecture a path names must be amd64 or all; this also
+        # leaves out Debian's Contents-source (95 MB for main, B21), so the
+        # sync test runs Debian without `contents`
         {
             rest = $3; keep = 1
             while (match(rest, /(binary|Contents|Components|Commands|installer)-(udeb-)?[a-z0-9]+/)) {

@@ -1977,10 +1977,18 @@ mod tests {
                     );
                 }
             }
+            // The cache leaves out Debian's `Contents-source`, 95 MB, which
+            // `contents` with `sources` selects (B21, `fetch.sh`): Debian
+            // runs without `contents`, Ubuntu, which lists none, with it.
+            let indexes = if name == "debian" {
+                "\"sources\", \"icons\", \"installer\""
+            } else {
+                "\"sources\", \"contents\", \"icons\", \"installer\""
+            };
             let _ = write!(
                 config,
                 "]\ncomponents = [\"main\"]\narch = [\"amd64\"]\n\
-                 indexes = [\"sources\", \"contents\", \"icons\", \"installer\"]\n\
+                 indexes = [{indexes}]\n\
                  keyring = \"{}\"\n",
                 keyrings.join(keyring).display()
             );

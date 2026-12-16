@@ -67,6 +67,9 @@ pub enum Kind {
     /// `<component>/Contents-<arch>`, or `Contents-<arch>` at the top of
     /// the suite as Ubuntu has it.
     Contents,
+    /// `<component>/Contents-source`: apt-file's `Contents-dsc` target,
+    /// for `deb-src` lines (B21). Debian lists it; Ubuntu does not.
+    ContentsSource,
     /// `<component>/dep11/icons-<size>.tar`.
     Icons,
     /// The installer's indexes.
@@ -85,6 +88,8 @@ impl Kind {
             Kind::Cnf => "cnf",
             Kind::Sources => "sources",
             Kind::Contents => "contents",
+            // Both are needed: `indexes` takes the two names.
+            Kind::ContentsSource => "contents,sources",
             Kind::Icons => "icons",
             Kind::Installer => "installer",
         }
@@ -97,6 +102,7 @@ impl Kind {
             Kind::Packages | Kind::Translation | Kind::Dep11 | Kind::Cnf => true,
             Kind::Sources => optional.sources,
             Kind::Contents => optional.contents,
+            Kind::ContentsSource => optional.contents && optional.sources,
             Kind::Icons => optional.icons,
             Kind::Installer => optional.installer,
         }
@@ -273,6 +279,9 @@ fn classify(base: &str, components: &[String], architectures: &[String]) -> Opti
     if rest == "source/Sources" {
         return Some(Kind::Sources);
     }
+    if rest == "Contents-source" {
+        return Some(Kind::ContentsSource);
+    }
     if let Some(arch) = rest.strip_prefix("Contents-udeb-") {
         return arch_ok(arch).then_some(Kind::Installer);
     }
@@ -399,6 +408,7 @@ mod tests {
                 "Contents-amd64",
                 "main/Contents-all",
                 "main/Contents-amd64",
+                "main/Contents-source",
                 "main/Contents-udeb-amd64",
                 "main/binary-all/Packages",
                 "main/debian-installer/binary-amd64/Packages",
