@@ -1,0 +1,70 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: Oracle Corporation
+Label: Oracle Corporation
+Codename: trixie
+Date: Tue, 15 Dec 2026 07:24:10 UTC
+Architectures: amd64
+Components: non-free contrib
+MD5Sum:
+ d41d8cd98f00b204e9800998ecf8427e 0 non-free/binary-amd64/Packages
+ 7029066c27ac6f5ef18d660d5741979a 20 non-free/binary-amd64/Packages.gz
+ 4059d198768f9f8dc9372dc1c54bc3c3 14 non-free/binary-amd64/Packages.bz2
+ 67f99bbd61af9d0b645461032429dda8 93 non-free/binary-amd64/Release
+ 7fabaff63a2c723ecc1516fd44cf12c2 3745 contrib/binary-amd64/Packages
+ 5c01b5a4b462d941e5d3f82efe33ac59 1170 contrib/binary-amd64/Packages.gz
+ 8b99293721cb382c729406ab05976770 1429 contrib/binary-amd64/Packages.bz2
+ 18c1f2a337424bfbcc1a33984eac0679 92 contrib/binary-amd64/Release
+ d41d8cd98f00b204e9800998ecf8427e 0 non-free/Contents-amd64
+ 7029066c27ac6f5ef18d660d5741979a 20 non-free/Contents-amd64.gz
+ 4059d198768f9f8dc9372dc1c54bc3c3 14 non-free/Contents-amd64.bz2
+ fbd036f57ceddf83eac1e06e10410356 80781 contrib/Contents-amd64
+ 6bf6eb5c69bf4c6e4eb0ec408ce85e93 4522 contrib/Contents-amd64.gz
+ 4ec27684291670309dbb3be9fbf63aec 4051 contrib/Contents-amd64.bz2
+SHA1:
+ da39a3ee5e6b4b0d3255bfef95601890afd80709 0 non-free/binary-amd64/Packages
+ 46c6643f07aa7f6bfe7118de926b86defc5087c4 20 non-free/binary-amd64/Packages.gz
+ 64a543afbb5f4bf728636bdcbbe7a2ed0804adc2 14 non-free/binary-amd64/Packages.bz2
+ 26bf1caefbc836c7991fb8cf9a9b041cc939e869 93 non-free/binary-amd64/Release
+ 673b7b4b6bca6f1b37477c0182a427a072e2aee3 3745 contrib/binary-amd64/Packages
+ bcfdb7773f6bb6fc95820cc90a87275a0a368b26 1170 contrib/binary-amd64/Packages.gz
+ 27d84dd439b263ec0c97f6af4672af9d0f8bed83 1429 contrib/binary-amd64/Packages.bz2
+ 3b70ac128d268430ae3348809096c25b9614fea3 92 contrib/binary-amd64/Release
+ da39a3ee5e6b4b0d3255bfef95601890afd80709 0 non-free/Contents-amd64
+ 46c6643f07aa7f6bfe7118de926b86defc5087c4 20 non-free/Contents-amd64.gz
+ 64a543afbb5f4bf728636bdcbbe7a2ed0804adc2 14 non-free/Contents-amd64.bz2
+ e8ba1f9fde6b732cd6b0e963250fda32b2476a96 80781 contrib/Contents-amd64
+ 8ff67b6a0dd963bc25387db6ace8df2bd848bc21 4522 contrib/Contents-amd64.gz
+ d87cfcc91b54c58986531c44049f7136df71bcbd 4051 contrib/Contents-amd64.bz2
+SHA256:
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 0 non-free/binary-amd64/Packages
+ 59869db34853933b239f1e2219cf7d431da006aa919635478511fabbfc8849d2 20 non-free/binary-amd64/Packages.gz
+ d3dda84eb03b9738d118eb2be78e246106900493c0ae07819ad60815134a8058 14 non-free/binary-amd64/Packages.bz2
+ ea78b812bd61526f8de50a897d037f32d993d02d75767cb7a9677a1a6a7699b2 93 non-free/binary-amd64/Release
+ c3c784000a8f232b916a7e359e806d8a7321258dab7094ebca9c9934f8d5db8a 3745 contrib/binary-amd64/Packages
+ 40a5293ade8844382d2c2e99865cf03a6c25e0da2f2d9f854e43730bdb2e617d 1170 contrib/binary-amd64/Packages.gz
+ 46d28f668d2ca7f43b0f77fb2d323c86058d0d64e1bec04c5dda3d1bf6c7debc 1429 contrib/binary-amd64/Packages.bz2
+ edcf68acfeae372f070b7dcaf6ba77587558229ab9001691025748ee996b7dba 92 contrib/binary-amd64/Release
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 0 non-free/Contents-amd64
+ 59869db34853933b239f1e2219cf7d431da006aa919635478511fabbfc8849d2 20 non-free/Contents-amd64.gz
+ d3dda84eb03b9738d118eb2be78e246106900493c0ae07819ad60815134a8058 14 non-free/Contents-amd64.bz2
+ e6bcffa843efd577384439696325b7765f268e223b9f48a807dd542fd285389c 80781 contrib/Contents-amd64
+ d6ea6983387b1a34da5bcf9537c4e0f57b80d8f421b466ac979c164df156696c 4522 contrib/Contents-amd64.gz
+ 93fd9443fe6a7ab62f3b8ac7c1b7ae3bedb0bc343403ff92eedec7ac13feacfe 4051 contrib/Contents-amd64.bz2
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEEufjWWCl68+/BjVzfovaDxSmArs8FAmsg6xoACgkQovaDxSmA
+rs8qrw/+P2NuTKy+kcL794vJNlNE7nCjUsVrgBj2L1AfBWWN6DsXfxSceyFwweBK
+VFSX9cRZA95Oq6HHJa4TJuFxSiOrm68lBMaUzMpF/GtBHOf0begwTfyccFLodLg+
+QD/nA0IL6+LqwA6JEXVnTfpZ4ODJwxwzA4PqKbYMzBA5gLd1HsNBv8/aiOLXSh5I
+QsqZqfM/alIEYUZxqss8RD1se9qGIPm3pBdxauyiOpGQ6W20xXKHbJ450bFeIzGf
+yKKLfNG/GJXyzF9phcqjfV8MLq/FfG3engRhMM+McECSNX1CWugMzAm/a3L5AyGj
+vw+RhZGz/IhvjnI/a4Mmk1dAHs8qQrgvDqTRtEQQRZJsTigdoVwM67DBOQ2eSy6c
+ik1DCEL4Lrkrb/Ll6hf0MTmQvb2EdEkaX6WSsvZaMeqrUIRW9cMu4JO4gSPkTJ+G
+bAv7hwgh6ruL40hiI5QFYk7D9Bu8jidKivz29pZgeTyfdu8XUeQQu9YKVuyVfScK
+/oAIxvNMfRg4M6oZtdA2l54WYd+vxRaXk/WyZLYI3eOrefdzTrJKc1tMHtcnfBsE
+wmDnCl9O7/jrkcUBBf7jGIiG8B5vNlJ8tylMC5AnA/B0r7U+Y68xli/0rp39YApz
+5K17rf9yt0FMLsXE2vJEtZIO3XC4FFES98biFHLqGkbpvruG3Gs=
+=Pul5
+-----END PGP SIGNATURE-----

@@ -55,10 +55,13 @@ const SHA256_SECTION: &str = "SHA256";
 /// and the checksums of its indexes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseFile {
-    /// The `Suite` field, e.g. `stable`.
-    pub suite: String,
+    /// The `Suite` field, e.g. `stable`. Third-party publishers may give
+    /// only one of `Suite` and `Codename`, as apt needs only one
+    /// (`docs/refs/apt.md` §6: Oracle's `VirtualBox` repository has no
+    /// `Suite`, Docker's no `Codename`).
+    pub suite: Option<String>,
     /// The `Codename` field, e.g. `trixie`.
-    pub codename: String,
+    pub codename: Option<String>,
     /// The `Date` field as written, when the file has one.
     pub date: Option<String>,
     /// The `Architectures` field, split on whitespace.
@@ -268,8 +271,8 @@ pub fn cleartext_body(text: &str) -> Option<String> {
 ///
 /// # Errors
 /// Returns [`Error::Signed`] for a line of `OpenPGP` armor,
-/// [`Error::MissingField`] when `Suite`, `Codename`,
-/// `Architectures`, `Components` or the `SHA256` section is absent,
+/// [`Error::MissingField`] when both `Suite` and `Codename`, or
+/// `Architectures`, `Components` or the `SHA256` section are absent,
 /// [`Error::Malformed`] when a `SHA256` line is not `<hash> <size>
 /// <path>`, its hash is not 64 lowercase hex characters or its size is
 /// not a decimal number, and [`Error::DuplicatePath`] when two `SHA256`
@@ -313,8 +316,9 @@ pub fn parse_release(text: &str) -> Result<ReleaseFile, Error> {
     if !has_sha256_section {
         return Err(missing(SHA256_SECTION));
     }
-    let suite = required(suite, "Suite")?;
-    let codename = required(codename, "Codename")?;
+    if suite.is_none() && codename.is_none() {
+        return Err(missing("Suite or Codename"));
+    }
     let architectures = required(architectures, "Architectures")?;
     let components = required(components, "Components")?;
     Ok(ReleaseFile {
@@ -1207,8 +1211,8 @@ SHA256:
     #[test]
     fn parses_a_release_with_two_architectures_and_two_indexes() {
         let release = release();
-        assert_eq!(release.suite, "stable");
-        assert_eq!(release.codename, "trixie");
+        assert_eq!(release.suite.as_deref(), Some("stable"));
+        assert_eq!(release.codename.as_deref(), Some("trixie"));
         assert_eq!(
             release.date,
             Some("Sat, 01 Nov 2025 10:00:00 UTC".to_string())
@@ -1253,7 +1257,7 @@ SHA256:
             digest("Packages-gz"),
         );
         let release = parse_release(&text).expect("the release parses");
-        assert_eq!(release.suite, "stable");
+        assert_eq!(release.suite.as_deref(), Some("stable"));
         assert_eq!(release.date, None);
         assert_eq!(release.architectures, vec!["amd64"]);
         // The blank line inside the section does not end it.
@@ -1320,20 +1324,25 @@ SHA256:
 
     #[test]
     fn rejects_a_release_without_its_required_fields() {
+        // One of `Suite` and `Codename` is enough (B15), as for apt.
         let text = "Codename: trixie\nArchitectures: amd64\nComponents: main\nSHA256:\n";
-        assert!(matches!(
-            parse_release(text),
-            Err(Error::MissingField {
-                line: None,
-                field: "Suite"
-            })
-        ));
+        let release = parse_release(text).unwrap();
+        assert_eq!(
+            (release.suite, release.codename.as_deref()),
+            (None, Some("trixie"))
+        );
         let text = "Suite: stable\nArchitectures: amd64\nComponents: main\nSHA256:\n";
+        let release = parse_release(text).unwrap();
+        assert_eq!(
+            (release.suite.as_deref(), release.codename),
+            (Some("stable"), None)
+        );
+        let text = "Architectures: amd64\nComponents: main\nSHA256:\n";
         assert!(matches!(
             parse_release(text),
             Err(Error::MissingField {
                 line: None,
-                field: "Codename"
+                field: "Suite or Codename"
             })
         ));
         let text = "Suite: stable\nCodename: trixie\nArchitectures: amd64\nComponents: main\n";

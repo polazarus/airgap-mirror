@@ -1,0 +1,200 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: LP-PPA-deadsnakes
+Label: New Python Versions
+Suite: noble
+Version: 24.04
+Codename: noble
+Date: Wed, 09 Dec 2026 17:07:48 UTC
+Architectures: amd64 arm64 armhf i386 ppc64el riscv64 s390x
+Components: main
+Description: Ubuntu Noble 24.04
+MD5Sum:
+ ba699f5bfea0dc2f3093d662e741bc4a           186067 main/binary-amd64/Packages
+ 41485b7a66bcf6c91bacb16c17eaf0f2            60926 main/binary-amd64/Packages.gz
+ 805cdc2754d37a65a457e941b814d77e            51412 main/binary-amd64/Packages.xz
+ f8b903fba9e38b53cbe9c7af2719683a              119 main/binary-amd64/Release
+ 491c245dfbfcfb10dcc07886b352c0a7           186033 main/binary-arm64/Packages
+ 4e5937aac168039fb6b0bcf50a691db7            60924 main/binary-arm64/Packages.gz
+ b89a7695a82764eac24b03e590f3a771            51380 main/binary-arm64/Packages.xz
+ a3a4205e8d12e1d843861d6482c9744c              119 main/binary-arm64/Release
+ 0486f6b93bd61cc1dc6486bde5e90098           185990 main/binary-armhf/Packages
+ 908f22f691903160b22a87eb246609d3            60957 main/binary-armhf/Packages.gz
+ 9cf9ac639f4a85d19789cd4c250fe4ae            51388 main/binary-armhf/Packages.xz
+ d44223adf032e6bb4b6f1eb029149ae7              119 main/binary-armhf/Release
+ 91230c148d2617c521700906d4a35c35           101519 main/binary-i386/Packages
+ e8ff01755de9857c4ecf86a6e712c15a            34171 main/binary-i386/Packages.gz
+ c7dd454b4ca502329fb937148a7db87b            29056 main/binary-i386/Packages.xz
+ a22f13fbbbb767b08e878a8274fac566              118 main/binary-i386/Release
+ 8dec6497eb6eb7a5d45eb2ec8de1c41f           186888 main/binary-ppc64el/Packages
+ 0497af11ab04820013691f3636a5b954            60898 main/binary-ppc64el/Packages.gz
+ 602d615c5300c144a9edaf5b5715a988            51404 main/binary-ppc64el/Packages.xz
+ 33f87524f5028b7f3fc656c25e9940be              121 main/binary-ppc64el/Release
+ ccd56222159a661c59d78560e77d7829            27621 main/binary-riscv64/Packages
+ 8b24729c05899134fb85f9da5f6f63ca             8940 main/binary-riscv64/Packages.gz
+ 7238dcb3f770fe2f480f552aba97d2d4             7724 main/binary-riscv64/Packages.xz
+ fbb5b7b93c128b3bfd13f17ff3d3fafe              121 main/binary-riscv64/Release
+ 950f31ae85111f17b33d205ec78c550a           185978 main/binary-s390x/Packages
+ 299eba6ebef792a39069060db5d6c404            60934 main/binary-s390x/Packages.gz
+ ce4cd9b84d721985c98d620eb7b17478            51396 main/binary-s390x/Packages.xz
+ db361921930e598db068be4002dc7e53              119 main/binary-s390x/Release
+ d41d8cd98f00b204e9800998ecf8427e                0 main/debian-installer/binary-amd64/Packages
+ fa9ac5a217b5547bc7dd4e6e894fe135               20 main/debian-installer/binary-amd64/Packages.gz
+ 8dc5aea5b03dff8595f096f9e368e888               32 main/debian-installer/binary-amd64/Packages.xz
+ d41d8cd98f00b204e9800998ecf8427e                0 main/debian-installer/binary-arm64/Packages
+ fa9ac5a217b5547bc7dd4e6e894fe135               20 main/debian-installer/binary-arm64/Packages.gz
+ 8dc5aea5b03dff8595f096f9e368e888               32 main/debian-installer/binary-arm64/Packages.xz
+ d41d8cd98f00b204e9800998ecf8427e                0 main/debian-installer/binary-armhf/Packages
+ fa9ac5a217b5547bc7dd4e6e894fe135               20 main/debian-installer/binary-armhf/Packages.gz
+ 8dc5aea5b03dff8595f096f9e368e888               32 main/debian-installer/binary-armhf/Packages.xz
+ d41d8cd98f00b204e9800998ecf8427e                0 main/debian-installer/binary-i386/Packages
+ fa9ac5a217b5547bc7dd4e6e894fe135               20 main/debian-installer/binary-i386/Packages.gz
+ 8dc5aea5b03dff8595f096f9e368e888               32 main/debian-installer/binary-i386/Packages.xz
+ d41d8cd98f00b204e9800998ecf8427e                0 main/debian-installer/binary-ppc64el/Packages
+ fa9ac5a217b5547bc7dd4e6e894fe135               20 main/debian-installer/binary-ppc64el/Packages.gz
+ 8dc5aea5b03dff8595f096f9e368e888               32 main/debian-installer/binary-ppc64el/Packages.xz
+ d41d8cd98f00b204e9800998ecf8427e                0 main/debian-installer/binary-riscv64/Packages
+ fa9ac5a217b5547bc7dd4e6e894fe135               20 main/debian-installer/binary-riscv64/Packages.gz
+ 8dc5aea5b03dff8595f096f9e368e888               32 main/debian-installer/binary-riscv64/Packages.xz
+ d41d8cd98f00b204e9800998ecf8427e                0 main/debian-installer/binary-s390x/Packages
+ fa9ac5a217b5547bc7dd4e6e894fe135               20 main/debian-installer/binary-s390x/Packages.gz
+ 8dc5aea5b03dff8595f096f9e368e888               32 main/debian-installer/binary-s390x/Packages.xz
+ f23bd4a450862864d8e58798f42b2b8c            70779 main/i18n/Translation-en
+ 8b169dc3760866349e95b5ecff2d1ae2             7886 main/i18n/Translation-en.gz
+ 01a3342f964cd9679be5b33b0905cd66             6600 main/i18n/Translation-en.xz
+ e19e07fa9b04800b99b0bdff0947d316              120 main/source/Release
+ b0fd96ed09e24de125cc0878a554d015            36888 main/source/Sources
+ 6c457b338444eac8a4710b16e911db66             7938 main/source/Sources.gz
+ fab2a9167a21eb41b8272baea6eec65c             6752 main/source/Sources.xz
+SHA1:
+ e8ebf8386798ab9941544e4304d97c9056a46971           186067 main/binary-amd64/Packages
+ 3b5779eaba607aba919d6465bb30c8cfb58b6c66            60926 main/binary-amd64/Packages.gz
+ 0c993a4987fbc2c574adc7df3baa3a506c835b74            51412 main/binary-amd64/Packages.xz
+ 9748a88058d88abfba4bdc587e857cea3a85d3bb              119 main/binary-amd64/Release
+ 81fc71f4c19fc55c3518fb401abb235ab3b8ba7a           186033 main/binary-arm64/Packages
+ c35897fa7981aaed907d6fbb40659be2b128f4b1            60924 main/binary-arm64/Packages.gz
+ a25c6a62627025ce77b960ea38a6015e3f80c254            51380 main/binary-arm64/Packages.xz
+ bd79a29ca1901c43f264f792c99986cc7dbc9459              119 main/binary-arm64/Release
+ 01d032ce15e3f40ca1c4b217bf8efb45b7ae3167           185990 main/binary-armhf/Packages
+ e414f1ec39f57773806144ed27d40e89fca0e092            60957 main/binary-armhf/Packages.gz
+ b1c4bcbf03b6b7e3b9af9337abee763c1fdc9bf4            51388 main/binary-armhf/Packages.xz
+ d21d6c6e0708e14d09298bfcdee4a70727727a06              119 main/binary-armhf/Release
+ 41674e0c64df2fe526212ad6d24aed17240677ca           101519 main/binary-i386/Packages
+ f228745b912c4aaf109722b6b01fb2530d08d128            34171 main/binary-i386/Packages.gz
+ 0d14dcfbc7bdc307126ba2a768b8ed00cebd99ab            29056 main/binary-i386/Packages.xz
+ c36138926c530bb5b6a40a408e4e3986614cbe74              118 main/binary-i386/Release
+ e1a4d6a8145adac9540048a218a440f7211f8d90           186888 main/binary-ppc64el/Packages
+ 3e34f1388ce5d9691eb88d06e3b9613b9214b388            60898 main/binary-ppc64el/Packages.gz
+ 90d5fbd35848fb2d5f1e39e8db3bf312873f2ce4            51404 main/binary-ppc64el/Packages.xz
+ b160f44da2ca091f382f0571b89c995d163c1964              121 main/binary-ppc64el/Release
+ e3f432212415a1907a10775eb3cab7bbf5d77341            27621 main/binary-riscv64/Packages
+ 19baeadbeab6aad743a8a67501c56ddb803da182             8940 main/binary-riscv64/Packages.gz
+ 37b7af837f58b6c5701bba758389716ad6705eb2             7724 main/binary-riscv64/Packages.xz
+ ddbb6004a4fff601ea5bedd155fd083b2cdf3f1e              121 main/binary-riscv64/Release
+ fb424f1d15cff38389709142438aeb7b8fc21e9d           185978 main/binary-s390x/Packages
+ 6aae63f952ed6a7d1e7c46ccd11e71707e31a4ad            60934 main/binary-s390x/Packages.gz
+ b8a39e8f084ab7a448f08b067a499c72597d637f            51396 main/binary-s390x/Packages.xz
+ 98bde01fc4508bee63a7a4cbf6bde549d7678b22              119 main/binary-s390x/Release
+ da39a3ee5e6b4b0d3255bfef95601890afd80709                0 main/debian-installer/binary-amd64/Packages
+ 89892054d65b8b0dd6a081b33a97b6f2bd1fa267               20 main/debian-installer/binary-amd64/Packages.gz
+ 9746882f4236fa1c3a8f86be2f1d9c46680c0b10               32 main/debian-installer/binary-amd64/Packages.xz
+ da39a3ee5e6b4b0d3255bfef95601890afd80709                0 main/debian-installer/binary-arm64/Packages
+ 89892054d65b8b0dd6a081b33a97b6f2bd1fa267               20 main/debian-installer/binary-arm64/Packages.gz
+ 9746882f4236fa1c3a8f86be2f1d9c46680c0b10               32 main/debian-installer/binary-arm64/Packages.xz
+ da39a3ee5e6b4b0d3255bfef95601890afd80709                0 main/debian-installer/binary-armhf/Packages
+ 89892054d65b8b0dd6a081b33a97b6f2bd1fa267               20 main/debian-installer/binary-armhf/Packages.gz
+ 9746882f4236fa1c3a8f86be2f1d9c46680c0b10               32 main/debian-installer/binary-armhf/Packages.xz
+ da39a3ee5e6b4b0d3255bfef95601890afd80709                0 main/debian-installer/binary-i386/Packages
+ 89892054d65b8b0dd6a081b33a97b6f2bd1fa267               20 main/debian-installer/binary-i386/Packages.gz
+ 9746882f4236fa1c3a8f86be2f1d9c46680c0b10               32 main/debian-installer/binary-i386/Packages.xz
+ da39a3ee5e6b4b0d3255bfef95601890afd80709                0 main/debian-installer/binary-ppc64el/Packages
+ 89892054d65b8b0dd6a081b33a97b6f2bd1fa267               20 main/debian-installer/binary-ppc64el/Packages.gz
+ 9746882f4236fa1c3a8f86be2f1d9c46680c0b10               32 main/debian-installer/binary-ppc64el/Packages.xz
+ da39a3ee5e6b4b0d3255bfef95601890afd80709                0 main/debian-installer/binary-riscv64/Packages
+ 89892054d65b8b0dd6a081b33a97b6f2bd1fa267               20 main/debian-installer/binary-riscv64/Packages.gz
+ 9746882f4236fa1c3a8f86be2f1d9c46680c0b10               32 main/debian-installer/binary-riscv64/Packages.xz
+ da39a3ee5e6b4b0d3255bfef95601890afd80709                0 main/debian-installer/binary-s390x/Packages
+ 89892054d65b8b0dd6a081b33a97b6f2bd1fa267               20 main/debian-installer/binary-s390x/Packages.gz
+ 9746882f4236fa1c3a8f86be2f1d9c46680c0b10               32 main/debian-installer/binary-s390x/Packages.xz
+ b9d028af0ba8d03b6a0ca4becb57dc221b3f74bf            70779 main/i18n/Translation-en
+ 6fe70e76db0594997aa6be959eaa1b4604c8c062             7886 main/i18n/Translation-en.gz
+ cc9f1d52158061711bce630783c217d1901b4754             6600 main/i18n/Translation-en.xz
+ 109d6490d4a7409e5a636015079adb892fa325bf              120 main/source/Release
+ 280d4c6c75d6dcd34afffacd0f88868651f97009            36888 main/source/Sources
+ 83059e3f884ca812043e3cc634587c0a5d98aa4c             7938 main/source/Sources.gz
+ dd8c9f188d4e819a1073f55ebd6f755f88b630a0             6752 main/source/Sources.xz
+SHA256:
+ 8c183e1adb7839b1137257129af3c931053d47b75067b396c3703ad97b2b0f59           186067 main/binary-amd64/Packages
+ 479ff23f8b6869257ee210e1b55e6d051165d48518b4f8eb494d483edb0f6efb            60926 main/binary-amd64/Packages.gz
+ 0c766f690102743124373c476140351a726ed24c2b969a06f38249badcada114            51412 main/binary-amd64/Packages.xz
+ c7e11b86fc8cde59d5a350d8bd88b4f27b14c65ea77fd29438d8cf0271883c8c              119 main/binary-amd64/Release
+ 4d279b1ce745356ce8a06cd623c4a895fa006674791263cfd633fbf2e853e371           186033 main/binary-arm64/Packages
+ 30b4028590142fd61ee55f1f85bf07ef1b1897aad5d27844e265f369c7fa0007            60924 main/binary-arm64/Packages.gz
+ 519e5ecfc59e5e5910f5a6058f16a6ff2c9257ba8f3e7de013188f21e5ce5d1d            51380 main/binary-arm64/Packages.xz
+ d1b76bfd7d72c614f780e018c55cc938cdc886a2d02bfb552e3f92d020543e4d              119 main/binary-arm64/Release
+ 3461e2a86c0cf9646a970ba7f7b962f133e332455ce66fa77b5d6041dd27b18d           185990 main/binary-armhf/Packages
+ e4260c6865cb86a5bc145d295d6e52cc96092b8849bf80aae8214945da8409ec            60957 main/binary-armhf/Packages.gz
+ e420c9eb93d6353576e6a9cf936fc3212c3382e39663dd9716ea69e4c143ef00            51388 main/binary-armhf/Packages.xz
+ 197fd804f564a4d59f266fe9b55ce94136217eb075b684f21579b4f19cc7eb32              119 main/binary-armhf/Release
+ 4634fcccff608dc3fe15ae9b390c7695fd70495a0c476a529de23a1101da72fc           101519 main/binary-i386/Packages
+ 9a487ad346b27021c3064aab4570d14cc0936ff1f0521baf77255e113cd045f3            34171 main/binary-i386/Packages.gz
+ ad24c8e136c3303f47246b87fb052a9871a8bb4a4006ededb7d176bcb0a2b606            29056 main/binary-i386/Packages.xz
+ d4e05d03a65827d1359f4ac6f4f9b30114d77e3c504e4b0ea90b8279d4edaf48              118 main/binary-i386/Release
+ 7aea4ce6e913c381ae6d171b94908395b1975da1208d03d823502684830c62fa           186888 main/binary-ppc64el/Packages
+ 6aa538ecc3bd5a0684b2b2f801846d5a41341d996343c9628b0b0a23fe3df81d            60898 main/binary-ppc64el/Packages.gz
+ f718aba968d086ddeff224268d5b16978807e4734672a44b5334f284b0389806            51404 main/binary-ppc64el/Packages.xz
+ 7ee4702b18ca01e6e5156b8cf4003d2582e8af7b8a41074953a92bbe3fadcca3              121 main/binary-ppc64el/Release
+ ff147ae799d6fa47edf48849357613e15a6fa7a7cc6cc2639c4d86009fa1d50c            27621 main/binary-riscv64/Packages
+ fddd6f192e0fc68426f5f300ca02d834d81d35c4760a682d8b230e67af17ad44             8940 main/binary-riscv64/Packages.gz
+ 7ec03724a8b17f838a15baef58229f846b993b89cf8738472612c2b4a944b7b1             7724 main/binary-riscv64/Packages.xz
+ df5e9b63110bc39bd3a66a6c40c50a91c22a07e18a3a1e23cfe75ab0774126d4              121 main/binary-riscv64/Release
+ 88b721c1fe2ef1b5aeb56348aa1b4d7229cf0683e92e04f34c9b88be1218066e           185978 main/binary-s390x/Packages
+ 839121be0d0bc15d07e0d266e08eaeb6802a96f436aaae4ce63e688e82eb7b81            60934 main/binary-s390x/Packages.gz
+ 26e3564b7b199241d0a41024969bda4ee5668038a6f6433085c8e22892d4ceb8            51396 main/binary-s390x/Packages.xz
+ 050b65b2249d75a2e5b872f7705bf1a12129ceb91c07606c08a447bbedbb066c              119 main/binary-s390x/Release
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855                0 main/debian-installer/binary-amd64/Packages
+ 9ceffb7310338057cfe71a4ae1e2c98d2c485d81cdef906532a801f457a38d64               20 main/debian-installer/binary-amd64/Packages.gz
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275               32 main/debian-installer/binary-amd64/Packages.xz
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855                0 main/debian-installer/binary-arm64/Packages
+ 9ceffb7310338057cfe71a4ae1e2c98d2c485d81cdef906532a801f457a38d64               20 main/debian-installer/binary-arm64/Packages.gz
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275               32 main/debian-installer/binary-arm64/Packages.xz
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855                0 main/debian-installer/binary-armhf/Packages
+ 9ceffb7310338057cfe71a4ae1e2c98d2c485d81cdef906532a801f457a38d64               20 main/debian-installer/binary-armhf/Packages.gz
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275               32 main/debian-installer/binary-armhf/Packages.xz
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855                0 main/debian-installer/binary-i386/Packages
+ 9ceffb7310338057cfe71a4ae1e2c98d2c485d81cdef906532a801f457a38d64               20 main/debian-installer/binary-i386/Packages.gz
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275               32 main/debian-installer/binary-i386/Packages.xz
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855                0 main/debian-installer/binary-ppc64el/Packages
+ 9ceffb7310338057cfe71a4ae1e2c98d2c485d81cdef906532a801f457a38d64               20 main/debian-installer/binary-ppc64el/Packages.gz
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275               32 main/debian-installer/binary-ppc64el/Packages.xz
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855                0 main/debian-installer/binary-riscv64/Packages
+ 9ceffb7310338057cfe71a4ae1e2c98d2c485d81cdef906532a801f457a38d64               20 main/debian-installer/binary-riscv64/Packages.gz
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275               32 main/debian-installer/binary-riscv64/Packages.xz
+ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855                0 main/debian-installer/binary-s390x/Packages
+ 9ceffb7310338057cfe71a4ae1e2c98d2c485d81cdef906532a801f457a38d64               20 main/debian-installer/binary-s390x/Packages.gz
+ 0040f94d11d0039505328a90b2ff48968db873e9e7967307631bf40ef5679275               32 main/debian-installer/binary-s390x/Packages.xz
+ b27cae1e795ef45f1c5da98af81354a694f155a9d4c73f92889f75d567d3a28b            70779 main/i18n/Translation-en
+ 8ec4d066a6e0cd652f47add71adaebc94eae25c2108c0ab80dd8cd80e83231fa             7886 main/i18n/Translation-en.gz
+ 9ac2cc3a7b11acc36545692c07282c1162e52cfd90e011daa0f97c9b073c569b             6600 main/i18n/Translation-en.xz
+ 2570a5e4cff5ec5ceae13d928173ff29da663d60bf8c5e567e8dbac106e9951c              120 main/source/Release
+ 720a7a7f6b2d38843c4ad22fba3a73cca1e79076cde69131dbe727dd703f1d01            36888 main/source/Sources
+ 052407e68adcef28bb302978a8597120ddd831787c6391d52faa61207c2c9b49             7938 main/source/Sources.gz
+ 37d11561feb4b9e2d7395a508e6486acc6e8b3a9f881f7223c4e4f644296890b             6752 main/source/Sources.xz
+Acquire-By-Hash: yes
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEE8jxabPR1l3WVyJ9RumkyNmp1V3YFAmsZiuQACgkQumkyNmp1
+V3Zjag//W/GIAFK8l5O0qs16zH3v6IytpGT3D7zceGHw31dLPw7RROSsa+tYTRa7
+gN7ohTwwovc+Z62LVKQuNKPQJCx3DY8MEcjj4BT6tjLNvkHEkrSNO8wQax9eUSrY
+WC94LierBAzKHSguDPSWXZsTxjMjBYGYXS0uj1fPL6ZtalN0Gj0XO4M3KZH8v/2d
+0ufuaT345d3c6+O9bu1hCJRNtxrO6/vGSIIIVBwEg4LsNvo9E+ccgArTAgfs4dP/
+u2jc/hx5wzTuiDkzKN8RhiVTK12m4TTt076pM6WjagUEq2qs+oWJpBwwhhE+DFTT
+1dFZ4O3aFVB3xkpo8SLZVKDGNGiYUxUUpgBVvPlJ7OPc2zQOXK5uvzUZdk6P1LNB
+dqh9kIbWSD/MAEQVmQ6F/0KMbLhljlePLEuyPHxXplOL7eWAn/ol4ocpZr9MDRpD
+m0bslnY9dMSSC8GwVDzQGvTB7v9iphCJB4Q1B4kA9bT6e8/7cdgTFezrn8m578Ic
+rlXM7PRCsaJ1VcV6xeKemZrAW5LTSineNr6PHWdTN9dPt83g06YEa1MQtsQ/Wuq7
+bKZkVrponfVoUOLT4otRATmkR/M9ULPcur3zlM1H0e7CfUtxXKb/T1nqvRd4NEbk
+36CbncZRoERanjEq36FDvOAhwgBT0IKcVeVAR1iSuxG3MCw3pyM=
+=25JV
+-----END PGP SIGNATURE-----

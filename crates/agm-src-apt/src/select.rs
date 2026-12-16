@@ -313,8 +313,8 @@ mod tests {
 
     fn release(paths: &[&str]) -> ReleaseFile {
         ReleaseFile {
-            suite: "stable".to_string(),
-            codename: "trixie".to_string(),
+            suite: Some("stable".to_string()),
+            codename: Some("trixie".to_string()),
             date: None,
             architectures: vec!["amd64".to_string(), "arm64".to_string(), "all".to_string()],
             components: vec!["main".to_string(), "contrib".to_string()],

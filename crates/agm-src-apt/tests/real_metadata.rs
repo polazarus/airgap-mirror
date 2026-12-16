@@ -54,8 +54,8 @@ fn a_signed_file_is_refused_unverified() {
 fn the_real_inrelease_files_parse() {
     let debian = release(&fixtures().join("debian/dists/trixie"));
     assert_eq!(
-        (debian.suite.as_str(), debian.codename.as_str()),
-        ("stable", "trixie")
+        (debian.suite.as_deref(), debian.codename.as_deref()),
+        (Some("stable"), Some("trixie"))
     );
     assert!(debian.architectures.iter().any(|arch| arch == "all"));
     assert_eq!(
@@ -63,7 +63,7 @@ fn the_real_inrelease_files_parse() {
         ["main", "contrib", "non-free-firmware", "non-free"]
     );
     let ubuntu = release(&fixtures().join("ubuntu/dists/resolute"));
-    assert_eq!(ubuntu.codename, "resolute");
+    assert_eq!(ubuntu.codename.as_deref(), Some("resolute"));
     assert!(ubuntu.architectures.iter().any(|arch| arch == "amd64v3"));
     for (release, listed) in [
         (&debian, "main/binary-amd64/Packages.xz"),
@@ -75,7 +75,7 @@ fn the_real_inrelease_files_parse() {
     ] {
         assert!(
             release.indexes.iter().any(|index| index.path == listed),
-            "{} lists {listed}",
+            "{:?} lists {listed}",
             release.codename
         );
     }
