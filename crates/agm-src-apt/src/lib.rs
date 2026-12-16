@@ -27,6 +27,7 @@ use std::fmt;
 use agm_core::store::Hash;
 
 pub mod affected;
+pub mod build_deps;
 pub mod closure;
 pub mod decompress;
 pub mod newest;
@@ -34,7 +35,8 @@ pub mod select;
 pub mod version;
 
 pub use affected::{Affected, affected};
-pub use closure::{Closure, closure};
+pub use build_deps::build_roots;
+pub use closure::{Closure, closure, closure_from};
 pub use decompress::{MAX_INDEX, decompress};
 pub use newest::newest;
 pub use select::{
@@ -615,6 +617,11 @@ pub struct SourceEntry {
     /// The `Checksums-Sha256` field: its files (`.dsc`, `.orig.tar.*`,
     /// `.debian.tar.*`, …), in the index's order.
     pub files: Vec<SourceFile>,
+    /// What building it needs (B29): `Build-Depends`, `Build-Depends-Arch`
+    /// and `Build-Depends-Indep`, as the index spells them, continuation
+    /// lines joined, the fields joined by `, `; empty when it has none.
+    /// [`build_roots`] reads it.
+    pub build_depends: String,
 }
 
 /// One file of a source package.
@@ -641,8 +648,9 @@ impl SourceEntry {
 /// Stanzas as in `Packages`, separated by blank lines, `#` lines ignored.
 /// This reads `Package`, `Version`, `Directory` and `Checksums-Sha256`,
 /// whose value is on the continuation lines below it, one
-/// `<sha256> <size> <name>` each; every other field is ignored, `Files`
-/// (MD5) among them.
+/// `<sha256> <size> <name>` each, and the three `Build-Depends` fields,
+/// continuation lines included (B29); every other field is ignored,
+/// `Files` (MD5) among them.
 ///
 /// # Errors
 /// Returns [`Error::MissingField`] when a stanza lacks one of those four
@@ -654,6 +662,8 @@ pub fn parse_sources(text: &str) -> Result<Vec<SourceEntry>, Error> {
     let mut entries = Vec::new();
     let mut stanza: Option<SourceStanza> = None;
     let mut in_checksums = false;
+    // The `Build-Depends` field being read, by its index in the stanza's.
+    let mut in_build: Option<usize> = None;
     for (number, raw) in text.lines().enumerate() {
         let line = number + 1;
         if raw.trim().is_empty() {
@@ -661,23 +671,36 @@ pub fn parse_sources(text: &str) -> Result<Vec<SourceEntry>, Error> {
                 entries.push(done.finish()?);
             }
             in_checksums = false;
+            in_build = None;
             continue;
         }
         if raw.starts_with('#') {
             continue;
         }
         if raw.starts_with([' ', '\t']) {
-            if in_checksums && let Some(current) = stanza.as_mut() {
-                current.files.push(source_file(raw.trim(), line)?);
+            if let Some(current) = stanza.as_mut() {
+                if in_checksums {
+                    current.files.push(source_file(raw.trim(), line)?);
+                } else if let Some(at) = in_build {
+                    let value = &mut current.build[at];
+                    value.push(' ');
+                    value.push_str(raw.trim());
+                }
             }
             continue;
         }
         let Some((name, value)) = field_header(raw) else {
             in_checksums = false;
+            in_build = None;
             continue;
         };
         let current = stanza.get_or_insert_with(|| SourceStanza::new(line));
         in_checksums = name == CHECKSUMS_SHA256;
+        in_build = BUILD_FIELDS.iter().position(|field| *field == name);
+        if let Some(at) = in_build {
+            current.build[at] = value.trim().to_string();
+            continue;
+        }
         match name {
             "Package" => current.package.get_or_insert_with(|| value.to_string()),
             "Version" => current.version.get_or_insert_with(|| value.to_string()),
@@ -695,6 +718,10 @@ pub fn parse_sources(text: &str) -> Result<Vec<SourceEntry>, Error> {
     Ok(entries)
 }
 
+/// The fields that say what building a source package needs, all of
+/// which `apt-get build-dep` installs (B29).
+pub const BUILD_FIELDS: [&str; 3] = ["Build-Depends", "Build-Depends-Arch", "Build-Depends-Indep"];
+
 /// A `Sources` stanza being read.
 struct SourceStanza {
     start: usize,
@@ -703,6 +730,8 @@ struct SourceStanza {
     directory: Option<String>,
     checksums: bool,
     files: Vec<SourceFile>,
+    /// The [`BUILD_FIELDS`], in that order, empty when absent.
+    build: [String; 3],
 }
 
 impl SourceStanza {
@@ -714,6 +743,7 @@ impl SourceStanza {
             directory: None,
             checksums: false,
             files: Vec::new(),
+            build: Default::default(),
         }
     }
 
@@ -743,6 +773,13 @@ impl SourceStanza {
             version: self.version.clone().ok_or_else(|| missing("Version"))?,
             directory,
             files: self.files,
+            build_depends: self
+                .build
+                .iter()
+                .map(|field| field.trim().trim_end_matches(','))
+                .filter(|field| !field.is_empty())
+                .collect::<Vec<_>>()
+                .join(", "),
         })
     }
 }
@@ -1442,6 +1479,7 @@ SHA256: {}
             version: version.to_string(),
             directory: format!("pool/main/{package}"),
             files: Vec::new(),
+            build_depends: String::new(),
         };
         let sources = vec![
             vec![source("foo", "1:2.0-3"), source("gcc-14", "14.2.0-19")],

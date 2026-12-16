@@ -17,8 +17,10 @@
 //!   in a `SHA256` section; the caller signs it, so a test can use the key
 //!   its client accepts.
 //!
-//! `Sources` is kept as it is, and no source file is made: the shrunk
-//! suite is for binary views.
+//! `Sources` is kept as it is, and no source file is made, unless the
+//! caller asks for them ([`shrink_with`], B29): then each source file is a
+//! line naming its path, and each `Sources` is rewritten with their
+//! `Checksums-Sha256`, its `Files` and other checksums dropped.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -35,6 +37,8 @@ pub(crate) struct Shrunk {
     pub(crate) stanzas: usize,
     /// Distinct `.deb` files made.
     pub(crate) debs: usize,
+    /// Distinct source files made ([`shrink_with`]).
+    pub(crate) source_files: usize,
     /// The files `Release` lists.
     pub(crate) listed: usize,
 }
@@ -49,6 +53,20 @@ pub(crate) type Signer<'a> = &'a dyn Fn(&str) -> Result<(String, Vec<u8>), Strin
 /// Returns the message when a file cannot be read, an index does not
 /// parse, or `sign` fails.
 pub(crate) fn shrink(dir: &Path, suite: &str, sign: Signer<'_>) -> Result<Shrunk, String> {
+    shrink_with(dir, suite, sign, false)
+}
+
+/// [`shrink`], and with `sources`, every source file `Sources` names too,
+/// `Sources` rewritten to match (B29).
+///
+/// # Errors
+/// As [`shrink`].
+pub(crate) fn shrink_with(
+    dir: &Path,
+    suite: &str,
+    sign: Signer<'_>,
+    sources: bool,
+) -> Result<Shrunk, String> {
     let inrelease = std::fs::read_to_string(dir.join("InRelease"))
         .map_err(|error| format!("{}: {error}", dir.display()))?;
     let release = agm_src_apt::cleartext_body(&inrelease)
@@ -57,6 +75,7 @@ pub(crate) fn shrink(dir: &Path, suite: &str, sign: Signer<'_>) -> Result<Shrunk
         files: BTreeMap::new(),
         stanzas: 0,
         debs: 0,
+        source_files: 0,
         listed: 0,
     };
     let upstream = agm_src_apt::parse_release(&release)
@@ -82,11 +101,16 @@ pub(crate) fn shrink(dir: &Path, suite: &str, sign: Signer<'_>) -> Result<Shrunk
             continue;
         }
         let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let bytes = if is_packages(&relative) {
+        let rewrite = is_packages(&relative) || (sources && is_sources(&relative));
+        let bytes = if rewrite {
             let text = agm_src_apt::decompress(&relative, &bytes, agm_src_apt::MAX_INDEX)
                 .map_err(|error| format!("{relative}: {error}"))?;
             let text = String::from_utf8(text).map_err(|error| format!("{relative}: {error}"))?;
-            let rewritten = rewrite_packages(&text, &mut shrunk)?;
+            let rewritten = if is_packages(&relative) {
+                rewrite_packages(&text, &mut shrunk)?
+            } else {
+                rewrite_sources(&text, &mut shrunk)?
+            };
             if let Some(base) = uncompressed_name(&relative) {
                 uncompressed.insert(
                     base.to_string(),
@@ -111,7 +135,8 @@ pub(crate) fn shrink(dir: &Path, suite: &str, sign: Signer<'_>) -> Result<Shrunk
         .files
         .keys()
         .filter(|path| path.starts_with("pool/"))
-        .count();
+        .count()
+        - shrunk.source_files;
     let mut text = release_header(&release);
     text.push_str("SHA256:\n");
     let mut listing: BTreeMap<&str, (u64, String)> = uncompressed
@@ -174,6 +199,62 @@ fn release_header(release: &str) -> String {
         }
     }
     header
+}
+
+/// Whether the suite path `path` is a `Sources` index, in any
+/// compression.
+fn is_sources(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name == "Sources" || name.starts_with("Sources.")
+}
+
+/// `text`, a `Sources` index, with each stanza's files replaced by one
+/// line naming their path, added to `shrunk`: its `Checksums-Sha256`
+/// rewritten, `Files` and the other checksum fields dropped.
+fn rewrite_sources(text: &str, shrunk: &mut Shrunk) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    for stanza in text
+        .split("\n\n")
+        .filter(|stanza| !stanza.trim().is_empty())
+    {
+        let directory = stanza
+            .lines()
+            .find_map(|line| line.strip_prefix("Directory: "))
+            .map(str::trim)
+            .ok_or_else(|| format!("a Sources stanza lacks Directory: {stanza:.80}"))?;
+        let mut names = Vec::new();
+        let mut kept = false;
+        let mut in_sha256 = false;
+        for line in stanza.lines() {
+            if line.starts_with(' ') {
+                if in_sha256 && let Some(name) = line.split_whitespace().nth(2) {
+                    names.push(name.to_string());
+                }
+            } else {
+                let name = line.split_once(':').map(|(name, _)| name);
+                in_sha256 = name == Some("Checksums-Sha256");
+                kept = !matches!(
+                    name,
+                    Some("Files" | "Checksums-Sha1" | "Checksums-Sha256" | "Checksums-Sha512")
+                );
+            }
+            if kept {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out.push_str("Checksums-Sha256:\n");
+        for name in names {
+            let path = format!("{directory}/{name}");
+            let body = format!("{path}\n").into_bytes();
+            let _ = writeln!(out, " {} {} {name}", Hash::of(&body).to_hex(), body.len());
+            if shrunk.files.insert(path, body).is_none() {
+                shrunk.source_files += 1;
+            }
+        }
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// `text`, a `Packages` index, with each stanza's `.deb` replaced by a
@@ -394,6 +475,40 @@ mod tests {
     /// minimal `.deb` files' size and hash, `MD5sum` dropped, the other
     /// fields and indexes kept, `Release` listing every file, signed by the
     /// signer given.
+    /// B29: with sources, each file `Sources` names is made and the index
+    /// rewritten to match; `Build-Depends` and the other fields stay.
+    #[test]
+    fn sources_shrink_on_request() {
+        let text = "Package: curl\nBinary: curl\nVersion: 8.14.1-2\n\
+            Build-Depends: debhelper-compat (= 13),\n libssl-dev <!nocheck>\n\
+            Files:\n 00 3263 curl_8.14.1-2.dsc\n 01 9 curl_8.14.1.orig.tar.gz\n\
+            Checksums-Sha256:\n aa 3263 curl_8.14.1-2.dsc\n bb 9 curl_8.14.1.orig.tar.gz\n\
+            Directory: pool/main/c/curl\n\n";
+        let mut shrunk = Shrunk {
+            files: BTreeMap::new(),
+            stanzas: 0,
+            debs: 0,
+            source_files: 0,
+            listed: 0,
+        };
+        let rewritten = rewrite_sources(text, &mut shrunk).unwrap();
+        assert_eq!(shrunk.source_files, 2);
+        assert!(!rewritten.contains("Files:"), "{rewritten}");
+        let entries = agm_src_apt::parse_sources(&rewritten).unwrap();
+        assert_eq!(
+            entries[0].build_depends,
+            "debhelper-compat (= 13), libssl-dev <!nocheck>"
+        );
+        for file in &entries[0].files {
+            let body = &shrunk.files[&entries[0].path(file)];
+            assert_eq!(
+                (file.size, file.sha256.clone()),
+                (body.len() as u64, Hash::of(body).to_hex())
+            );
+        }
+        assert!(is_sources("main/source/Sources.xz") && !is_sources("main/source/x"));
+    }
+
     #[test]
     fn a_small_suite_shrinks_to_minimal_debs_and_a_new_release() {
         let dir = agm_testutil::TestDir::new("shrunk-small");

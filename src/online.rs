@@ -82,6 +82,9 @@ pub(crate) struct AptRepository {
     pub keyring: PathBuf,
     /// The packages a subset carries with their closure (B5).
     pub pins: Vec<String>,
+    /// Whether a subset also carries what building its source packages
+    /// needs (B29): `build_deps = true`, with `sources`.
+    pub build_deps: bool,
 }
 
 /// How much of a suite an apt repository carries.
@@ -473,7 +476,7 @@ fn apt_view(
     id: &str,
     upstream: &AptUpstream,
     (mode, versions): (Option<&str>, Option<u32>),
-    pins: Vec<String>,
+    (pins, build_deps): (Vec<String>, bool),
     releases: Option<&[String]>,
     narrowing: &crate::upstream::Narrowing,
 ) -> Result<AptRepository, String> {
@@ -490,6 +493,16 @@ fn apt_view(
     }
     apt_pins(id, &pins)?;
     let dist_sets = upstream.dist_sets(&format!("repository {id}"), releases, narrowing)?;
+    if build_deps && mode != AptMode::Subset {
+        return Err(format!(
+            "repository {id}: `build_deps` goes with mode \"subset\": a full view carries every package"
+        ));
+    }
+    if build_deps && !dist_sets.iter().all(|set| set.indexes.sources) {
+        return Err(format!(
+            "repository {id}: `build_deps` reads the source packages: add \"sources\" to `indexes`"
+        ));
+    }
     Ok(AptRepository {
         id: id.to_string(),
         upstream: upstream.id.clone(),
@@ -497,6 +510,7 @@ fn apt_view(
         dist_sets,
         keyring: upstream.keyring.clone(),
         pins,
+        build_deps,
     })
 }
 
@@ -516,6 +530,11 @@ fn apt_own(id: &str, mut table: toml::Table) -> Result<(AptUpstream, AptReposito
             .try_into()
             .map_err(|error| format!("repository {id}: pins: {error}"))?,
     };
+    let build_deps = match table.remove("build_deps") {
+        None => false,
+        Some(toml::Value::Boolean(build_deps)) => build_deps,
+        Some(_) => return Err(format!("repository {id}: `build_deps` is true or false")),
+    };
     let who = format!("repository {id}");
     let fields: crate::upstream::AptUpstreamFields = toml::Value::Table(table)
         .try_into()
@@ -525,7 +544,7 @@ fn apt_own(id: &str, mut table: toml::Table) -> Result<(AptUpstream, AptReposito
         id,
         &upstream,
         (mode.as_deref(), versions),
-        pins,
+        (pins, build_deps),
         None,
         &crate::upstream::Narrowing::default(),
     )?;
@@ -549,7 +568,7 @@ fn apt_from(
         id,
         upstream,
         (fields.mode.as_deref(), versions),
-        fields.pins,
+        (fields.pins, fields.build_deps),
         releases.as_deref(),
         &narrowing,
     )
@@ -1569,9 +1588,18 @@ base_url  = "https://static.crates.io"
             config.repositories["debian"].apt().unwrap().mode,
             AptMode::Newest(3)
         );
+        let build = APT
+            .replace(
+                "mode = \"full\"",
+                "mode = \"subset\"\npins = [\"curl\"]\nbuild_deps = true",
+            )
+            .replace("indexes = [\"contents\"]", "indexes = [\"sources\"]");
+        let config = Config::parse(&build).expect("parse");
+        assert!(config.repositories["debian"].apt().unwrap().build_deps);
     }
 
     #[test]
+    #[allow(clippy::too_many_lines, reason = "a table of cases, one per rule")]
     fn an_apt_configuration_is_checked() {
         for (from, to, expected) in [
             ("mode = \"full\"", "mode = \"newest\"", "needs `versions`"),
@@ -1599,6 +1627,21 @@ base_url  = "https://static.crates.io"
                 "mode = \"full\"",
                 "mode = \"newest\"\nversions = 3\npins = [\"code\"]",
                 "select a subset",
+            ),
+            (
+                "mode = \"full\"",
+                "mode = \"full\"\nbuild_deps = true",
+                "goes with mode \"subset\"",
+            ),
+            (
+                "mode = \"full\"",
+                "mode = \"subset\"\npins = [\"curl\"]\nbuild_deps = true",
+                "add \"sources\"",
+            ),
+            (
+                "mode = \"full\"",
+                "mode = \"subset\"\nbuild_deps = 1",
+                "true or false",
             ),
             (
                 "mode = \"full\"",

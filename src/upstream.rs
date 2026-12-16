@@ -342,6 +342,9 @@ pub(crate) struct AptViewFields {
     /// The packages a subset carries with their closure.
     #[serde(default)]
     pub pins: Vec<String>,
+    /// Whether a subset carries what building its sources needs (B29).
+    #[serde(default)]
+    pub build_deps: bool,
     releases: Option<Vec<String>>,
     suites: Option<Vec<String>>,
     components: Option<Vec<String>>,

@@ -53,6 +53,22 @@ pub(crate) const FOLLOWED: [&str; 3] = ["Pre-Depends", "Depends", "Recommends"];
 /// [`Error::Relation`] when a relationship or `Provides` field of a
 /// selected package, or a `Provides` field anywhere, is not well formed.
 pub fn closure(suites: &[Vec<PackageEntry>], pins: &[String]) -> Result<Closure, Error> {
+    closure_from(suites, pins, &[])
+}
+
+/// [`closure`] with more roots, `groups`: each a label and the names of
+/// its alternatives, every one of which is taken, as the closure takes a
+/// relationship's (B29: the build dependencies of a source package,
+/// from [`crate::build_roots`]). A group nothing satisfies is reported
+/// in [`Closure::unresolved`] by its label.
+///
+/// # Errors
+/// As [`closure`].
+pub fn closure_from(
+    suites: &[Vec<PackageEntry>],
+    pins: &[String],
+    groups: &[(String, Vec<String>)],
+) -> Result<Closure, Error> {
     // Name -> (suite, architecture) -> the newest entry.
     let mut newest: BTreeMap<&str, BTreeMap<(usize, &str), usize>> = BTreeMap::new();
     // Virtual name -> the packages that provide it.
@@ -89,8 +105,24 @@ pub fn closure(suites: &[Vec<PackageEntry>], pins: &[String]) -> Result<Closure,
         }
     }
     queue.extend(roots);
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut unresolved: BTreeSet<String> = BTreeSet::new();
+    for (label, names) in groups {
+        let mut satisfied = false;
+        for name in names {
+            if let Some((&known, _)) = newest.get_key_value(name.as_str()) {
+                satisfied = true;
+                queue.push(known);
+            }
+            if let Some((known, _)) = providers.get_key_value(name) {
+                satisfied = true;
+                queue.push(known);
+            }
+        }
+        if !satisfied {
+            unresolved.insert(label.clone());
+        }
+    }
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut selected: BTreeSet<(usize, usize)> = BTreeSet::new();
     while let Some(name) = queue.pop() {
         if !seen.insert(name) {
@@ -292,6 +324,45 @@ mod tests {
         );
         assert_eq!(closure.unresolved, ["libcurl4t64: Depends libgone"]);
         assert_eq!(closure.missing_pins, ["nothing"]);
+    }
+
+    /// B29: a build dependency group is a root like a pin, every
+    /// alternative and provider taken, its closure followed; one nothing
+    /// satisfies is reported by its label.
+    #[test]
+    fn root_groups_close_like_pins_and_report_by_label() {
+        let suites = vec![vec![
+            package("debhelper", "13", "all", depends("dh-strip")),
+            package("dh-strip", "1", "all", Relations::default()),
+            package(
+                "mawk",
+                "1",
+                "amd64",
+                Relations {
+                    provides: "awk".to_string(),
+                    ..Relations::default()
+                },
+            ),
+            package("unrelated", "1", "amd64", Relations::default()),
+        ]];
+        let groups = vec![
+            ("curl: debhelper".to_string(), vec!["debhelper".to_string()]),
+            (
+                "curl: awk | gawk".to_string(),
+                vec!["awk".to_string(), "gawk".to_string()],
+            ),
+            (
+                "curl: missing-dev".to_string(),
+                vec!["missing-dev".to_string()],
+            ),
+        ];
+        let closure = closure_from(&suites, &[], &groups).unwrap();
+        assert_eq!(
+            names(&suites, &closure),
+            ["0:debhelper=13:all", "0:dh-strip=1:all", "0:mawk=1:amd64"]
+        );
+        assert_eq!(closure.unresolved, ["curl: missing-dev"]);
+        assert_eq!(closure.missing_pins, Vec::<String>::new());
     }
 
     #[test]

@@ -829,3 +829,75 @@ fn nginx_at_hand() -> Option<&'static str> {
             .is_ok_and(|output| output.status.success())
     })
 }
+
+/// B29 (DESIGN §7.3): `apt-get build-dep curl` downloads everything it
+/// needs from a subset of `curl` with `build_deps`. The suite is the
+/// shrunk `trixie` with its source files (B9's `shrink_with`), signed by a
+/// test key; the client has `deb` and `deb-src` sources and nothing
+/// installed, so it needs `build-essential` and every build dependency
+/// with their closures. Shrinking all of `trixie` takes minutes in a debug
+/// build, so this runs in release, like B9's and B11's.
+#[test]
+#[ignore = "the whole shrunk trixie: run in release, with AGM_APT_FIXTURES"]
+fn real_apt_build_dep_downloads_from_a_subset_with_build_deps() {
+    let Some(cache) = at_hand() else { return };
+    let dir = agm_testutil::TestDir::new("e2e-apt-build-deps");
+    let key = agm_sign::SigningKey::generate_interop("Shrunk archive <test@example.org>").unwrap();
+    let keyring = dir.join("shrunk.asc");
+    fs::write(&keyring, key.certificate_armored().unwrap()).unwrap();
+    let sign = |text: &str| -> Result<(String, Vec<u8>), String> {
+        Ok((
+            key.sign_cleartext(text)
+                .map_err(|error| error.to_string())?,
+            key.sign_detached(text.as_bytes())
+                .map_err(|error| error.to_string())?,
+        ))
+    };
+    let (suite, url) = ("trixie", "https://deb.debian.org/debian");
+    let shrunk =
+        crate::shrunk::shrink_with(&cache.join("debian/dists").join(suite), suite, &sign, true)
+            .unwrap();
+    let debs: BTreeMap<String, Vec<u8>> = shrunk
+        .files
+        .iter()
+        .filter(|(path, _)| path.starts_with("pool/"))
+        .map(|(path, bytes)| (path.rsplit('/').next().unwrap().to_string(), bytes.clone()))
+        .collect();
+    let files = shrunk
+        .files
+        .into_iter()
+        .map(|(path, bytes)| (format!("{url}/{path}"), bytes))
+        .collect();
+    let served = serve(
+        &dir,
+        &format!(
+            "[repository.deb]\nkind = \"apt\"\nmode = \"subset\"\npins = [\"curl\"]\n\
+             build_deps = true\nindexes = [\"sources\"]\n\
+             archives = [{{ url = \"{url}\", suites = [\"{suite}\"] }}]\n\
+             components = [\"main\"]\narch = [\"amd64\"]\nkeyring = \"{}\"\n",
+            keyring.display()
+        ),
+        files,
+    );
+    let apt = Apt::new(&dir.join("apt"), &served.reach, "", "");
+    apt.sources(&format!(
+        "Types: deb deb-src\nURIs: {url}\nSuites: {suite}\nComponents: main\nSigned-By: {}\n",
+        keyring.display()
+    ));
+    let output = apt.run(&["update"]);
+    let text = said(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(!text.contains("W:") && !text.contains("E:"), "{text}");
+    let output = apt.run(&["build-dep", "--download-only", "--yes", "curl"]);
+    let text = said(&output);
+    assert!(output.status.success(), "{text}");
+    let downloaded = apt.downloaded();
+    assert!(downloaded.len() > 100, "{}: {text}", downloaded.len());
+    for (name, bytes) in &downloaded {
+        assert_eq!(Some(bytes), debs.get(&pool_name(name)), "{name}");
+    }
+    eprintln!(
+        "build-dep curl: apt downloaded {} packages from the subset",
+        downloaded.len()
+    );
+}

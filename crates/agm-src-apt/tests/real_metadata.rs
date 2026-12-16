@@ -144,6 +144,8 @@ fn the_real_sources_excerpts_parse() {
                         "curl_8.14.1-2+deb13u5.debian.tar.xz",
                     ),
                 ],
+                build_depends: "dpkg-dev (>= 1.22.5), debhelper-compat (= 13), autoconf, automake, ca-certificates, groff-base, libbrotli-dev, libgnutls28-dev, libidn2-dev, libkrb5-dev, libldap2-dev <!pkg.curl.noldap>, libnghttp2-dev, libpsl-dev, librtmp-dev, libssh2-1-dev, libssl-dev, libtool, libzstd-dev, locales-all <!nocheck>, libngtcp2-dev (>= 1.2.0), libngtcp2-crypto-gnutls-dev (>= 1.2.0), libnghttp3-dev (>= 1.1.0), openssh-server <!nocheck>, python3:native <!nocheck>, python3-impacket [!alpha !hppa !m68k !sh4] <!nocheck>, gnutls-bin [!ppc64el] <!nocheck>, quilt, stunnel4 <!nocheck>, zlib1g-dev"
+                    .to_string(),
             },
         ),
         (
@@ -176,6 +178,8 @@ fn the_real_sources_excerpts_parse() {
                         "curl_8.18.0-1ubuntu2.dsc",
                     ),
                 ],
+                build_depends: "debhelper-compat (= 13), dpkg-dev (>= 1.22.5), autoconf, automake, ca-certificates, gnutls-bin [!ppc64el] <!nocheck>, groff-base, libbrotli-dev, libgnutls28-dev, libidn2-dev, libkrb5-dev, libldap2-dev <!pkg.curl.noldap>, libnghttp2-dev, libpsl-dev, librtmp-dev, libssh2-1-dev, libssl-dev, libtool, libzstd-dev, locales-all <!nocheck>, openssh-server <!nocheck>, python3-impacket [!i386 !alpha !hppa !m68k !sh4] <!nocheck>, python3:native <!nocheck>, quilt, stunnel4 [!i386] <!nocheck>, zlib1g-dev"
+                    .to_string(),
             },
         ),
     ] {

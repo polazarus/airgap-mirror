@@ -938,8 +938,16 @@ fn dist_set_subset(
         }
         universe.push(entries);
     }
-    let closure = agm_src_apt::closure(&universe, &repository.pins)
+    let mut closure = agm_src_apt::closure(&universe, &repository.pins)
         .map_err(|error| format!("{label}: {error}"))?;
+    let sources = members
+        .first()
+        .is_some_and(|&first| repository.dist_sets[suites[first].set].indexes.sources);
+    if repository.build_deps && sources {
+        closure = build_closure(
+            online, repository, label, suites, members, &universe, &closure,
+        )?;
+    }
     for pin in &closure.missing_pins {
         report.fail(format!(
             "{label}: pin {pin:?}: no package of the dist set has that name"
@@ -957,9 +965,6 @@ fn dist_set_subset(
         });
     }
     view.unresolved.extend(closure.unresolved);
-    let sources = members
-        .first()
-        .is_some_and(|&first| repository.dist_sets[suites[first].set].indexes.sources);
     if sources {
         let binaries: Vec<&agm_src_apt::PackageEntry> = closure
             .selected
@@ -969,6 +974,88 @@ fn dist_set_subset(
         subset_sources(online, label, suites, members, &binaries, view)?;
     }
     Ok(())
+}
+
+/// The closure of a subset with `build_deps` (B29, DESIGN §7.3): the
+/// pins' closure `runtime`, then the build dependencies of the source
+/// packages of its binaries, for the dist set's architectures with no
+/// build profile active, and `build-essential`, which `apt-get build-dep`
+/// adds, closed together with the pins. One level: what building the
+/// build dependencies needs is not carried.
+fn build_closure(
+    online: &Online,
+    repository: &AptRepository,
+    label: &str,
+    suites: &[Suite],
+    members: &[usize],
+    universe: &[Vec<agm_src_apt::PackageEntry>],
+    runtime: &agm_src_apt::Closure,
+) -> Result<agm_src_apt::Closure, String> {
+    let sources = sources_of(online, suites, members)?;
+    let binaries: Vec<&agm_src_apt::PackageEntry> = runtime
+        .selected
+        .iter()
+        .map(|&(suite, index)| &universe[suite][index])
+        .collect();
+    let selection = agm_src_apt::select_sources(&binaries, &sources)
+        .map_err(|error| format!("{label}: {error}"))?;
+    let arch = &repository.dist_sets[suites[members[0]].set].arch;
+    let mut groups = Vec::new();
+    for &(suite, index) in &selection.selected {
+        let entry = &sources[suite][index];
+        for (text, names) in
+            agm_src_apt::build_roots(entry, arch).map_err(|error| format!("{label}: {error}"))?
+        {
+            groups.push((
+                format!("{} (source): Build-Depends {text}", entry.package),
+                names,
+            ));
+        }
+    }
+    let mut pins = repository.pins.clone();
+    pins.push(BUILD_ESSENTIAL.to_string());
+    let mut closure = agm_src_apt::closure_from(universe, &pins, &groups)
+        .map_err(|error| format!("{label}: {error}"))?;
+    // A dist set without `build-essential` (a vendor's) is reported, not
+    // failed: the closure's pins are the configured ones.
+    if closure
+        .missing_pins
+        .iter()
+        .any(|pin| pin == BUILD_ESSENTIAL)
+    {
+        closure.missing_pins.retain(|pin| pin != BUILD_ESSENTIAL);
+        closure
+            .unresolved
+            .push(format!("{BUILD_ESSENTIAL}: not in the dist set"));
+        closure.unresolved.sort();
+    }
+    Ok(closure)
+}
+
+/// The package `apt-get build-dep` installs besides the build
+/// dependencies (`APT::Build-Essential`, apt.conf(5)).
+const BUILD_ESSENTIAL: &str = "build-essential";
+
+/// The parsed `Sources` of each suite at `members`, every component.
+fn sources_of(
+    online: &Online,
+    suites: &[Suite],
+    members: &[usize],
+) -> Result<Vec<Vec<agm_src_apt::SourceEntry>>, String> {
+    let mut sources = Vec::with_capacity(members.len());
+    for suite in members.iter().map(|&at| &suites[at]) {
+        let mut entries = Vec::new();
+        for file in suite
+            .files
+            .iter()
+            .filter(|file| file.index == Some(Kind::Sources))
+        {
+            let where_ = format!("{}/dists/{}/{}", suite.archive, suite.name, file.path);
+            entries.extend(source_entries(online, file, &where_)?);
+        }
+        sources.push(entries);
+    }
+    Ok(sources)
 }
 
 /// The source packages of a subset's binaries `binaries` and of their
@@ -984,19 +1071,7 @@ fn subset_sources(
     binaries: &[&agm_src_apt::PackageEntry],
     view: &mut ViewReport,
 ) -> Result<(), String> {
-    let mut sources = Vec::with_capacity(members.len());
-    for suite in members.iter().map(|&at| &suites[at]) {
-        let mut entries = Vec::new();
-        for file in suite
-            .files
-            .iter()
-            .filter(|file| file.index == Some(Kind::Sources))
-        {
-            let where_ = format!("{}/dists/{}/{}", suite.archive, suite.name, file.path);
-            entries.extend(source_entries(online, file, &where_)?);
-        }
-        sources.push(entries);
-    }
+    let sources = sources_of(online, suites, members)?;
     let selection = agm_src_apt::select_sources(binaries, &sources)
         .map_err(|error| format!("{label}: {error}"))?;
     let mut files = Vec::new();
@@ -1895,6 +1970,83 @@ mod tests {
                 .asked
                 .iter()
                 .any(|url| url.ends_with("/pool/main/h/hello/hello_2.10-3.dsc"))
+        );
+    }
+
+    /// B29: with `build_deps`, a subset also carries `build-essential` and
+    /// the build dependencies of its sources, with their closure, as
+    /// restricted for a native build with no profile; one nothing
+    /// satisfies is reported.
+    #[test]
+    fn a_subset_with_build_deps_carries_what_building_needs() {
+        use std::io::Write as _;
+        let (dir, online) = open("subset-build-deps", "");
+        let config = fs::read_to_string(dir.join(crate::online::CONFIG_FILE)).unwrap();
+        let config = config.replace(
+            "mode = \"full\"",
+            "mode = \"subset\"\npins = [\"curl\"]\nindexes = [\"sources\"]\nbuild_deps = true",
+        );
+        fs::write(dir.join(crate::online::CONFIG_FILE), &config).unwrap();
+        drop(online);
+        let online = Online::open(&dir).unwrap();
+        let names = [
+            ("curl", "Source: hello (2.10-3)\n"),
+            ("debhelper", "Depends: dh-strip\n"),
+            ("dh-strip", ""),
+            ("build-essential", ""),
+            ("stage-only", ""),
+            ("i386-only", ""),
+        ];
+        let mut text = String::new();
+        for (name, extra) in names {
+            let body = format!("{name}.deb");
+            let _ = write!(
+                text,
+                "Package: {name}\nVersion: 1.0-1\nArchitecture: amd64\n{extra}\
+                 Filename: pool/main/{name}_1.0-1_amd64.deb\nSize: {}\nSHA256: {}\n\n",
+                body.len(),
+                Hash::of(body.as_bytes()).to_hex()
+            );
+        }
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(text.as_bytes()).unwrap();
+        let packages = encoder.finish().unwrap();
+        let sources = sources_text().replace(
+            "Directory:",
+            "Build-Depends: debhelper (>= 13), stage-only <stage1>,\n i386-only [i386], missing-dev\n\
+             Build-Depends-Indep: dh-strip <!nocheck>\nDirectory:",
+        );
+        let sources = xz(sources.as_bytes());
+        let mut archive = suite(
+            &dir,
+            &[
+                ("main/binary-amd64/Packages.gz", &packages, true),
+                ("main/source/Sources.xz", &sources, true),
+            ],
+        );
+        serve_pool(&mut archive, &names.map(|(name, _)| name));
+        for (name, body) in SOURCE_FILES {
+            archive
+                .files
+                .insert(format!("{BASE}/pool/main/h/hello/{name}"), body.to_vec());
+        }
+        let repository = online.config.repositories["deb"].apt().unwrap().clone();
+        let report = sync_one(&online, &repository, &mut archive);
+        assert_eq!(report.failed, Vec::<String>::new());
+        assert_eq!(
+            report.views[0].unresolved,
+            ["hello (source): Build-Depends missing-dev"]
+        );
+        assert_eq!(
+            selected_pool(&online, "deb"),
+            [
+                "pool/main/build-essential_1.0-1_amd64.deb",
+                "pool/main/curl_1.0-1_amd64.deb",
+                "pool/main/debhelper_1.0-1_amd64.deb",
+                "pool/main/dh-strip_1.0-1_amd64.deb",
+                "pool/main/h/hello/hello_2.10-3.dsc",
+                "pool/main/h/hello/hello_2.10.orig.tar.gz",
+            ]
         );
     }
 
