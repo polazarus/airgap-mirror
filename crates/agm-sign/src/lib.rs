@@ -366,11 +366,27 @@ impl SigningKey {
         Self::generate_with(user_id, true)
     }
 
+    /// Generate a v6 `Ed25519` signing key (algorithm 27), for the interop
+    /// tests whose verifier lacks `ML-DSA` (apt's `sqv` 1.3, B10). `agm`
+    /// never makes such a key for itself: the feature that offers this is
+    /// enabled by tests only.
+    ///
+    /// # Errors
+    /// As [`SigningKey::generate`].
+    #[cfg(feature = "interop-keys")]
+    pub fn generate_interop(user_id: &str) -> Result<Self, Error> {
+        Self::generate_of(user_id, false, KeyType::Ed25519)
+    }
+
     fn generate_with(user_id: &str, hedge: bool) -> Result<Self, Error> {
+        Self::generate_of(user_id, hedge, KeyType::MlDsa65Ed25519)
+    }
+
+    fn generate_of(user_id: &str, hedge: bool, key_type: KeyType) -> Result<Self, Error> {
         let mut builder = SecretKeyParamsBuilder::default();
         builder
             .version(KeyVersion::V6)
-            .key_type(KeyType::MlDsa65Ed25519)
+            .key_type(key_type)
             .can_sign(true)
             .can_certify(true)
             .primary_user_id(user_id.to_string());

@@ -22,6 +22,8 @@ use crate::client::HttpFetcher;
 use crate::online::{CONFIG_FILE, Online};
 use crate::online_cmds::{ExportKind, export, plan, sync};
 
+mod apt_clients;
+
 /// The time every sync in these tests runs at (A7's refresh window is
 /// measured against it).
 const SYNC_TIME: &str = "2026-12-07T00:00:00Z";

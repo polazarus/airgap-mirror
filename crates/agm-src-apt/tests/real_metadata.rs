@@ -530,6 +530,23 @@ fn the_closure_of_curl_holds_what_apt_installs() {
                 (entry.package.as_str(), entry.version.as_str())
             })
             .collect();
+        // The closure itself, golden: `fetch.sh` fetches its `.deb` files
+        // for the real-client test (B10).
+        let mut listed = String::new();
+        for (package, version) in &selected {
+            listed.push_str(package);
+            listed.push(' ');
+            listed.push_str(version);
+            listed.push('\n');
+        }
+        if std::env::var_os("AGM_WRITE_SUBSET_LIST").is_some() {
+            std::fs::write(fixtures().join(name).join("subset-curl.txt"), &listed).unwrap();
+        }
+        assert_eq!(
+            read(&fixtures().join(name).join("subset-curl.txt")),
+            listed,
+            "{name}: tests/fixtures/{name}/subset-curl.txt"
+        );
         let apt = read(&fixtures().join(name).join("apt-install-curl.txt"));
         let mut left_out = Vec::new();
         for line in apt.lines() {

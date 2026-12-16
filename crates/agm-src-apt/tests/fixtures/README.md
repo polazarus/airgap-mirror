@@ -38,9 +38,11 @@ apt-get $opts install --simulate curl | awk '/^Inst/{v=$3; gsub(/[()]/,"",v); pr
 
 Debian's has 66 packages, Ubuntu's 68 (34 on Debian with `--no-install-recommends`).
 
+`debian/subset-curl.txt` and `ubuntu/subset-curl.txt` are agm's subset of `curl` over the same metadata, one `package version` per line (145 and 201; the closure adds `Essential` and `Priority: required`, DESIGN §7.3). `the_closure_of_curl_holds_what_apt_installs` checks them, and rewrites them when `AGM_WRITE_SUBSET_LIST` is set; `fetch.sh` fetches their `.deb` files for the real-client test (B10).
+
 ## Fetched on demand
 
-`fetch.sh <cache-dir>` downloads, for `trixie` and `trixie-security` (Debian) and `resolute` and `resolute-security` (Ubuntu), the `InRelease` and one variant of every index it lists for `main` and amd64 (with `all`): the first of xz, gz, bz2, else the plain file; never pdiffs or `by-hash`. Each file is checked against its size and SHA-256 in `InRelease`. Tests that need it read the cache `AGM_APT_FIXTURES` names and skip without it; CI caches it, keyed on the script, whose `DATE` pins the content.
+`fetch.sh <cache-dir>` downloads, for `trixie` and `trixie-security` (Debian) and `resolute` and `resolute-security` (Ubuntu), the `InRelease` and one variant of every index it lists for `main` and amd64 (with `all`): the first of xz, gz, bz2, else the plain file; never pdiffs or `by-hash`. Each file is checked against its size and SHA-256 in `InRelease`. It then fetches the `.deb` files of `subset-curl.txt` into `<cache>/<archive>/pool/`, each checked against its `Packages`: 64 MB for Debian, 72 MB for Ubuntu (B10; `snapshot.ubuntu.com` answered slowly and with `503`s on 2026-12-16, so a run may need repeating, which skips the files already correct). Tests that need it read the cache `AGM_APT_FIXTURES` names and skip without it; CI caches it, keyed on the script, whose `DATE` pins the content.
 
 Sizes on 2026-12-14, 110 files in 63 s:
 

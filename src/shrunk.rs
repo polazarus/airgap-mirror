@@ -59,7 +59,19 @@ pub(crate) fn shrink(dir: &Path, suite: &str, sign: Signer<'_>) -> Result<Shrunk
         debs: 0,
         listed: 0,
     };
+    let upstream = agm_src_apt::parse_release(&release)
+        .map_err(|error| format!("{}: {error}", dir.display()))?;
+    let upstream: BTreeMap<&str, (u64, &str)> = upstream
+        .indexes
+        .iter()
+        .map(|index| (index.path.as_str(), (index.size, index.sha256.as_str())))
+        .collect();
     let mut indexes = BTreeMap::new();
+    // apt looks a target up by its uncompressed name and checks the
+    // decompressed file against it, so `Release` lists the uncompressed
+    // form of each compressed index too, as upstream does, though it is
+    // not served.
+    let mut uncompressed = BTreeMap::new();
     for path in files_below(dir)? {
         let relative = path
             .strip_prefix(dir)
@@ -75,8 +87,22 @@ pub(crate) fn shrink(dir: &Path, suite: &str, sign: Signer<'_>) -> Result<Shrunk
                 .map_err(|error| format!("{relative}: {error}"))?;
             let text = String::from_utf8(text).map_err(|error| format!("{relative}: {error}"))?;
             let rewritten = rewrite_packages(&text, &mut shrunk)?;
+            if let Some(base) = uncompressed_name(&relative) {
+                uncompressed.insert(
+                    base.to_string(),
+                    (
+                        rewritten.len() as u64,
+                        Hash::of(rewritten.as_bytes()).to_hex(),
+                    ),
+                );
+            }
             compress(&relative, rewritten.as_bytes())?
         } else {
+            if let Some(base) = uncompressed_name(&relative)
+                && let Some(&(size, sha256)) = upstream.get(base)
+            {
+                uncompressed.insert(base.to_string(), (size, sha256.to_string()));
+            }
             bytes
         };
         indexes.insert(relative, bytes);
@@ -88,8 +114,15 @@ pub(crate) fn shrink(dir: &Path, suite: &str, sign: Signer<'_>) -> Result<Shrunk
         .count();
     let mut text = release_header(&release);
     text.push_str("SHA256:\n");
+    let mut listing: BTreeMap<&str, (u64, String)> = uncompressed
+        .iter()
+        .map(|(path, (size, sha256))| (path.as_str(), (*size, sha256.clone())))
+        .collect();
     for (path, bytes) in &indexes {
-        let _ = writeln!(text, " {} {} {path}", Hash::of(bytes).to_hex(), bytes.len());
+        listing.insert(path, (bytes.len() as u64, Hash::of(bytes).to_hex()));
+    }
+    for (path, (size, sha256)) in &listing {
+        let _ = writeln!(text, " {sha256} {size} {path}");
     }
     shrunk.listed = indexes.len();
     let (signed, detached) = sign(&text)?;
@@ -107,6 +140,13 @@ pub(crate) fn shrink(dir: &Path, suite: &str, sign: Signer<'_>) -> Result<Shrunk
         .files
         .insert(format!("{dists}/Release.gpg"), detached);
     Ok(shrunk)
+}
+
+/// The name of `path` without its compression suffix, if it has one.
+fn uncompressed_name(path: &str) -> Option<&str> {
+    [".xz", ".gz", ".bz2"]
+        .iter()
+        .find_map(|suffix| path.strip_suffix(suffix))
 }
 
 /// Whether the suite path `path` is a `Packages` index, in any
@@ -377,13 +417,16 @@ mod tests {
             suite.join("InRelease"),
             "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n\
              Origin: Debian\nSuite: stable\nCodename: trixie\nArchitectures: amd64 all\n\
-             Components: main\nAcquire-By-Hash: yes\nMD5Sum:\n 00 1 main/x\nSHA256:\n 11 1 main/x\n\
+             Components: main\nAcquire-By-Hash: yes\nMD5Sum:\n 00 1 main/x\nSHA256:\n \
+             1111111111111111111111111111111111111111111111111111111111111111 1 main/x\n \
+             2222222222222222222222222222222222222222222222222222222222222222 9 main/i18n/Translation-en\n\
              -----BEGIN PGP SIGNATURE-----\n\nAAAA\n-----END PGP SIGNATURE-----\n",
         )
         .unwrap();
         let sign = |text: &str| Ok((format!("signed\n{text}"), b"detached".to_vec()));
         let shrunk = shrink(&suite, "stable", &sign).unwrap();
         assert_eq!((shrunk.stanzas, shrunk.debs, shrunk.listed), (2, 2, 2));
+        assert_eq!(shrunk.files.len(), 2 + 2 + 3);
         let file = |path: &str| shrunk.files[path].clone();
         assert_eq!(
             file("dists/stable/main/i18n/Translation-en"),
@@ -423,7 +466,25 @@ mod tests {
         );
         assert!(!release.contains("MD5Sum"), "{release}");
         let parsed = agm_src_apt::parse_release(&release).unwrap();
-        for index in &parsed.indexes {
+        // The served files, and the uncompressed `Packages`, which is not.
+        let paths: Vec<&str> = parsed
+            .indexes
+            .iter()
+            .map(|index| index.path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "main/binary-amd64/Packages",
+                "main/binary-amd64/Packages.xz",
+                "main/i18n/Translation-en"
+            ]
+        );
+        assert_eq!(
+            parsed.indexes[0].sha256,
+            Hash::of(rewritten.as_bytes()).to_hex()
+        );
+        for index in &parsed.indexes[1..] {
             let bytes = file(&format!("dists/stable/{}", index.path));
             assert_eq!(
                 (index.size, index.sha256.clone()),
