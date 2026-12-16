@@ -33,6 +33,9 @@ pub(crate) struct Nginx<'a> {
     pub(crate) certs: &'a Path,
     /// nginx's `listen` parameter: a port, or an address and a port.
     pub(crate) listen: &'a str,
+    /// The same for plain HTTP, which the apt hosts answer too (decision
+    /// 33); `None` for HTTPS alone.
+    pub(crate) listen_http: Option<&'a str>,
     /// The access log every server writes, in the `agm_vhost` format that
     /// `agm wishlist --from-log` reads.
     pub(crate) access_log: Option<&'a Path>,
@@ -63,6 +66,12 @@ pub(crate) fn nginx(input: &Nginx<'_>) -> Result<Config, String> {
         fs::read_to_string(&path).map_err(|error| io(&path, &error))
     };
     let hosts = list("hosts.txt")?;
+    let http_hosts = list("http-hosts.txt")
+        .map_err(|error| format!("{error}: written by an older agm; run `agm static` again"))?;
+    let http_hosts: Vec<&str> = http_hosts
+        .lines()
+        .filter(|_| input.listen_http.is_some())
+        .collect();
     let holes = list("holes.txt")?;
     let types = list("types.txt")?;
 
@@ -91,6 +100,7 @@ pub(crate) fn nginx(input: &Nginx<'_>) -> Result<Config, String> {
         "\nserver {{\n    listen {} ssl default_server;\n    ssl_reject_handshake on;\n}}",
         input.listen
     );
+    text.push_str(&plain_default(input.listen_http, &http_hosts));
 
     let mut extensions = String::new();
     for (extension, media_type) in CONTENT_TYPES {
@@ -98,10 +108,17 @@ pub(crate) fn nginx(input: &Nginx<'_>) -> Result<Config, String> {
     }
     for host in hosts.lines() {
         let (pem, key) = cert_paths(&certs, host);
+        let plain = match input.listen_http {
+            Some(listen_http) if http_hosts.contains(&host) => {
+                format!("listen {listen_http};\n    ")
+            }
+            _ => String::new(),
+        };
         let _ = write!(
             text,
             "\nserver {{\n    \
              listen {listen} ssl;\n    \
+             {plain}\
              server_name {name};\n    \
              ssl_certificate {pem};\n    \
              ssl_certificate_key {key};\n    \
@@ -124,29 +141,48 @@ pub(crate) fn nginx(input: &Nginx<'_>) -> Result<Config, String> {
             key = quote_file(&key)?,
             root = quote_file(&dir.join(host))?,
         );
-        // The types a tree node sets, file by file.
-        for line in types.lines() {
-            let (path, media_type) = line
-                .split_once(' ')
-                .ok_or_else(|| format!("{generation}/.agm/types.txt: {line:?}"))?;
-            let Some(path) = path.strip_prefix(host).filter(|rest| rest.starts_with('/')) else {
-                continue;
-            };
-            let internal = if path.ends_with(INDEX_NAME) {
-                "internal; "
-            } else {
-                ""
-            };
-            let _ = writeln!(
-                text,
-                "    location = {} {{ {internal}types {{ }} default_type {}; }}",
-                quote(path)?,
-                quote(media_type)?
-            );
-        }
+        text.push_str(&type_locations(&types, host, generation)?);
         text.push_str("}\n");
     }
     Ok(Config { text, issued })
+}
+
+/// The `location` of each file of `host` whose tree node sets its type.
+fn type_locations(types: &str, host: &str, generation: &str) -> Result<String, String> {
+    let mut text = String::new();
+    for line in types.lines() {
+        let (path, media_type) = line
+            .split_once(' ')
+            .ok_or_else(|| format!("{generation}/.agm/types.txt: {line:?}"))?;
+        let Some(path) = path.strip_prefix(host).filter(|rest| rest.starts_with('/')) else {
+            continue;
+        };
+        let internal = if path.ends_with(INDEX_NAME) {
+            "internal; "
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            text,
+            "    location = {} {{ {internal}types {{ }} default_type {}; }}",
+            quote(path)?,
+            quote(media_type)?
+        );
+    }
+    Ok(text)
+}
+
+/// The plain-HTTP default server: plain HTTP answers the apt hosts
+/// (their `InRelease` is signed), and `404` for any other name; nothing
+/// without plain HTTP or apt hosts.
+fn plain_default(listen_http: Option<&str>, http_hosts: &[&str]) -> String {
+    match listen_http {
+        Some(listen_http) if !http_hosts.is_empty() => format!(
+            "\n# Plain HTTP: the apt hosts alone, below.\n\
+             server {{\n    listen {listen_http} default_server;\n    return 404;\n}}\n"
+        ),
+        _ => String::new(),
+    }
 }
 
 /// Issue, with the site CA of `store`, the certificate and key of each
@@ -278,8 +314,15 @@ server {
     ssl_reject_handshake on;
 }
 
+# Plain HTTP: the apt hosts alone, below.
+server {
+    listen 80 default_server;
+    return 404;
+}
+
 server {
     listen 443 ssl;
+    listen 80;
     server_name "a.test";
     ssl_certificate "/R/certs/a.test.pem";
     ssl_certificate_key "/R/certs/a.test.key";
@@ -314,6 +357,42 @@ server {
     }
     location = "/d/.agm-index" { internal; types { } default_type "text/html; charset=utf-8"; }
 }
+
+server {
+    listen 443 ssl;
+    server_name "b.test";
+    ssl_certificate "/R/certs/b.test.pem";
+    ssl_certificate_key "/R/certs/b.test.key";
+    root "/R/tree/g000007/b.test";
+    index .agm-index;
+    # The types of protocol §12, which nginx's mime.types does not give.
+    types {
+        application/json json;
+        text/html html;
+        text/plain txt;
+        application/gzip gz;
+        application/x-xz xz;
+        application/zstd zst;
+        application/vnd.debian.binary-package deb;
+        application/x-tar crate;
+        application/zip whl;
+    }
+    default_type application/octet-stream;
+    if ($agm_hole) {
+        return 410;
+    }
+    # A directory without an index is a 404, as from agm serve.
+    error_page 403 = @agm_not_found;
+    location @agm_not_found {
+        return 404;
+    }
+    location / {
+    }
+    # .agm- names are agm's own: reached only by the index above.
+    location ~ "/\.agm-" {
+        internal;
+    }
+}
 "#;
 
     /// The whole configuration of a generation with a hole, a hole at a
@@ -327,7 +406,8 @@ server {
         let meta = to.join("g000007/.agm");
         std::fs::create_dir_all(&meta).unwrap();
         std::fs::write(to.join("current.txt"), "g000007\n").unwrap();
-        std::fs::write(meta.join("hosts.txt"), "a.test\n").unwrap();
+        std::fs::write(meta.join("hosts.txt"), "a.test\nb.test\n").unwrap();
+        std::fs::write(meta.join("http-hosts.txt"), "a.test\n").unwrap();
         std::fs::write(
             meta.join("holes.txt"),
             "a.test/gone.txt\na.test/d/.agm-index\n",
@@ -342,11 +422,14 @@ server {
         std::fs::create_dir_all(&certs).unwrap();
         std::fs::write(certs.join("a.test.pem"), "").unwrap();
         std::fs::write(certs.join("a.test.key"), "").unwrap();
+        std::fs::write(certs.join("b.test.pem"), "").unwrap();
+        std::fs::write(certs.join("b.test.key"), "").unwrap();
         let config = nginx(&Nginx {
             store: &dir.join("no-store"),
             to: &to,
             certs: &certs,
             listen: "443",
+            listen_http: Some("80"),
             access_log: None,
         })
         .unwrap();

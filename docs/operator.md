@@ -144,6 +144,8 @@ Clients use their default configuration. They need two things:
 - **Names:** the mirrored hosts (`index.crates.io`, `static.crates.io`) resolve to the server. `agm serve --store /srv/agm-store --print-dns <hosts|dnsmasq|unbound|bind> --address <server-ip>` prints them for an existing DNS server, or for `/etc/hosts`.
 - **Trust:** the site CA. (A setup page served by `agm serve` is planned to replace these steps: decision 34, R52.) `<store>/ca/trust-setup.txt` holds the certificate and one line per platform, to follow by hand: `update-ca-certificates` on Debian and Ubuntu, the macOS keychain, the Windows store, Firefox, and the variables of tools that keep their own list (`CARGO_HTTP_CAINFO`, `PIP_CERT`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`). Check the fingerprint it states against the one `agm init` printed, received out of band.
 
+apt keeps its default `http://` sources and needs no CA: it fetches the apt hosts on plain HTTP and checks them with its own keyring (§6.1). A source written `https://`, such as a vendor's, needs the site CA like cargo.
+
 Then `cargo fetch` and `cargo build` work unchanged. A crate that is not mirrored fails with Cargo's own "no matching package named …".
 
 ## 6. Serving
@@ -151,22 +153,23 @@ Then `cargo fetch` and `cargo build` work unchanged. A crate that is not mirrore
 ### 6.1 `agm serve`
 
 ```sh
-agm serve --store /srv/agm-store --listen 0.0.0.0:443
+agm serve --store /srv/agm-store --listen 0.0.0.0:443 --listen-http 0.0.0.0:80
 ```
 
-It answers every mirrored host over HTTPS, issuing each host's certificate from the site CA, and records requests for holes in `<store>/logs/blocked.log`. It also records there, as `not-carried <kind>`, requests for apt indexes the suite lists but the repository does not carry: add that kind to the repository's `indexes`, or turn it off on the clients (`Targets-Remove: Contents-deb` in their `.sources` stanza, or `[Contents-deb=no]` on a one-line `deb` entry), or their `apt update` fails. The static tree cannot record them: a web server answers a plain `404`. An apt client that has not run `apt update` since the last import still gets the `.deb` files its lists name, from the previous snapshot, until the next import replaces it (the grace period). With `--wishlist`, it also records what clients asked for on a mirrored host and did not find, in `<store>/logs/wishlist.log` (§7); without it, no wishlist is kept.
+It answers every mirrored host over HTTPS, issuing each host's certificate from the site CA, and records requests for holes in `<store>/logs/blocked.log`. It also records there, as `not-carried <kind>`, requests for apt indexes the suite lists but the repository does not carry: add that kind to the repository's `indexes`, or turn it off on the clients (`Targets-Remove: Contents-deb` in their `.sources` stanza, or `[Contents-deb=no]` on a one-line `deb` entry), or their `apt update` fails. The static tree cannot record them: a web server answers a plain `404`. An apt client that has not run `apt update` since the last import still gets the `.deb` files its lists name, from the previous snapshot, until the next import replaces it (the grace period). The apt hosts are answered on plain HTTP as well, on `--listen-http` (default `0.0.0.0:80`), so Debian's and Ubuntu's default `http://` sources work unchanged: only those hosts, only `GET` and `HEAD`; apt checks what it gets against the upstream `InRelease`. Every other host stays HTTPS only. `--no-http` turns it off; a site with no apt repository does not open the port. With `--wishlist`, it also records what clients asked for on a mirrored host and did not find, in `<store>/logs/wishlist.log` (§7); without it, no wishlist is kept.
 
 ### 6.2 The static tree and a web server
 
 ```sh
 agm static --store /srv/agm-store --to /srv/agm-www --keep 2
 agm static web-config --nginx --store /srv/agm-store --to /srv/agm-www \
-    --certs /etc/agm/certs --access-log /var/log/nginx/agm-access.log > /etc/nginx/agm.conf
+    --certs /etc/agm/certs --access-log /var/log/nginx/agm-access.log \
+    --listen 443 --listen-http 80 > /etc/nginx/agm.conf
 nginx -s reload
 ```
 
 - `agm static` writes what `agm serve` answers as plain files: a new generation, then `current` switched to it. Run it after each import; `--keep` removes older generations.
-- `web-config --nginx` writes the server blocks for nginx's `http` block, one per host, naming the generation, so `nginx -s reload` is the switch. A host without `<host>.pem` and `<host>.key` in `--certs` gets them issued by the site CA. Hosts the site does not mirror are refused at the TLS handshake.
+- `web-config --nginx` writes the server blocks for nginx's `http` block, one per host, naming the generation, so `nginx -s reload` is the switch. A host without `<host>.pem` and `<host>.key` in `--certs` gets them issued by the site CA. Hosts the site does not mirror are refused at the TLS handshake. The apt hosts also get a plain-HTTP `listen` on `--listen-http` (default `80`, `--no-http` to leave it out), as with `agm serve`, and any other name asked on plain HTTP gets `404`. The list of apt hosts comes from the static tree (`.agm/http-hosts.txt`): a tree written by an older `agm` lacks it, so run `agm static` again.
 - Include it from nginx's `http` block. A minimal `nginx.conf` for a machine that serves only the mirror:
 
 ```nginx

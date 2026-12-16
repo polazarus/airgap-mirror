@@ -157,6 +157,7 @@ impl From<agm_core::root::Error> for Error {
 /// Decoded tree nodes are kept in a [`NodeCache`], which views of one server
 /// share ([`TreeView::with_cache`]), so a walk reads the store only for
 /// nodes it has not seen (DESIGN §5.3).
+#[derive(Clone)]
 pub struct TreeView {
     store: Arc<Store>,
     root: Root,
@@ -788,6 +789,30 @@ impl SiteView {
     pub fn with_grace(mut self, grace: Vec<TreeView>) -> Self {
         self.grace = grace;
         self
+    }
+
+    /// The views of this site whose snapshot is of a kind `keep` accepts,
+    /// with their grace views: what `agm serve` answers on plain HTTP,
+    /// apt alone (decision 33).
+    #[must_use]
+    pub fn only(&self, keep: impl Fn(Kind) -> bool) -> Self {
+        let pick = |views: &[TreeView]| {
+            views
+                .iter()
+                .filter(|view| keep(view.root.kind))
+                .cloned()
+                .collect()
+        };
+        Self {
+            views: pick(&self.views),
+            grace: pick(&self.grace),
+        }
+    }
+
+    /// Whether no view answers.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.views.is_empty()
     }
 
     /// Every host any view serves, sorted and unique.
@@ -1448,6 +1473,23 @@ mod tests {
         assert_eq!(served("/debian/pool/main/c/curl/"), Response::NotFound);
         assert_eq!(
             served("/debian/pool/main/c/curl/curl_0.deb"),
+            Response::NotFound
+        );
+        // The plain-HTTP site of apt alone keeps the views and their
+        // grace views; one of another kind holds neither (B13).
+        let plain = site.only(|kind| kind == Kind::Apt);
+        assert!(!plain.is_empty());
+        let (hash, _, _) = file(
+            plain
+                .lookup(host, "/debian/pool/main/c/curl/curl_1.deb")
+                .unwrap(),
+        );
+        assert_eq!(hash, Hash::of(b"curl 1"));
+        let none = site.only(|kind| kind == Kind::Cargo);
+        assert!(none.is_empty());
+        assert_eq!(
+            none.lookup(host, "/debian/pool/main/c/curl/curl_1.deb")
+                .unwrap(),
             Response::NotFound
         );
         // A hole of the kept root answers `410` there too.

@@ -459,7 +459,8 @@ enum OfflineSubcommands {
         #[arg(long, value_name = "NAME")]
         host: Option<String>,
     },
-    /// Serve the offline store over HTTPS.
+    /// Serve the offline store over HTTPS, and its apt repositories over
+    /// plain HTTP too.
     Serve {
         /// Offline store directory.
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
@@ -467,6 +468,13 @@ enum OfflineSubcommands {
         /// Address and port to listen on.
         #[arg(long, value_name = "ADDR", default_value = "0.0.0.0:443")]
         listen: std::net::SocketAddr,
+        /// Address and port for plain HTTP, which answers the apt
+        /// repositories' hosts only (apt's default sources are http://).
+        #[arg(long, value_name = "ADDR", default_value = "0.0.0.0:80")]
+        listen_http: std::net::SocketAddr,
+        /// Do not listen on plain HTTP.
+        #[arg(long)]
+        no_http: bool,
         /// Print the names this site serves for an existing DNS server,
         /// as hosts, dnsmasq, unbound or bind, and do not serve.
         #[arg(long, value_name = "FORMAT", requires = "address")]
@@ -504,6 +512,12 @@ enum StaticCommands {
         /// nginx's listen parameter: a port, or an address and a port.
         #[arg(long, value_name = "ADDR", default_value = "443")]
         listen: String,
+        /// The same for plain HTTP, which the apt hosts answer too.
+        #[arg(long, value_name = "ADDR", default_value = "80")]
+        listen_http: String,
+        /// Do not listen on plain HTTP.
+        #[arg(long)]
+        no_http: bool,
         /// The access log every server writes, with the host first, for
         /// `agm wishlist --from-log`.
         #[arg(long, value_name = "FILE")]
@@ -695,10 +709,35 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
     }
 }
 
+/// `agm serve`, from its arguments.
+fn run_serve_command(command: &OfflineSubcommands) -> ExitCode {
+    let OfflineSubcommands::Serve {
+        store,
+        listen,
+        listen_http,
+        no_http,
+        print_dns,
+        address,
+        wishlist,
+    } = command
+    else {
+        unreachable!("called for `agm serve` only");
+    };
+    run_serve(
+        store,
+        *listen,
+        (!*no_http).then_some(*listen_http),
+        *print_dns,
+        *address,
+        *wishlist,
+    )
+}
+
 /// `agm serve`: print the DNS names, or serve.
 fn run_serve(
     store: &Path,
     listen: std::net::SocketAddr,
+    listen_http: Option<std::net::SocketAddr>,
     print_dns: Option<agm_serve::dns::DnsFormat>,
     address: Option<std::net::IpAddr>,
     wishlist: bool,
@@ -714,7 +753,7 @@ fn run_serve(
             Err(message) => fail(&message),
         };
     }
-    match site::serve(store, listen, wishlist) {
+    match site::serve(store, listen, listen_http, wishlist) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => fail(&error),
     }
@@ -811,13 +850,7 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
             Ok(read) => finish(write_stdout(&read.summary())),
             Err(message) => fail(&message),
         },
-        OfflineSubcommands::Serve {
-            store,
-            listen,
-            print_dns,
-            address,
-            wishlist,
-        } => run_serve(store, *listen, *print_dns, *address, *wishlist),
+        serve @ OfflineSubcommands::Serve { .. } => run_serve_command(serve),
     }
 }
 
@@ -831,6 +864,8 @@ fn run_static(commands: &OfflineSubcommands) -> ExitCode {
                     to,
                     certs,
                     listen,
+                    listen_http,
+                    no_http,
                     access_log,
                     ..
                 }),
@@ -840,6 +875,7 @@ fn run_static(commands: &OfflineSubcommands) -> ExitCode {
             to,
             certs,
             listen,
+            listen_http: (!*no_http).then_some(listen_http.as_str()),
             access_log: access_log.as_deref(),
         }) {
             Ok(config) => {

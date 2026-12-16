@@ -320,24 +320,52 @@ pub(crate) fn dns(
 pub(crate) fn serve(
     store_dir: &Path,
     listen: std::net::SocketAddr,
+    listen_http: Option<std::net::SocketAddr>,
     wishlist: bool,
 ) -> Result<(), String> {
     let (site, resolver, names) = open_site(store_dir)?;
     let hosts = site.hosts().map_err(|error| error.to_string())?;
-    let log = FileLog::open(store_dir, hosts, wishlist)?;
+    let log: Arc<FileLog> = Arc::new(FileLog::open(store_dir, hosts, wishlist)?);
+    // Plain HTTP answers the apt repositories alone (decision 33), and is
+    // not opened when there are none.
+    let plain = site.only(|kind| kind == agm_core::root::Kind::Apt);
+    let listen_http = listen_http.filter(|_| !plain.is_empty());
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("starting the runtime: {error}"))?;
     runtime.block_on(async move {
-        let listener = tokio::net::TcpListener::bind(listen)
-            .await
-            .map_err(|error| format!("listening on {listen}: {error}"))?;
+        let bind = |address: std::net::SocketAddr| async move {
+            tokio::net::TcpListener::bind(address)
+                .await
+                .map_err(|error| format!("listening on {address}: {error}"))
+        };
+        let listener = bind(listen).await?;
         let bound = listener.local_addr().map_err(|error| error.to_string())?;
         eprintln!("agm: serving {} on {bound}", names.join(", "));
-        agm_serve::server::serve(listener, Arc::new(resolver), Arc::new(site), Arc::new(log))
-            .await
-            .map_err(|error| error.to_string())
+        let https = agm_serve::server::serve(
+            listener,
+            Arc::new(resolver),
+            Arc::new(site),
+            Arc::clone(&log) as Arc<dyn RequestLog + Send + Sync>,
+        );
+        let Some(address) = listen_http else {
+            return https.await.map_err(|error| error.to_string());
+        };
+        let plain_listener = bind(address).await?;
+        let bound = plain_listener
+            .local_addr()
+            .map_err(|error| error.to_string())?;
+        eprintln!("agm: serving the apt repositories on http://{bound}");
+        let http = agm_serve::server::serve_plain(plain_listener, Arc::new(plain), log);
+        // HTTPS is the server: when its listener fails, `agm serve` ends;
+        // when the plain one does, HTTPS goes on and says so.
+        tokio::spawn(async move {
+            if let Err(error) = http.await {
+                eprintln!("agm: plain HTTP stopped: {error}");
+            }
+        });
+        https.await.map_err(|error| error.to_string())
     })
 }
 

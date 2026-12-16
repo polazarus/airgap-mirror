@@ -119,9 +119,18 @@ fn files_below(root: &Path, base: &str, into: &mut BTreeMap<String, Vec<u8>>) {
 /// CONNECT proxy.
 struct Served {
     site: PathBuf,
-    proxy: SocketAddr,
+    /// How a client reaches `agm serve`: HTTPS and plain HTTP (B13).
+    reach: Reach,
     log: Arc<Blocked>,
     _runtime: tokio::runtime::Runtime,
+}
+
+/// How a client reaches a server: the proxy for HTTPS, which tunnels
+/// (CONNECT), the one for plain HTTP, which relays, and the CA to trust.
+struct Reach {
+    https: SocketAddr,
+    http: SocketAddr,
+    ca: PathBuf,
 }
 
 fn serve(dir: &Path, config: &str, files: BTreeMap<String, Vec<u8>>) -> Served {
@@ -159,15 +168,31 @@ fn serve(dir: &Path, config: &str, files: BTreeMap<String, Vec<u8>>) -> Served {
         .unwrap();
     let server = listener.local_addr().unwrap();
     let log = Arc::new(Blocked::default());
+    // Plain HTTP answers the apt repositories alone (B13), as `agm
+    // serve` runs it.
+    let plain = view.only(|kind| kind == agm_core::root::Kind::Apt);
     runtime.spawn(agm_serve::server::serve(
         listener,
         Arc::new(resolver),
         Arc::new(view),
         Arc::clone(&log) as Arc<dyn RequestLog + Send + Sync>,
     ));
+    let plain_listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let plain_server = plain_listener.local_addr().unwrap();
+    runtime.spawn(agm_serve::server::serve_plain(
+        plain_listener,
+        Arc::new(plain),
+        Arc::clone(&log) as Arc<dyn RequestLog + Send + Sync>,
+    ));
     Served {
+        reach: Reach {
+            https: connect_proxy(server),
+            http: relay(plain_server),
+            ca: site.join(crate::site::CA_DIR).join("ca.pem"),
+        },
         site,
-        proxy: connect_proxy(server),
         log,
         _runtime: runtime,
     }
@@ -182,7 +207,7 @@ struct Apt {
 impl Apt {
     /// A new apt that reaches `served`, with the `targets` configuration
     /// added and the dpkg `status` given.
-    fn new(root: &Path, served: &Served, targets: &str, status: &str) -> Self {
+    fn new(root: &Path, reach: &Reach, targets: &str, status: &str) -> Self {
         for sub in [
             "etc/apt.conf.d",
             "etc/sources.list.d",
@@ -196,7 +221,6 @@ impl Apt {
         }
         fs::write(root.join("status"), status).unwrap();
         fs::write(root.join("etc/sources.list"), "").unwrap();
-        let ca = served.site.join(crate::site::CA_DIR).join("ca.pem");
         let r = root.display();
         fs::write(
             root.join("apt.conf"),
@@ -215,9 +239,9 @@ impl Apt {
                  Acquire::Languages {{ \"en\"; }};\nAcquire::Retries \"0\";\n\
                  Acquire::https::Proxy \"http://{}\";\nAcquire::http::Proxy \"http://{}\";\n\
                  Acquire::https::CaInfo \"{}\";\n{targets}",
-                served.proxy,
-                served.proxy,
-                ca.display()
+                reach.https,
+                reach.http,
+                reach.ca.display()
             ),
         )
         .unwrap();
@@ -441,7 +465,7 @@ fn real_apt_installs_curl_from_a_subset() {
     for distribution in &DISTRIBUTIONS {
         let dir = agm_testutil::TestDir::new(&format!("e2e-apt-{}", distribution.name));
         let served = subset_site(&cache, &dir, distribution);
-        let apt = Apt::new(&dir.join("apt"), &served, APPSTREAM_TARGETS, "");
+        let apt = Apt::new(&dir.join("apt"), &served.reach, APPSTREAM_TARGETS, "");
         // The real `-security` suites expire 7 days after the pinned date.
         let sources = sources_of(distribution, "https", "Check-Valid-Until: no\n");
         apt.sources(&sources);
@@ -461,7 +485,7 @@ fn real_apt_installs_curl_from_a_subset() {
 /// not, with apt 3.0.4: the target-named option works in the one-line
 /// format alone, `[Contents-deb=no]`.)
 fn apt_file_needs_contents_or_its_target_off(dir: &Path, served: &Served, sources: &str) {
-    let apt = Apt::new(&dir.join("apt-file"), served, APT_FILE_TARGETS, "");
+    let apt = Apt::new(&dir.join("apt-file"), &served.reach, APT_FILE_TARGETS, "");
     apt.sources(sources);
     let output = apt.run(&["update"]);
     let text = said(&output);
@@ -623,7 +647,7 @@ fn real_apt_upgrades_from_a_full_shrunk_security_suite() {
     );
 
     let status = trixie_status(&cache);
-    let apt = Apt::new(&dir.join("apt"), &served, "", &status);
+    let apt = Apt::new(&dir.join("apt"), &served.reach, "", &status);
     let sources = format!(
         "Types: deb\nURIs: {url}\nSuites: {suite}\nComponents: main\nSigned-By: {}\n",
         keyring.display()
@@ -654,4 +678,122 @@ fn real_apt_upgrades_from_a_full_shrunk_security_suite() {
         "full shrunk {suite}: apt upgraded {} packages from the site",
         downloaded.len()
     );
+}
+
+/// A relay on a free local port that copies every connection, both ways,
+/// to `to`: apt's plain-HTTP proxy, which sends each request in absolute
+/// form (`GET http://host/path`), as the server reads it.
+fn relay(to: SocketAddr) -> SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let Ok(client) = client else { continue };
+            std::thread::spawn(move || {
+                let Ok(upstream) = std::net::TcpStream::connect(to) else {
+                    return;
+                };
+                let (mut client_in, mut upstream_out) =
+                    (client.try_clone().unwrap(), upstream.try_clone().unwrap());
+                let up = std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut client_in, &mut upstream_out);
+                    let _ = upstream_out.shutdown(std::net::Shutdown::Write);
+                });
+                let (mut upstream_in, mut client_out) = (upstream, client);
+                let _ = std::io::copy(&mut upstream_in, &mut client_out);
+                let _ = client_out.shutdown(std::net::Shutdown::Write);
+                let _ = up.join();
+            });
+        }
+    });
+    address
+}
+
+/// B13 (decision 33): Debian's and Ubuntu's default sources, `http://`,
+/// unchanged but for `Signed-By`, work against the site: `agm serve` on
+/// plain HTTP, then nginx with the configuration `agm static web-config
+/// --nginx` writes. Each updates and installs `curl` from the subset
+/// ([`updates_and_installs_curl`]). The real `-security` suites expire 7
+/// days after the pinned date, so the client turns the check off globally
+/// (`Acquire::Check-Valid-Until`), which leaves the sources as shipped.
+#[test]
+fn default_sources_work_on_plain_http() {
+    let Some(cache) = at_hand() else { return };
+    let valid = "Acquire::Check-Valid-Until \"false\";\n";
+    for distribution in &DISTRIBUTIONS {
+        let name = distribution.name;
+        let dir = agm_testutil::TestDir::new(&format!("e2e-apt-http-{name}"));
+        let served = subset_site(&cache, &dir, distribution);
+        let sources = sources_of(distribution, "http", "");
+        let apt = Apt::new(
+            &dir.join("apt"),
+            &served.reach,
+            &format!("{valid}{APPSTREAM_TARGETS}"),
+            "",
+        );
+        apt.sources(&sources);
+        updates_and_installs_curl(&apt, distribution);
+        // One process opens the store at a time: `agm serve` stops first.
+        let (site, ca) = (served.site.clone(), served.reach.ca.clone());
+        drop(served);
+
+        let Some(nginx) = nginx_at_hand() else {
+            interop_skipped("nginx is not installed: plain HTTP was not checked against it");
+            continue;
+        };
+        let to = dir.join("static");
+        crate::static_tree::write(&site, &to, crate::static_tree::Link::Hardlink, 1).unwrap();
+        let work = dir.join("nginx");
+        fs::create_dir_all(work.join("tmp")).unwrap();
+        let free = || {
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port()
+        };
+        let (tls_port, plain_port) = (free(), free());
+        let config = crate::web_config::nginx(&crate::web_config::Nginx {
+            store: &site,
+            to: &to,
+            certs: &work.join("certs"),
+            listen: &format!("127.0.0.1:{tls_port}"),
+            listen_http: Some(&format!("127.0.0.1:{plain_port}")),
+            access_log: None,
+        })
+        .unwrap();
+        fs::write(work.join("agm.conf"), &config.text).unwrap();
+        let (running, log) = start_nginx(nginx, &work, tls_port);
+        let local = |port| SocketAddr::from(([127, 0, 0, 1], port));
+        let reach = Reach {
+            https: connect_proxy(local(tls_port)),
+            http: relay(local(plain_port)),
+            ca,
+        };
+        let apt = Apt::new(
+            &dir.join("apt-nginx"),
+            &reach,
+            &format!("{valid}{APPSTREAM_TARGETS}"),
+            "",
+        );
+        apt.sources(&sources);
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            updates_and_installs_curl(&apt, distribution);
+        }));
+        drop(running);
+        if let Err(panic) = failed {
+            eprintln!("{name}: nginx said: {}\n{}", log(), config.text);
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+/// nginx, when it is installed.
+fn nginx_at_hand() -> Option<&'static str> {
+    ["nginx", "/usr/sbin/nginx"].into_iter().find(|name| {
+        Command::new(name)
+            .arg("-v")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    })
 }

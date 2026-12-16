@@ -2202,6 +2202,7 @@ fn nginx_answers_as_serve(site: &Path, to: &Path, answers: &[(String, Answer)]) 
         to,
         certs: &work.join("certs"),
         listen: &format!("127.0.0.1:{port}"),
+        listen_http: None,
         access_log: Some(&work.join("access.log")),
     })
     .unwrap();

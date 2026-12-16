@@ -8,6 +8,8 @@
 //!     .agm/generation.json    static-tree/1: the generation, and the live
 //!                             root and overlay of each repository
 //!     .agm/hosts.txt          the host names served
+//!     .agm/http-hosts.txt     those an apt repository serves, which a
+//!                             web server answers on plain HTTP too
 //!     .agm/holes.txt          <host>/<path> of each hole: answered 410
 //!     .agm/types.txt          <host>/<path> <content-type>, where a tree
 //!                             node attribute sets it
@@ -102,6 +104,9 @@ struct Answers {
     /// as `agm serve` does, even when no file below them is written (all
     /// holes, for instance).
     dirs: BTreeSet<String>,
+    /// The hosts an apt repository serves: answered on plain HTTP too
+    /// (decision 33).
+    http_hosts: BTreeSet<String>,
 }
 
 impl Answers {
@@ -228,6 +233,13 @@ fn collect(
     let mut leaves = Vec::new();
     let mut dirs = Vec::new();
     walk(store, document.tree, &mut leaves, &mut dirs)?;
+    if document.kind == Kind::Apt {
+        answers.http_hosts.extend(
+            leaves
+                .iter()
+                .filter_map(|(path, _, _)| path.split_once('/').map(|(host, _)| host.to_string())),
+        );
+    }
     answers.dirs.extend(
         dirs.into_iter()
             .filter(|path| is_served_path(document.kind, path, false)),
@@ -431,6 +443,10 @@ fn write_lists(
     write_lines(
         &meta.join("hosts.txt"),
         hosts.iter().map(|host| (*host).to_string()),
+    )?;
+    write_lines(
+        &meta.join("http-hosts.txt"),
+        answers.http_hosts.iter().cloned(),
     )?;
     write_lines(&meta.join("holes.txt"), answers.holes.iter().cloned())?;
     write_lines(

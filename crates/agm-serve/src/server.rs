@@ -50,9 +50,8 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
-use tokio_rustls::server::TlsStream;
 
 use crate::http::{self, Body, HttpResponse, Method, Request, RequestLog};
 use crate::{Error as ServeError, Lookup};
@@ -273,7 +272,8 @@ pub async fn serve(
                     // carries no `Host` header, and it is only readable while
                     // the connection is open.
                     let sni = tls.get_ref().1.server_name().map(str::to_string);
-                    if let Err(e) = connection(tls, sni, view, log).await {
+                    let h2 = tls.get_ref().1.alpn_protocol() == Some(ALPN_H2.as_bytes());
+                    if let Err(e) = connection(tls, h2, sni, view, log).await {
                         eprintln!("agm-serve: the connection with {peer} failed: {e}");
                     }
                 }
@@ -283,18 +283,50 @@ pub async fn serve(
     }
 }
 
-/// Serve one handshaken connection until it closes, in HTTP/2 when the
-/// client negotiated `h2` and in HTTP/1.1 otherwise.
+/// Serve `view` on plain HTTP/1.1 from `listener`, until the listener
+/// fails (decision 33): apt's default sources are `http://`, and its
+/// integrity comes from the signed `InRelease`, not from TLS. The caller
+/// gives the view of what may be served so, apt alone
+/// ([`crate::SiteView::only`]); a request for any other host answers
+/// `404`. Only `GET` and `HEAD` are answered, as on HTTPS.
+///
+/// # Errors
+/// Returns [`Error::Accept`] when the listener fails.
+pub async fn serve_plain(
+    listener: TcpListener,
+    view: Arc<dyn Lookup>,
+    log: Arc<dyn RequestLog + Send + Sync>,
+) -> Result<(), Error> {
+    loop {
+        let (stream, peer) = listener.accept().await.map_err(Error::Accept)?;
+        if let Err(e) = stream.set_nodelay(true) {
+            eprintln!("agm-serve: TCP_NODELAY on the connection with {peer}: {e}");
+        }
+        let view = Arc::clone(&view);
+        let log = Arc::clone(&log);
+        tokio::spawn(async move {
+            if let Err(e) = connection(stream, false, None, view, log).await {
+                eprintln!("agm-serve: the connection with {peer} failed: {e}");
+            }
+        });
+    }
+}
+
+/// Serve one connection until it closes, in HTTP/2 when `h2` (the client
+/// negotiated it) and in HTTP/1.1 otherwise.
 ///
 /// HTTP/2 runs each stream as a task of its own, so the view and the
 /// wishlist are shared, not borrowed.
-async fn connection(
-    stream: TlsStream<TcpStream>,
+async fn connection<S>(
+    stream: S,
+    h2: bool,
     sni: Option<String>,
     view: Arc<dyn Lookup>,
     log: Arc<dyn RequestLog + Send + Sync>,
-) -> Result<(), hyper::Error> {
-    let h2 = stream.get_ref().1.alpn_protocol() == Some(ALPN_H2.as_bytes());
+) -> Result<(), hyper::Error>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     let service = service_fn(move |request: HyperRequest<Incoming>| {
         let view = Arc::clone(&view);
         let log = Arc::clone(&log);
@@ -587,6 +619,7 @@ mod tests {
     use agm_pki::Ca;
     use rustls::pki_types::ServerName;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
     use tokio_rustls::TlsConnector;
 
     /// Collect every frame of `body`, or the first error.
@@ -928,6 +961,57 @@ mod tests {
             wishes.taken(),
             vec![(HOST_A.to_string(), "/docs/absent.html".to_string())]
         );
+        server.abort();
+    }
+
+    /// One raw request on a fresh plain TCP connection: the status code
+    /// and the body of the answer.
+    async fn plain_exchange(addr: SocketAddr, request: &str) -> (u16, Vec<u8>) {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        split_response(&response)
+    }
+
+    /// B13: plain HTTP/1.1 answers as HTTPS does, in origin form and in
+    /// the absolute form a client sends through a proxy; `GET` and `HEAD`
+    /// alone.
+    #[tokio::test]
+    async fn a_request_is_served_on_plain_http() {
+        let fixture = Fixture::new("serve-plain");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(serve_plain(
+            listener,
+            Arc::new(fixture.holed()),
+            Arc::new(Wishes::default()) as Arc<dyn RequestLog + Send + Sync>,
+        ));
+        let close = "Connection: close\r\n\r\n";
+        let (status, body) = plain_exchange(
+            addr,
+            &format!("GET {PAGE_PATH} HTTP/1.1\r\nHost: {HOST_A}\r\n{close}"),
+        )
+        .await;
+        assert_eq!((status, body.as_slice()), (200, PAGE));
+        let (status, body) = plain_exchange(
+            addr,
+            &format!("GET http://{HOST_A}{PAGE_PATH} HTTP/1.1\r\nHost: {HOST_A}\r\n{close}"),
+        )
+        .await;
+        assert_eq!((status, body.as_slice()), (200, PAGE));
+        let (status, _) = plain_exchange(
+            addr,
+            &format!("GET {HOLE_PATH} HTTP/1.1\r\nHost: {HOST_A}\r\n{close}"),
+        )
+        .await;
+        assert_eq!(status, 410);
+        let (status, _) = plain_exchange(
+            addr,
+            &format!("POST {PAGE_PATH} HTTP/1.1\r\nHost: {HOST_A}\r\nContent-Length: 0\r\n{close}"),
+        )
+        .await;
+        assert_eq!(status, 405);
         server.abort();
     }
 
