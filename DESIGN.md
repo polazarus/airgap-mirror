@@ -982,6 +982,21 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 
 *Real clients (B10, 2026-12-16, apt 3.0.4, `sqv` 1.3.0): `src/e2e/apt_clients.rs`.* An unprivileged apt with its own `Dir` options reaches `agm serve` through a CONNECT proxy. On a subset of `curl` from the real Debian and Ubuntu suites with the real `.deb` files of its closure, `apt update` passes with no warning, DEP-11 included, and `apt install --download-only curl` takes exactly what apt installs on an empty system (66 and 68 packages); a package left out fails at download with `404`. A client with apt-file's targets fails `apt update` against a repository without `contents`, its requests logged as `not-carried contents`, and passes with `Targets-Remove: Contents-deb` in its `.sources` stanza (`Contents-deb: no` there is ignored by apt 3.0.4). On a full view of the shrunk `trixie-security`, past its `Valid-Until`, `apt update` fails ("expired") and passes with `Valid-Until-Min`; `apt upgrade --download-only` on a `trixie` machine then takes 1,808 updates. apt-file and appstream are not installed here: the test gives apt their index targets, which is all they add to `apt update`.
 
+*Scale at the real package count (B11, 2026-12-16): `shrunk_suite_pipeline` in `src/scale.rs`,* release build, one run, 4 cores. Debian `trixie` + `trixie-security` main amd64, shrunk (B9; `icons` and `installer` kept, no `sources`), through the whole pipeline:
+
+  | Step | Time | Peak memory |
+  |---|---|---|
+  | shrink (the test tool) | 11.3 s | 308 MiB |
+  | sync, metadata and data: 70,415 files fetched | 34.8 s | 434 MiB |
+  | plan: 2 suites, 71,531 pool files | 6.3 s | 389 MiB |
+  | export, full release | 7.7 s | 390 MiB |
+  | import, full release | 11.3 s | 361 MiB |
+  | lookup of each of `trixie-security`'s 2,628 `.deb` | 4.0 µs each | |
+  | site GC (108,686 blobs kept) | 0.4 s | |
+  | site verify (108,867 blobs) | 1.5 s | |
+
+  Space: the upstream files 170 MiB, the online store 186 MiB, the volume 147 MiB, the site 302 MiB (store 161, staging 141). Beside C5's registry-like million (R31a: export 545 s, import 634 s), a full suite is a tenth of the files, and its time goes to the bytes, not the count: the overheads per file this run measures are small against 150 GB of `.deb` files. The staging copy stays after the import, until the next import prunes it (R64), so a site needs twice the suite while it holds it.
+
 The phase:
 
 - Debian then Ubuntu, multi-host dist sets; `InRelease` checked on the fetch host; every index kind the study keeps; grace period; `agm holes --affected`;

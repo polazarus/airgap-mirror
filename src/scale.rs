@@ -397,3 +397,187 @@ fn scale_check() {
         );
     }
 }
+
+/// A server answering from a map of URLs, `404` for the rest.
+struct Files(std::collections::BTreeMap<String, Vec<u8>>);
+
+impl agm_src_http::Fetcher for Files {
+    fn get<'a>(
+        &'a mut self,
+        spec: &agm_src_http::FetchSpec,
+    ) -> Result<(agm_src_http::Headers, Box<dyn std::io::Read + 'a>), agm_src_http::FetchError>
+    {
+        let body = self.0.get(&spec.url).cloned();
+        let headers = agm_src_http::Headers {
+            etag: None,
+            last_modified: None,
+            content_length: body.as_ref().map(|body| body.len() as u64),
+            range_start: None,
+            status: if body.is_some() { 200 } else { 404 },
+        };
+        Ok((
+            headers,
+            Box::new(std::io::Cursor::new(body.unwrap_or_default())),
+        ))
+    }
+}
+
+/// B11: the shrunk Debian suite (B9) through the whole pipeline at the
+/// real package count, timed step by step beside C5: sync, plan, export,
+/// import, lookups, site GC and verify; the space each copy takes. Needs
+/// `AGM_APT_FIXTURES`; run it as `scale_check`:
+///
+/// ```text
+/// cargo test --release --bin agm shrunk_suite_pipeline -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a scale check: run it with --release --ignored --nocapture"]
+#[allow(clippy::too_many_lines, reason = "one pipeline, timed step by step")]
+fn shrunk_suite_pipeline() {
+    let Some(cache) = std::env::var_os("AGM_APT_FIXTURES") else {
+        eprintln!("skipped: AGM_APT_FIXTURES names no cache (tests/fixtures/fetch.sh)");
+        return;
+    };
+    let cache = std::path::PathBuf::from(cache);
+    let dir = agm_testutil::TestDir::new("scale-apt");
+    let mut clock = Clock(Instant::now());
+    reset_peak();
+
+    let key = agm_sign::SigningKey::generate("Shrunk archive <test@example.org>").unwrap();
+    fs::write(dir.join("keyring.asc"), key.certificate_armored().unwrap()).unwrap();
+    let sign = |text: &str| -> Result<(String, Vec<u8>), String> {
+        Ok((
+            key.sign_cleartext(text)
+                .map_err(|error| error.to_string())?,
+            key.sign_detached(text.as_bytes())
+                .map_err(|error| error.to_string())?,
+        ))
+    };
+    let mut files = std::collections::BTreeMap::new();
+    let mut debs = 0;
+    for (url, local, suite) in [
+        ("https://deb.debian.org/debian", "debian", "trixie"),
+        (
+            "https://deb.debian.org/debian-security",
+            "debian-security",
+            "trixie-security",
+        ),
+    ] {
+        let shrunk =
+            crate::shrunk::shrink(&cache.join(local).join("dists").join(suite), suite, &sign)
+                .unwrap();
+        debs += shrunk.debs;
+        for (path, bytes) in shrunk.files {
+            files.insert(format!("{url}/{path}"), bytes);
+        }
+    }
+    let upstream: usize = files.values().map(Vec::len).sum();
+    clock.lap(
+        "shrink",
+        &format!(
+            "{} files, {debs} .deb, {} MiB",
+            files.len(),
+            upstream / (1024 * 1024)
+        ),
+    );
+
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        format!(
+            "[repository.debian]\nkind = \"apt\"\nmode = \"full\"\narchives = [\n\
+             {{ url = \"https://deb.debian.org/debian\", suites = [\"trixie\"] }},\n\
+             {{ url = \"https://deb.debian.org/debian-security\", suites = [\"trixie-security\"] }},\n\
+             ]\ncomponents = [\"main\"]\narch = [\"amd64\"]\nindexes = [\"icons\", \"installer\"]\n\
+             keyring = \"{}\"\n\n\
+             [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n",
+            dir.join("keyring.asc").display()
+        ),
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let time = "2026-12-14T00:00:00Z";
+    let report =
+        crate::online_cmds::sync(&online, time.parse().unwrap(), &mut Files(files)).unwrap();
+    assert_eq!(report.failed, Vec::<String>::new());
+    clock.lap(
+        "sync (metadata and data)",
+        &format!("{} fetched", report.fetched),
+    );
+    let lines = plan(&online, time).unwrap();
+    assert!(lines[0].starts_with("debian: #1 "), "{lines:?}");
+    clock.lap("plan", &lines[0]);
+    let online_mib = size_mib(&online_dir);
+    let volume = release(&online, &dir, 1, time);
+    clock.lap(
+        "export, full release",
+        &format!("volume {} MiB", size_mib(&volume)),
+    );
+
+    let site = dir.join("site");
+    crate::site::init(&site, "site").unwrap();
+    crate::test_signing::trust(&site);
+    ImportStore::open(&site)
+        .unwrap()
+        .set_structural_missing("debian", &[])
+        .unwrap();
+    let imported = crate::import::run(&volume, &site, true).unwrap();
+    assert!(imported.ok(), "{:?}", imported.notes);
+    clock.lap(
+        "import, full release",
+        &format!("site {} MiB", size_mib(&site)),
+    );
+
+    // Every `.deb` the security suite's `Packages` names, looked up as a
+    // client asks for it.
+    let (view, _, _) = crate::site::open_site(&site).unwrap();
+    let packages = agm_src_apt::decompress(
+        "Packages.xz",
+        &fs::read(
+            cache.join("debian-security/dists/trixie-security/main/binary-amd64/Packages.xz"),
+        )
+        .unwrap(),
+        agm_src_apt::MAX_INDEX,
+    )
+    .unwrap();
+    let entries = agm_src_apt::parse_packages(std::str::from_utf8(&packages).unwrap()).unwrap();
+    let start = Instant::now();
+    for entry in &entries {
+        let answer = agm_serve::Lookup::lookup(
+            &view,
+            "deb.debian.org",
+            &format!("/debian-security/{}", entry.filename),
+        )
+        .unwrap();
+        assert!(
+            matches!(answer, Response::File { .. }),
+            "{}",
+            entry.filename
+        );
+    }
+    let per = start.elapsed() / u32::try_from(entries.len()).unwrap();
+    drop(view);
+    clock.lap("lookups", &format!("{} .deb, {per:?} each", entries.len()));
+
+    let store = ImportStore::open(&site).unwrap();
+    let gc = store.gc().unwrap();
+    clock.lap(
+        "site gc",
+        &format!("{gc:?}").chars().take(60).collect::<String>(),
+    );
+    let verified = store.verify().unwrap();
+    clock.lap(
+        "site verify",
+        &format!("{verified:?}").chars().take(60).collect::<String>(),
+    );
+    println!(
+        "space: upstream {} MiB, online {online_mib} MiB, volume {} MiB, site {} MiB \
+         (store {}, staging {})",
+        upstream / (1024 * 1024),
+        size_mib(&volume),
+        size_mib(&site),
+        size_mib(&site.join(agm_import::import::STORE_DIR)),
+        size_mib(&site.join(agm_import::import::STAGING_DIR)),
+    );
+}

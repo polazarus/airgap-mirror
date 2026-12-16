@@ -46,6 +46,7 @@ cargo fmt --all --check
 cargo deny check
 cargo test --release --bin agm scale_check -- --ignored --nocapture   # C5, sized by AGM_SCALE_*
 cargo test --release --bin agm the_shrunk_suites -- --ignored          # B9, needs AGM_APT_FIXTURES
+cargo test --release --bin agm shrunk_suite_pipeline -- --ignored --nocapture   # B11, the same
 ```
 
 ## Git
