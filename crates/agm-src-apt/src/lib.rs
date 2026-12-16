@@ -26,11 +26,13 @@ use std::fmt;
 
 use agm_core::store::Hash;
 
+pub mod affected;
 pub mod closure;
 pub mod decompress;
 pub mod select;
 pub mod version;
 
+pub use affected::{Affected, affected};
 pub use closure::{Closure, closure};
 pub use decompress::{MAX_INDEX, decompress};
 pub use select::{

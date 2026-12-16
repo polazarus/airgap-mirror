@@ -26,6 +26,7 @@ mod db_dump;
 #[cfg(test)]
 mod e2e;
 mod glob;
+mod holes;
 mod import;
 mod media_cmds;
 mod online;
@@ -360,6 +361,10 @@ enum OfflineSubcommands {
         /// Repository to list holes for.
         #[arg(value_name = "REPOSITORY")]
         repository: Option<String>,
+        /// List, for an apt repository, the packages the holes remove and
+        /// every package that needs one (protocol §7.1.1).
+        #[arg(long, requires = "repository")]
+        affected: bool,
         /// Offline store directory.
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
         store: PathBuf,
@@ -772,7 +777,11 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
         OfflineSubcommands::Status { repository, store } => {
             run_status(repository.as_deref(), store)
         }
-        OfflineSubcommands::Holes { repository, store } => run_holes(repository.as_deref(), store),
+        OfflineSubcommands::Holes {
+            repository,
+            store,
+            affected,
+        } => run_holes(repository.as_deref(), *affected, store),
         OfflineSubcommands::Activate {
             repository,
             root,
@@ -1204,8 +1213,14 @@ fn run_activate(repository: &str, root: &str, store_dir: &Path) -> ExitCode {
 }
 
 /// Print one line per hole in `repository`, or in every repository of the
-/// store.
-fn run_holes(repository: Option<&str>, store_dir: &Path) -> ExitCode {
+/// store; with `affected`, what the holes of apt `repository` break.
+fn run_holes(repository: Option<&str>, affected: bool, store_dir: &Path) -> ExitCode {
+    if let (true, Some(repository)) = (affected, repository) {
+        return match crate::holes::affected_lines(store_dir, repository) {
+            Ok(lines) => print_lines(&lines),
+            Err(message) => fail(&message),
+        };
+    }
     let store = match ImportStore::open(store_dir) {
         Ok(store) => store,
         Err(error) => return fail(&error),
@@ -2403,6 +2418,7 @@ mod tests {
                         command: Some(OfflineSubcommands::Holes {
                             repository: None,
                             store,
+                            affected: false,
                         }),
                     },
                     ..
@@ -2418,12 +2434,33 @@ mod tests {
                         command: Some(OfflineSubcommands::Holes {
                             repository: Some(repository),
                             store,
+                            affected: false,
                         }),
                     },
                     ..
                 }) if repository == "pypi" && store == std::path::Path::new("/srv/agm")
             ),
             "`agm holes pypi --store /srv/agm` should parse"
+        );
+        assert!(
+            matches!(
+                Cli::try_parse_from(["agm", "holes", "deb", "--affected"]),
+                Ok(Cli {
+                    offline: OfflineCommands {
+                        command: Some(OfflineSubcommands::Holes {
+                            repository: Some(repository),
+                            affected: true,
+                            ..
+                        }),
+                    },
+                    ..
+                }) if repository == "deb"
+            ),
+            "`agm holes deb --affected` should parse"
+        );
+        assert!(
+            Cli::try_parse_from(["agm", "holes", "--affected"]).is_err(),
+            "--affected needs a repository"
         );
     }
 
@@ -2679,9 +2716,11 @@ mod tests {
             assert!(hole_lines(&store, Some("cargo")).is_err());
         }
 
-        assert_eq!(run_holes(None, &root), ExitCode::SUCCESS);
-        assert_eq!(run_holes(Some("pypi"), &root), ExitCode::SUCCESS);
-        assert_eq!(run_holes(Some("cargo"), &root), ExitCode::FAILURE);
+        assert_eq!(run_holes(None, false, &root), ExitCode::SUCCESS);
+        assert_eq!(run_holes(Some("pypi"), false, &root), ExitCode::SUCCESS);
+        assert_eq!(run_holes(Some("cargo"), false, &root), ExitCode::FAILURE);
+        // `--affected` of a repository with no live snapshot fails.
+        assert_eq!(run_holes(Some("pypi"), true, &root), ExitCode::FAILURE);
         let _ = fs::remove_dir_all(&root);
     }
 

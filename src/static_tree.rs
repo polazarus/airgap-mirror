@@ -341,7 +341,7 @@ fn is_served_path(kind: Kind, path: &str, from_overlay: bool) -> bool {
 /// Every leaf below the tree `tree`, as `(path, hash, content type)`, with
 /// a directory URL's `.` entry written as [`INDEX_NAME`], and every
 /// directory below a host in `dirs`.
-fn walk(
+pub(crate) fn walk(
     store: &Store,
     tree: Hash,
     out: &mut Vec<(String, Hash, Option<String>)>,

@@ -134,7 +134,7 @@ agm import --store /srv/agm-store /media/in
 - `import` takes volume directories, or directories that hold them, such as the medium. Import the volumes in any order, in one run or several: each waits for its base. One that fails does not stop the others. A volume the site already has, or an older one, is ignored, never rolled back to.
 - **One process opens the store at a time.** Stop `agm serve` around an import and start it again: seconds of downtime. A site that cannot afford them serves the static tree (§6.2), which does not hold the store.
 - `agm import --watch <dir>` imports volumes as they land, from a one-way link (`--once` for a timer).
-- **Holes:** a file a scanner removed, or a damaged one, becomes a hole. The snapshot still goes live; cargo's index hides the versions that need a hole, and a request for one gets `410 Gone`. `agm holes` lists them. A late, intact copy of the same volume, imported again, fills them.
+- **Holes:** a file a scanner removed, or a damaged one, becomes a hole. The snapshot still goes live; cargo's index hides the versions that need a hole, and a request for one gets `410 Gone`. `agm holes` lists them; for apt, `agm holes <repository> --affected` lists the packages they remove and every package that needs one, so clients can avoid them. A late, intact copy of the same volume, imported again, fills them.
 - Then refresh what serves: restart `agm serve`, or write a new static generation (§6.2).
 
 ## 5. Clients

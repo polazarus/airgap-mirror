@@ -42,7 +42,7 @@ pub struct Closure {
 }
 
 /// The relationship fields the closure follows.
-const FOLLOWED: [&str; 3] = ["Pre-Depends", "Depends", "Recommends"];
+pub(crate) const FOLLOWED: [&str; 3] = ["Pre-Depends", "Depends", "Recommends"];
 
 /// The closure of `pins` over `suites`, the parsed `Packages` of each suite
 /// of one dist set (every component and architecture of a suite in one
@@ -138,7 +138,7 @@ pub fn closure(suites: &[Vec<PackageEntry>], pins: &[String]) -> Result<Closure,
 /// The groups of a relationship field: for each comma-separated group,
 /// its text and its alternatives' names, without version constraint,
 /// architecture qualifier or restriction.
-fn relation<'a>(
+pub(crate) fn relation<'a>(
     entry: &PackageEntry,
     field: &'static str,
     value: &'a str,
