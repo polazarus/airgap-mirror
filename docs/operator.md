@@ -46,6 +46,44 @@ seed    = "quarterly"
 - **Pins** (`"tokio@1.40"`, `"serde@=1.0.210"`) carry a crate with every dependency it could need, optional ones included. That is large: one pin can bring hundreds of crates (DESIGN §7.3). Prefer lockfiles.
 - **Configure the channel before the first export.** Releases are numbered per channel; the first one carries everything.
 - **Upstreams and views** (DESIGN §10). To serve two selections of one source, such as Debian in full for large sites and a subset for small ones, declare the source once as `[upstream.<id>]` and each selection as a `[repository.<id>]` with `from = "<id>"`. A view only narrows its upstream: `agm` refuses anything the upstream lacks. It downloads once per upstream, and an index two upstreams list once. A repository without `from`, as above, is its own upstream.
+- **apt repositories** (Debian, Ubuntu, a vendor's, a PPA). Declare the archive once as an upstream, then the views sites receive:
+
+  ```toml
+  [upstream.debian]
+  kind       = "apt"
+  releases   = ["trixie"]
+  archives   = [
+    { url = "https://deb.debian.org/debian", suites = ["{release}", "{release}-updates"] },
+    { url = "https://deb.debian.org/debian-security", suites = ["{release}-security"],
+      also = ["https://security.debian.org/debian-security"] },
+  ]
+  components = ["main"]
+  arch       = ["amd64"]                 # `all` is always added
+  indexes    = ["sources"]               # beyond the defaults; also "contents", "icons", "installer"
+  keyring    = "/usr/share/keyrings/debian-archive-keyring.pgp"
+
+  [repository.debian-13]                 # the whole suite (mode "full", the default)
+  from = "debian"
+
+  [repository.debian-13-dev]             # a subset: the pins with what they need
+  from       = "debian"
+  mode       = "subset"
+  pins       = ["build-essential", "git", "curl"]
+  build_deps = true                      # and what `apt-get build-dep` needs for their sources
+
+  [repository.vscode]                    # a vendor's archive that keeps every version
+  kind       = "apt"
+  mode       = "newest"
+  versions   = 3
+  archives   = [{ url = "https://packages.microsoft.com/repos/code", suites = ["stable"] }]
+  components = ["main"]
+  arch       = ["amd64"]
+  keyring    = "inputs/microsoft.asc"    # the vendor's key, fetched once and checked by hand
+  ```
+
+  - Archives are fetched over `https://`; `{release}` expands to each of `releases`. `also` names the other hosts clients reach the same archive under. The `keyring` checks every `InRelease` on this host and travels to the site with the snapshot.
+  - **`full`** serves the suite as upstream signs it: 100–150 GB for Debian main amd64 (§10). **`subset`** carries the closure of `pins` (`Pre-Depends`, `Depends`, `Recommends`, every alternative and provider, and every `Essential` and `required` package), and still serves upstream's indexes: a package left out fails at download. With `sources`, it carries the source of each package, and `build_deps = true` adds what building those sources needs. **`newest`** with `versions = N` carries the newest N versions of each package, for vendors whose index lists every release they ever made.
+  - `agm sync` reports what a subset's closure could not satisfy, and the sources no `Sources` lists. A vendor's dependencies on the distribution (Docker's on `iptables`) are not in its own archive: pin them in the distribution's repository.
 - **`[sync] fetch_concurrency`** (default 8, 1 to 64) is how many requests `agm sync` sends at once to one host while it reads indexes. Lower it if an upstream or a proxy in between refuses many connections; 1 sends one at a time.
 - **Check the configuration** with `agm config show --online /srv/agm-online`: it reads `agm.toml` alone, and prints each upstream's suites as its `{release}` templates expand, then what each repository keeps of them.
 
@@ -141,7 +179,7 @@ agm import --store /srv/agm-store /media/in
 
 Clients use their default configuration. They need two things:
 
-- **Names:** the mirrored hosts (`index.crates.io`, `static.crates.io`) resolve to the server. `agm serve --store /srv/agm-store --print-dns <hosts|dnsmasq|unbound|bind> --address <server-ip>` prints them for an existing DNS server, or for `/etc/hosts`.
+- **Names:** the mirrored hosts (`index.crates.io`, `static.crates.io`, `deb.debian.org`, …) resolve to the server. `agm serve --store /srv/agm-store --print-dns <hosts|dnsmasq|unbound|bind> --address <server-ip>` prints them for an existing DNS server, or for `/etc/hosts`.
 - **Trust:** the site CA. (A setup page served by `agm serve` is planned to replace these steps: decision 34, R52.) `<store>/ca/trust-setup.txt` holds the certificate and one line per platform, to follow by hand: `update-ca-certificates` on Debian and Ubuntu, the macOS keychain, the Windows store, Firefox, and the variables of tools that keep their own list (`CARGO_HTTP_CAINFO`, `PIP_CERT`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`). Check the fingerprint it states against the one `agm init` printed, received out of band.
 
 apt suites expire: Debian's and Ubuntu's `-security` and `-updates` `Release` files carry a `Valid-Until` a week after their `Date`, and a site's snapshot is older than that. Give each apt source `Valid-Until-Min`, in seconds, at least the channel's cadence times its overlap window plus the media's transit time, so that the oldest snapshot a site may still serve passes: `Valid-Until-Min: 2678400` (31 days) for a weekly channel with `overlap = 4` and three days in transit. Never `Check-Valid-Until: no`, which also accepts a replayed old suite forever. `agm status` prints each apt suite's `Date` and `Valid-Until`, and for one already expired, a warning with the least `Valid-Until-Min` its clients need today (§8). A site whose clock runs behind upstream's `Date` gets "not valid yet" from apt: keep it right.

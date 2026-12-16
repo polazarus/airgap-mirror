@@ -1052,6 +1052,10 @@ impl Config {
                 Repository::Apt(apt) => {
                     let mode = match apt.mode {
                         AptMode::Full => "full".to_string(),
+                        AptMode::Subset if apt.build_deps => format!(
+                            "subset of {} pins, with their build dependencies",
+                            apt.pins.len()
+                        ),
                         AptMode::Subset => format!("subset of {} pins", apt.pins.len()),
                         AptMode::Newest(versions) => {
                             format!("newest {versions} versions of each package")

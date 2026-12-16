@@ -702,7 +702,7 @@ crates/
   agm-src-http/   generic URL source, fetch index
   agm-src-cargo/  index files, the overlay filter; lockfiles and the registry behind `online`
   agm-src-pypi/
-  agm-src-apt/
+  agm-src-apt/    Release, Packages, Sources; index choice, closure, newest-N, the plan
   agm-src-git/    (incl. LFS)
   agm-src-rustup/
   agm-src-uv/
@@ -741,9 +741,10 @@ Goal: one machine with an online store and two offline stores, exchanging channe
 | `agm-serve`: lookups, overlays, filtered paths, `410`, TLS server | done, `agm serve` with the wishlist and blocked logs, bodies streamed; HTTP/2 negotiated by ALPN (`h2`, else HTTP/1.1); `agm serve --print-dns hosts|dnsmasq|unbound|bind --address <ip>` |
 | site, cargo (phase 2a): the filtered index as an overlay, served for filtered paths only; `agm verify` checks its closure | done |
 | static serving (phase 2a): `agm static`, `agm static web-config --nginx`, `agm wishlist --from-log` | done; equivalent to `agm serve` for every path, against nginx too |
+| apt (phase 2b): `agm-src-apt`, the apt sync and plan, plain HTTP, the grace period, `agm holes --affected`, validity in `agm status` | done; full, subset (with sources and build dependencies) and newest-N views; real apt against `agm serve` and nginx (§11.3, phase 2b) |
 | CLI | every phase 1a command is wired |
 
-Written ahead of their phases: the parsers of `agm-src-pypi`, `-apt`, `-git`, `-rustup`, `-uv` and `-ghrel`. They fetch nothing yet. `agm-src-cargo` is in use since phase 2a.
+Written ahead of their phases: the parsers of `agm-src-pypi`, `-git`, `-rustup`, `-uv` and `-ghrel`. They fetch nothing yet. `agm-src-cargo` is in use since phase 2a, `agm-src-apt` since phase 2b.
 
 **The phase 1a commands** (task R5). What each one does with only the `http` kind:
 
@@ -847,7 +848,7 @@ Phase 1 hardened trust and transport before any real ecosystem crossed the gap. 
 - **a real upstream fixture:** the parser written ahead of its phase is run on a current upstream sample first, and the sample is kept as a test fixture;
 - **a read of this document against the code**, so the docs match.
 
-Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it starts: phase 2a as A1–A14, phase 2b as B1–B12.
+Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it starts: phase 2a as A1–A18, phase 2b as B1–B29.
 
 #### Before phase 2
 
@@ -1008,6 +1009,10 @@ The phase:
 - Debian then Ubuntu, multi-host dist sets; `InRelease` checked on the fetch host; every index kind the study keeps; grace period; `agm holes --affected`;
 - subset mode from explicit lists: `pins`, with closure over `Pre-Depends`, `Depends` and `Recommends`, every alternative, every provider, and `Essential` and `Priority: required` always;
 - **tests:** `apt-get update` and `apt-get install` against the mirror, unprivileged through apt's `Dir` options, on the subset and the shrunk suite, plus `apt-file` and `appstreamcli` where installed; the shrunk suite's scale.
+
+**Status (2026-12-16): done** (B1–B11, B13–B16, B18–B29; B12 closed it). An apt repository mirrors Debian, Ubuntu, a vendor's archive or a PPA, in full, as a subset of pins (with their sources and, on request, their build dependencies) or as the newest N versions of each package, under every name its archives are served by, `InRelease` checked on the fetch host and kept, every index kind clients ask for carried with its `by-hash` names. Real apt 3.0.4 updates, installs, upgrades and runs `build-dep` against `agm serve` and against nginx over the static tree, on HTTPS and on plain HTTP with the distributions' default sources; a full suite runs at its real package count, shrunk.
+- **Not yet:** `agm import` keeps the staged copies of a volume it applied until the next import, where protocol §6.3 step 8 drops them at the end of the run (R64); a full suite's disk is computed, never run (decision 28); the build dependencies are one level deep (§7.3); the keyring travels with the snapshot, and the setup page that hands it to clients is R52; `apt-file` and `appstreamcli` are not installed on this machine, so their requests are emulated by giving apt their `IndexTargets` (B10); the apt client tests have run with apt 3.0.4 only, and CI's apt is R65.
+- **Check (2026-12-16):** DESIGN, the protocol, `docs/operator.md` and `docs/refs/apt.md` were read against the code. The operator guide had no apt configuration: it gained its section (§2.1), and `agm config show` now names `build_deps`; `docs/refs/apt.md` §4 was corrected (`Valid-Until-Min` is the cadence times the overlap plus transit; newest mode and `build_deps`). CI now runs the release-only tests (B9, B11, B29) by name, beside the fixtures, determinism and client tests with nginx.
 
 #### Before the first deployment
 

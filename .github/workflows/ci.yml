@@ -40,8 +40,9 @@ jobs:
           --features crypto-rust,sequoia-openpgp/allow-experimental-crypto,sequoia-openpgp/allow-variable-time-crypto
       - name: Use the cached sqv
         run: echo "AGM_SQV=$HOME/sqv/bin/sqv" >> "$GITHUB_ENV"
-      # One suite's complete apt metadata, pinned to a date (task B3), about
-      # 220 MB; the key names the script, whose DATE pins the content.
+      # The complete apt metadata of Debian and Ubuntu suites, pinned to a
+      # date (task B3), and the real .deb files of the subset of curl (B10):
+      # about 360 MB. The key names the script, whose DATE pins the content.
       - name: Cache the apt fixtures
         id: apt-cache
         uses: actions/cache@v4
@@ -54,6 +55,14 @@ jobs:
       - name: Use the apt fixtures
         run: echo "AGM_APT_FIXTURES=$HOME/apt-fixtures" >> "$GITHUB_ENV"
       - run: cargo test --workspace
+        env:
+          AGM_REQUIRE_INTEROP: "1"
+      # The whole shrunk suites (B9, B11) and apt's build-dep over them
+      # (B29) take minutes in a debug build: release, by name, so the C5
+      # scale check (also ignored) stays out.
+      - run: >-
+          cargo test --release --bin agm --
+          --ignored the_shrunk_suites shrunk_suite_pipeline real_apt_build_dep
         env:
           AGM_REQUIRE_INTEROP: "1"
       - run: cargo clippy --workspace --all-targets -- -D warnings
