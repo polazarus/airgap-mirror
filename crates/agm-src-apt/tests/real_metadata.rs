@@ -458,3 +458,67 @@ fn the_closure_of_curl_holds_what_apt_installs() {
         }
     }
 }
+
+/// B28: a site reads `Release` out of the `InRelease` it serves without
+/// the keyring, and gets the text verification gives, byte for byte.
+#[test]
+fn the_cleartext_body_is_the_verified_text() {
+    for suite in ["debian/dists/trixie", "ubuntu/dists/resolute"] {
+        let dir = fixtures().join(suite);
+        let signed = std::fs::read(dir.join("InRelease")).unwrap();
+        let (verified, _) = agm_sign::upstream::verify_cleartext(&signed, &keyring(&dir)).unwrap();
+        let read = agm_src_apt::cleartext_body(std::str::from_utf8(&signed).unwrap());
+        assert_eq!(read.as_deref(), Some(verified.as_str()), "{suite}");
+    }
+}
+
+/// B28: the kind of a path the real `Release` files list, by its name or
+/// its `by-hash` name; pdiffs and what is not listed are none.
+#[test]
+fn a_listed_path_is_classified_by_its_real_release() {
+    use agm_src_apt::{Kind, listed_index};
+    let debian = release(&fixtures().join("debian/dists/trixie"));
+    let kind = |release: &ReleaseFile, path: &str| listed_index(release, path).map(|l| l.kind);
+    assert_eq!(
+        kind(&debian, "main/Contents-amd64.gz"),
+        Some(Kind::Contents)
+    );
+    assert_eq!(kind(&debian, "main/source/Sources.xz"), Some(Kind::Sources));
+    assert_eq!(
+        kind(&debian, "main/binary-arm64/Packages.xz"),
+        Some(Kind::Packages)
+    );
+    assert_eq!(
+        kind(&debian, "main/i18n/Translation-de.bz2"),
+        Some(Kind::Translation)
+    );
+    assert_eq!(
+        kind(&debian, "main/Contents-udeb-amd64.gz"),
+        Some(Kind::Installer)
+    );
+    assert_eq!(kind(&debian, "main/binary-amd64/Packages.diff/Index"), None);
+    assert_eq!(kind(&debian, "main/binary-amd64/Release"), None);
+    assert_eq!(kind(&debian, "main/Contents-amd64.zst"), None);
+    let contents = debian
+        .indexes
+        .iter()
+        .find(|index| index.path == "main/Contents-amd64.gz")
+        .unwrap();
+    let by_hash = format!("main/by-hash/SHA256/{}", contents.sha256);
+    assert_eq!(
+        listed_index(&debian, &by_hash),
+        Some(agm_src_apt::Listed {
+            kind: Kind::Contents,
+            base: "main/Contents-amd64".to_string(),
+        })
+    );
+    // The same hash in another directory is not that file.
+    let elsewhere = format!("contrib/by-hash/SHA256/{}", contents.sha256);
+    assert_eq!(listed_index(&debian, &elsewhere), None);
+    let ubuntu = release(&fixtures().join("ubuntu/dists/resolute"));
+    assert_eq!(kind(&ubuntu, "Contents-amd64.gz"), Some(Kind::Contents));
+    assert_eq!(
+        kind(&ubuntu, "main/dep11/icons-64x64.tar.gz"),
+        Some(Kind::Icons)
+    );
+}

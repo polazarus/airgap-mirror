@@ -47,7 +47,7 @@ struct NoLog;
 
 impl RequestLog for NoLog {
     fn wish(&self, _: &str, _: &str) {}
-    fn blocked(&self, _: &str, _: &str, _: &Hash) {}
+    fn blocked(&self, _: &str, _: &str, _: agm_serve::http::Blocked) {}
 }
 
 fn setting(name: &str, default: u64) -> u64 {

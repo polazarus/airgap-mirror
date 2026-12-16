@@ -154,7 +154,7 @@ Then `cargo fetch` and `cargo build` work unchanged. A crate that is not mirrore
 agm serve --store /srv/agm-store --listen 0.0.0.0:443
 ```
 
-It answers every mirrored host over HTTPS, issuing each host's certificate from the site CA, and records requests for holes in `<store>/logs/blocked.log`. An apt client that has not run `apt update` since the last import still gets the `.deb` files its lists name, from the previous snapshot, until the next import replaces it (the grace period). With `--wishlist`, it also records what clients asked for on a mirrored host and did not find, in `<store>/logs/wishlist.log` (§7); without it, no wishlist is kept.
+It answers every mirrored host over HTTPS, issuing each host's certificate from the site CA, and records requests for holes in `<store>/logs/blocked.log`. It also records there, as `not-carried <kind>`, requests for apt indexes the suite lists but the repository does not carry: add that kind to the repository's `indexes`, or turn it off on the clients (`Contents-deb: no`), or their `apt update` fails. The static tree cannot record them: a web server answers a plain `404`. An apt client that has not run `apt update` since the last import still gets the `.deb` files its lists name, from the previous snapshot, until the next import replaces it (the grace period). With `--wishlist`, it also records what clients asked for on a mirrored host and did not find, in `<store>/logs/wishlist.log` (§7); without it, no wishlist is kept.
 
 ### 6.2 The static tree and a web server
 

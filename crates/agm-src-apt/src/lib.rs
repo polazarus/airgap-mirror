@@ -33,7 +33,9 @@ pub mod version;
 
 pub use closure::{Closure, closure};
 pub use decompress::{MAX_INDEX, decompress};
-pub use select::{IndexChoice, Kind, OptionalKinds, select_indexes};
+pub use select::{
+    IndexChoice, Kind, Listed, OptionalKinds, VARIANT_SUFFIXES, listed_index, select_indexes,
+};
 pub use version::compare_versions;
 
 /// The checksum section this crate reads. `Release` may carry others, for
@@ -205,6 +207,44 @@ fn parse_size(token: &str, line: usize, field: &'static str) -> Result<u64, Erro
         field,
         what: "expected a decimal byte count",
     })
+}
+
+/// The signed text of a cleartext-signed `InRelease` (RFC 9580 §7), as
+/// read on a site, without checking the signature: the snapshot that
+/// carries it is signed, and the sync checked it upstream (B28). The
+/// armor headers are skipped, dash-escaped lines unescaped, and the line
+/// ending before the signature belongs to the signature, so the text gets
+/// back the final newline the `Release` file has. `None` when `text` is
+/// not one cleartext-signed message.
+#[must_use]
+pub fn cleartext_body(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("-----BEGIN PGP SIGNED MESSAGE-----")?;
+    let rest = rest
+        .strip_prefix("\r\n")
+        .or_else(|| rest.strip_prefix('\n'))?;
+    let mut lines = rest.split('\n');
+    // The armor headers (`Hash: SHA512`), up to the empty line.
+    loop {
+        let line = lines.next()?.trim_end_matches('\r');
+        if line.is_empty() {
+            break;
+        }
+        line.split_once(": ")?;
+    }
+    let mut body = String::new();
+    for line in lines {
+        let line = line.trim_end_matches('\r');
+        if line == "-----BEGIN PGP SIGNATURE-----" {
+            return Some(body);
+        }
+        if line.starts_with('-') {
+            body.push_str(line.strip_prefix("- ")?);
+        } else {
+            body.push_str(line);
+        }
+        body.push('\n');
+    }
+    None
 }
 
 /// Parse a `Release` file, or the signed text of an `InRelease` (DESIGN

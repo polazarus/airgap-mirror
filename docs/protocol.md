@@ -759,7 +759,8 @@ A usable root is **complete** if no blob it reaches is in `M`, and **partial** o
 
 ### 7.1.1 Serving a partial snapshot
 
-- **Removed file:** a request for a payload blob in `M` gets `410 Gone`, with a short text body: "blocked in transfer", and the blob hash in an `x-agm-hole` header, so an operator can match the request against `agm holes`. It goes to a separate **blocked log**, not the wishlist.
+- **Removed file:** a request for a payload blob in `M` gets `410 Gone`, with a short text body: "blocked in transfer", and the blob hash in an `x-agm-hole` header, so an operator can match the request against `agm holes`. It goes to a separate **blocked log**, not the wishlist: one line per request, the URL, a space and the blob hash.
+- **apt index not carried** (B28): a request below `dists/<suite>/` that no snapshot answers, for an index the suite's `Release` in the live snapshot lists (by its path or its `by-hash/SHA256/` name), of a kind (`docs/refs/apt.md` §1.2) no variant of which the snapshot holds, gets `404` and goes to the blocked log as the URL, a space and `not-carried <kind>`, e.g. `not-carried contents`. The site reads `Release` from the snapshot (`Release`, else the text of `InRelease`, whose signature the sync checked), never from the configuration. Another compression of a carried index, a pdiff, or a path `Release` does not list is a plain `404`. So an operator sees which `indexes` its clients want: such a client fails `apt update`.
 - **Git LFS:** the batch API returns a per-object error (`404`, message "blocked in transfer") for oids in `M`.
 - **cargo and PyPI:** the filtered indexes treat files in `M` as absent. Versions whose dependencies can no longer be satisfied from what is present are then removed too, repeated until nothing changes. For cargo, the dependencies that count are the required ones (normal and build, not optional): an optional one is needed only with a feature the mirror cannot know (DESIGN §7.1). The resolver therefore never chooses a version it can't install, and the closure guarantee holds for everything listed.
 - **apt:** the upstream index stays unchanged. The archive works for everything except the removed packages and what needs them.
@@ -1012,7 +1013,7 @@ candidate-<id>/
   The first leaf found wins.
   - Its hash in the missing set → `410 Gone`.
   - Otherwise the server streams the blob from the main or local store.
-  - No leaf anywhere → `404`, logged to the wishlist.
+  - No leaf anywhere → `404`, logged to the wishlist, except an apt index not carried, logged to the blocked log with its kind (§7.1.1).
 - **Handlers before lookup:** git smart HTTP, the LFS batch API and the git browsing URLs (handed to cgit or gitweb) are matched by URL pattern first.
 - **Node cache:** tree nodes, validated once and then read in place (their encoded bytes and an offset per entry), are kept in a bounded in-memory cache keyed by hash, shared by every repository's view and approximately least recently used. Nodes never change, so the cache needs no invalidation, and a new view after an update finds the nodes it shares with the old one.
 

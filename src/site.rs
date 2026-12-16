@@ -246,9 +246,9 @@ impl RequestLog for FileLog {
         }
     }
 
-    fn blocked(&self, host: &str, path: &str, hash: &Hash) {
+    fn blocked(&self, host: &str, path: &str, why: agm_serve::http::Blocked) {
         if !path.chars().any(char::is_control) {
-            Self::append(&self.blocked, &format!("https://{host}{path} {hash}"));
+            Self::append(&self.blocked, &format!("https://{host}{path} {why}"));
         }
     }
 }
@@ -369,13 +369,25 @@ mod tests {
 
         let log = FileLog::open(dir.path(), hosts.clone(), false).unwrap();
         log.wish("static.crates.io", "/crates/serde/1.0.0/download");
-        log.blocked("static.crates.io", "/crates/a/1.0.0/download", &hash);
+        log.blocked(
+            "static.crates.io",
+            "/crates/a/1.0.0/download",
+            agm_serve::http::Blocked::Hole(hash),
+        );
+        log.blocked(
+            "deb.debian.org",
+            "/debian/dists/trixie/main/Contents-amd64.gz",
+            agm_serve::http::Blocked::NotCarried("contents"),
+        );
         drop(log);
         // Off by default: no wishlist file at all; the blocked log still is.
         assert!(!logs.join("wishlist.log").exists());
         assert_eq!(
             fs::read_to_string(logs.join("blocked.log")).unwrap(),
-            format!("https://static.crates.io/crates/a/1.0.0/download {hash}\n")
+            format!(
+                "https://static.crates.io/crates/a/1.0.0/download {hash}\n\
+                 https://deb.debian.org/debian/dists/trixie/main/Contents-amd64.gz not-carried contents\n"
+            )
         );
 
         let log = FileLog::open(dir.path(), hosts, true).unwrap();

@@ -69,6 +69,14 @@ pub enum Response {
     /// (protocol §4.3, §12). See [`TreeView::lookup`] for the paths that
     /// answer this by rule.
     NotFound,
+    /// An apt index the live `Release` lists, of a kind the repository
+    /// does not carry (protocol §7.1.1, B28): answers `404`, and goes to the
+    /// blocked log with `kind` (`contents`, `sources`, …), so an operator
+    /// sees which kind its clients ask for.
+    NotCarried {
+        /// The index kind, as `indexes` and `docs/refs/apt.md` §1.2 name it.
+        kind: &'static str,
+    },
     /// A hole: the leaf is in the missing set (protocol §6.1, §7.1.1).
     /// Answers `410 Gone` with the "blocked in transfer" body, and goes to
     /// the blocked log rather than the wishlist.
@@ -237,6 +245,9 @@ impl TreeView {
     ///   `.agm-` name (§3.3), and for a filtered path (§3.3) that the
     ///   overlay ([`TreeView::with_overlay`]) lacks: only the overlay
     ///   answers there, never the raw upstream file;
+    /// - [`Response::NotCarried`] for an apt index under `dists/` that the
+    ///   suite's `Release` lists, of a kind no variant of which the snapshot
+    ///   holds ([`TreeView::not_carried`]);
     /// - [`Response::BadRequest`] for a path that does not decode to entry
     ///   names: an empty segment, `..`, a NUL, an invalid escape or
     ///   invalid UTF-8, and for a `host` that is not an entry name.
@@ -245,6 +256,103 @@ impl TreeView {
     /// Returns an error when the store cannot be read, when the store lacks
     /// a tree node the walk needed, or when a tree node is invalid.
     pub fn lookup(&self, host: &str, path: &str) -> Result<Response, Error> {
+        let answer = self.lookup_tree(host, path)?;
+        if answer != Response::NotFound || self.root.kind != Kind::Apt {
+            return Ok(answer);
+        }
+        let Some(requested) = RequestedPath::parse(path) else {
+            return Ok(answer);
+        };
+        if requested.directory_url {
+            return Ok(answer);
+        }
+        Ok(match self.not_carried(host, &requested.segments)? {
+            Some(kind) => Response::NotCarried { kind },
+            None => answer,
+        })
+    }
+
+    /// The largest `Release` read to name a kind: Debian's are under 1 MB.
+    const MAX_RELEASE: u64 = 16 << 20;
+
+    /// The kind of the apt index at `host`/`segments` that the suite's
+    /// `Release` lists and the snapshot lacks in every variant (B28,
+    /// `docs/refs/apt.md` §4.2), read from the snapshot: its `Release`,
+    /// else the text of its `InRelease`, never the configuration. `None`
+    /// when the path is not below `dists/<suite>/`, is below a `pool/`
+    /// there, is not an index of a kind `Release` lists, or a variant of
+    /// it is carried, such as the `.xz` when the client asked for `.gz`.
+    fn not_carried(&self, host: &str, segments: &[String]) -> Result<Option<&'static str>, Error> {
+        let Some(at) = segments.iter().position(|name| name == "dists") else {
+            return Ok(None);
+        };
+        if segments.len() <= at + 2 || segments[at..].iter().any(|name| name == "pool") {
+            return Ok(None);
+        }
+        let (suite, rest) = segments.split_at(at + 2);
+        let release = match self.leaf_text(host, suite, "Release")? {
+            Some(text) => Some(text),
+            None => self
+                .leaf_text(host, suite, "InRelease")?
+                .and_then(|text| agm_src_apt::cleartext_body(&text)),
+        };
+        let Some(release) = release.and_then(|text| agm_src_apt::parse_release(&text).ok()) else {
+            return Ok(None);
+        };
+        let Some(listed) = agm_src_apt::listed_index(&release, &rest.join("/")) else {
+            return Ok(None);
+        };
+        for suffix in agm_src_apt::VARIANT_SUFFIXES {
+            let mut names = suite.to_vec();
+            names.extend(
+                format!("{}{suffix}", listed.base)
+                    .split('/')
+                    .map(str::to_string),
+            );
+            if self.leaf_at(host, &names)?.is_some() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(listed.kind.name()))
+    }
+
+    /// The text of the leaf `name` in the directory `dir` below `host` of
+    /// the snapshot tree, if it is there, UTF-8 and at most
+    /// [`Self::MAX_RELEASE`] bytes.
+    fn leaf_text(&self, host: &str, dir: &[String], name: &str) -> Result<Option<String>, Error> {
+        let mut names = dir.to_vec();
+        names.push(name.to_string());
+        let Some(found) = self.leaf_at(host, &names)? else {
+            return Ok(None);
+        };
+        if found.size > Self::MAX_RELEASE {
+            return Ok(None);
+        }
+        Ok(self
+            .store
+            .get(&found.hash)?
+            .and_then(|bytes| String::from_utf8(bytes).ok()))
+    }
+
+    /// The file leaf at `host`/`names` of the snapshot tree, if any.
+    fn leaf_at(&self, host: &str, names: &[String]) -> Result<Option<Found>, Error> {
+        let Some(mut found) = self.find(self.root.tree, host)? else {
+            return Ok(None);
+        };
+        for name in names {
+            if found.kind != EntryKind::Tree {
+                return Ok(None);
+            }
+            let Some(next) = self.find(found.hash, name)? else {
+                return Ok(None);
+            };
+            found = next;
+        }
+        Ok((found.kind == EntryKind::File).then_some(found))
+    }
+
+    /// [`TreeView::lookup`], from the tree alone.
+    fn lookup_tree(&self, host: &str, path: &str) -> Result<Response, Error> {
         let Some(requested) = RequestedPath::parse(path) else {
             return Ok(Response::BadRequest);
         };
@@ -697,11 +805,20 @@ impl SiteView {
 
 impl Lookup for SiteView {
     fn lookup(&self, host: &str, path: &str) -> Result<Response, Error> {
+        // An index one repository does not carry may be another's, on a
+        // shared host: it answers only if no view serves the path.
+        let mut not_carried = None;
         for view in &self.views {
             match view.lookup(host, path)? {
                 Response::NotFound => {}
+                answer @ Response::NotCarried { .. } => {
+                    not_carried.get_or_insert(answer);
+                }
                 answer => return Ok(answer),
             }
+        }
+        if let Some(answer) = not_carried {
+            return Ok(answer);
         }
         for view in &self.grace {
             match view.lookup_grace(host, path)? {
@@ -1192,6 +1309,100 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    /// A `Release` listing `files` (path, bytes) for `stable`, amd64 and
+    /// `all`, component `main`.
+    fn release_text(files: &[(&str, &[u8])]) -> String {
+        use std::fmt::Write as _;
+        let mut text = String::from(
+            "Origin: Test\nSuite: stable\nCodename: test\nArchitectures: amd64 all\n\
+             Components: main\nSHA256:\n",
+        );
+        for (path, bytes) in files {
+            let _ = writeln!(text, " {} {} {path}", Hash::of(bytes).to_hex(), bytes.len());
+        }
+        text
+    }
+
+    #[test]
+    fn an_apt_index_listed_but_not_carried_names_its_kind() {
+        let fixture = Fixture::new("not-carried");
+        let store = &fixture.store;
+        let listed: [(&str, &[u8]); 4] = [
+            ("main/binary-amd64/Packages.xz", b"packages xz"),
+            ("main/binary-amd64/Packages.gz", b"packages gz"),
+            ("main/Contents-amd64.gz", b"contents"),
+            ("main/binary-amd64/Packages.diff/Index", b"pdiff"),
+        ];
+        let release = release_text(&listed);
+        // Dash-escaped as a signer writes it, though no line needs it.
+        let inrelease = format!(
+            "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n{release}\
+             -----BEGIN PGP SIGNATURE-----\n\nAAAA\n-----END PGP SIGNATURE-----\n"
+        );
+        let dists = "debian/dists/stable";
+        let carried = format!("{dists}/main/binary-amd64/Packages.xz");
+        let signed = apt_root(
+            store,
+            None,
+            &[
+                (&format!("{dists}/InRelease"), inrelease.as_bytes()),
+                (&carried, b"packages xz"),
+            ],
+        );
+        let plain = apt_root(
+            store,
+            None,
+            &[
+                (&format!("{dists}/Release"), release.as_bytes()),
+                (&carried, b"packages xz"),
+            ],
+        );
+        let host = "deb.debian.org";
+        let contents = Hash::of(b"contents").to_hex();
+        for root in [signed, plain] {
+            let view = TreeView::open(Arc::clone(store), root).unwrap();
+            let answer = |path: &str| view.lookup(host, &format!("/{dists}/{path}")).unwrap();
+            let not_carried = Response::NotCarried { kind: "contents" };
+            assert_eq!(answer("main/Contents-amd64.gz"), not_carried);
+            assert_eq!(
+                answer(&format!("main/by-hash/SHA256/{contents}")),
+                not_carried
+            );
+            // Another variant of a carried index, a pdiff, an index not
+            // listed: plain misses.
+            assert_eq!(answer("main/binary-amd64/Packages.gz"), Response::NotFound);
+            assert_eq!(
+                answer("main/binary-amd64/Packages.diff/Index"),
+                Response::NotFound
+            );
+            assert_eq!(answer("main/binary-arm64/Packages.xz"), Response::NotFound);
+            assert_eq!(answer("main/Contents-amd64.gz/"), Response::NotFound);
+        }
+        // A view that carries it answers, whichever view comes first.
+        let full = apt_root(
+            store,
+            None,
+            &[
+                (&format!("{dists}/Release"), release.as_bytes()),
+                (&format!("{dists}/main/Contents-amd64.gz"), b"contents"),
+            ],
+        );
+        let open = |root| TreeView::open(Arc::clone(store), root).unwrap();
+        let site = SiteView::new(vec![open(signed), open(full)]);
+        let (hash, _, _) = file(
+            site.lookup(host, &format!("/{dists}/main/Contents-amd64.gz"))
+                .unwrap(),
+        );
+        assert_eq!(hash, Hash::of(b"contents"));
+        // Only apt reads `Release`.
+        let http = TreeView::open(Arc::clone(store), fixture.raw_root).unwrap();
+        assert_eq!(
+            http.lookup(host, &format!("/{dists}/main/Contents-amd64.gz"))
+                .unwrap(),
+            Response::NotFound
+        );
     }
 
     #[test]

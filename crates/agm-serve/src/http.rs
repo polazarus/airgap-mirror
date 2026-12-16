@@ -238,9 +238,30 @@ pub trait RequestLog {
     /// Record one request for `host` and `path` that nothing answers.
     fn wish(&self, host: &str, path: &str);
 
-    /// Record one request for `host` and `path` whose blob `hash` was
-    /// removed in transit (a hole).
-    fn blocked(&self, host: &str, path: &str, hash: &Hash);
+    /// Record one request for `host` and `path` that the site cannot
+    /// answer, and why.
+    fn blocked(&self, host: &str, path: &str, why: Blocked);
+}
+
+/// Why a request went to the blocked log rather than the wishlist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blocked {
+    /// Its blob `hash` was removed in transit: a hole (protocol §7.1.1).
+    Hole(Hash),
+    /// An apt index the live `Release` lists, of the kind `kind`, which the
+    /// repository does not carry (B28).
+    NotCarried(&'static str),
+}
+
+impl std::fmt::Display for Blocked {
+    /// The end of a blocked log line, after the URL (protocol §7.1.1): the
+    /// hole's hash, or `not-carried <kind>`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Blocked::Hole(hash) => write!(f, "{hash}"),
+            Blocked::NotCarried(kind) => write!(f, "not-carried {kind}"),
+        }
+    }
 }
 
 /// Answer `request` from the snapshot behind `view`.
@@ -300,8 +321,12 @@ pub fn respond(
             log.wish(&request.host, &request.path);
             empty(NOT_FOUND)
         }
+        Response::NotCarried { kind } => {
+            log.blocked(&request.host, &request.path, Blocked::NotCarried(kind));
+            empty(NOT_FOUND)
+        }
         Response::Gone(hash) => {
-            log.blocked(&request.host, &request.path, &hash);
+            log.blocked(&request.host, &request.path, Blocked::Hole(hash));
             HttpResponse {
                 status: GONE,
                 headers: headers(vec![
@@ -628,7 +653,10 @@ mod tests {
 
     /// The request logs of one test.
     #[derive(Default)]
-    struct Wishes(RefCell<Vec<(String, String)>>, RefCell<Vec<(String, Hash)>>);
+    struct Wishes(
+        RefCell<Vec<(String, String)>>,
+        RefCell<Vec<(String, Blocked)>>,
+    );
 
     impl RequestLog for Wishes {
         fn wish(&self, host: &str, path: &str) {
@@ -637,8 +665,8 @@ mod tests {
                 .push((host.to_string(), path.to_string()));
         }
 
-        fn blocked(&self, host: &str, path: &str, hash: &Hash) {
-            self.1.borrow_mut().push((format!("{host}{path}"), *hash));
+        fn blocked(&self, host: &str, path: &str, why: Blocked) {
+            self.1.borrow_mut().push((format!("{host}{path}"), why));
         }
     }
 
@@ -647,7 +675,7 @@ mod tests {
             self.0.borrow().clone()
         }
 
-        fn blocked_taken(&self) -> Vec<(String, Hash)> {
+        fn blocked_taken(&self) -> Vec<(String, Blocked)> {
             self.1.borrow().clone()
         }
     }
@@ -875,6 +903,58 @@ mod tests {
         assert_eq!(header(&response, "content-type"), Some("text/html"));
     }
 
+    /// B28: an apt index the live `Release` lists and the repository does
+    /// not carry answers `404`, and goes to the blocked log with its kind,
+    /// not to the wishlist.
+    #[test]
+    fn an_index_not_carried_is_blocked_with_its_kind() {
+        let fixture = Fixture::new("not-carried");
+        let store = &fixture.store;
+        let contents: &[u8] = b"contents";
+        let release = format!(
+            "Origin: Test\nSuite: stable\nCodename: test\nArchitectures: amd64\n\
+             Components: main\nSHA256:\n {} {} main/Contents-amd64.gz\n",
+            Hash::of(contents).to_hex(),
+            contents.len()
+        );
+        let (hash, size) = blob(store, release.as_bytes());
+        let root = agm_core::build::build_snapshot(
+            store,
+            &agm_core::build::SnapshotSpec {
+                repository: "debian".to_string(),
+                kind: Kind::Apt,
+                seq: 1,
+                created: "2026-12-16T00:00:00Z".to_string(),
+                upstream_point: "test".to_string(),
+                parent: None,
+                files: vec![agm_core::build::SnapshotFile {
+                    path: format!("{HOST}/debian/dists/stable/Release"),
+                    hash,
+                    size,
+                }],
+                view: Some(agm_core::root::View {
+                    upstream: "debian".to_string(),
+                    suites: vec![format!("https://{HOST}/debian/dists/stable")],
+                }),
+            },
+        )
+        .unwrap();
+        let view = TreeView::open(Arc::clone(store), root).unwrap();
+        let log = Wishes::default();
+        let path = "/debian/dists/stable/main/Contents-amd64.gz";
+        let response = respond(&view, &request(Method::Get, path), &log).unwrap();
+        assert_eq!(response.status, NOT_FOUND);
+        assert_eq!(
+            log.blocked_taken(),
+            vec![(format!("{HOST}{path}"), Blocked::NotCarried("contents"))]
+        );
+        assert_eq!(log.taken(), Vec::new());
+        assert_eq!(
+            Blocked::NotCarried("contents").to_string(),
+            "not-carried contents"
+        );
+    }
+
     #[test]
     fn a_hole_answers_gone_with_its_hash() {
         let fixture = Fixture::new("hole");
@@ -885,7 +965,7 @@ mod tests {
         // On the blocked log, not the wishlist (protocol §7.1.1).
         assert_eq!(
             log.blocked_taken(),
-            vec![(format!("{HOST}{HOLE}"), fixture.hole)]
+            vec![(format!("{HOST}{HOLE}"), Blocked::Hole(fixture.hole))]
         );
         assert_eq!(log.taken(), Vec::<(String, String)>::new());
         let hole_hash = fixture.hole.to_string();

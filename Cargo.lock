@@ -121,6 +121,7 @@ version = "0.1.0"
 dependencies = [
  "agm-core",
  "agm-pki",
+ "agm-src-apt",
  "agm-testutil",
  "bytes",
  "hyper",

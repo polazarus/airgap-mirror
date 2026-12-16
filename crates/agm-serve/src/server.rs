@@ -800,7 +800,7 @@ mod tests {
                 .push((host.to_string(), path.to_string()));
         }
 
-        fn blocked(&self, _host: &str, _path: &str, _hash: &Hash) {}
+        fn blocked(&self, _host: &str, _path: &str, _why: crate::http::Blocked) {}
     }
 
     impl Wishes {

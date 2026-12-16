@@ -74,6 +74,22 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The kind's name on the blocked log: the value of `indexes` for an
+    /// optional kind (`docs/refs/apt.md` §4.2).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Packages => "packages",
+            Kind::Translation => "translations",
+            Kind::Dep11 => "dep11",
+            Kind::Cnf => "cnf",
+            Kind::Sources => "sources",
+            Kind::Contents => "contents",
+            Kind::Icons => "icons",
+            Kind::Installer => "installer",
+        }
+    }
+
     /// Whether a repository with these optional kinds carries this kind.
     #[must_use]
     pub fn wanted(self, optional: OptionalKinds) -> bool {
@@ -148,6 +164,49 @@ pub fn select_indexes(
         })
         .collect()
 }
+
+/// An index `release` lists that a site was asked for and lacks (B28,
+/// `docs/refs/apt.md` §4.2): its kind and its path without a compression
+/// suffix, below `dists/<suite>/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// The index's kind.
+    pub kind: Kind,
+    /// The index without its compression suffix, e.g. `main/Contents-amd64`.
+    pub base: String,
+}
+
+/// The index of `release` at `path`, below `dists/<suite>/`: a path the
+/// `SHA256` section lists, or its `by-hash/SHA256/<hex>` name in the same
+/// directory, of a kind §1.2 names, in a component and an architecture
+/// (or `all`) that `release` lists. `None` for anything else, pdiffs and
+/// per-component `Release` files among them: those are not index kinds a
+/// repository chooses.
+#[must_use]
+pub fn listed_index(release: &ReleaseFile, path: &str) -> Option<Listed> {
+    let listed = match path.split_once("/by-hash/SHA256/") {
+        Some((dir, hex)) => release.indexes.iter().find(|index| {
+            index.sha256 == hex
+                && index
+                    .path
+                    .strip_prefix(dir)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .is_some_and(|name| !name.contains('/'))
+        })?,
+        None => release.indexes.iter().find(|index| index.path == path)?,
+    };
+    let (base, rank) = split_compression(&listed.path);
+    rank?;
+    let kind = classify(base, &release.components, &release.architectures)?;
+    Some(Listed {
+        kind,
+        base: base.to_string(),
+    })
+}
+
+/// The suffixes of the variants of an index this crate may carry: xz, gz,
+/// bz2 and none (§4.3).
+pub const VARIANT_SUFFIXES: [&str; 4] = [".xz", ".gz", ".bz2", ""];
 
 /// The listed variants of one index, each with the rank of its compression.
 type Ranked<'a> = Vec<(u8, &'a ReleaseIndex)>;

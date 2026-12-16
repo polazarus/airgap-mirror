@@ -43,7 +43,7 @@ struct NoLog;
 
 impl RequestLog for NoLog {
     fn wish(&self, _: &str, _: &str) {}
-    fn blocked(&self, _: &str, _: &str, _: &Hash) {}
+    fn blocked(&self, _: &str, _: &str, _: agm_serve::http::Blocked) {}
 }
 
 impl Upstream {
@@ -2161,7 +2161,8 @@ fn static_tree_answers_as_serve(site: &Path, to: &Path) {
             }
             Response::Redirect { .. } => (301, Vec::new(), None),
             Response::Gone(_) => (410, Vec::new(), None),
-            Response::NotFound => (404, Vec::new(), None),
+            // The static tree has no blocked log: a plain `404` (B28).
+            Response::NotFound | Response::NotCarried { .. } => (404, Vec::new(), None),
             Response::BadRequest => (400, Vec::new(), None),
         };
         assert_eq!(file_server(&current, host, path), expected, "{url}");

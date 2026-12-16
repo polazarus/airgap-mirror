@@ -11,6 +11,10 @@ workspace = true
 
 [dependencies]
 agm-core = { path = "../agm-core" }
+# An apt request for an index the live `Release` lists and the snapshot
+# lacks names its kind on the blocked log (B28): `Release` parsing and the
+# index kinds.
+agm-src-apt = { path = "../agm-src-apt" }
 # The offline CA and leaf certificates the SNI resolver serves (DESIGN §5.1).
 agm-pki = { path = "../agm-pki" }
 # The chunks of a body.
