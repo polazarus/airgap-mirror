@@ -144,6 +144,8 @@ Clients use their default configuration. They need two things:
 - **Names:** the mirrored hosts (`index.crates.io`, `static.crates.io`) resolve to the server. `agm serve --store /srv/agm-store --print-dns <hosts|dnsmasq|unbound|bind> --address <server-ip>` prints them for an existing DNS server, or for `/etc/hosts`.
 - **Trust:** the site CA. (A setup page served by `agm serve` is planned to replace these steps: decision 34, R52.) `<store>/ca/trust-setup.txt` holds the certificate and one line per platform, to follow by hand: `update-ca-certificates` on Debian and Ubuntu, the macOS keychain, the Windows store, Firefox, and the variables of tools that keep their own list (`CARGO_HTTP_CAINFO`, `PIP_CERT`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`). Check the fingerprint it states against the one `agm init` printed, received out of band.
 
+apt suites expire: Debian's and Ubuntu's `-security` and `-updates` `Release` files carry a `Valid-Until` a week after their `Date`, and a site's snapshot is older than that. Give each apt source `Valid-Until-Min`, in seconds, at least the channel's cadence times its overlap window plus the media's transit time, so that the oldest snapshot a site may still serve passes: `Valid-Until-Min: 2678400` (31 days) for a weekly channel with `overlap = 4` and three days in transit. Never `Check-Valid-Until: no`, which also accepts a replayed old suite forever. `agm status` prints each apt suite's `Date` and `Valid-Until`, and for one already expired, a warning with the least `Valid-Until-Min` its clients need today (§8). A site whose clock runs behind upstream's `Date` gets "not valid yet" from apt: keep it right.
+
 apt keeps its default `http://` sources and needs no CA: it fetches the apt hosts on plain HTTP and checks them with its own keyring (§6.1). A source written `https://`, such as a vendor's, needs the site CA like cargo.
 
 Then `cargo fetch` and `cargo build` work unchanged. A crate that is not mirrored fails with Cargo's own "no matching package named …".
@@ -191,7 +193,8 @@ In mode 0 nothing goes back digitally. The wishlist is optional and off by defau
 - `agm verify --store /srv/agm-store` checks the store's invariant and the closure rule of each served index.
 - `agm gc --store /srv/agm-store` removes what no kept snapshot needs; import runs it too.
 - `agm backup --store /srv/agm-store --to <dir>` makes a consistent copy while nothing else has the store open.
-- Keep the site's clock roughly right: the certificates it issues depend on it.
+- Keep the site's clock roughly right: the certificates it issues and apt's `Valid-Until` check depend on it.
+- `agm status --store /srv/agm-store` reads the store, so it runs while `agm serve` is stopped, like an import. For each apt suite it prints `date=` and `valid-until=`, and a warning on stderr for an expired one, naming the `Valid-Until-Min` clients need (§5): raise theirs, or bring a newer release.
 - `<store>/logs/blocked.log` and, if kept, `wishlist.log` only grow. Read them, then empty them (`: > <file>`, which works while `agm serve` holds them open), or rotate them with `logrotate`'s `copytruncate`.
 
 ## 9. Updating `agm`

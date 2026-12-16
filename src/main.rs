@@ -43,6 +43,7 @@ mod static_tree;
 mod test_signing;
 mod trust_chain;
 mod upstream;
+mod validity;
 mod watch;
 mod web_config;
 
@@ -1229,6 +1230,24 @@ fn run_status(repository: Option<&str>, store_dir: &Path) -> ExitCode {
             state.missing.len()
         )) {
             return ExitCode::FAILURE;
+        }
+        // An apt repository's suites, dated, and a warning for each
+        // expired one (B14): the site's own clock, as its clients use.
+        let suites = match validity::suites(store_dir, repository) {
+            Ok(suites) => suites,
+            Err(message) => return fail(&message),
+        };
+        for line in validity::lines(&suites, jiff::Timestamp::now()) {
+            let written = match line.strip_prefix("warning: ") {
+                Some(_) => {
+                    write_stderr(&line);
+                    true
+                }
+                None => write_stdout(&line),
+            };
+            if !written {
+                return ExitCode::FAILURE;
+            }
         }
     }
     ExitCode::SUCCESS

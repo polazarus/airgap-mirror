@@ -156,7 +156,13 @@ fn serve(dir: &Path, config: &str, files: BTreeMap<String, Vec<u8>>) -> Served {
         .set_structural_missing("deb", &[])
         .unwrap();
     import(&release(&online, dir, 1, SYNC_TIME), &site);
+    serve_site(site)
+}
 
+/// `agm serve` on the site at `site`, in this process, until the result is
+/// dropped: one process opens a store at a time, so a command that reads
+/// it, such as `agm status`, runs between two of these.
+fn serve_site(site: PathBuf) -> Served {
     let (view, resolver, _) = crate::site::open_site(&site).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -513,6 +519,28 @@ fn apt_file_needs_contents_or_its_target_off(dir: &Path, served: &Served, source
     assert!(!text.contains("W:") && !text.contains("E:"), "{text}");
 }
 
+/// The `Valid-Until-Min` that `agm status` names for the expired `suite`
+/// of the site `served` serves, and the site served again: the status
+/// reads the store, so the server stops around it, as on a site. apt
+/// takes max(Valid-Until, Date + Min).
+fn status_min(served: Served, suite: &str) -> (String, Served) {
+    let store = served.site.clone();
+    drop(served);
+    let suites = crate::validity::suites(&store, "deb").unwrap();
+    let lines = crate::validity::lines(&suites, jiff::Timestamp::now());
+    let warning = lines
+        .iter()
+        .find(|line| line.starts_with(&format!("warning: {suite} expired")))
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    let min = warning
+        .split("`Valid-Until-Min: ")
+        .nth(1)
+        .and_then(|rest| rest.split('`').next())
+        .unwrap()
+        .to_string();
+    (min, serve_site(store))
+}
+
 /// The shrunk suite's `Release` with `edit` applied, signed again by `key`.
 fn resign(
     files: &mut BTreeMap<String, Vec<u8>>,
@@ -582,7 +610,8 @@ fn pool_name(name: &str) -> String {
 /// `Ed25519` archive key, its `Release` dated long ago and past its
 /// `Valid-Until`. On a client where every package of `trixie` is
 /// installed, `apt-get update` fails ("expired") without
-/// `Valid-Until-Min`, and passes with it (`docs/refs/apt.md` §2.3, §4.6);
+/// `Valid-Until-Min`, and passes with the one `agm status` names (B14;
+/// `docs/refs/apt.md` §2.3, §4.6);
 /// `apt-get upgrade` then downloads every security update the site holds,
 /// each the minimal `.deb` that `Packages` names.
 #[test]
@@ -658,8 +687,11 @@ fn real_apt_upgrades_from_a_full_shrunk_security_suite() {
     assert!(!output.status.success() || text.contains("E:"), "{text}");
     assert!(text.contains("expired"), "{text}");
 
-    // 100 years: apt takes max(Valid-Until, Date + Min).
-    apt.sources(&format!("{sources}Valid-Until-Min: 3153600000\n"));
+    // `agm status` says so, and names the least `Valid-Until-Min` that
+    // covers today (B14); apt, on the same clock, takes it.
+    let (min, served) = status_min(served, &format!("{url}/dists/{suite}"));
+    let apt = Apt::new(&dir.join("apt"), &served.reach, "", &status);
+    apt.sources(&format!("{sources}Valid-Until-Min: {min}\n"));
     let output = apt.run(&["update"]);
     let text = said(&output);
     assert!(output.status.success(), "{text}");
