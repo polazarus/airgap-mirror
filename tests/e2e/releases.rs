@@ -132,7 +132,7 @@ pub(super) fn import_backwards(dir: &Path, week1: &[PathBuf], week2: &[PathBuf])
     )
     .unwrap();
     assert!(run.volumes.iter().all(|(_, report)| report.is_ok()));
-    run.pruned.unwrap();
+    run.ended.unwrap();
     assert_eq!(seq(&site_c), 2);
     // A digest names one volume: with several, nothing is imported.
     let site_d = site(dir, "d");

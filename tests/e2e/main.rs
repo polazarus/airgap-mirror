@@ -191,6 +191,25 @@ fn import(volume: &Path, site: &Path) {
     assert!(report.ok(), "{:?}", report.notes);
 }
 
+/// Import the volume in `volume` into `site` as `agm import` does, ending
+/// the run (protocol §6.3 step 8), and return how it ended.
+fn import_run(volume: &Path, site: &Path) -> agm_site::import::Ended {
+    let run = agm_site::import::run_all(
+        &[volume.to_path_buf()],
+        site,
+        true,
+        jiff::SignedDuration::from_hours(90 * 24),
+        None,
+        jiff::Timestamp::now(),
+    )
+    .unwrap();
+    for (_, report) in &run.volumes {
+        let report = report.as_ref().unwrap();
+        assert!(report.ok(), "{:?}", report.notes);
+    }
+    run.ended.unwrap()
+}
+
 /// Copy the directory `from` to `to`, as a second copy of a medium.
 fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();

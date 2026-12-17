@@ -779,6 +779,7 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
                 store,
                 *settle,
                 *interval,
+                *pending_retention,
                 *once,
             ),
             [] => run_drop_pending(store),
@@ -978,13 +979,20 @@ fn run_watch(
     store_dir: &Path,
     settle: jiff::SignedDuration,
     interval: jiff::SignedDuration,
+    pending_retention: jiff::SignedDuration,
     once: bool,
 ) -> ExitCode {
     let pause = interval.unsigned_abs();
     loop {
-        match watch::pass(landing, store_dir, settle, jiff::Timestamp::now()) {
-            Ok(events) => {
-                for (name, event) in events {
+        match watch::pass(
+            landing,
+            store_dir,
+            settle,
+            pending_retention,
+            jiff::Timestamp::now(),
+        ) {
+            Ok(pass) => {
+                for (name, event) in pass.events {
                     match event {
                         watch::Event::Settling => {}
                         watch::Event::Imported(summary) => {
@@ -997,6 +1005,9 @@ fn run_watch(
                             write_stderr(&format!("{name}: {message}"));
                         }
                     }
+                }
+                if let Some(ended) = &pass.ended {
+                    print_ended(ended);
                 }
             }
             Err(message) => return fail(&message),
@@ -1052,15 +1063,41 @@ fn run_import(
             status = ExitCode::FAILURE;
         }
     }
-    match &run.pruned {
-        Ok(pruned) if pruned.volumes > 0 => write_stderr(&format!(
-            "dropped {} staged volumes older than the pending retention",
-            pruned.volumes
-        )),
-        Ok(_) => {}
+    let ended = match &run.ended {
+        Ok(ended) => ended,
         Err(error) => return fail(error),
+    };
+    if print_ended(ended) {
+        status
+    } else {
+        ExitCode::FAILURE
     }
-    status
+}
+
+/// Report the end of an import run on stderr: the staged volumes dropped
+/// and what the collection removed; `false` when the store is damaged, so
+/// nothing was removed (protocol §6.3 step 8, §7.4).
+fn print_ended(ended: &import::Ended) -> bool {
+    if ended.pruned.volumes > 0 {
+        write_stderr(&format!(
+            "dropped {} staged volumes older than the pending retention",
+            ended.pruned.volumes
+        ));
+    }
+    match &ended.collected {
+        Some(report) if report.damaged => {
+            write_stderr("warning: the store is damaged, nothing was removed");
+            false
+        }
+        Some(report) if report.removed > 0 => {
+            write_stderr(&format!(
+                "removed {} blobs ({} bytes) no kept snapshot needs",
+                report.removed, report.bytes_freed
+            ));
+            true
+        }
+        _ => true,
+    }
 }
 
 /// Print what one import did; `false` when it failed, or its lines could

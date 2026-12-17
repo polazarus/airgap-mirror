@@ -185,9 +185,8 @@ struct Collected {
 pub struct RunAll {
     /// Each volume directory and what importing it did.
     pub volumes: Vec<(PathBuf, Result<Report, crate::Error>)>,
-    /// The end of the run: the staged volumes dropped (protocol §6.3 step
-    /// 8, §6.4), or why staging could not be pruned.
-    pub pruned: Result<agm_import::import::Pruned, crate::Error>,
+    /// The end of the run ([`end_run`]), or why it failed.
+    pub ended: Result<Ended, crate::Error>,
 }
 
 /// `agm import`: import the volumes `paths` name (`crate::volume::dirs`),
@@ -214,7 +213,7 @@ pub fn run_all(
             "--expect-digest names one volume; import the others in their own run".to_string(),
         ));
     }
-    let volumes = dirs
+    let volumes: Vec<(PathBuf, Result<Report, crate::Error>)> = dirs
         .into_iter()
         .map(|dir| {
             let report = crate::volume::check_digest(&dir, expect_digest)
@@ -222,19 +221,37 @@ pub fn run_all(
             (dir, report)
         })
         .collect();
+    let applied = volumes
+        .iter()
+        .any(|(_, report)| report.as_ref().is_ok_and(|report| report.applied > 0));
     Ok(RunAll {
+        ended: end_run(store_dir, now, retention, applied),
         volumes,
-        pruned: end_run(store_dir, now, retention),
     })
+}
+
+/// How an import run ended (protocol §6.3 step 8).
+#[derive(Debug)]
+pub struct Ended {
+    /// The staged volumes dropped, older than the pending retention.
+    pub pruned: agm_import::Pruned,
+    /// The collection of the main store, when the run applied a
+    /// transition (protocol §7.4); `damaged` when it removed nothing
+    /// because a kept root could not be read.
+    pub collected: Option<agm_import::gc::GcReport>,
 }
 
 /// End an import run over the store in `store_dir`, after its volumes: drop
 /// the staged volumes older than `retention` at `now`, then every staged
-/// blob no remaining staged volume lists (protocol §6.3 step 8, §6.4).
+/// blob no remaining staged volume lists (protocol §6.3 step 8, §6.4);
+/// then, when the run `applied` a transition, remove every main-store blob
+/// no kept root reaches, as `agm gc` does (§7.4). Staging goes first, so a
+/// dropped volume's kept roots no longer hold blobs in the main store.
 ///
 /// [`run`] forgets a volume once none of its transitions can apply any
 /// more, so this is what drops the staging copies of what applied: after a
-/// run, staging holds only the volumes still waiting, and their blobs.
+/// run, staging holds only the volumes still waiting, and their blobs. A
+/// run that applied nothing changed no kept root, so it collects nothing.
 ///
 /// # Errors
 /// Returns [`Error::Import`](crate::Error::Import) when the store cannot be opened or
@@ -243,19 +260,14 @@ pub fn end_run(
     store_dir: &Path,
     now: Timestamp,
     retention: jiff::SignedDuration,
-) -> Result<agm_import::import::Pruned, crate::Error> {
-    end_run_text(store_dir, now, retention).map_err(crate::Error::Import)
-}
-
-/// [`end_run`], its errors as text.
-fn end_run_text(
-    store_dir: &Path,
-    now: Timestamp,
-    retention: jiff::SignedDuration,
-) -> Result<agm_import::import::Pruned, String> {
-    ImportStore::open(store_dir)
-        .and_then(|store| store.prune_staging(now, retention))
-        .map_err(|error| error.to_string())
+    applied: bool,
+) -> Result<Ended, crate::Error> {
+    let store = ImportStore::open(store_dir)?;
+    let pruned = store
+        .prune_staging(now, retention)
+        .map_err(|error| crate::Error::Import(error.to_string()))?;
+    let collected = if applied { Some(store.gc()?) } else { None };
+    Ok(Ended { pruned, collected })
 }
 
 /// Import the volume in `volume_dir` into the store in `store_dir`, and
@@ -1449,9 +1461,13 @@ mod tests {
         // structural blobs left staging as they were committed; the payload
         // file's copy is the one left.
         let now = Timestamp::now();
-        let pruned =
-            super::end_run(&site, now, jiff::SignedDuration::from_hours(24)).expect("end the run");
-        assert_eq!((pruned.volumes, pruned.blobs), (0, 1));
+        let ended = super::end_run(&site, now, jiff::SignedDuration::from_hours(24), true)
+            .expect("end the run");
+        assert_eq!((ended.pruned.volumes, ended.pruned.blobs), (0, 1));
+        // And collects the main store, which holds only what the kept root
+        // reaches (protocol §7.4, R63).
+        let collected = ended.collected.expect("a transition applied");
+        assert_eq!((collected.removed, collected.damaged), (0, false));
         {
             let imported = ImportStore::open(&site).expect("open the site");
             assert_eq!(imported.staged_volumes().expect("list"), Vec::new());

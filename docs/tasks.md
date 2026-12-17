@@ -6,10 +6,6 @@ The plan's next steps, broken into tasks, and other open work. The phases are pl
 
 ## Open
 
-### The site store
-
-- [ ] **R63. Import collects the main store.** Protocol §7.4 says each import run ends by removing every main-store blob no kept root reaches, and the operator guide says import runs `agm gc`, but `agm import` only prunes staging: blobs of roots that left `keep` stay until someone runs `agm gc` (found by B27's test, which runs it). Run the collection at the end of each import run that applied a transition, in the same order as `agm gc`, or change both docs if it should stay a separate command. *Done when* a site that moves from snapshot 1 to 3 by two imports no longer holds a blob only 1 reached, without `agm gc`.
-
 ### The planner, before phase 2c
 
 - [ ] **R62. Stickiness counted in snapshots** (decision 40, DESIGN §6.3). `agm_plan` carries a `since` time per version and a `stick_secs` window; it becomes a count of snapshots since the version was last chosen and a `stick` count (default 26), yanked versions lose their stickiness, and aging applies only when the plan makes a new snapshot (`PrevVer`, `PlanOutcome::selected`, `explain`, the `stick` field in `agm.toml`, now a number). *Done when* planner tests show a version kept for 25 new snapshots and gone at the 26th, kept through any number of unchanged plans, gone at the next new snapshot once yanked unless a pin names it, and `planner_output_is_identical_across_runs` still passes.
@@ -104,6 +100,7 @@ Each line is one commit; `git log` has the details.
 
 ### The site store (R63–)
 
+- **R63** each import run that applied a transition ends by collecting the main store, after pruning staging, as protocol §6.3 step 8 and §7.4 and the operator guide say (`import::end_run`, `Ended::collected`); a `--watch` pass that imports ends its run the same way, with `--pending-retention`, which it took and ignored, so a landing directory no longer kept staging copies either; B27's test moves from 1 to 3 by imports alone and the blob only 1 reached is gone.
 - **R64** import already drops the staging copies of what it applied at the end of each run (protocol §6.3 step 8): B11 had called `import::run` without that end; `import::end_run` is now shared by `agm import` and the scale runs, which assert that staging holds no blob afterwards (B11: site 162 MiB, staging 0), and the operator guide's §10 counts the store plus the largest release during an import.
 
 ### References (R53–)

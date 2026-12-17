@@ -58,28 +58,52 @@ pub enum Event {
     Refused(String),
 }
 
-/// Run one pass over `landing` at `now` and return what happened to each
-/// volume directory that changed state, by name.
+/// What one pass did.
+#[derive(Debug)]
+pub struct Pass {
+    /// What happened to each volume directory that changed state, by name.
+    pub events: Vec<(String, Event)>,
+    /// The end of the import run, when the pass imported a volume
+    /// ([`crate::import::end_run`]).
+    pub ended: Option<crate::import::Ended>,
+}
+
+/// Run one pass over `landing` at `now`: import each settled volume, then,
+/// when one was imported, end the run as `agm import` does, with the
+/// pending `retention` (protocol §5.7, §6.3 step 8).
 ///
 /// # Errors
 /// Returns [`Error::Landing`](crate::Error::Landing) when the landing directory or the
-/// watcher's memory cannot be read or written.
+/// watcher's memory cannot be read or written, or an error of
+/// [`crate::import::end_run`].
 pub fn pass(
     landing: &Path,
     store_dir: &Path,
     settle: SignedDuration,
+    retention: SignedDuration,
     now: Timestamp,
-) -> Result<Vec<(String, Event)>, crate::Error> {
-    pass_text(landing, store_dir, settle, now).map_err(crate::Error::Landing)
+) -> Result<Pass, crate::Error> {
+    let (events, applied) =
+        pass_text(landing, store_dir, settle, now).map_err(crate::Error::Landing)?;
+    let imported = events
+        .iter()
+        .any(|(_, event)| matches!(event, Event::Imported(_) | Event::Repaired(_)));
+    let ended = if imported {
+        Some(crate::import::end_run(store_dir, now, retention, applied)?)
+    } else {
+        None
+    };
+    Ok(Pass { events, ended })
 }
 
-/// [`pass`], its errors as text.
+/// [`pass`]'s imports, its errors as text, and whether one applied a
+/// transition.
 fn pass_text(
     landing: &Path,
     store_dir: &Path,
     settle: SignedDuration,
     now: Timestamp,
-) -> Result<Vec<(String, Event)>, String> {
+) -> Result<(Vec<(String, Event)>, bool), String> {
     let memory_path = store_dir.join(WATCH_FILE);
     let mut memory: BTreeMap<String, Seen> = match fs::read_to_string(&memory_path) {
         Ok(text) => serde_json::from_str(&text)
@@ -88,6 +112,12 @@ fn pass_text(
         Err(error) => return Err(format!("reading {}: {error}", memory_path.display())),
     };
     let mut events = Vec::new();
+    let mut applied = false;
+    let mut import = |dir: &Path| {
+        let report = crate::import::run(dir, store_dir, true);
+        applied |= report.as_ref().is_ok_and(|report| report.applied > 0);
+        report
+    };
     for dir in volume_dirs(landing)? {
         let name = dir
             .file_name()
@@ -103,7 +133,7 @@ fn pass_text(
         let event = match &seen.done {
             Some(done) if *done == fingerprint => continue,
             Some(_) if !stable => Event::Settling,
-            Some(_) => match crate::import::run(&dir, store_dir, true) {
+            Some(_) => match import(&dir) {
                 Ok(report) => Event::Repaired(report.summary()),
                 Err(error) => Event::Refused(error.to_string()),
             },
@@ -111,7 +141,7 @@ fn pass_text(
                 let first: Timestamp = seen.first.parse().unwrap_or(now);
                 let complete = stable && listed_archives_present(&dir);
                 if complete || now.duration_since(first) >= settle {
-                    match crate::import::run(&dir, store_dir, true) {
+                    match import(&dir) {
                         Ok(report) => Event::Imported(report.summary()),
                         Err(error) => Event::Refused(error.to_string()),
                     }
@@ -128,7 +158,7 @@ fn pass_text(
     let text = serde_json::to_string_pretty(&memory).map_err(|error| error.to_string())?;
     agm_core::fsio::write_atomic(&memory_path, text.as_bytes())
         .map_err(|error| format!("writing {}: {error}", memory_path.display()))?;
-    Ok(events)
+    Ok((events, applied))
 }
 
 /// The volume directories of `landing` that hold a manifest, sorted.

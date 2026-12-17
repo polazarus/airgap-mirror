@@ -62,7 +62,9 @@ fn an_apt_site_serves_a_dropped_deb_while_the_root_that_had_it_is_kept() {
         )
         .unwrap();
         assert!(line.starts_with(&format!("deb: #{week} ")), "{line}");
-        import(&release(&online, &dir, week, &time), &site);
+        // As `agm import` does: the run ends by collecting the main store.
+        let ended = import_run(&release(&online, &dir, week, &time), &site);
+        assert!(ended.collected.is_some());
     };
     next(&[
         (&format!("{dists}/InRelease"), b"release 1".to_vec()),
@@ -102,9 +104,9 @@ fn an_apt_site_serves_a_dropped_deb_while_the_root_that_had_it_is_kept() {
         (&inrelease, Some(b"release 3")),
         (&packages_1, None),
     ]);
-    // And `agm gc` collects the blob only 1 reached.
+    // The import of 3 collected the blob only 1 reached, without `agm gc`
+    // (protocol §7.4, R63).
     let store = ImportStore::open(&site).unwrap();
-    store.gc().unwrap();
     assert!(!store.store().contains(&Hash::of(b"curl 1")).unwrap());
     assert!(store.store().contains(&Hash::of(b"curl 2")).unwrap());
 }

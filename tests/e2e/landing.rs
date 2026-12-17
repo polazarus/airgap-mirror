@@ -4,6 +4,9 @@
 
 use super::*;
 
+/// `agm import`'s default pending retention, which `--watch` passes too.
+const RETENTION: jiff::SignedDuration = jiff::SignedDuration::from_hours(90 * 24);
+
 /// Copy the files of `from` that `pick` selects into `to`, keeping their
 /// paths, as a one-way link delivers them.
 pub(super) fn deliver(from: &Path, to: &Path, pick: impl Fn(&str) -> bool) {
@@ -39,6 +42,7 @@ fn a_watched_landing_directory_settles_and_takes_late_files() {
     let settle = jiff::SignedDuration::from_hours(24);
     let t0: jiff::Timestamp = "2026-12-07T12:00:00Z".parse().unwrap();
     let at = |minutes: i64| t0 + jiff::SignedDuration::from_mins(minutes);
+    let watch = |minutes: i64| pass(&landing, &site, settle, RETENTION, at(minutes)).unwrap();
     let only = |events: Vec<(String, Event)>| {
         assert_eq!(events.len(), 1, "{events:?}");
         events.into_iter().next().unwrap().1
@@ -56,28 +60,26 @@ fn a_watched_landing_directory_settles_and_takes_late_files() {
     deliver(&week1, &landed, |path| {
         path.starts_with("volume.json") || path == "README.txt"
     });
-    assert_eq!(
-        only(pass(&landing, &site, settle, at(0)).unwrap()),
-        Event::Settling
-    );
+    assert_eq!(only(watch(0).events), Event::Settling);
     deliver(&week1, &landed, |path| path.starts_with("meta"));
-    assert_eq!(
-        only(pass(&landing, &site, settle, at(1)).unwrap()),
-        Event::Settling
-    );
+    assert_eq!(only(watch(1).events), Event::Settling);
     assert_eq!(seq(&site), 0);
     // The payload arrives; one more quiet pass and the volume settles.
     deliver(&week1, &landed, |path| path.starts_with("payload"));
-    assert_eq!(
-        only(pass(&landing, &site, settle, at(2)).unwrap()),
-        Event::Settling
-    );
-    let event = only(pass(&landing, &site, settle, at(3)).unwrap());
+    assert_eq!(only(watch(2).events), Event::Settling);
+    let imported = watch(3);
+    // The pass ends its import run as `agm import` does: staging pruned,
+    // the main store collected (protocol §6.3 step 8, R63).
+    let ended = imported.ended.as_ref().expect("the pass ends its run");
+    assert!(ended.collected.is_some(), "a transition applied");
+    let event = only(imported.events);
     assert!(matches!(event, Event::Imported(_)), "{event:?}");
     assert_eq!((seq(&site), missing(&site)), (1, 0));
-    // A second pass of the carousel delivers the same files: nothing to do.
+    // A second pass of the carousel delivers the same files: nothing to do,
+    // and no run to end.
     deliver(&week1, &landed, |_| true);
-    assert_eq!(pass(&landing, &site, settle, at(4)).unwrap(), Vec::new());
+    let again = watch(4);
+    assert_eq!((again.events, again.ended.is_none()), (Vec::new(), true));
 
     // Release 2 loses its payload on the way: it settles by the timeout,
     // with holes, and the next pass of the carousel fills them.
@@ -88,23 +90,14 @@ fn a_watched_landing_directory_settles_and_takes_late_files() {
     let week2 = release(&online, &dir, 2, "2026-12-14T00:00:00Z");
     let landed2 = landing.join(week2.file_name().unwrap());
     deliver(&week2, &landed2, |path| !path.starts_with("payload"));
-    assert_eq!(
-        only(pass(&landing, &site, settle, at(10)).unwrap()),
-        Event::Settling
-    );
-    assert_eq!(
-        only(pass(&landing, &site, settle, at(20)).unwrap()),
-        Event::Settling
-    );
-    let event = only(pass(&landing, &site, settle, at(10 + 24 * 60)).unwrap());
+    assert_eq!(only(watch(10).events), Event::Settling);
+    assert_eq!(only(watch(20).events), Event::Settling);
+    let event = only(watch(10 + 24 * 60).events);
     assert!(matches!(event, Event::Imported(_)), "{event:?}");
     assert_eq!((seq(&site), missing(&site)), (2, 1));
     deliver(&week2, &landed2, |path| path.starts_with("payload"));
-    assert_eq!(
-        only(pass(&landing, &site, settle, at(11 + 24 * 60)).unwrap()),
-        Event::Settling
-    );
-    let event = only(pass(&landing, &site, settle, at(12 + 24 * 60)).unwrap());
+    assert_eq!(only(watch(11 + 24 * 60).events), Event::Settling);
+    let event = only(watch(12 + 24 * 60).events);
     assert!(matches!(event, Event::Repaired(_)), "{event:?}");
     assert_eq!((seq(&site), missing(&site)), (2, 0));
     assert_eq!(get(&site, "a.txt").unwrap(), b"two");
@@ -428,9 +421,11 @@ fn a_bundle_landing_shuffled_and_duplicated_settles_whole() {
             landing,
             &site,
             settle,
+            RETENTION,
             t0 + jiff::SignedDuration::from_mins(minute),
         )
         .unwrap()
+        .events
     };
 
     // The payload of every volume first, last volume first; then the

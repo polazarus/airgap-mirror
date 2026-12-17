@@ -716,6 +716,7 @@ fn end_import(site: &Path) {
         site,
         jiff::Timestamp::now(),
         jiff::SignedDuration::from_hours(90 * 24),
+        true,
     )
     .unwrap();
     let store = ImportStore::open(site).unwrap();

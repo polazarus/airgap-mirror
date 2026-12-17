@@ -810,7 +810,7 @@ Written ahead of their phases: the parsers of `agm-src-pypi`, `-git`, `-rustup`,
 - **`agm-import`:**
   - staging, holes and late copies filling them, staging retention and `--drop-pending`;
   - applying transitions: subscriptions, choosing among bases, falling back to the next candidate, rollback protection, fallback roots;
-  - activation through live pointers, `agm activate` for rollback, GC once per run (`agm gc` by hand);
+  - activation through live pointers, `agm activate` for rollback, GC once per run (`agm gc` by hand; since R63 each import run that applied a transition collects the main store, `--watch` passes included);
   - `agm verify` (store invariant), `agm backup` (consistent copy of `store.redb` and the files).
 - **`agm-sign`:** single-signer signing with rPGP (ML-DSA-65+Ed25519), the default trust policy, verification at signature time with the age bound, the trust store (epoch 0).
 - **Online side:** `agm-src-http` (generic URL source, fetch index, conditional and resumable hashed downloads), snapshot building, histories with retention, online GC with `metadata_retention`, `agm verify --online` (scrub).

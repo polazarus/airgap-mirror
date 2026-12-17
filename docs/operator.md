@@ -229,7 +229,7 @@ In mode 0 nothing goes back digitally. The wishlist is optional and off by defau
 ## 8. Keeping the site healthy
 
 - `agm verify --store /srv/agm-store` checks the store's invariant and the closure rule of each served index.
-- `agm gc --store /srv/agm-store` removes what no kept snapshot needs; import runs it too.
+- `agm gc --store /srv/agm-store` removes what no kept snapshot needs. `agm import`, and each pass of `--watch` that imports, does the same at its end when it applied a transition, and says on stderr how many blobs it removed; run `agm gc` by hand after `agm unsubscribe`.
 - `agm backup --store /srv/agm-store --to <dir>` makes a consistent copy while nothing else has the store open.
 - Keep the site's clock roughly right: the certificates it issues and apt's `Valid-Until` check depend on it.
 - `agm status --store /srv/agm-store` reads the store, so it runs while `agm serve` is stopped, like an import. For each apt suite it prints `date=` and `valid-until=`, and a warning on stderr for an expired one, naming the `Valid-Until-Min` clients need (§5): raise theirs, or bring a newer release.
