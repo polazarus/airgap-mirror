@@ -989,6 +989,45 @@ mod tests {
         assert_eq!(root, root_alone);
     }
 
+    #[test]
+    fn a_crate_file_that_is_not_its_cksum_is_never_stored_and_fails_its_view() {
+        let dir = TestDir::new("sync-cksum");
+        fs::write(
+            dir.join(crate::config::CONFIG_FILE),
+            "[repository.zz]\nkind = \"cargo\"\npins = [\"aa@1\"]\n",
+        )
+        .unwrap();
+        let online = Online::open(&dir).unwrap();
+        let (url, _, line) = crate_file("aa", "1.0.0");
+        let served = b"other bytes".to_vec();
+        let mut files = BTreeMap::new();
+        files.insert(
+            "https://index.crates.io/config.json".to_string(),
+            br#"{"dl":"https://static.crates.io/crates","api":"https://crates.io"}"#.to_vec(),
+        );
+        files.insert(
+            "https://index.crates.io/2/aa".to_string(),
+            format!("{line}\n").into_bytes(),
+        );
+        files.insert(url.clone(), served.clone());
+        let fetcher = ByUrl {
+            files,
+            online: dir.to_path_buf(),
+            calls: RefCell::new(Vec::new()),
+        };
+        let report = run(&online, &fetcher).unwrap();
+        assert_eq!(online.store.size(&Hash::of(&served)).unwrap(), None);
+        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+        let failed = &report.failed[0];
+        assert!(failed.starts_with("zz: "), "{failed}");
+        assert!(failed.contains(&url), "{failed}");
+        assert!(
+            failed.contains("did not match the expected SHA-256"),
+            "{failed}"
+        );
+        assert!(!online.selection_path("zz").exists());
+    }
+
     /// R61: an `http` repository of many `pool/` files over many hosts,
     /// through an engine whose cap is below the hosts' limits added up:
     /// never more in flight than either limit, and every file stored.

@@ -14,9 +14,11 @@
 //! and [`Pending::data`], view by view, in the order `agm sync` gives,
 //!
 //! 3. the `.crate` file of every selected version, checked against the
-//!    index `cksum` once stored, unless the store already holds that
-//!    `cksum`: a published version never changes, so it is not asked. The
-//!    ones the store lacks are asked as one batch (R66).
+//!    index `cksum` while it streams and never stored unless it matches
+//!    (R68), unless the store already holds that `cksum`: a published
+//!    version never changes, so it is not asked. The ones the store lacks
+//!    are asked as one batch (R66); one that fails fails its view, which
+//!    keeps its previous selection.
 //!
 //! Index files and `.crate` files go through the same fetch path as an
 //! `http` repository's URLs (DESIGN §3.5): the fetch index records their
@@ -655,10 +657,14 @@ async fn fetch_crates(
         if known {
             report.known += 1;
         } else {
+            // Checked on arrival (R68): a body that is not the `cksum` is
+            // never stored, and fails the view as a `404` does.
+            let expected = Hash::from_hex(cksum)
+                .map_err(|error| Error::upstream(url, format!("cksum: {error}")))?;
             jobs.push(UrlJob {
                 url: url.clone(),
                 previous: run.index.get(url).cloned(),
-                expected: None,
+                expected: Some(expected),
             });
         }
     }
