@@ -1,11 +1,14 @@
-//! The end-to-end tests (DESIGN §11.3), by flow (R60): online directories
-//! and sites exchanging releases through the commands' own functions,
-//! against an HTTPS upstream. This module holds what they share: the fake
-//! upstream, a site, a release and an import. The flows are its modules:
+//! The end-to-end tests (DESIGN §11.3), by flow (R60), outside the binary
+//! (R69): online directories and sites exchanging releases through
+//! `agm-online` and `agm-site`, against an HTTPS upstream. This module
+//! holds what they share: the fake upstream, a site, a release and an
+//! import. The flows are its modules:
 //! `releases` (weekly releases, split volumes, holes, key rotation),
 //! `landing` (the landing directory, media, bootstrap), `cargo`, `serving`
 //! (the static tree, nginx, the proxy), `apt_site` and `apt_clients` (the
-//! real `apt`).
+//! real `apt`). Beside them, run on purpose in release mode: the scale
+//! checks (`scale`, C5, B9, B11), over the shrunk Debian suites
+//! (`shrunk`), and the `agm serve` benchmark (`bench`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -31,10 +34,13 @@ use agm_online::sync::sync;
 
 mod apt_clients;
 mod apt_site;
+mod bench;
 mod cargo;
 mod landing;
 mod releases;
+mod scale;
 mod serving;
+mod shrunk;
 
 /// The time every sync in these tests runs at (A7's refresh window is
 /// measured against it).

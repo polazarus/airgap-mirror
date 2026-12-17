@@ -61,7 +61,7 @@ jobs:
       # (B29) take minutes in a debug build: release, by name, so the C5
       # scale check (also ignored) stays out.
       - run: >-
-          cargo test --release --bin agm --
+          cargo test --release --test e2e --
           --ignored the_shrunk_suites shrunk_suite_pipeline real_apt_build_dep
         env:
           AGM_REQUIRE_INTEROP: "1"

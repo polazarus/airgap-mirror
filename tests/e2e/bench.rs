@@ -5,7 +5,7 @@
 //! It is an ignored test, run on purpose and in release mode:
 //!
 //! ```text
-//! cargo test --release --bin agm bench -- --ignored --nocapture
+//! cargo test --release --test e2e bench -- --ignored --nocapture
 //! ```
 //!
 //! The server is `agm serve`'s own stack (`agm_serve::server::serve` over a

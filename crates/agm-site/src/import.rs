@@ -180,6 +180,54 @@ struct Collected {
     ignored: u64,
 }
 
+/// What `agm import` did: each volume, in the order given, with its report
+/// or why it failed, then the end of the run.
+pub struct RunAll {
+    /// Each volume directory and what importing it did.
+    pub volumes: Vec<(PathBuf, Result<Report, crate::Error>)>,
+    /// The end of the run: the staged volumes dropped (protocol §6.3 step
+    /// 8, §6.4), or why staging could not be pruned.
+    pub pruned: Result<agm_import::import::Pruned, crate::Error>,
+}
+
+/// `agm import`: import the volumes `paths` name (`crate::volume::dirs`),
+/// each in turn, into the store in `store_dir`; one that fails does not
+/// stop the others, which may not need it. With `expect_digest`, the one
+/// volume must have that digest (modes.md §3.1). Then end the run at `now`
+/// ([`end_run`]).
+///
+/// # Errors
+/// Returns [`Error::Volume`](crate::Error::Volume) when a path holds no
+/// volume, or a digest is given for several volumes; nothing is imported
+/// then.
+pub fn run_all(
+    paths: &[PathBuf],
+    store_dir: &Path,
+    verify: bool,
+    retention: jiff::SignedDuration,
+    expect_digest: Option<&str>,
+    now: Timestamp,
+) -> Result<RunAll, crate::Error> {
+    let dirs = crate::volume::dirs(paths)?;
+    if dirs.len() > 1 && expect_digest.is_some() {
+        return Err(crate::Error::Volume(
+            "--expect-digest names one volume; import the others in their own run".to_string(),
+        ));
+    }
+    let volumes = dirs
+        .into_iter()
+        .map(|dir| {
+            let report = crate::volume::check_digest(&dir, expect_digest)
+                .and_then(|()| run(&dir, store_dir, verify));
+            (dir, report)
+        })
+        .collect();
+    Ok(RunAll {
+        volumes,
+        pruned: end_run(store_dir, now, retention),
+    })
+}
+
 /// End an import run over the store in `store_dir`, after its volumes: drop
 /// the staged volumes older than `retention` at `now`, then every staged
 /// blob no remaining staged volume lists (protocol §6.3 step 8, §6.4).

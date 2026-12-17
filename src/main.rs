@@ -11,15 +11,6 @@ use agm_sign::SigningKey;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
-#[cfg(test)]
-mod bench;
-#[cfg(test)]
-mod e2e;
-#[cfg(test)]
-mod scale;
-#[cfg(test)]
-mod shrunk;
-
 use agm_site::{
     backup, bootstrap, copy, import, media as media_cmds, site, state, static_tree, trust,
     trust_chain, volume, watch, web_config,
@@ -1032,42 +1023,42 @@ fn run_import(
     pending_retention: jiff::SignedDuration,
     expect_digest: Option<&str>,
 ) -> ExitCode {
-    let volume_dirs = match volume::dirs(paths) {
-        Ok(dirs) => dirs,
+    let run = match import::run_all(
+        paths,
+        store_dir,
+        verify,
+        pending_retention,
+        expect_digest,
+        jiff::Timestamp::now(),
+    ) {
+        Ok(run) => run,
         Err(error) => return fail(&error),
     };
-    if volume_dirs.len() > 1 && expect_digest.is_some() {
-        return fail(&"--expect-digest names one volume; import the others in their own run");
-    }
-    // Each volume in turn; one that fails does not stop the others, which
-    // may not need it.
+    // Each volume in turn; one that failed does not hide the others.
+    let several = run.volumes.len() > 1;
     let mut status = ExitCode::SUCCESS;
-    for volume_dir in &volume_dirs {
-        if volume_dirs.len() > 1 && !write_stdout(&volume_dir.display().to_string()) {
+    for (volume_dir, imported) in &run.volumes {
+        if several && !write_stdout(&volume_dir.display().to_string()) {
             return ExitCode::FAILURE;
         }
-        let imported = volume::check_digest(volume_dir, expect_digest)
-            .and_then(|()| import::run(volume_dir, store_dir, verify));
-        let ok = match imported {
-            Ok(report) => print_import(&report),
+        let printed = match imported {
+            Ok(report) => print_import(report),
             Err(error) => {
                 write_stderr(&error.to_string());
                 false
             }
         };
-        if !ok {
+        if !printed {
             status = ExitCode::FAILURE;
         }
     }
-    // Staged copies of what applied, and volumes that waited too long, go
-    // (protocol §6.3 step 8, §6.4).
-    match import::end_run(store_dir, jiff::Timestamp::now(), pending_retention) {
+    match &run.pruned {
         Ok(pruned) if pruned.volumes > 0 => write_stderr(&format!(
             "dropped {} staged volumes older than the pending retention",
             pruned.volumes
         )),
         Ok(_) => {}
-        Err(error) => return fail(&error),
+        Err(error) => return fail(error),
     }
     status
 }

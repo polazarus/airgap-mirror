@@ -233,7 +233,7 @@ pub(super) fn iso_round_trip(dir: &Path, volume_dir: &Path) {
             &binary,
         );
         let volume = extracted.join(volume_dir.file_name().unwrap());
-        let from_iso = crate::e2e::site(dir, "from-iso");
+        let from_iso = crate::site(dir, "from-iso");
         import(&volume, &from_iso);
         assert_eq!((seq(&from_iso), missing(&from_iso)), (1, 0));
     } else {
@@ -320,14 +320,14 @@ fn a_fresh_site_bootstraps_from_the_first_medium_and_updates_agm() {
     // Offline: a fresh site trusts the signer from the medium.
     let site = dir.join("site");
     agm_site::site::init(&site, "site").unwrap();
-    let code = crate::run_trust_add(
+    agm_site::trust::add(
+        &site,
         &boot.join("signer.pgp"),
         "release",
         "2026-12-01T00:00:00Z",
         &[],
-        &site,
-    );
-    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    )
+    .unwrap();
     assert_eq!(
         agm_site::trust::read_trust(&site)
             .unwrap()

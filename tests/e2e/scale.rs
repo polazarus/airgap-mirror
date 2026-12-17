@@ -3,7 +3,7 @@
 //! An ignored test, run on purpose and in release mode:
 //!
 //! ```text
-//! cargo test --release --bin agm scale -- --ignored --nocapture
+//! cargo test --release --test e2e scale -- --ignored --nocapture
 //! ```
 //!
 //! It runs the real pipeline over one `http` repository of `AGM_SCALE_FILES`
@@ -445,7 +445,7 @@ impl agm_src_http::Fetcher for Files {
 /// `pool/` file a minimal `.deb` the view lacks; `InRelease` verifies
 /// against the test key. A test build makes the 107,603 stanzas' `.deb`
 /// files in minutes, a release build in seconds, so it runs as
-/// `scale_check` does: `cargo test --release --bin agm
+/// `scale_check` does: `cargo test --release --test e2e
 /// the_shrunk_suites -- --ignored`, with `AGM_APT_FIXTURES`.
 #[test]
 #[ignore = "a scale test: run it in release, with AGM_APT_FIXTURES"]
@@ -546,7 +546,7 @@ fn the_shrunk_suites_sync_at_the_real_count() {
 /// `AGM_APT_FIXTURES`; run it as `scale_check`:
 ///
 /// ```text
-/// cargo test --release --bin agm shrunk_suite_pipeline -- --ignored --nocapture
+/// cargo test --release --test e2e shrunk_suite_pipeline -- --ignored --nocapture
 /// ```
 #[test]
 #[ignore = "a scale check: run it with --release --ignored --nocapture"]

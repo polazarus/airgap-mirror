@@ -122,29 +122,31 @@ pub(super) fn import_backwards(dir: &Path, week1: &[PathBuf], week2: &[PathBuf])
     let backwards: Vec<PathBuf> = week1.iter().chain(week2).rev().cloned().collect();
     let volumes = backwards.as_slice();
     let site_c = site(dir, "c");
-    assert_eq!(
-        crate::run_import(
-            volumes,
-            &site_c,
-            true,
-            jiff::SignedDuration::from_hours(24),
-            None
-        ),
-        std::process::ExitCode::SUCCESS
-    );
+    let run = agm_site::import::run_all(
+        volumes,
+        &site_c,
+        true,
+        jiff::SignedDuration::from_hours(24),
+        None,
+        jiff::Timestamp::now(),
+    )
+    .unwrap();
+    assert!(run.volumes.iter().all(|(_, report)| report.is_ok()));
+    run.pruned.unwrap();
     assert_eq!(seq(&site_c), 2);
     // A digest names one volume: with several, nothing is imported.
     let site_d = site(dir, "d");
-    assert_eq!(
-        crate::run_import(
-            volumes,
-            &site_d,
-            true,
-            jiff::SignedDuration::from_hours(24),
-            Some("6AVP5-YA34C-KY7AK-V6NGQ")
-        ),
-        std::process::ExitCode::FAILURE
-    );
+    let error = agm_site::import::run_all(
+        volumes,
+        &site_d,
+        true,
+        jiff::SignedDuration::from_hours(24),
+        Some("6AVP5-YA34C-KY7AK-V6NGQ"),
+        jiff::Timestamp::now(),
+    )
+    .err()
+    .expect("a digest names one volume");
+    assert!(error.to_string().contains("names one volume"), "{error}");
     assert_eq!(seq(&site_d), 0);
     site_c
 }

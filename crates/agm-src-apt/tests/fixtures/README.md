@@ -57,4 +57,4 @@ Ubuntu's `main` alone is small (`Packages.xz` 1.5 MB, DEP-11 0.4 MB, `Translatio
 
 ## The shrunk suite
 
-`src/shrunk.rs` (B9) makes a full repository at the real package count from this cache: every `pool/` file a minimal `.deb`, `Packages` rewritten, `Release` regenerated and signed by the test's key. It needs `AGM_APT_FIXTURES` and runs in release: `cargo test --release --bin agm the_shrunk_suites -- --ignored`. The cache leaves out Debian's `Contents-source` (95 MB, B21).
+`tests/e2e/shrunk.rs` (B9) makes a full repository at the real package count from this cache: every `pool/` file a minimal `.deb`, `Packages` rewritten, `Release` regenerated and signed by the test's key. It needs `AGM_APT_FIXTURES` and runs in release: `cargo test --release --bin agm the_shrunk_suites -- --ignored`. The cache leaves out Debian's `Contents-source` (95 MB, B21).
