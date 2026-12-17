@@ -147,7 +147,8 @@ async fn metadata(
     let Some(first) = views.first() else {
         return Err(Error::Config("a cargo upstream with no view".to_string()));
     };
-    refresh_names(online, first, now, fetch, &mut report).await?;
+    let popularity = views.iter().any(|view| view.popularity.is_some());
+    refresh_names(online, first, popularity, now, fetch, &mut report).await?;
     // The fetch index and the name list are the upstream's (decision 38).
     let mut run = Run {
         index: online.fetch_index(&first.upstream)?,
@@ -1201,24 +1202,45 @@ struct NamesState {
     crates: u64,
     /// When it was read, as RFC 3339 UTC.
     read_at: String,
+    /// The popularity list read with it, when a view needed one (E5).
+    popularity: Option<PopularityState>,
 }
 
-/// Read the crates.io database dump for the name list, when it is due.
+/// The popularity list of the dump, as the names document records it
+/// (`cargo-popularity/1`, E1, E5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PopularityState {
+    /// The SHA-256 of its blob in the online store.
+    sha256: String,
+    /// Its size in bytes.
+    size: u64,
+    /// How many versions the dump lists that the list leaves out, because
+    /// their text cannot be a `.crate` URL's segment.
+    left_out: u64,
+}
+
+/// Read the crates.io database dump for the name list, when it is due,
+/// and for the popularity list when a view has popularity roots (E5).
 ///
 /// The dump is fetched at most once per `names_refresh` (`agm sync` passes
-/// the time). It is streamed straight into [`crate::db_dump::read`]: only
-/// the names are kept, as one blob, and the dump itself is never written to
+/// the time), and at once when a view needs the popularity list and the
+/// last read did not keep one. It is streamed straight into
+/// [`crate::db_dump::read`]: only the names, and the popularity list when
+/// asked, are kept, as blobs, and the dump itself is never written to
 /// disk. A dump that cannot be fetched is a note, not a failure — the plan
 /// then names the crates the index files do (A7). A dump that fetches but
 /// does not parse is a failure: the upstream is broken.
 async fn refresh_names(
     online: &Online,
     repository: &CargoRepository,
+    popularity: bool,
     now: jiff::Timestamp,
     fetch: &Fetch<'_>,
     report: &mut Report,
 ) -> Result<(), Error> {
-    if let Some(state) = names_state(online, &repository.upstream)? {
+    if let Some(state) = names_state(online, &repository.upstream)?
+        && (!popularity || state.popularity.is_some())
+    {
         let refresh = repository.names_refresh.0;
         let read_at: jiff::Timestamp = state
             .read_at
@@ -1254,12 +1276,33 @@ async fn refresh_names(
         ));
         return Ok(());
     }
-    // The popularity list is read once a view needs it (E5).
-    let names = crate::db_dump::read_body(body, false)
+    let dump = crate::db_dump::read_body(body, popularity)
         .await
-        .map_err(|error| Error::upstream(crate::db_dump::DUMP_URL, error))?
-        .names;
+        .map_err(|error| Error::upstream(crate::db_dump::DUMP_URL, error))?;
+    let names = dump.names;
     let crates = names.len();
+    let popularity = match &dump.popularity {
+        Some(list) => {
+            let bytes = list
+                .to_bytes()
+                .map_err(|error| Error::upstream(crate::db_dump::DUMP_URL, error))?;
+            let hash = Hash::of(&bytes);
+            online.store.insert(&hash, &bytes)?;
+            let left_out = u64::try_from(dump.left_out).unwrap_or(u64::MAX);
+            report.notes.push(format!(
+                "{}: popularity of {} crates from the db dump; {left_out} versions left out, \
+                 their text cannot be in a .crate URL",
+                repository.id,
+                list.crates.len()
+            ));
+            Some(PopularityState {
+                sha256: hash.to_hex(),
+                size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                left_out,
+            })
+        }
+        None => None,
+    };
     let bytes = agm_src_cargo::names_bytes(&names);
     let hash = Hash::of(&bytes);
     online.store.insert(&hash, &bytes)?;
@@ -1270,6 +1313,7 @@ async fn refresh_names(
             size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             crates: u64::try_from(crates).unwrap_or(u64::MAX),
             read_at: now.to_string(),
+            popularity,
         },
         &repository.upstream,
     )?;
@@ -1295,7 +1339,17 @@ fn names_state(online: &Online, repository: &str) -> Result<Option<NamesState>, 
         .as_object()
         .ok_or_else(|| Error::state(path.display().to_string(), "not a names document"))?;
     for key in object.keys() {
-        if !["agm", "repository", "sha256", "size", "crates", "read_at"].contains(&key.as_str()) {
+        if ![
+            "agm",
+            "repository",
+            "sha256",
+            "size",
+            "crates",
+            "read_at",
+            "popularity",
+        ]
+        .contains(&key.as_str())
+        {
             return Err(Error::state(
                 path.display().to_string(),
                 format!("unknown field {key:?}"),
@@ -1327,12 +1381,67 @@ fn names_state(online: &Online, repository: &str) -> Result<Option<NamesState>, 
             "the names of another repository",
         ));
     }
+    let popularity = match object.get("popularity") {
+        None => None,
+        Some(value) => Some(popularity_state(value).map_err(|error| {
+            Error::state(path.display().to_string(), format!("popularity: {error}"))
+        })?),
+    };
     Ok(Some(NamesState {
         sha256: string("sha256")?,
         size: integer("size")?,
         crates: integer("crates")?,
         read_at: string("read_at")?,
+        popularity,
     }))
+}
+
+/// The `popularity` object of a names document, strictly.
+fn popularity_state(value: &serde_json::Value) -> Result<PopularityState, String> {
+    let object = value.as_object().ok_or("not an object")?;
+    if let Some(key) = object
+        .keys()
+        .find(|key| !["sha256", "size", "left_out"].contains(&key.as_str()))
+    {
+        return Err(format!("unknown field {key:?}"));
+    }
+    let integer = |field: &str| {
+        object
+            .get(field)
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| format!("{field} is missing"))
+    };
+    let sha256 = object
+        .get("sha256")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("sha256 is missing")?;
+    Hash::from_hex(sha256).map_err(|_| "sha256 is not a hash".to_string())?;
+    Ok(PopularityState {
+        sha256: sha256.to_string(),
+        size: integer("size")?,
+        left_out: integer("left_out")?,
+    })
+}
+
+/// The blobs the names document of `upstream` names: the name list and
+/// the popularity list. No snapshot holds the popularity list, so the
+/// online GC keeps them from here (E5).
+///
+/// # Errors
+/// Returns an error when the names document cannot be read.
+pub(crate) fn names_blobs(online: &Online, upstream: &str) -> Result<Vec<Hash>, Error> {
+    let Some(state) = names_state(online, upstream)? else {
+        return Ok(Vec::new());
+    };
+    let path = online.names_path(upstream);
+    let hash = |text: &str| {
+        Hash::from_hex(text).map_err(|_| Error::state(path.display().to_string(), "not a hash"))
+    };
+    let mut blobs = vec![hash(&state.sha256)?];
+    if let Some(popularity) = &state.popularity {
+        blobs.push(hash(&popularity.sha256)?);
+    }
+    Ok(blobs)
 }
 
 /// Write the names document of `repository`.
@@ -1356,6 +1465,16 @@ fn save_names_state(online: &Online, state: &NamesState, repository: &str) -> Re
         "read_at".to_string(),
         serde_json::Value::String(state.read_at.clone()),
     );
+    if let Some(popularity) = &state.popularity {
+        object.insert(
+            "popularity".to_string(),
+            serde_json::json!({
+                "sha256": popularity.sha256,
+                "size": popularity.size,
+                "left_out": popularity.left_out,
+            }),
+        );
+    }
     let text = cjson::to_cjson(&serde_json::Value::Object(object))
         .map_err(|error| Error::state(repository, error))?;
     let path = online.names_path(repository);

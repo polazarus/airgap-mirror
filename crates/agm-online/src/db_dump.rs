@@ -61,18 +61,10 @@ pub(crate) struct Dump {
     /// Every crate name, in file order.
     pub(crate) names: Vec<String>,
     /// The popularity list, when it was asked for.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the sync reads it once a view needs it, E5")
-    )]
     pub(crate) popularity: Option<Popularity>,
     /// How many versions the list leaves out: their text cannot be a
     /// `.crate` URL's segment (`agm_src_cargo::is_valid_version`), so no
     /// snapshot can carry them.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the sync reports it once a view needs it, E5")
-    )]
     pub(crate) left_out: usize,
 }
 

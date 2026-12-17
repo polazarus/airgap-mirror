@@ -44,6 +44,21 @@ seed    = "quarterly"
 
 - **Lockfiles** are the way to say what a site needs. Copy each project's `Cargo.lock` under `inputs/`. Each entry is mirrored exactly as named; nothing else is added (decision 30). A project the site later changes needs its new lockfile here.
 - **Pins** (`"tokio@1.40"`, `"serde@=1.0.210"`) carry a crate with every dependency it could need, optional ones included. That is large: one pin can bring hundreds of crates (DESIGN §7.3). Prefer lockfiles.
+- **Popularity views** carry the crates most people use, for sites whose projects are not known in advance (DESIGN §6, decision 42):
+
+  ```toml
+  [repository.crates-top]
+  kind     = "cargo"
+  roots    = [{ rank = "recent", top = 5000 }]        # the top 5,000 by 90-day downloads
+  versions = { policy = "cover-recent", threshold = 0.8, max = 4 }
+  budget   = "10GiB"                                  # the size of one snapshot at most
+  stick    = 26                                       # new snapshots a version stays once dropped
+  exclude  = ["windows-*"]                            # never a root; still a dependency
+  ```
+
+  - Every field but `roots` may be left out: `top` is 5,000 and `versions` covers 80 % of each crate's recent downloads with at most 4 versions, about 4 GB on 2026-12-17 (DESIGN §11.3). `rank = "all-time"` ranks by all downloads; both rankings may be listed, each once.
+  - `versions` takes `policy = "latest"`, `"latest-per-major"` (with `max` lines), `"latest-n"` (with `n`) or `"cover-recent"` (with `threshold`, a share up to 1, and `max`).
+  - A view with `roots` makes `agm sync` read the crates.io dump for the popularity list, at once if the last read did not keep it; it notes how many versions the dump lists that no `.crate` URL can carry. `pins`, `lockfiles`, `hold` and `drop` work as above beside the roots. `agm config show` prints the roots, the policy, the budget and `stick` as parsed.
 - **Configure the channel before the first export.** Releases are numbered per channel; the first one carries everything.
 - **Upstreams and views** (DESIGN §10). To serve two selections of one source, such as Debian in full for large sites and a subset for small ones, declare the source once as `[upstream.<id>]` and each selection as a `[repository.<id>]` with `from = "<id>"`. A view only narrows its upstream: `agm` refuses anything the upstream lacks. It downloads once per upstream, and an index two upstreams list once. A repository without `from`, as above, is its own upstream.
 - **apt repositories** (Debian, Ubuntu, a vendor's, a PPA). Declare the archive once as an upstream, then the views sites receive:

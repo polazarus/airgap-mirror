@@ -360,6 +360,92 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
     assert!(report.names, "the dump is read again after eight days");
 }
 
+#[test]
+fn a_popularity_view_makes_the_sync_read_the_popularity_list() {
+    // E5: a view with `roots` needs the popularity list, so the dump is
+    // read for it at once, even inside the names' refresh window; the list
+    // is a blob the names document names, and the online GC keeps it.
+    let dir = agm_testutil::TestDir::new("e2e-cargo-popularity");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    let explicit = "[repository.crates-io]\nkind = \"cargo\"\npins = [\"syn@3\"]\n";
+    fs::write(online_dir.join(CONFIG_FILE), explicit).unwrap();
+    let files: Vec<(String, Vec<u8>)> = cargo_upstream_files()
+        .into_iter()
+        .map(|(path, body)| {
+            if path.ends_with("db-dump.tar.gz") {
+                (path, cargo_fixture("db-dump-2026-12-17.tar.gz"))
+            } else {
+                (path, body)
+            }
+        })
+        .collect();
+    let upstream = Upstream::start_paths(&dir, 1, &files);
+    let fetcher = upstream.fetcher();
+    let sync_at = |online: &Online| {
+        let repository = online.config.repositories["crates-io"]
+            .cargo()
+            .expect("a cargo repository")
+            .clone();
+        let report =
+            agm_online::cargo::sync(online, &[&repository], SYNC_TIME.parse().unwrap(), &fetcher)
+                .unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        report
+    };
+    let names_document = || fs::read_to_string(online_dir.join("names/crates-io.json")).unwrap();
+
+    // Without roots, the names only.
+    let report = sync_at(&Online::open(&online_dir).unwrap());
+    assert!(report.names);
+    assert!(
+        !names_document().contains("popularity"),
+        "{}",
+        names_document()
+    );
+
+    // With roots, the dump is read again at the same time, for the list.
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        format!("{explicit}roots = [{{ rank = \"recent\", top = 3 }}]\n"),
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let report = sync_at(&online);
+    assert!(report.names, "the popularity list is due at once");
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("popularity of") && note.contains("versions left out")),
+        "{:?}",
+        report.notes
+    );
+    let document: serde_json::Value = serde_json::from_str(&names_document()).unwrap();
+    let hash = Hash::from_hex(document["popularity"]["sha256"].as_str().unwrap()).unwrap();
+    let blob = online
+        .store
+        .get(&hash)
+        .unwrap()
+        .expect("the popularity blob");
+    assert_eq!(
+        document["popularity"]["size"].as_u64(),
+        Some(blob.len() as u64)
+    );
+    let list = agm_src_cargo::popularity::Popularity::parse(&blob).expect("cargo-popularity/1");
+    assert_ne!(list.crates.len(), 0, "the list names crates");
+
+    // Inside the refresh window, with the list kept, nothing is read.
+    assert!(!sync_at(&online).names, "the names and the list are fresh");
+
+    // The online GC keeps the list, which no snapshot holds.
+    agm_online::gc::gc(&online, SYNC_TIME.parse().unwrap()).unwrap();
+    assert!(
+        online.store.get(&hash).unwrap().is_some(),
+        "GC kept the list"
+    );
+}
+
 /// A15: a seed of the A6 snapshot carries the index host's leaves as
 /// structural, in `meta/`, and only the `.crate` files as payload; a site
 /// that receives it without its payload still goes live, with holes.

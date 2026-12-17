@@ -7,7 +7,8 @@
 //! - the latest snapshot of each repository, and the snapshots the last
 //!   `overlap` releases of a channel name, whatever their age, since the
 //!   next release lists them as bases;
-//! - the bodies the fetch indexes name, which the next `agm plan` reads;
+//! - the bodies the fetch indexes name, which the next `agm plan` reads,
+//!   and the name and popularity lists of each cargo upstream;
 //! - the root and tree nodes of a snapshot that left its history, for
 //!   `metadata_retention` after its creation, because recovery (protocol
 //!   §4.5) checks hashes against them.
@@ -177,6 +178,18 @@ fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, Error> {
                 .filter_map(|url| index.get(url))
                 .map(|entry| entry.sha256),
         );
+    }
+    // The name and popularity lists of each cargo upstream, which the next
+    // plan reads (E5).
+    let upstreams: BTreeSet<&str> = online
+        .config
+        .repositories
+        .values()
+        .filter_map(crate::config::Repository::cargo)
+        .map(|repository| repository.upstream.as_str())
+        .collect();
+    for upstream in upstreams {
+        marked.extend(crate::cargo::names_blobs(online, upstream)?);
     }
 
     Ok(marked)

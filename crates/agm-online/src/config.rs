@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use agm_plan::{Cargo, Dep};
+use agm_plan::{Cargo, DEFAULT_STICK, DEFAULT_TOP, Dep, VersionPolicy};
 use serde::Deserialize;
 
 use crate::Error;
@@ -27,12 +27,12 @@ pub struct HttpRepository {
 
 /// One `[repository.<id>]` of kind `cargo` (DESIGN §7.3, §10; phase 2a).
 ///
-/// Phase 2a mirrors an explicit selection: `pins` are forced in with their
-/// closure, `hold` allows exactly one version of a crate, `lockfiles` name
-/// the operator's `Cargo.lock` files, `drop` removes crates at once, and
-/// `dev_deps` decides whether development dependencies are followed.
-/// Popularity, budgets, version policies and stickiness are phase 2c and
-/// are refused by name.
+/// An explicit selection: `pins` are forced in with their closure, `hold`
+/// allows exactly one version of a crate, `lockfiles` name the operator's
+/// `Cargo.lock` files, `drop` removes crates at once, and `dev_deps`
+/// decides whether development dependencies are followed. A popularity
+/// view adds `roots`, `versions` and `exclude` (phase 2c, E5), and any
+/// view may set `budget` and `stick`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CargoRepository {
     /// The repository id.
@@ -60,6 +60,46 @@ pub struct CargoRepository {
     /// The text is kept rather than a span because a span is not
     /// comparable for equality; the parser has validated it already.
     pub names_refresh: jiff::SpanFieldwise,
+    /// The popularity roots, when the view has any (DESIGN §6.1, E5).
+    pub popularity: Option<PopularityView>,
+    /// The size of one snapshot at most, in bytes (DESIGN §6.2); `None`
+    /// for no budget.
+    pub budget: Option<u64>,
+    /// How many new snapshots a version stays after it is last chosen
+    /// (DESIGN §6.3, decision 40); [`agm_plan::DEFAULT_STICK`] by default.
+    pub stick: u32,
+}
+
+/// The popularity part of a cargo view (DESIGN §6.1, §10; E5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PopularityView {
+    /// The ranked lists the roots are taken from, each its top N.
+    pub roots: Vec<RootsFrom>,
+    /// The versions each root keeps; [`VersionPolicy::POPULAR`] by default
+    /// (decision 42).
+    pub versions: VersionPolicy,
+    /// Name patterns that are never a root (`*`, `?`, `[...]`); a crate
+    /// they match still comes in as a dependency.
+    pub exclude: Vec<String>,
+}
+
+/// One `roots` entry: the top N of a ranking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootsFrom {
+    /// Which download count ranks the crates.
+    pub rank: Rank,
+    /// How many of them, from the top; [`agm_plan::DEFAULT_TOP`] by
+    /// default.
+    pub top: u32,
+}
+
+/// A ranking of crates by downloads, from the popularity list (E1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rank {
+    /// The last 90 days' downloads (`rank = "recent"`).
+    Recent,
+    /// All-time downloads (`rank = "all-time"`).
+    AllTime,
 }
 
 /// One `[repository.<id>]` of kind `apt`, resolved against its upstream
@@ -174,7 +214,6 @@ impl Repository {
     /// The `cargo` repository, when this is one.
     ///
     /// A2 only parses the selection; A4's closure and A5's sync read it.
-    #[allow(dead_code, reason = "read by the closure and the sync of phase 2a")]
     #[must_use]
     pub fn cargo(&self) -> Option<&CargoRepository> {
         match self {
@@ -613,10 +652,8 @@ pub(crate) fn is_path_word(word: &str, slash: bool) -> bool {
         })
 }
 
-/// The selection fields phase 2c brings, refused by name (DESIGN §11.3).
-///
-/// `exclude` is one of them: it filters the roots, and phase 2a mirrors
-/// explicit lists, which have no roots to filter.
+/// The selection fields phase 2c brings, refused by name in an apt
+/// repository (DESIGN §11.3); a cargo one takes them since E5.
 const PHASE_2C_FIELDS: [&str; 5] = ["roots", "budget", "versions", "stick", "exclude"];
 
 /// A `cargo` repository without `from` (phase 2a; DESIGN §7.3, §10): its
@@ -624,8 +661,8 @@ const PHASE_2C_FIELDS: [&str; 5] = ["roots", "budget", "versions", "stick", "exc
 ///
 /// The phase 2c selection fields are refused by name first, so the message
 /// names the phase rather than reporting an unknown field.
-fn cargo_own(id: &str, table: toml::Table) -> Result<(CargoUpstream, CargoRepository), String> {
-    refuse_phase_2c(id, &table, CARGO_2C)?;
+fn cargo_own(id: &str, mut table: toml::Table) -> Result<(CargoUpstream, CargoRepository), String> {
+    let popularity = popularity_fields(id, &mut table)?;
     let fields: CargoFields = toml::Value::Table(table)
         .try_into()
         .map_err(|error| format!("repository {id}: {error}"))?;
@@ -647,25 +684,334 @@ fn cargo_own(id: &str, table: toml::Table) -> Result<(CargoUpstream, CargoReposi
             dev_deps: fields.dev_deps,
             drop: fields.drop,
         },
+        popularity,
     )?;
     Ok((upstream, view))
 }
-
-/// The phase 2c message for a cargo repository.
-const CARGO_2C: &str =
-    "phase 2a mirrors explicit lists only (pins, hold, lockfiles, dev_deps, drop)";
 
 /// A `cargo` repository with `from`: a view of `upstream`.
 fn cargo_from(
     id: &str,
     upstream: &CargoUpstream,
-    table: toml::Table,
+    mut table: toml::Table,
 ) -> Result<CargoRepository, String> {
-    refuse_phase_2c(id, &table, CARGO_2C)?;
+    let popularity = popularity_fields(id, &mut table)?;
     let fields: CargoViewFields = toml::Value::Table(table)
         .try_into()
         .map_err(|error| format!("repository {id}: {error}"))?;
-    cargo_view(id, upstream, &fields)
+    cargo_view(id, upstream, &fields, popularity)
+}
+
+/// The popularity roots, budget and stickiness of a cargo view, for
+/// `agm config show`: one indented line each, the defaults spelled out.
+fn show_popularity(cargo: &CargoRepository) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    if let Some(view) = &cargo.popularity {
+        let roots: Vec<String> = view
+            .roots
+            .iter()
+            .map(|from| {
+                let rank = match from.rank {
+                    Rank::Recent => "recent",
+                    Rank::AllTime => "all-time",
+                };
+                format!("top {} by {rank} downloads", from.top)
+            })
+            .collect();
+        let _ = writeln!(text, "  roots: {}", roots.join(", "));
+        let versions = match view.versions {
+            VersionPolicy::Latest => "latest".to_string(),
+            VersionPolicy::LatestPerMajor { max } => format!(
+                "latest-per-major, {}",
+                max.map_or("every line".to_string(), |max| format!("max {max}"))
+            ),
+            VersionPolicy::LatestN(n) => format!("latest-n, n {n}"),
+            VersionPolicy::CoverRecent {
+                numerator,
+                denominator,
+                max,
+            } => format!(
+                "cover-recent {}‰ of recent downloads, {}",
+                numerator * 1000 / denominator.max(1),
+                max.map_or("no max".to_string(), |max| format!("max {max}"))
+            ),
+        };
+        let _ = writeln!(text, "  versions: {versions}");
+        if !view.exclude.is_empty() {
+            let _ = writeln!(text, "  never a root: {}", view.exclude.join(", "));
+        }
+    }
+    let budget = cargo
+        .budget
+        .map_or("none".to_string(), |bytes| format!("{bytes} bytes"));
+    let _ = writeln!(
+        text,
+        "  budget: {budget}; stick: {} new snapshots",
+        cargo.stick
+    );
+    text
+}
+
+/// The phase 2c fields of a cargo view, as parsed (E5).
+struct PopularityFields {
+    view: Option<PopularityView>,
+    budget: Option<u64>,
+    stick: u32,
+}
+
+/// The most roots one ranking may name.
+const MAX_TOP: u32 = 1_000_000;
+
+/// The most new snapshots `stick` may count.
+const MAX_STICK: u32 = 10_000;
+
+/// Take the phase 2c fields out of a cargo view's `table` and check them
+/// (DESIGN §6, §10; E5): `roots`, `versions`, `exclude`, `budget` and
+/// `stick`. `versions` and `exclude` act on roots, so they need `roots`.
+fn popularity_fields(id: &str, table: &mut toml::Table) -> Result<PopularityFields, String> {
+    let roots = table
+        .remove("roots")
+        .map(|value| roots(id, value))
+        .transpose()?;
+    let versions = table
+        .remove("versions")
+        .map(|value| versions(id, value))
+        .transpose()?;
+    let exclude = table
+        .remove("exclude")
+        .map(|value| exclude(id, value))
+        .transpose()?;
+    let budget = match table.remove("budget") {
+        None => None,
+        Some(toml::Value::String(text)) => {
+            Some(size(&text).map_err(|error| format!("repository {id}: budget: {error}"))?)
+        }
+        Some(_) => {
+            return Err(format!(
+                "repository {id}: `budget` is a size, such as \"150GiB\""
+            ));
+        }
+    };
+    let stick = match table.remove("stick") {
+        None => DEFAULT_STICK,
+        Some(toml::Value::Integer(count)) => u32::try_from(count)
+            .ok()
+            .filter(|count| *count <= MAX_STICK)
+            .ok_or_else(|| {
+                format!("repository {id}: `stick` is a count of new snapshots, 0 to {MAX_STICK}")
+            })?,
+        Some(_) => {
+            return Err(format!(
+                "repository {id}: `stick` is a count of new snapshots, such as 26"
+            ));
+        }
+    };
+    let view = match roots {
+        Some(roots) => Some(PopularityView {
+            roots,
+            versions: versions.unwrap_or(VersionPolicy::POPULAR),
+            exclude: exclude.unwrap_or_default(),
+        }),
+        None if versions.is_some() => {
+            return Err(format!(
+                "repository {id}: `versions` is the policy of popularity roots, and there is no \
+                 `roots`"
+            ));
+        }
+        None if exclude.is_some() => {
+            return Err(format!(
+                "repository {id}: `exclude` filters popularity roots, and there is no `roots`"
+            ));
+        }
+        None => None,
+    };
+    Ok(PopularityFields {
+        view,
+        budget,
+        stick,
+    })
+}
+
+/// `roots`: an array of `{ rank, top }`, each ranking at most once.
+fn roots(id: &str, value: toml::Value) -> Result<Vec<RootsFrom>, String> {
+    let toml::Value::Array(entries) = value else {
+        return Err(format!(
+            "repository {id}: `roots` is a list, such as [{{ rank = \"recent\", top = 5000 }}]"
+        ));
+    };
+    if entries.is_empty() {
+        return Err(format!(
+            "repository {id}: `roots` is empty; leave it out for a view without popularity roots"
+        ));
+    }
+    let mut roots: Vec<RootsFrom> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let toml::Value::Table(mut entry) = entry else {
+            return Err(format!(
+                "repository {id}: a `roots` entry is a table, such as {{ rank = \"recent\" }}"
+            ));
+        };
+        let rank = match entry.remove("rank") {
+            Some(toml::Value::String(rank)) if rank == "recent" => Rank::Recent,
+            Some(toml::Value::String(rank)) if rank == "all-time" => Rank::AllTime,
+            _ => {
+                return Err(format!(
+                    "repository {id}: a `roots` entry's `rank` is \"recent\" or \"all-time\""
+                ));
+            }
+        };
+        let top = match entry.remove("top") {
+            None => DEFAULT_TOP,
+            Some(toml::Value::Integer(top)) => u32::try_from(top)
+                .ok()
+                .filter(|top| (1..=MAX_TOP).contains(top))
+                .ok_or_else(|| {
+                    format!("repository {id}: `roots`: `top` is a count, 1 to {MAX_TOP}")
+                })?,
+            Some(_) => return Err(format!("repository {id}: `roots`: `top` is a count")),
+        };
+        if let Some(key) = entry.keys().next() {
+            return Err(format!(
+                "repository {id}: `roots`: unknown field {key:?}; an entry takes `rank` and `top`"
+            ));
+        }
+        if roots.iter().any(|seen| seen.rank == rank) {
+            return Err(format!("repository {id}: `roots` names one ranking twice"));
+        }
+        roots.push(RootsFrom { rank, top });
+    }
+    Ok(roots)
+}
+
+/// `versions`: `{ policy, max, n, threshold }`, each field only with the
+/// policy that takes it (DESIGN §6.1).
+fn versions(id: &str, value: toml::Value) -> Result<VersionPolicy, String> {
+    let toml::Value::Table(mut table) = value else {
+        return Err(format!(
+            "repository {id}: `versions` is a table, such as {{ policy = \"cover-recent\" }}"
+        ));
+    };
+    let count = |table: &mut toml::Table, field: &str| -> Result<Option<u32>, String> {
+        match table.remove(field) {
+            None => Ok(None),
+            Some(toml::Value::Integer(count)) => u32::try_from(count)
+                .ok()
+                .filter(|count| *count >= 1)
+                .map(Some)
+                .ok_or_else(|| format!("repository {id}: versions: `{field}` is 1 or more")),
+            Some(_) => Err(format!("repository {id}: versions: `{field}` is a count")),
+        }
+    };
+    let Some(toml::Value::String(policy)) = table.remove("policy") else {
+        return Err(format!(
+            "repository {id}: versions: `policy` is one of \"latest\", \"latest-per-major\", \
+                 \"latest-n\", \"cover-recent\""
+        ));
+    };
+    let policy = match policy.as_str() {
+        "latest" => VersionPolicy::Latest,
+        "latest-per-major" => VersionPolicy::LatestPerMajor {
+            max: count(&mut table, "max")?,
+        },
+        "latest-n" => VersionPolicy::LatestN(count(&mut table, "n")?.ok_or_else(|| {
+            format!("repository {id}: versions: \"latest-n\" takes `n`, how many")
+        })?),
+        "cover-recent" => {
+            let per_mille = match table.remove("threshold") {
+                None => 800,
+                Some(value) => threshold(id, &value)?,
+            };
+            VersionPolicy::CoverRecent {
+                numerator: per_mille,
+                denominator: 1000,
+                max: count(&mut table, "max")?,
+            }
+        }
+        other => {
+            return Err(format!(
+                "repository {id}: versions: unknown policy {other:?}; one of \"latest\", \
+                 \"latest-per-major\", \"latest-n\", \"cover-recent\""
+            ));
+        }
+    };
+    if let Some(key) = table.keys().next() {
+        return Err(format!(
+            "repository {id}: versions: {key:?} does not go with policy {policy:?}",
+            policy = policy_name(policy)
+        ));
+    }
+    Ok(policy)
+}
+
+/// A policy's name in `agm.toml`.
+fn policy_name(policy: VersionPolicy) -> &'static str {
+    match policy {
+        VersionPolicy::Latest => "latest",
+        VersionPolicy::LatestPerMajor { .. } => "latest-per-major",
+        VersionPolicy::LatestN(_) => "latest-n",
+        VersionPolicy::CoverRecent { .. } => "cover-recent",
+    }
+}
+
+/// A `cover-recent` threshold: a share above 0 and at most 1, with at most
+/// three decimals, in thousandths.
+fn threshold(id: &str, value: &toml::Value) -> Result<u64, String> {
+    let wrong = || {
+        format!(
+            "repository {id}: versions: `threshold` is a share above 0 and at most 1, with at \
+             most three decimals, such as 0.8"
+        )
+    };
+    let share = match value {
+        toml::Value::Float(share) => *share,
+        toml::Value::Integer(1) => 1.0,
+        _ => return Err(wrong()),
+    };
+    if !(share > 0.0 && share <= 1.0) {
+        return Err(wrong());
+    }
+    let thousandths = (share * 1000.0).round();
+    if (share * 1000.0 - thousandths).abs() > 1e-6 {
+        return Err(wrong());
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a whole number from 1 to 1000, checked above"
+    )]
+    Ok(thousandths as u64)
+}
+
+/// `exclude`: crate name patterns, with `*`, `?` and `[...]`.
+fn exclude(id: &str, value: toml::Value) -> Result<Vec<String>, String> {
+    let toml::Value::Array(entries) = value else {
+        return Err(format!(
+            "repository {id}: `exclude` is a list of name patterns, such as [\"windows-*\"]"
+        ));
+    };
+    let mut patterns = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let toml::Value::String(pattern) = entry else {
+            return Err(format!(
+                "repository {id}: an `exclude` entry is a name pattern"
+            ));
+        };
+        let plain = !pattern.is_empty()
+            && pattern
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_*?[]!".contains(&byte));
+        let closed = pattern.matches('[').count() == pattern.matches(']').count()
+            && pattern.split('[').skip(1).all(|after| after.contains(']'));
+        if !plain || !closed {
+            return Err(format!(
+                "repository {id}: exclude entry {pattern:?} is not a name pattern (letters, \
+                 digits, -, _, *, ?, [...])"
+            ));
+        }
+        patterns.push(pattern);
+    }
+    Ok(patterns)
 }
 
 /// A cargo upstream from its fields; `who` prefixes the messages.
@@ -698,6 +1044,7 @@ fn cargo_view(
     id: &str,
     upstream: &CargoUpstream,
     fields: &CargoViewFields,
+    popularity: PopularityFields,
 ) -> Result<CargoRepository, String> {
     let pins = selection(id, "pins", &fields.pins)?;
     let hold = selection(id, "hold", &fields.hold)?;
@@ -726,6 +1073,9 @@ fn cargo_view(
         drop: dropped,
         base_url: upstream.base_url.clone(),
         names_refresh: upstream.names_refresh,
+        popularity: popularity.view,
+        budget: popularity.budget,
+        stick: popularity.stick,
     })
 }
 
@@ -1062,6 +1412,7 @@ impl Config {
                         cargo.hold.len(),
                         cargo.lockfiles.len()
                     );
+                    text.push_str(&show_popularity(cargo));
                 }
                 Repository::Apt(apt) => {
                     let mode = match apt.mode {
@@ -1297,22 +1648,266 @@ base_url  = "https://static.crates.io"
         assert_eq!(cargo.base_url, agm_src_cargo::DEFAULT_BASE_URL);
     }
 
+    /// The cargo view of `fields`, parsed.
+    fn cargo_view_of(fields: &str) -> Result<CargoRepository, String> {
+        let text = format!("[repository.x]\nkind = \"cargo\"\n{fields}\n");
+        Config::parse_text(&text).map(|config| {
+            config.repositories["x"]
+                .cargo()
+                .expect("a cargo repository")
+                .clone()
+        })
+    }
+
     #[test]
-    fn every_phase_2c_field_is_refused_by_name() {
-        for (field, value) in [
-            ("roots", "[{ rank = \"recent\", top = 5000 }]"),
-            ("budget", "\"150GiB\""),
-            ("versions", "{ policy = \"cover-recent\" }"),
-            ("stick", "26"),
-            ("exclude", "[\"windows-*\"]"),
+    fn a_popularity_view_of_design_10_parses() {
+        let view = cargo_view_of(
+            "budget = \"150GiB\"\n\
+             roots = [{ rank = \"recent\", top = 5000 }, { rank = \"all-time\", top = 3000 }]\n\
+             versions = { policy = \"cover-recent\", threshold = 0.9, max = 4 }\n\
+             stick = 26\n\
+             exclude = [\"windows-*\", \"*-sys\"]",
+        )
+        .expect("parse");
+        assert_eq!(view.budget, Some(150 << 30));
+        assert_eq!(view.stick, 26);
+        assert_eq!(
+            show_popularity(&view),
+            "  roots: top 5000 by recent downloads, top 3000 by all-time downloads\n  \
+             versions: cover-recent 900‰ of recent downloads, max 4\n  \
+             never a root: windows-*, *-sys\n  \
+             budget: 161061273600 bytes; stick: 26 new snapshots\n"
+        );
+        assert_eq!(
+            view.popularity,
+            Some(PopularityView {
+                roots: vec![
+                    RootsFrom {
+                        rank: Rank::Recent,
+                        top: 5000
+                    },
+                    RootsFrom {
+                        rank: Rank::AllTime,
+                        top: 3000
+                    },
+                ],
+                versions: VersionPolicy::CoverRecent {
+                    numerator: 900,
+                    denominator: 1000,
+                    max: Some(4),
+                },
+                exclude: vec!["windows-*".to_string(), "*-sys".to_string()],
+            })
+        );
+    }
+
+    #[test]
+    fn a_popularity_view_takes_the_defaults_of_decision_42() {
+        let view = cargo_view_of("roots = [{ rank = \"recent\" }]").expect("parse");
+        assert_eq!(
+            view.popularity,
+            Some(PopularityView {
+                roots: vec![RootsFrom {
+                    rank: Rank::Recent,
+                    top: DEFAULT_TOP
+                }],
+                versions: VersionPolicy::POPULAR,
+                exclude: vec![],
+            })
+        );
+        assert_eq!((view.budget, view.stick), (None, DEFAULT_STICK));
+        // Without roots: no popularity, and budget and stick still apply.
+        let view = cargo_view_of("budget = \"4.7GB\"\nstick = 0").expect("parse");
+        assert_eq!(view.popularity, None);
+        assert_eq!((view.budget, view.stick), (Some(4_700_000_000), 0));
+        // A cover-recent policy without a threshold covers 80 %.
+        let view = cargo_view_of(
+            "roots = [{ rank = \"all-time\" }]\nversions = { policy = \"cover-recent\" }",
+        )
+        .expect("parse");
+        assert_eq!(
+            view.popularity.expect("roots").versions,
+            VersionPolicy::CoverRecent {
+                numerator: 800,
+                denominator: 1000,
+                max: None
+            }
+        );
+    }
+
+    #[test]
+    fn every_version_policy_parses() {
+        for (text, policy) in [
+            ("{ policy = \"latest\" }", VersionPolicy::Latest),
+            (
+                "{ policy = \"latest-per-major\" }",
+                VersionPolicy::LatestPerMajor { max: None },
+            ),
+            (
+                "{ policy = \"latest-per-major\", max = 2 }",
+                VersionPolicy::NAMED,
+            ),
+            (
+                "{ policy = \"latest-n\", n = 3 }",
+                VersionPolicy::LatestN(3),
+            ),
+            (
+                "{ policy = \"cover-recent\", threshold = 1 }",
+                VersionPolicy::CoverRecent {
+                    numerator: 1000,
+                    denominator: 1000,
+                    max: None,
+                },
+            ),
+            (
+                "{ policy = \"cover-recent\", threshold = 0.125, max = 8 }",
+                VersionPolicy::CoverRecent {
+                    numerator: 125,
+                    denominator: 1000,
+                    max: Some(8),
+                },
+            ),
         ] {
-            let text = format!("[repository.x]\nkind = \"cargo\"\n{field} = {value}\n");
-            let error = Config::parse_text(&text).expect_err(field);
+            let view = cargo_view_of(&format!(
+                "roots = [{{ rank = \"recent\" }}]\nversions = {text}"
+            ))
+            .unwrap_or_else(|error| panic!("{text}: {error}"));
+            assert_eq!(view.popularity.expect("roots").versions, policy, "{text}");
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one table of cases")]
+    fn the_popularity_fields_refuse_what_is_wrong() {
+        let roots = "roots = [{ rank = \"recent\" }]\n";
+        for (fields, expected) in [
+            ("roots = []".to_string(), "`roots` is empty"),
+            ("roots = \"recent\"".to_string(), "`roots` is a list"),
+            ("roots = [\"recent\"]".to_string(), "is a table"),
+            (
+                "roots = [{ rank = \"weekly\" }]".to_string(),
+                "\"recent\" or \"all-time\"",
+            ),
+            (
+                "roots = [{ top = 10 }]".to_string(),
+                "\"recent\" or \"all-time\"",
+            ),
+            (
+                "roots = [{ rank = \"recent\", top = 0 }]".to_string(),
+                "1 to 1000000",
+            ),
+            (
+                "roots = [{ rank = \"recent\", top = 1000001 }]".to_string(),
+                "1 to 1000000",
+            ),
+            (
+                "roots = [{ rank = \"recent\", top = \"5k\" }]".to_string(),
+                "`top` is a count",
+            ),
+            (
+                "roots = [{ rank = \"recent\", n = 5 }]".to_string(),
+                "unknown field \"n\"",
+            ),
+            (
+                "roots = [{ rank = \"recent\" }, { rank = \"recent\", top = 9 }]".to_string(),
+                "one ranking twice",
+            ),
+            (
+                "versions = { policy = \"latest\" }".to_string(),
+                "there is no `roots`",
+            ),
+            ("exclude = [\"a*\"]".to_string(), "there is no `roots`"),
+            (
+                format!("{roots}versions = \"latest\""),
+                "`versions` is a table",
+            ),
+            (
+                format!("{roots}versions = {{ max = 2 }}"),
+                "`policy` is one of",
+            ),
+            (
+                format!("{roots}versions = {{ policy = \"newest\" }}"),
+                "unknown policy \"newest\"",
+            ),
+            (
+                format!("{roots}versions = {{ policy = \"latest\", max = 2 }}"),
+                "\"max\" does not go with policy \"latest\"",
+            ),
+            (
+                format!("{roots}versions = {{ policy = \"latest-n\" }}"),
+                "takes `n`",
+            ),
+            (
+                format!("{roots}versions = {{ policy = \"latest-n\", n = 3, max = 2 }}"),
+                "\"max\" does not go",
+            ),
+            (
+                format!("{roots}versions = {{ policy = \"latest-per-major\", threshold = 0.5 }}"),
+                "\"threshold\" does not go",
+            ),
+            (
+                format!("{roots}versions = {{ policy = \"latest-per-major\", max = 0 }}"),
+                "`max` is 1 or more",
+            ),
+            (
+                format!("{roots}versions = {{ policy = \"cover-recent\", threshold = 0 }}"),
+                "`threshold` is a share",
+            ),
+            (
+                format!("{roots}versions = {{ policy = \"cover-recent\", threshold = 1.5 }}"),
+                "`threshold` is a share",
+            ),
+            (
+                format!("{roots}versions = {{ policy = \"cover-recent\", threshold = 0.8125 }}"),
+                "three decimals",
+            ),
+            (
+                format!("{roots}versions = {{ policy = \"cover-recent\", threshold = \"80%\" }}"),
+                "`threshold` is a share",
+            ),
+            (
+                format!("{roots}exclude = \"windows-*\""),
+                "a list of name patterns",
+            ),
+            (format!("{roots}exclude = [\"\"]"), "not a name pattern"),
+            (format!("{roots}exclude = [\"a/b\"]"), "not a name pattern"),
+            (
+                format!("{roots}exclude = [\"win[dows\"]"),
+                "not a name pattern",
+            ),
+            (format!("{roots}exclude = [3]"), "is a name pattern"),
+            ("budget = 150".to_string(), "`budget` is a size"),
+            (
+                "budget = \"150 parsecs\"".to_string(),
+                "budget: unknown size unit",
+            ),
+            ("stick = \"26\"".to_string(), "`stick` is a count"),
+            ("stick = -1".to_string(), "0 to 10000"),
+            ("stick = 10001".to_string(), "0 to 10000"),
+        ] {
+            let error = cargo_view_of(&fields).expect_err(&fields);
             assert!(
-                error.contains(field) && error.contains("phase 2c"),
-                "{field}: {error}"
+                error.contains("repository x") && error.contains(expected),
+                "{fields}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn a_cargo_view_with_from_takes_the_popularity_fields() {
+        let text = "[upstream.crates-io]\nkind = \"cargo\"\n\
+            [repository.top]\nfrom = \"crates-io\"\nroots = [{ rank = \"recent\", top = 100 }]\n\
+            stick = 4\n";
+        let config = Config::parse_text(text).expect("parse");
+        let view = config.repositories["top"].cargo().expect("cargo");
+        assert_eq!(view.stick, 4);
+        assert_eq!(
+            view.popularity.as_ref().map(|view| view.roots.clone()),
+            Some(vec![RootsFrom {
+                rank: Rank::Recent,
+                top: 100
+            }])
+        );
     }
 
     /// The apt repository of DESIGN §10, as an operator writes it.
