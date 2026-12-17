@@ -14,8 +14,9 @@
 //! and [`Pending::data`], view by view, in the order `agm sync` gives,
 //!
 //! 3. the `.crate` file of every selected version, checked against the
-//!    index `cksum` while it streams, unless the store already holds that
-//!    `cksum`: a published version never changes, so it is not asked.
+//!    index `cksum` once stored, unless the store already holds that
+//!    `cksum`: a published version never changes, so it is not asked. The
+//!    ones the store lacks are asked as one batch (R66).
 //!
 //! Index files and `.crate` files go through the same fetch path as an
 //! `http` repository's URLs (DESIGN §3.5): the fetch index records their
@@ -635,7 +636,9 @@ fn select(
     Ok(wants)
 }
 
-/// One `.crate` file per selected version, checked against its cksum.
+/// One `.crate` file per selected version, checked against its cksum:
+/// those the store lacks asked at once, as one batch (R66), each once per
+/// sync.
 async fn fetch_crates(
     online: &Online,
     wants: &[Want],
@@ -643,6 +646,40 @@ async fn fetch_crates(
     run: &mut Run,
     report: &mut Report,
 ) -> Result<Vec<Selected>, Error> {
+    let mut jobs = Vec::new();
+    for Want { url, cksum, .. } in wants {
+        let known = in_store(online, &mut run.index, url, cksum)?;
+        if !run.asked.insert(url.clone()) {
+            continue;
+        }
+        if known {
+            report.known += 1;
+        } else {
+            jobs.push(UrlJob {
+                url: url.clone(),
+                previous: run.index.get(url).cloned(),
+                expected: None,
+            });
+        }
+    }
+    let mut failed = None;
+    for (job, result) in jobs.iter().zip(fetch.urls(&jobs).await) {
+        match result {
+            Ok(Some(entry)) => {
+                run.index.insert(entry);
+                report.crates += 1;
+            }
+            Ok(None) => report.unchanged += 1,
+            Err(failure) => {
+                failed.get_or_insert_with(|| data_failure(&job.url, failure));
+            }
+        }
+    }
+    // A file that fails fails the view: the first, in the order of the
+    // wants.
+    if let Some(error) = failed {
+        return Err(error);
+    }
     let mut selected = Vec::new();
     for Want {
         name,
@@ -652,11 +689,6 @@ async fn fetch_crates(
     } in wants
     {
         report.selected += 1;
-        if !in_store(online, &mut run.index, url, cksum)? {
-            fetch_data(fetch, run, url, report).await?;
-        } else if run.asked.insert(url.clone()) {
-            report.known += 1;
-        }
         let entry = run
             .index
             .get(url)
@@ -970,40 +1002,21 @@ async fn fetch_metadata(
     Ok(())
 }
 
-/// Fetch the data file `url` (B23): as [`fetch`], but a `404` says that
-/// upstream moved since the metadata phase read the index file that lists
-/// it.
-async fn fetch_data(
-    fetch: &Fetch<'_>,
-    run: &mut Run,
-    url: &str,
-    report: &mut Report,
-) -> Result<(), Error> {
-    if !run.asked.insert(url.to_string()) {
-        return Ok(());
-    }
-    let previous = run.index.get(url).cloned();
-    match fetch.url_status(previous.as_ref(), url).await {
-        Ok(Some(entry)) => {
-            run.index.insert(entry);
-            report.crates += 1;
-            Ok(())
-        }
-        Ok(None) => {
-            report.unchanged += 1;
-            Ok(())
-        }
-        Err(FetchFailure {
+/// Why the data file `url` failed (B23): a `404` says that upstream moved
+/// since the metadata phase read the index file that lists it.
+fn data_failure(url: &str, failure: FetchFailure) -> Error {
+    match failure {
+        FetchFailure {
             status: Some(404), ..
-        }) => Err(Error::Fetch(FetchFailure {
+        } => Error::Fetch(FetchFailure {
             url: url.to_string(),
             status: Some(404),
             message: format!("{url}: 404 Not Found: upstream moved since its index file was read"),
-        })),
-        Err(failure) => Err(Error::Fetch(FetchFailure {
+        }),
+        failure => Error::Fetch(FetchFailure {
             message: format!("{url}: {}", failure.message),
             ..failure
-        })),
+        }),
     }
 }
 

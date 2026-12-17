@@ -971,10 +971,13 @@ mod tests {
     #[test]
     fn metadata_is_fetched_at_once_within_the_limit_and_writes_the_same() {
         let (seen, index, selection, root) = sync_with_limit(4);
-        // The ten index files of the second level, four at a time.
+        // The ten index files of the second level, four at a time, and the
+        // eleven `.crate` files of the data phase too (R66).
         assert_eq!(seen.most["index.crates.io"], 4, "{:?}", seen.most);
+        assert_eq!(seen.most["static.crates.io"], 4, "{:?}", seen.most);
         let (alone, index_alone, selection_alone, root_alone) = sync_with_limit(1);
         assert_eq!(alone.most["index.crates.io"], 1);
+        assert_eq!(alone.most["static.crates.io"], 1);
         // The same URLs, and the same bytes written.
         let sorted = |mut urls: Vec<String>| {
             urls.sort();
