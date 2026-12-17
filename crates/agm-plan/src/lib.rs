@@ -64,9 +64,11 @@ pub trait Ecosystem: Clone + Copy + Debug + PartialEq + Eq + PartialOrd + Ord + 
     #[must_use]
     fn version_text(version: &Self::Version) -> String;
 
-    /// The major series of a version, for [`VersionPolicy::LatestPerMajor`].
+    /// The compatibility line of a version, as the ecosystem defines it,
+    /// for [`VersionPolicy::LatestPerMajor`] (DESIGN §6.1): two versions
+    /// share a line when a client may take one for the other.
     #[must_use]
-    fn major(version: &Self::Version) -> u64;
+    fn line(version: &Self::Version) -> [u64; 3];
 }
 
 /// The Cargo ecosystem: `semver` versions and Cargo's requirement rules.
@@ -121,8 +123,15 @@ impl Ecosystem for Cargo {
         version.to_string()
     }
 
-    fn major(version: &Self::Version) -> u64 {
-        version.major
+    /// Cargo's compatibility line: the major version from 1 up, `0.<minor>`
+    /// for 0.x and `0.0.<patch>` for 0.0.x, as a caret requirement reads
+    /// them (`rand` 0.8 and 0.9 are two lines, as `syn` 1 and 2 are).
+    fn line(version: &Self::Version) -> [u64; 3] {
+        match (version.major, version.minor) {
+            (0, 0) => [0, 0, version.patch],
+            (0, minor) => [0, minor, 0],
+            (major, _) => [major, 0, 0],
+        }
     }
 }
 
@@ -352,18 +361,26 @@ impl<E: Ecosystem> Registry<E> {
                 .take(usize::try_from(n).unwrap_or(usize::MAX))
                 .map(|i| i.ver.clone())
                 .collect(),
-            VersionPolicy::LatestPerMajor => {
-                let mut seen: BTreeSet<u64> = BTreeSet::new();
+            VersionPolicy::LatestPerMajor { max } => {
+                // Newest first, so a line's first version is its newest,
+                // and the lines come newest first too.
+                let max = max.map_or(usize::MAX, |max| usize::try_from(max).unwrap_or(usize::MAX));
+                let mut seen: BTreeSet<[u64; 3]> = BTreeSet::new();
                 matching
                     .into_iter()
-                    .filter(|info| seen.insert(E::major(&info.ver.version)))
+                    .filter(|info| {
+                        let line = E::line(&info.ver.version);
+                        seen.len() < max.max(1) && seen.insert(line)
+                    })
                     .map(|info| info.ver.clone())
                     .collect()
             }
             VersionPolicy::CoverRecent {
                 numerator,
                 denominator,
+                max,
             } => {
+                let max = max.map_or(usize::MAX, |max| usize::try_from(max).unwrap_or(usize::MAX));
                 let total: u64 = matching
                     .iter()
                     .map(|info| self.recent_downloads(&info.ver))
@@ -377,7 +394,7 @@ impl<E: Ecosystem> Registry<E> {
                 }
                 let mut selected = Vec::new();
                 let mut covered = 0u64;
-                for info in matching {
+                for info in matching.into_iter().take(max.max(1)) {
                     selected.push(info.ver.clone());
                     covered = covered.saturating_add(self.recent_downloads(&info.ver));
                     // covered / total >= numerator / denominator
@@ -434,17 +451,25 @@ pub enum VersionPolicy {
     /// The newest matching version.
     #[default]
     Latest,
-    /// The newest version of every major series.
-    LatestPerMajor,
+    /// The newest version of each compatibility line ([`Ecosystem::line`]),
+    /// of the `max` newest lines when it is given (at least one).
+    LatestPerMajor {
+        /// How many lines at most, newest first; `None` keeps every line.
+        max: Option<u32>,
+    },
     /// The `n` newest matching versions.
     LatestN(u32),
     /// The fewest newest versions that together account for at least
-    /// `numerator / denominator` of the package's recent downloads.
+    /// `numerator / denominator` of the package's recent downloads, and at
+    /// most `max` of them when it is given.
     CoverRecent {
         /// The share's numerator.
         numerator: u64,
         /// The share's denominator; must not be zero.
         denominator: u64,
+        /// How many versions at most (at least one); `None` takes as many
+        /// as the share needs.
+        max: Option<u32>,
     },
 }
 
@@ -2001,7 +2026,11 @@ mod tests {
         for version in ["0.9.0", "1.0.0", "1.5.0", "2.0.0", "2.1.0", "3.0.0"] {
             registry.insert(info(pv("x", version), vec![], 1));
         }
-        let seeds = registry.policy_seeds(&dep("x", "*"), VersionPolicy::LatestPerMajor, &[]);
+        let seeds = registry.policy_seeds(
+            &dep("x", "*"),
+            VersionPolicy::LatestPerMajor { max: None },
+            &[],
+        );
         assert_eq!(
             seeds,
             vec![
@@ -2011,6 +2040,75 @@ mod tests {
                 pv("x", "0.9.0")
             ]
         );
+    }
+
+    #[test]
+    fn a_line_is_cargos_compatibility_line() {
+        let line = |text: &str| Cargo::line(&Cargo::parse_version(text).unwrap());
+        assert_eq!(line("1.2.3"), line("1.9.0"));
+        assert_ne!(line("1.2.3"), line("2.0.0"));
+        assert_eq!(line("0.8.1"), line("0.8.5"));
+        assert_ne!(line("0.8.5"), line("0.9.0"), "rand 0.8 and 0.9");
+        assert_ne!(line("0.0.1"), line("0.0.2"));
+        assert_ne!(line("0.1.0"), line("1.0.0"));
+        assert_eq!(line("2.0.0-alpha.1"), line("2.0.0"));
+    }
+
+    #[test]
+    fn latest_per_major_keeps_0x_lines_apart_and_max_bounds_them() {
+        let mut registry = Registry::new();
+        for version in ["0.7.3", "0.8.0", "0.8.5", "0.9.0", "0.9.2", "0.0.4"] {
+            registry.insert(info(pv("rand", version), vec![], 1));
+        }
+        let all = registry.policy_seeds(
+            &dep("rand", "*"),
+            VersionPolicy::LatestPerMajor { max: None },
+            &[],
+        );
+        assert_eq!(
+            all,
+            vec![
+                pv("rand", "0.9.2"),
+                pv("rand", "0.8.5"),
+                pv("rand", "0.7.3"),
+                pv("rand", "0.0.4")
+            ]
+        );
+        let two = registry.policy_seeds(
+            &dep("rand", "*"),
+            VersionPolicy::LatestPerMajor { max: Some(2) },
+            &[],
+        );
+        assert_eq!(two, vec![pv("rand", "0.9.2"), pv("rand", "0.8.5")]);
+        // As with cover-recent, a bound of 0 still keeps one line.
+        let one = registry.policy_seeds(
+            &dep("rand", "*"),
+            VersionPolicy::LatestPerMajor { max: Some(0) },
+            &[],
+        );
+        assert_eq!(one, vec![pv("rand", "0.9.2")]);
+    }
+
+    #[test]
+    fn max_bounds_cover_recent() {
+        let mut registry = Registry::new();
+        for (version, downloads) in [("1.0.0", 30u64), ("1.1.0", 30), ("1.2.0", 40)] {
+            let ver = pv("x", version);
+            registry.insert(info(ver.clone(), vec![], 1));
+            registry.set_recent_downloads(ver, downloads);
+        }
+        let policy = |max| VersionPolicy::CoverRecent {
+            numerator: 99,
+            denominator: 100,
+            max,
+        };
+        let all = registry.policy_seeds(&dep("x", "*"), policy(None), &[]);
+        assert_eq!(all.len(), 3);
+        let two = registry.policy_seeds(&dep("x", "*"), policy(Some(2)), &[]);
+        assert_eq!(two, vec![pv("x", "1.2.0"), pv("x", "1.1.0")]);
+        // A bound of 0 still keeps one: a root always has a version.
+        let one = registry.policy_seeds(&dep("x", "*"), policy(Some(0)), &[]);
+        assert_eq!(one, vec![pv("x", "1.2.0")]);
     }
 
     #[test]
@@ -2037,6 +2135,7 @@ mod tests {
             VersionPolicy::CoverRecent {
                 numerator: 1,
                 denominator: 2,
+                max: None,
             },
             &[],
         );
@@ -2047,6 +2146,7 @@ mod tests {
             VersionPolicy::CoverRecent {
                 numerator: 9,
                 denominator: 10,
+                max: None,
             },
             &[],
         );
@@ -2063,6 +2163,7 @@ mod tests {
             VersionPolicy::CoverRecent {
                 numerator: 9,
                 denominator: 10,
+                max: None,
             },
             &[],
         );
@@ -2094,7 +2195,7 @@ mod tests {
             roots: vec![Root {
                 dep: dep("x", "*"),
                 score: 10,
-                policy: VersionPolicy::LatestPerMajor,
+                policy: VersionPolicy::LatestPerMajor { max: None },
             }],
             mandatory: vec![],
             previous: vec![],
@@ -2117,7 +2218,7 @@ mod tests {
             roots: vec![Root {
                 dep: dep("x", "*"),
                 score: 10,
-                policy: VersionPolicy::LatestPerMajor,
+                policy: VersionPolicy::LatestPerMajor { max: None },
             }],
             mandatory: vec![],
             previous: vec![],
