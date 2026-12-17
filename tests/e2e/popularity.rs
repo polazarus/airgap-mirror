@@ -5,6 +5,7 @@
 use std::fmt::Write as _;
 
 use super::cargo::cargo_fixture;
+use super::serving::snapshot_paths;
 use super::*;
 
 /// One crate of the fake registry: its name, versions, and recent
@@ -14,6 +15,8 @@ struct Fake {
     versions: &'static [&'static str],
     size: u64,
     downloads: u64,
+    /// Its yanked versions.
+    yanked: &'static [&'static str],
 }
 
 /// The `.crate` bytes of a fake version.
@@ -75,9 +78,10 @@ fn registry(crates: &[Fake], dump: Vec<u8>) -> Vec<(String, Vec<u8>)> {
         for version in fake.versions {
             writeln!(
                 index,
-                "{{\"name\":\"{}\",\"vers\":\"{version}\",\"deps\":[],\"cksum\":\"{}\",\"features\":{{}},\"yanked\":false}}",
+                "{{\"name\":\"{}\",\"vers\":\"{version}\",\"deps\":[],\"cksum\":\"{}\",\"features\":{{}},\"yanked\":{}}}",
                 fake.name,
-                Hash::of(&krate(fake.name, version)).to_hex()
+                Hash::of(&krate(fake.name, version)).to_hex(),
+                fake.yanked.contains(version)
             )
             .unwrap();
             files.push((
@@ -142,6 +146,7 @@ fn a_popularity_view_is_planned_with_its_ages() {
         versions,
         size,
         downloads,
+        yanked: &[],
     };
     let mut generation = 0;
     let mut sync_at = |files: &[(String, Vec<u8>)], time: &str| {
@@ -266,4 +271,94 @@ fn a_popularity_view_is_planned_with_its_ages() {
         dry_run(Some("beta")),
         "crates-top:\n  next plan: unchanged, nothing ages\n  beta: not selected"
     );
+}
+
+#[test]
+fn a_full_cargo_view_mirrors_every_version_and_is_checked_for_space() {
+    // E7: `mode = "full"` takes every version the index lists, yanked ones
+    // included; their sizes come from the dump, so a view that does not fit
+    // is refused before any `.crate` file is asked.
+    let dir = agm_testutil::TestDir::new("e2e-cargo-full");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.crates-all]\nkind = \"cargo\"\nmode = \"full\"\ndrop = [\"gone\"]\n",
+    )
+    .unwrap();
+    let crates = [
+        Fake {
+            name: "alpha",
+            versions: &["1.0.0", "1.1.0"],
+            size: 100,
+            downloads: 5,
+            yanked: &["1.1.0"],
+        },
+        Fake {
+            name: "beta",
+            versions: &["0.1.0"],
+            size: 300,
+            downloads: 1,
+            yanked: &[],
+        },
+        Fake {
+            name: "gone",
+            versions: &["1.0.0"],
+            size: 1000,
+            downloads: 1,
+            yanked: &[],
+        },
+    ];
+    let files = registry(&crates, dump("2026-12-17", &crates));
+    let upstream = Upstream::start_paths(&dir, 1, &files);
+    let online = Online::open(&online_dir).unwrap();
+    let now: jiff::Timestamp = "2026-12-17T03:00:00Z".parse().unwrap();
+
+    // 499 bytes free: alpha's two versions and beta's are 500.
+    let error = agm_online::sync::sync_within(&online, now, &upstream.fetcher(), |_| Ok(499))
+        .expect_err("500 bytes do not fit in 499");
+    assert!(
+        error
+            .to_string()
+            .contains("needs 500 bytes and the store has 499 free"),
+        "{error}"
+    );
+    for (name, version) in [("alpha", "1.0.0"), ("alpha", "1.1.0"), ("beta", "0.1.0")] {
+        assert!(
+            online
+                .store
+                .get(&Hash::of(&krate(name, version)))
+                .unwrap()
+                .is_none(),
+            "{name} {version} was not fetched"
+        );
+    }
+
+    // With room, every version but the dropped crate's, the yanked one
+    // too, and a snapshot of them.
+    let report =
+        agm_online::sync::sync_within(&online, now, &upstream.fetcher(), |_| Ok(500)).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let selection = fs::read_to_string(online.selection_path("crates-all")).unwrap();
+    assert_eq!(
+        super::cargo::selected_in(&selection),
+        [("alpha", "1.0.0"), ("alpha", "1.1.0"), ("beta", "0.1.0")]
+            .map(|(name, version)| (name.to_string(), version.to_string()))
+    );
+    let lines = agm_online::release::plan(&online, "2026-12-17T04:00:00Z").unwrap();
+    assert!(lines[0].starts_with("crates-all: #1 "), "{lines:?}");
+    let root = online
+        .store
+        .snapshots("crates-all")
+        .unwrap()
+        .unwrap()
+        .latest()
+        .unwrap()
+        .root;
+    let paths = snapshot_paths(&online.store, root);
+    assert!(
+        paths.contains(&"static.crates.io/crates/alpha/1.1.0/download".to_string()),
+        "{paths:?}"
+    );
+    assert!(!paths.iter().any(|path| path.contains("gone")), "{paths:?}");
 }

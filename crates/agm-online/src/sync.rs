@@ -51,11 +51,11 @@ pub fn sync(
 }
 
 /// [`sync`], with `free` reading the free space of the store's directory
-/// for the space check.
+/// for the space check; the tests give a small one.
 ///
 /// # Errors
 /// As [`sync`].
-pub(crate) fn sync_within(
+pub fn sync_within(
     online: &Online,
     now: jiff::Timestamp,
     engine: &Engine<impl Fetcher>,

@@ -68,6 +68,9 @@ pub struct CargoRepository {
     /// How many new snapshots a version stays after it is last chosen
     /// (DESIGN §6.3, decision 40); [`agm_plan::DEFAULT_STICK`] by default.
     pub stick: u32,
+    /// `mode = "full"`: every version upstream lists, yanked ones included,
+    /// rather than a selection (decision 36, E7).
+    pub full: bool,
 }
 
 /// The popularity part of a cargo view (DESIGN §6.1, §10; E5).
@@ -178,7 +181,7 @@ impl Repository {
     pub fn is_subset(&self) -> bool {
         match self {
             Self::Http(_) => false,
-            Self::Cargo(_) => true,
+            Self::Cargo(repository) => !repository.full,
             Self::Apt(repository) => repository.mode == AptMode::Subset,
         }
     }
@@ -753,12 +756,27 @@ fn show_popularity(cargo: &CargoRepository) -> String {
     text
 }
 
-/// The phase 2c fields of a cargo view, as parsed (E5).
+/// The phase 2c fields of a cargo view, as parsed (E5, E7).
 struct PopularityFields {
     view: Option<PopularityView>,
     budget: Option<u64>,
     stick: u32,
+    full: bool,
 }
+
+/// The fields that select, which a full cargo view refuses: it has
+/// everything (E7).
+const SELECTING_FIELDS: [&str; 9] = [
+    "pins",
+    "hold",
+    "lockfiles",
+    "dev_deps",
+    "roots",
+    "versions",
+    "exclude",
+    "budget",
+    "stick",
+];
 
 /// The most roots one ranking may name.
 const MAX_TOP: u32 = 1_000_000;
@@ -770,6 +788,26 @@ const MAX_STICK: u32 = 10_000;
 /// (DESIGN §6, §10; E5): `roots`, `versions`, `exclude`, `budget` and
 /// `stick`. `versions` and `exclude` act on roots, so they need `roots`.
 fn popularity_fields(id: &str, table: &mut toml::Table) -> Result<PopularityFields, String> {
+    let full = match table.remove("mode") {
+        None => false,
+        Some(toml::Value::String(mode)) if mode == "subset" => false,
+        Some(toml::Value::String(mode)) if mode == "full" => true,
+        Some(_) => {
+            return Err(format!(
+                "repository {id}: a cargo `mode` is \"subset\" (the default) or \"full\""
+            ));
+        }
+    };
+    if full
+        && let Some(field) = SELECTING_FIELDS
+            .iter()
+            .find(|field| table.contains_key(**field))
+    {
+        return Err(format!(
+            "repository {id}: mode \"full\" mirrors every version; `{field}` selects, so it does \
+             not go with it"
+        ));
+    }
     let roots = table
         .remove("roots")
         .map(|value| roots(id, value))
@@ -830,6 +868,7 @@ fn popularity_fields(id: &str, table: &mut toml::Table) -> Result<PopularityFiel
         view,
         budget,
         stick,
+        full,
     })
 }
 
@@ -1076,6 +1115,7 @@ fn cargo_view(
         popularity: popularity.view,
         budget: popularity.budget,
         stick: popularity.stick,
+        full: popularity.full,
     })
 }
 
@@ -1412,7 +1452,11 @@ impl Config {
                         cargo.hold.len(),
                         cargo.lockfiles.len()
                     );
-                    text.push_str(&show_popularity(cargo));
+                    if cargo.full {
+                        text.push_str("  mode full: every version upstream lists\n");
+                    } else {
+                        text.push_str(&show_popularity(cargo));
+                    }
                 }
                 Repository::Apt(apt) => {
                     let mode = match apt.mode {
@@ -1891,6 +1935,36 @@ base_url  = "https://static.crates.io"
                 "{fields}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn a_full_cargo_view_takes_no_selecting_field() {
+        let view = cargo_view_of("mode = \"full\"\ndrop = [\"left-pad\"]").expect("parse");
+        assert!(view.full);
+        assert_eq!(view.drop, ["left-pad"]);
+        assert!(!cargo_view_of("mode = \"subset\"").expect("parse").full);
+        assert!(!cargo_view_of("").expect("parse").full, "subset by default");
+        for field in SELECTING_FIELDS {
+            let value = match field {
+                "dev_deps" => "true",
+                "roots" => "[{ rank = \"recent\" }]",
+                "versions" => "{ policy = \"latest\" }",
+                "budget" => "\"1GiB\"",
+                "stick" => "26",
+                _ => "[]",
+            };
+            let error =
+                cargo_view_of(&format!("mode = \"full\"\n{field} = {value}")).expect_err(field);
+            assert!(
+                error.contains(&format!("`{field}` selects")),
+                "{field}: {error}"
+            );
+        }
+        let error = cargo_view_of("mode = \"newest\"").expect_err("newest");
+        assert!(
+            error.contains("\"subset\" (the default) or \"full\""),
+            "{error}"
+        );
     }
 
     #[test]

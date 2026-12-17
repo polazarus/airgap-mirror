@@ -151,7 +151,9 @@ async fn metadata(
     let Some(first) = views.first() else {
         return Err(Error::Config("a cargo upstream with no view".to_string()));
     };
-    let popularity = views.iter().any(|view| view.popularity.is_some());
+    let popularity = views
+        .iter()
+        .any(|view| view.popularity.is_some() || view.full);
     refresh_names(online, first, popularity, now, fetch, &mut report).await?;
     // The fetch index and the name list are the upstream's (decision 38).
     let mut run = Run {
@@ -204,22 +206,30 @@ struct Pending {
 
 impl Pending {
     /// The `.crate` files the views still need that the store lacks, each
-    /// counted once: the index gives no size, so only their number is
-    /// known.
+    /// counted once: their bytes when the popularity list gives their size
+    /// (E7), and how many more whose size is not known, as the index gives
+    /// none.
     ///
     /// # Errors
     /// Returns [`Error::Upstream`] when a checksum is not a SHA-256, or
     /// [`Error::Store`] when the store cannot be read.
-    pub fn missing(&self, online: &Online) -> Result<u64, Error> {
-        let mut missing = BTreeSet::new();
+    pub(crate) fn missing(&self, online: &Online) -> Result<Missing, Error> {
+        let mut missing: BTreeMap<Hash, Option<u64>> = BTreeMap::new();
         for want in self.closed.values().flat_map(|(wants, _)| wants) {
             let hash = Hash::from_hex(&want.cksum)
                 .map_err(|error| Error::upstream(&want.url, format!("cksum: {error}")))?;
-            if online.store.size(&hash)?.is_none() {
-                missing.insert(hash);
+            if !missing.contains_key(&hash) && online.store.size(&hash)?.is_none() {
+                missing.insert(hash, want.size);
             }
         }
-        Ok(u64::try_from(missing.len()).unwrap_or(u64::MAX))
+        let mut total = Missing::default();
+        for size in missing.into_values() {
+            match size {
+                Some(size) => total.bytes = total.bytes.saturating_add(size),
+                None => total.unknown += 1,
+            }
+        }
+        Ok(total)
     }
 
     /// The data phase of the view `id` (B23): its `.crate` files, each
@@ -291,13 +301,10 @@ impl UpstreamSync for Adapter<'_> {
     }
 
     fn missing(&self, online: &Online) -> Result<Missing, Error> {
-        Ok(Missing {
-            bytes: 0,
-            unknown: match &self.pending {
-                Some(pending) => pending.missing(online)?,
-                None => 0,
-            },
-        })
+        match &self.pending {
+            Some(pending) => pending.missing(online),
+            None => Ok(Missing::default()),
+        }
     }
 
     fn data<'a>(
@@ -455,6 +462,9 @@ pub(crate) struct Want {
     url: String,
     /// Its ages in the two plans (decision 40).
     ages: Ages,
+    /// Its size, when the popularity list gives it (E7): the index does
+    /// not.
+    size: Option<u64>,
 }
 
 /// The age of a selected version in each of the two plans of decision 40:
@@ -491,6 +501,9 @@ async fn sync_view(
     run: &mut Run,
     report: &mut Report,
 ) -> Result<(Vec<Want>, Vec<String>), Error> {
+    if repository.full {
+        return full_view(online, repository, fetch, run, report).await;
+    }
     let requested = mandatory(online, repository)?;
     let previous = live_ages(online, repository)?;
     let list = match &repository.popularity {
@@ -576,6 +589,79 @@ async fn sync_view(
         &entries,
         report,
     )?;
+    Ok((wants, index))
+}
+
+/// Every version of every crate upstream lists, yanked ones included, less
+/// the crates `drop` names (`mode = "full"`, decision 36, E7).
+///
+/// The crates are the popularity list's, which names every crate of the
+/// dump and gives each version's size, so the data phase can be checked
+/// against the free space before any `.crate` file is asked. A crate whose
+/// index file cannot be fetched (deleted since the dump) is a note.
+async fn full_view(
+    online: &Online,
+    repository: &CargoRepository,
+    fetch: &Fetch<'_>,
+    run: &mut Run,
+    report: &mut Report,
+) -> Result<(Vec<Want>, Vec<String>), Error> {
+    let list = popularity_list(online, repository)?;
+    let names: Vec<(String, String, bool)> = list
+        .crates
+        .iter()
+        .filter(|krate| !repository.drop.contains(&krate.name))
+        .map(|krate| (krate.name.clone(), "*".to_string(), false))
+        .collect();
+    prefetch(fetch, run, &names, report).await;
+    base_url_host(&repository.base_url)
+        .map_err(|error| Error::Config(format!("{}: {error}", repository.id)))?;
+    let mut wants = Vec::new();
+    let mut index = Vec::new();
+    let mut unread = 0_usize;
+    for krate in &list.crates {
+        if repository.drop.contains(&krate.name) {
+            continue;
+        }
+        let url = format!(
+            "https://{CARGO_INDEX_HOST}/{}",
+            index_path(&krate.name).map_err(|error| Error::selection(&repository.id, error))?
+        );
+        if run.failed.contains_key(&url) {
+            unread += 1;
+            continue;
+        }
+        let text = stored(online, &run.index, &url)?;
+        let entries = parse_index_file(&text).map_err(|error| Error::upstream(&url, error))?;
+        for entry in &entries {
+            let size = krate
+                .versions
+                .binary_search_by(|version| version.num.as_bytes().cmp(entry.version.as_bytes()))
+                .ok()
+                .map(|at| krate.versions[at].size);
+            wants.push(Want {
+                url: crate_url(&entry.name, &entry.version, &repository.base_url)
+                    .map_err(|error| Error::Config(format!("{}: {error}", repository.id)))?,
+                name: entry.name.clone(),
+                version: entry.version.clone(),
+                cksum: entry.checksum.clone(),
+                ages: Ages {
+                    now: Some(0),
+                    new: Some(0),
+                    locked: false,
+                },
+                size,
+            });
+        }
+        run.entries.insert(krate.name.clone(), entries);
+        index.push(krate.name.clone());
+    }
+    if unread > 0 {
+        report.notes.push(format!(
+            "{}: {unread} crates of the dump have no index file now; left out",
+            repository.id
+        ));
+    }
     Ok((wants, index))
 }
 
@@ -1005,7 +1091,41 @@ fn select(
         ));
     }
 
-    // Each version, with its age in each plan.
+    let aged = ages_of(&mut view, now, new);
+
+    // One `.crate` file per selected version, for the data phase.
+    base_url_host(&repository.base_url)
+        .map_err(|error| Error::Config(format!("{}: {error}", repository.id)))?;
+    let mut wants = Vec::with_capacity(aged.len());
+    for (ver, ages) in aged {
+        let version = ver.version_text();
+        let size = popularity.1.and(
+            view.input
+                .registry
+                .get(&ver.name, &ver.version)
+                .map(|info| info.size),
+        );
+        wants.push(Want {
+            size,
+            cksum: checksum(entries, &ver.name, &version)?,
+            url: crate_url(&ver.name, &version, &repository.base_url)
+                .map_err(|error| Error::Config(format!("{}: {error}", repository.id)))?,
+            name: ver.name,
+            version,
+            ages,
+        });
+    }
+    Ok(wants)
+}
+
+/// Each version either plan selects, with its age in each (decision 40);
+/// lockfile entries at age 0, and those of the live snapshot that no
+/// lockfile names now by the sticky rule.
+fn ages_of(
+    view: &mut ViewInput,
+    now: PlanOutcome<Cargo>,
+    new: PlanOutcome<Cargo>,
+) -> BTreeMap<PkgVer<Cargo>, Ages> {
     let mut aged: BTreeMap<PkgVer<Cargo>, Ages> = BTreeMap::new();
     for (ver, age) in now.selected {
         aged.entry(ver).or_default().now = Some(age);
@@ -1040,23 +1160,7 @@ fn select(
             aged.insert(ver.clone(), kept);
         }
     }
-
-    // One `.crate` file per selected version, for the data phase.
-    base_url_host(&repository.base_url)
-        .map_err(|error| Error::Config(format!("{}: {error}", repository.id)))?;
-    let mut wants = Vec::with_capacity(aged.len());
-    for (ver, ages) in aged {
-        let version = ver.version_text();
-        wants.push(Want {
-            cksum: checksum(entries, &ver.name, &version)?,
-            url: crate_url(&ver.name, &version, &repository.base_url)
-                .map_err(|error| Error::Config(format!("{}: {error}", repository.id)))?,
-            name: ver.name,
-            version,
-            ages,
-        });
-    }
-    Ok(wants)
+    aged
 }
 
 /// One `.crate` file per selected version, checked against its cksum:
@@ -1114,6 +1218,7 @@ async fn fetch_crates(
         cksum,
         url,
         ages,
+        ..
     } in wants
     {
         report.selected += 1;
