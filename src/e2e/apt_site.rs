@@ -1,0 +1,144 @@
+//! An apt site end to end: a dropped `.deb` served while a kept root has
+//! it (B27).
+
+use super::serving::*;
+use super::*;
+
+/// B27, the apt grace period (protocol §12): a site that moves from
+/// snapshot 1 to 2, where 2 drops a `.deb`, still serves it, from `agm
+/// serve` and from the static tree, while `keep` retains 1; never an index
+/// of 1; and no longer once 3 arrives and 1 leaves `keep`.
+#[test]
+fn an_apt_site_serves_a_dropped_deb_while_the_root_that_had_it_is_kept() {
+    let dir = agm_testutil::TestDir::new("e2e-grace");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.deb]\nkind = \"apt\"\nmode = \"full\"\n\
+         archives = [{ url = \"https://deb.example.org/debian/\", suites = [\"stable\"] }]\n\
+         components = [\"main\"]\narch = [\"amd64\"]\nkeyring = \"keyring.asc\"\n\n\
+         [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n",
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let site = site(&dir, "a");
+    let host = "deb.example.org";
+    let dists = "debian/dists/stable";
+    let curl_1 = "debian/pool/main/c/curl/curl_1_amd64.deb";
+    let curl_2 = "debian/pool/main/c/curl/curl_2_amd64.deb";
+    let hello = "debian/pool/main/h/hello/hello_1_amd64.deb";
+    let packages_1 = format!("{dists}/main/binary-amd64/Packages-1");
+    // One snapshot of `files`, released and imported.
+    let mut week = 0;
+    let mut next = |files: &[(&str, Vec<u8>)]| {
+        week += 1;
+        let files = files
+            .iter()
+            .map(|(path, bytes)| {
+                let hash = online.store.insert(&Hash::of(bytes), bytes).unwrap();
+                SnapshotFile {
+                    path: format!("{host}/{path}"),
+                    hash,
+                    size: bytes.len() as u64,
+                }
+            })
+            .collect();
+        let time = format!("2026-12-{:02}T00:00:00Z", 6 + 7 * week);
+        let line = agm_online::release::record(
+            &online,
+            &time,
+            "deb",
+            agm_online::release::Planned {
+                files,
+                upstream_point: format!("week {week}"),
+                note: String::new(),
+                kind: Kind::Apt,
+                view: Some(agm_core::root::View {
+                    upstream: "deb".to_string(),
+                    suites: vec![format!("https://{host}/{dists}")],
+                }),
+            },
+        )
+        .unwrap();
+        assert!(line.starts_with(&format!("deb: #{week} ")), "{line}");
+        import(&release(&online, &dir, week, &time), &site);
+    };
+    next(&[
+        (&format!("{dists}/InRelease"), b"release 1".to_vec()),
+        (&packages_1, b"packages 1".to_vec()),
+        (curl_1, b"curl 1".to_vec()),
+        (hello, b"hello 1".to_vec()),
+    ]);
+    next(&[
+        (&format!("{dists}/InRelease"), b"release 2".to_vec()),
+        (curl_2, b"curl 2".to_vec()),
+        (hello, b"hello 1".to_vec()),
+    ]);
+    let state = ImportStore::open(&site)
+        .unwrap()
+        .state("deb")
+        .unwrap()
+        .unwrap();
+    assert_eq!((state.seq, state.keep.len()), (2, 2), "1 is kept");
+    let to = dir.join("static");
+    let check = |expected: &[(&str, Option<&[u8]>)]| grace_answers(&site, &to, host, expected);
+    let inrelease = format!("{dists}/InRelease");
+    check(&[
+        (curl_1, Some(b"curl 1")),
+        (curl_2, Some(b"curl 2")),
+        (hello, Some(b"hello 1")),
+        (&inrelease, Some(b"release 2")),
+        (&packages_1, None),
+    ]);
+    next(&[
+        (&format!("{dists}/InRelease"), b"release 3".to_vec()),
+        (curl_2, b"curl 2".to_vec()),
+        (hello, b"hello 1".to_vec()),
+    ]);
+    check(&[
+        (curl_1, None),
+        (curl_2, Some(b"curl 2")),
+        (&inrelease, Some(b"release 3")),
+        (&packages_1, None),
+    ]);
+    // And `agm gc` collects the blob only 1 reached.
+    let store = ImportStore::open(&site).unwrap();
+    store.gc().unwrap();
+    assert!(!store.store().contains(&Hash::of(b"curl 1")).unwrap());
+    assert!(store.store().contains(&Hash::of(b"curl 2")).unwrap());
+}
+
+/// Whether `agm serve` and the static tree of `site`, written to `to`,
+/// answer each path of `expected` below `host` with its bytes, or `404`
+/// for `None`.
+pub(super) fn grace_answers(
+    site: &Path,
+    to: &Path,
+    host: &str,
+    expected: &[(&str, Option<&[u8]>)],
+) {
+    crate::static_tree::write(site, to, crate::static_tree::Link::Hardlink, 1).unwrap();
+    let (view, _, _) = crate::site::open_site(site).unwrap();
+    for (path, body) in expected {
+        let served = match view.lookup(host, path).unwrap() {
+            Response::File { hash, size, .. } => {
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(
+                    &mut view.open_range(hash, 0, size).unwrap(),
+                    &mut bytes,
+                )
+                .unwrap();
+                Some(bytes)
+            }
+            Response::NotFound => None,
+            other => panic!("{path}: {other:?}"),
+        };
+        assert_eq!(served.as_deref(), *body, "agm serve: {path}");
+        let (status, bytes, _) = file_server(&to.join("current"), host, path);
+        match body {
+            Some(body) => assert_eq!((status, bytes.as_slice()), (200, *body), "static: {path}"),
+            None => assert_eq!(status, 404, "static: {path}"),
+        }
+    }
+}

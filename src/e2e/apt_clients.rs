@@ -19,6 +19,7 @@ use std::sync::Mutex;
 
 use agm_src_http::{FetchError, Headers};
 
+use super::serving::*;
 use super::*;
 
 /// The `Acquire::IndexTargets` `apt-file` adds (its `50apt-file.conf`):
