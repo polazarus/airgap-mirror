@@ -20,6 +20,7 @@ pub mod sync;
 pub mod upstream;
 pub mod verify;
 
+pub use agm_fetch::Engine;
 pub use config::Config;
 pub use dir::Online;
 pub use error::{Error, FetchFailure};

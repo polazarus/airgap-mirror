@@ -61,6 +61,31 @@ pub const OBJECTS_DIR: &str = "objects";
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Hash([u8; 32]);
 
+/// The SHA-256 of bytes fed in pieces, and how many there were
+/// ([`Hash::hasher`]).
+pub struct Hasher {
+    /// The digest so far.
+    sha256: Sha256,
+    /// The bytes fed so far.
+    size: u64,
+}
+
+impl Hasher {
+    /// Feed `bytes`.
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.size += bytes.len() as u64;
+        self.sha256.update(bytes);
+    }
+
+    /// The hash of everything fed, and its size.
+    #[must_use]
+    pub fn finish(self) -> (Hash, u64) {
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&self.sha256.finalize());
+        (Hash(out), self.size)
+    }
+}
+
 impl Hash {
     /// The SHA-256 of `bytes`.
     #[must_use]
@@ -91,6 +116,15 @@ impl Hash {
         let mut out = [0u8; 32];
         out.copy_from_slice(&hasher.finalize());
         Ok((Self(out), size))
+    }
+
+    /// A hash computed piece by piece, for bytes that arrive as a stream.
+    #[must_use]
+    pub fn hasher() -> Hasher {
+        Hasher {
+            sha256: Sha256::new(),
+            size: 0,
+        }
     }
 
     /// A hash from its 32 raw bytes.

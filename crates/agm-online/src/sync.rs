@@ -7,6 +7,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use agm_core::store::Hash;
+use agm_fetch::Engine;
 use agm_src_http::{FetchError, FetchSpec, Fetcher, Headers, IndexEntry, fetch_resumable};
 
 use crate::config::Repository;
@@ -45,9 +46,9 @@ pub struct SyncReport {
 pub fn sync(
     online: &Online,
     now: jiff::Timestamp,
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
 ) -> Result<SyncReport, Error> {
-    sync_within(online, now, fetcher, crate::release::free_space)
+    sync_within(online, now, engine, crate::release::free_space)
 }
 
 /// [`sync`], with `free` reading the free space of the store's directory
@@ -58,7 +59,7 @@ pub fn sync(
 pub(crate) fn sync_within(
     online: &Online,
     now: jiff::Timestamp,
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
     free: impl FnOnce(&Path) -> Result<u64, Error>,
 ) -> Result<SyncReport, Error> {
     let mut report = SyncReport::default();
@@ -81,7 +82,7 @@ pub(crate) fn sync_within(
                 .filter_map(Repository::apt)
                 .filter(|other| other.upstream == upstream)
                 .collect();
-            match crate::apt::metadata(online, upstream, &views, fetcher) {
+            match crate::apt::metadata(online, upstream, &views, engine) {
                 Ok(pending) => {
                     apt.insert(upstream, pending);
                 }
@@ -92,7 +93,7 @@ pub(crate) fn sync_within(
                 .filter_map(Repository::cargo)
                 .filter(|other| other.upstream == upstream)
                 .collect();
-            match crate::cargo::metadata(online, &views, now, fetcher) {
+            match crate::cargo::metadata(online, &views, now, engine) {
                 Ok(pending) => {
                     cargo.insert(upstream, pending);
                 }
@@ -116,13 +117,13 @@ pub(crate) fn sync_within(
     for repository in data {
         if let Some(apt_view) = repository.apt() {
             if let Some(pending) = apt.get_mut(apt_view.upstream.as_str()) {
-                pending.data(online, &apt_view.id, fetcher)?;
+                pending.data(online, &apt_view.id, engine)?;
             }
             continue;
         }
         if let Some(cargo_view) = repository.cargo() {
             if let Some(pending) = cargo.get_mut(cargo_view.upstream.as_str()) {
-                pending.data(online, &cargo_view.id, fetcher)?;
+                pending.data(online, &cargo_view.id, engine)?;
             }
             continue;
         }
@@ -130,14 +131,28 @@ pub(crate) fn sync_within(
             continue;
         };
         let mut index = online.fetch_index(&http.id)?;
-        for url in &http.urls {
-            match sync_url(online, fetcher, index.get(url), url) {
+        // One batch, each URL once.
+        let mut seen = std::collections::BTreeSet::new();
+        let jobs: Vec<UrlJob> = http
+            .urls
+            .iter()
+            .filter(|url| seen.insert(url.as_str()))
+            .map(|url| UrlJob {
+                url: url.clone(),
+                previous: index.get(url).cloned(),
+                expected: None,
+            })
+            .collect();
+        for (job, result) in jobs.iter().zip(sync_urls(online, engine, &jobs)) {
+            match result {
                 Ok(Some(entry)) => {
                     index.insert(entry);
                     report.fetched += 1;
                 }
                 Ok(None) => report.unchanged += 1,
-                Err(error) => report.failed.push(format!("{url}: {error}")),
+                Err(error) => report
+                    .failed
+                    .push(format!("{}: {}", job.url, Error::from(error))),
             }
         }
         online.save_fetch_index(&http.id, &index)?;
@@ -229,11 +244,11 @@ fn check_space(
 /// the file.
 pub(crate) fn sync_url(
     online: &Online,
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
     previous: Option<&IndexEntry>,
     url: &str,
 ) -> Result<Option<IndexEntry>, Error> {
-    Ok(sync_url_status(online, fetcher, previous, url)?)
+    Ok(sync_url_status(online, engine, previous, url)?)
 }
 
 /// [`sync_url`], with the HTTP status of a failure that had one, so a
@@ -244,27 +259,143 @@ pub(crate) fn sync_url(
 /// As [`sync_url`], with the status in the [`FetchFailure`].
 pub(crate) fn sync_url_status(
     online: &Online,
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
     previous: Option<&IndexEntry>,
     url: &str,
 ) -> UrlResult {
-    sync_url_expecting(online, fetcher, previous, url, None)
+    let job = UrlJob {
+        url: url.to_string(),
+        previous: previous.cloned(),
+        expected: None,
+    };
+    sync_urls(online, engine, std::slice::from_ref(&job))
+        .pop()
+        .unwrap_or_else(|| Err(not_fetched(url, "not fetched")))
 }
 
-/// [`sync_url_status`] for a file whose SHA-256 is published in advance
-/// (an apt `pool/` file, B6): a body that does not hash to `expected` is
-/// refused and never stored (DESIGN §3.5, "Check on arrival").
+/// [`sync_url_status`] for each of `jobs`, at most `[sync]
+/// fetch_concurrency` at once per host (B25, DESIGN §3.5), through the
+/// engine (decision 39): the results in the order of `jobs`, whose URLs
+/// are distinct (two downloads of one URL would share its partial file). Which
+/// request finishes first changes nothing: each result is for its own
+/// URL, and the store is by content.
+///
+/// The body of each is hashed as it streams into its partial file; putting
+/// a finished file in the store blocks (redb, a rename), so a batch of more
+/// than one does it on a writer thread of its own, one file at a time,
+/// while the other requests go on.
+pub(crate) fn sync_urls(
+    online: &Online,
+    engine: &Engine<impl Fetcher>,
+    jobs: &[UrlJob],
+) -> Vec<UrlResult> {
+    if jobs.len() <= 1 {
+        // One request: nothing else would wait on its store write.
+        return batch(online, engine, jobs, &Writer::Inline);
+    }
+    std::thread::scope(|scope| {
+        let (sender, receiver) = std::sync::mpsc::channel::<Write<'_>>();
+        scope.spawn(move || {
+            for write in receiver {
+                write();
+            }
+        });
+        let writer = Writer::Thread(sender);
+        let results = batch(online, engine, jobs, &writer);
+        // The writer thread ends with its channel.
+        drop(writer);
+        results
+    })
+}
+
+/// Run `jobs` on `engine`, putting what they fetch in the store through
+/// `writer`.
+fn batch<'w>(
+    online: &'w Online,
+    engine: &Engine<impl Fetcher>,
+    jobs: &[UrlJob],
+    writer: &Writer<'w>,
+) -> Vec<UrlResult> {
+    engine.block_on(engine.batch(
+        jobs,
+        online.config.fetch_concurrency,
+        |job| agm_fetch::host_of(&job.url),
+        |job| fetch_url(online, engine.fetcher(), writer, job),
+    ))
+}
+
+/// One store write, for a batch's writer thread.
+type Write<'a> = Box<dyn FnOnce() + Send + 'a>;
+
+/// Where a finished download is put in the store.
+pub(crate) enum Writer<'a> {
+    /// Here, at once: nothing else is in flight.
+    Inline,
+    /// On the batch's writer thread, while the other requests go on.
+    Thread(std::sync::mpsc::Sender<Write<'a>>),
+}
+
+impl<'a> Writer<'a> {
+    /// Run `work` and give its result: `None` when the writer thread has
+    /// stopped.
+    async fn run<T: Send + 'a>(&self, work: impl FnOnce() -> T + Send + 'a) -> Option<T> {
+        match self {
+            Writer::Inline => Some(work()),
+            Writer::Thread(sender) => {
+                let (done, result) = tokio::sync::oneshot::channel();
+                sender
+                    .send(Box::new(move || {
+                        let _ = done.send(work());
+                    }))
+                    .ok()?;
+                result.await.ok()
+            }
+        }
+    }
+}
+
+/// What [`sync_url_status`] gives for one URL.
+pub(crate) type UrlResult = Result<Option<IndexEntry>, FetchFailure>;
+
+/// One URL for [`sync_urls`].
+pub(crate) struct UrlJob {
+    /// The URL.
+    pub url: String,
+    /// Its fetch index entry, for the validators.
+    pub previous: Option<IndexEntry>,
+    /// The SHA-256 its body must have, when published in advance (an apt
+    /// `pool/` file, B6): a body that does not hash to it is refused and
+    /// never stored (DESIGN §3.5, "Check on arrival").
+    pub expected: Option<Hash>,
+}
+
+/// A failure of `url` that no response caused.
+pub(crate) fn not_fetched(url: &str, message: &str) -> FetchFailure {
+    FetchFailure {
+        url: url.to_string(),
+        status: None,
+        message: message.to_string(),
+    }
+}
+
+/// Fetch one job into the store: `None` when it is unchanged.
+///
+/// An interrupted download leaves its bytes in `tmp/partial/`, and the next
+/// sync continues it with `Range` and `If-Range` (DESIGN §3.5). When the
+/// server will not continue it, because the object changed or the server
+/// ignores ranges, the download starts over at once. The body is hashed as
+/// it streams in; the store write goes through `writer`.
 ///
 /// # Errors
-/// As [`sync_url_status`]; a body that does not hash to `expected` is a
-/// failure with no status.
-pub(crate) fn sync_url_expecting(
-    online: &Online,
-    fetcher: &mut impl Fetcher,
-    previous: Option<&IndexEntry>,
-    url: &str,
-    expected: Option<Hash>,
+/// The failure, with the HTTP status when a response had one; a body that
+/// does not hash to the job's `expected` is a failure with no status.
+async fn fetch_url<'w>(
+    online: &'w Online,
+    fetcher: &impl Fetcher,
+    writer: &Writer<'w>,
+    job: &UrlJob,
 ) -> UrlResult {
+    let (url, expected) = (job.url.as_str(), job.expected);
     let failure = |status: Option<u16>, message: String| FetchFailure {
         url: url.to_string(),
         status,
@@ -272,7 +403,7 @@ pub(crate) fn sync_url_expecting(
     };
     // The validators are only worth sending when the blob they stand for
     // is still in the store.
-    let known = match previous {
+    let known = match &job.previous {
         Some(entry) => online
             .store
             .contains(&entry.sha256)
@@ -282,10 +413,16 @@ pub(crate) fn sync_url_expecting(
     };
     let partial = Partial::of(online, url).map_err(|error| failure(None, error.to_string()))?;
     let resume = partial.held();
-    let result = match attempt(online, fetcher, known, (url, expected), &partial, resume) {
-        Err(Failure::Fetch(FetchError::RangeIgnored)) => {
-            attempt(online, fetcher, known, (url, expected), &partial, None)
-        }
+    let get = Get {
+        online,
+        fetcher,
+        writer,
+        known,
+        url,
+        expected,
+    };
+    let result = match get.attempt(&partial, resume).await {
+        Err(Failure::Fetch(FetchError::RangeIgnored)) => get.attempt(&partial, None).await,
         other => other,
     };
     match result {
@@ -308,109 +445,6 @@ pub(crate) fn sync_url_expecting(
     }
 }
 
-/// What [`sync_url_status`] gives for one URL.
-pub(crate) type UrlResult = Result<Option<IndexEntry>, FetchFailure>;
-
-/// One URL for [`sync_urls`].
-pub(crate) struct UrlJob {
-    /// The URL.
-    pub url: String,
-    /// Its fetch index entry, for the validators.
-    pub previous: Option<IndexEntry>,
-    /// The SHA-256 its body must have, when published in advance.
-    pub expected: Option<Hash>,
-}
-
-/// [`sync_url_status`] for each of `jobs` (a URL and its fetch index entry,
-/// if any), at most `[sync] fetch_concurrency` at once per host (B25,
-/// DESIGN §3.5): the results in the order of `jobs`.
-///
-/// Each host gets its own workers, each with its own fork of `fetcher` and
-/// so its own connections. A fetcher that cannot fork, a limit of 1 or a
-/// single job sends them one at a time, through `fetcher`. Which request
-/// finishes first changes nothing: each result is for its own URL, and the
-/// store is by content.
-pub(crate) fn sync_urls(
-    online: &Online,
-    fetcher: &mut impl Fetcher,
-    jobs: &[UrlJob],
-) -> Vec<UrlResult> {
-    let limit = online.config.fetch_concurrency;
-    if limit <= 1 || jobs.len() <= 1 {
-        return jobs.iter().map(|job| one(online, fetcher, job)).collect();
-    }
-    let mut hosts: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for (at, job) in jobs.iter().enumerate() {
-        hosts.entry(host_of(&job.url)).or_default().push(at);
-    }
-    // One fork per worker, made here, before any thread starts.
-    let mut workers: Vec<(Box<dyn Fetcher + Send>, &Queue)> = Vec::new();
-    let queues: Vec<Queue> = hosts
-        .values()
-        .map(|ats| std::sync::Mutex::new(ats.iter().rev().copied().collect()))
-        .collect();
-    for (queue, ats) in queues.iter().zip(hosts.values()) {
-        for _ in 0..limit.min(ats.len()) {
-            let Some(fork) = fetcher.fork() else {
-                return jobs.iter().map(|job| one(online, fetcher, job)).collect();
-            };
-            workers.push((fork, queue));
-        }
-    }
-    let results: std::sync::Mutex<Vec<Option<UrlResult>>> =
-        std::sync::Mutex::new(jobs.iter().map(|_| None).collect());
-    std::thread::scope(|scope| {
-        for (mut fork, queue) in workers {
-            let results = &results;
-            scope.spawn(move || {
-                loop {
-                    let next = queue.lock().map_or(None, |mut queue| queue.pop());
-                    let Some(at) = next else { break };
-                    let result = one(online, &mut fork, &jobs[at]);
-                    if let Ok(mut results) = results.lock() {
-                        results[at] = Some(result);
-                    }
-                }
-            });
-        }
-    });
-    results
-        .into_inner()
-        .unwrap_or_default()
-        .into_iter()
-        .zip(jobs)
-        .map(|(result, job)| {
-            result.unwrap_or_else(|| {
-                Err(FetchFailure {
-                    url: job.url.clone(),
-                    status: None,
-                    message: "not fetched".to_string(),
-                })
-            })
-        })
-        .collect()
-}
-
-/// One job of [`sync_urls`].
-fn one(online: &Online, fetcher: &mut impl Fetcher, job: &UrlJob) -> UrlResult {
-    sync_url_expecting(
-        online,
-        fetcher,
-        job.previous.as_ref(),
-        &job.url,
-        job.expected,
-    )
-}
-
-/// The jobs one host has left, by their place in the list, next last.
-type Queue = std::sync::Mutex<Vec<usize>>;
-
-/// The host of `url`, with its port: what the per-host limit counts.
-fn host_of(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    rest.split(['/', '?', '#']).next().unwrap_or(rest)
-}
-
 /// Why one download attempt failed.
 enum Failure {
     /// The fetch itself.
@@ -424,72 +458,93 @@ fn local(error: impl std::fmt::Display) -> Failure {
     Failure::Local(error.to_string())
 }
 
-/// Fetch `url` once into the partial file, from offset `resume.held` when
-/// resuming, and store it when complete.
-fn attempt(
-    online: &Online,
-    fetcher: &mut impl Fetcher,
-    known: Option<&IndexEntry>,
-    (url, expected): (&str, Option<Hash>),
-    partial: &Partial,
-    resume: Option<Resume>,
-) -> Result<Option<IndexEntry>, Failure> {
-    let (range_from, if_range) = match resume {
-        Some(resume) => (resume.held, Some(resume.validator)),
-        None => (0, None),
-    };
-    let spec = FetchSpec {
-        url: url.to_string(),
-        etag: known.and_then(|entry| entry.etag.clone()),
-        last_modified: known.and_then(|entry| entry.last_modified.clone()),
-        expected_sha256: expected,
-        range_from,
-        if_range,
-    };
-    let mut file = if range_from > 0 {
-        fs::OpenOptions::new().append(true).open(&partial.data)
-    } else {
-        fs::File::create(&partial.data)
-    }
-    .map_err(local)?;
-    let existing = fs::File::open(&partial.data)
-        .map_err(local)?
-        .take(range_from);
-    let response = fetch_resumable(fetcher, &spec, existing, &mut file, |headers| {
-        partial.record(url, headers)
-    });
-    // Whatever arrived stays on disk for the next attempt.
-    file.sync_all().map_err(local)?;
-    drop(file);
-    let response = response.map_err(Failure::Fetch)?;
-    if response.not_modified {
-        return if known.is_some() {
-            Ok(None)
-        } else {
-            Err(Failure::Local("304 without a validator".to_string()))
+/// What one attempt at a URL needs.
+struct Get<'a, 'w, F> {
+    online: &'w Online,
+    fetcher: &'a F,
+    writer: &'a Writer<'w>,
+    /// The fetch index entry whose validators are sent.
+    known: Option<&'a IndexEntry>,
+    url: &'a str,
+    expected: Option<Hash>,
+}
+
+impl<F: Fetcher> Get<'_, '_, F> {
+    /// Fetch the URL once into the partial file, from offset `resume.held`
+    /// when resuming, and store it when complete.
+    async fn attempt(
+        &self,
+        partial: &Partial,
+        resume: Option<Resume>,
+    ) -> Result<Option<IndexEntry>, Failure> {
+        let (url, known) = (self.url, self.known);
+        let (range_from, if_range) = match resume {
+            Some(resume) => (resume.held, Some(resume.validator)),
+            None => (0, None),
         };
+        let spec = FetchSpec {
+            url: url.to_string(),
+            etag: known.and_then(|entry| entry.etag.clone()),
+            last_modified: known.and_then(|entry| entry.last_modified.clone()),
+            expected_sha256: self.expected,
+            range_from,
+            if_range,
+        };
+        let mut file = if range_from > 0 {
+            fs::OpenOptions::new().append(true).open(&partial.data)
+        } else {
+            fs::File::create(&partial.data)
+        }
+        .map_err(local)?;
+        let existing = fs::File::open(&partial.data)
+            .map_err(local)?
+            .take(range_from);
+        let response = fetch_resumable(self.fetcher, &spec, existing, &mut file, |headers| {
+            partial.record(url, headers)
+        })
+        .await;
+        // Whatever arrived stays on disk for the next attempt.
+        file.sync_all().map_err(local)?;
+        drop(file);
+        let response = response.map_err(Failure::Fetch)?;
+        if response.not_modified {
+            return if known.is_some() {
+                Ok(None)
+            } else {
+                Err(Failure::Local("304 without a validator".to_string()))
+            };
+        }
+        let store = &self.online.store;
+        let (sha256, size, data) = (response.sha256, response.size, partial.data.clone());
+        self.writer
+            .run(move || -> Result<(), String> {
+                // A file the store keeps as a file is moved there, not
+                // copied: a large `pool/` file never takes twice its size on
+                // disk (B6).
+                if size >= agm_core::store::DEFAULT_INLINE_MAX as u64 {
+                    store
+                        .adopt_file(&sha256, &data)
+                        .map(drop)
+                        .map_err(|error| error.to_string())
+                } else {
+                    let reader = fs::File::open(&data).map_err(|error| error.to_string())?;
+                    store
+                        .insert_reader(&sha256, Some(size), reader)
+                        .map(drop)
+                        .map_err(|error| error.to_string())
+                }
+            })
+            .await
+            .unwrap_or_else(|| Err("the store writer stopped".to_string()))
+            .map_err(Failure::Local)?;
+        Ok(Some(IndexEntry {
+            url: url.to_string(),
+            etag: response.headers.etag,
+            last_modified: response.headers.last_modified,
+            sha256: response.sha256,
+            size: response.size,
+        }))
     }
-    // A file the store keeps as a file is moved there, not copied: a large
-    // `pool/` file never takes twice its size on disk (B6).
-    if response.size >= agm_core::store::DEFAULT_INLINE_MAX as u64 {
-        online
-            .store
-            .adopt_file(&response.sha256, &partial.data)
-            .map_err(local)?;
-    } else {
-        let reader = fs::File::open(&partial.data).map_err(local)?;
-        online
-            .store
-            .insert_reader(&response.sha256, Some(response.size), reader)
-            .map_err(local)?;
-    }
-    Ok(Some(IndexEntry {
-        url: url.to_string(),
-        etag: response.headers.etag,
-        last_modified: response.headers.last_modified,
-        sha256: response.sha256,
-        size: response.size,
-    }))
 }
 
 /// The download of one URL in progress, under `tmp/partial/`: the bytes
@@ -579,7 +634,10 @@ impl Partial {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::io::{self, Read};
+
+    use agm_src_http::{BoxBody, ReadBody};
 
     use super::*;
 
@@ -592,27 +650,39 @@ mod tests {
     /// A fetcher that plays scripted answers in order and keeps the
     /// requests.
     struct Scripted {
-        answers: Vec<Answer>,
-        calls: Vec<FetchSpec>,
+        answers: RefCell<Vec<Answer>>,
+        calls: RefCell<Vec<FetchSpec>>,
+    }
+
+    impl Scripted {
+        fn new(answers: Vec<Answer>) -> Self {
+            Self {
+                answers: RefCell::new(answers),
+                calls: RefCell::new(Vec::new()),
+            }
+        }
     }
 
     impl Fetcher for Scripted {
-        fn get<'a>(
-            &'a mut self,
+        fn get(
+            &self,
             spec: &FetchSpec,
-        ) -> Result<(Headers, Box<dyn Read + 'a>), FetchError> {
-            self.calls.push(spec.clone());
-            let (headers, body, breaks) = self.answers.remove(0);
+        ) -> impl Future<Output = Result<(Headers, BoxBody<'_>), FetchError>> {
+            self.calls.borrow_mut().push(spec.clone());
+            let (headers, body, breaks) = self.answers.borrow_mut().remove(0);
             let cut = breaks.unwrap_or(body.len());
             let rest: Box<dyn Read> = match breaks {
                 Some(_) => Box::new(Broken),
                 None => Box::new(io::empty()),
             };
-            Ok((
-                headers,
-                Box::new(io::Cursor::new(body[..cut].to_vec()).chain(rest)),
-            ))
+            let body = io::Cursor::new(body[..cut].to_vec()).chain(rest);
+            std::future::ready(Ok((headers, Box::pin(ReadBody(body)) as BoxBody<'_>)))
         }
+    }
+
+    /// Sync `online` at [`now`] through an engine over `fetcher`.
+    fn run(online: &Online, fetcher: &impl Fetcher) -> Result<SyncReport, Error> {
+        sync(online, now(), &Engine::new(fetcher).unwrap())
     }
 
     /// A connection that broke off.
@@ -665,14 +735,14 @@ mod tests {
     struct ByUrl {
         files: BTreeMap<String, Vec<u8>>,
         online: PathBuf,
-        calls: Vec<(String, Vec<String>)>,
+        calls: RefCell<Vec<(String, Vec<String>)>>,
     }
 
     impl Fetcher for ByUrl {
-        fn get<'a>(
-            &'a mut self,
+        fn get(
+            &self,
             spec: &FetchSpec,
-        ) -> Result<(Headers, Box<dyn Read + 'a>), FetchError> {
+        ) -> impl Future<Output = Result<(Headers, BoxBody<'_>), FetchError>> {
             let mut saved: Vec<String> = fs::read_dir(self.online.join("selection")).map_or_else(
                 |_| Vec::new(),
                 |entries| {
@@ -682,12 +752,15 @@ mod tests {
                 },
             );
             saved.sort();
-            self.calls.push((spec.url.clone(), saved));
+            self.calls.borrow_mut().push((spec.url.clone(), saved));
             let (headers, body, _) = match self.files.get(&spec.url) {
                 Some(body) => answer(200, None, None, body),
                 None => answer(404, None, None, b""),
             };
-            Ok((headers, Box::new(io::Cursor::new(body))))
+            std::future::ready(Ok((
+                headers,
+                Box::pin(ReadBody(io::Cursor::new(body))) as BoxBody<'_>,
+            )))
         }
     }
 
@@ -752,7 +825,7 @@ mod tests {
         let fetcher = ByUrl {
             files,
             online: dir,
-            calls: Vec::new(),
+            calls: RefCell::new(Vec::new()),
         };
         (online, fetcher)
     }
@@ -762,13 +835,14 @@ mod tests {
         let _ = fs::remove_dir_all(
             std::env::temp_dir().join(format!("agm-sync-phases-{}", std::process::id())),
         );
-        let (online, mut fetcher) = two_phases("phases", &["1.0.0"], false);
+        let (online, fetcher) = two_phases("phases", &["1.0.0"], false);
         assert_eq!(online.config.order, ["tools", "zz", "ab"]);
-        let report = sync(&online, now(), &mut fetcher).unwrap();
+        let report = run(&online, &fetcher).unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         let at = |url: &str| {
             fetcher
                 .calls
+                .borrow()
                 .iter()
                 .position(|(asked, _)| asked == url)
                 .unwrap_or_else(|| panic!("{url} not asked"))
@@ -779,10 +853,10 @@ mod tests {
         assert!(at("https://index.crates.io/2/bb") < at(&aa));
         // zz is declared before ab: its crate, then its selection, first.
         assert!(at(&aa) < at(&bb));
-        assert_eq!(fetcher.calls[at(&bb)].1, ["zz.json"]);
+        assert_eq!(fetcher.calls.borrow()[at(&bb)].1, ["zz.json"]);
         // The http repository is a full one: after both subset views,
         // though declared first.
-        assert_eq!(fetcher.calls[at(URL)].1, ["ab.json", "zz.json"]);
+        assert_eq!(fetcher.calls.borrow()[at(URL)].1, ["ab.json", "zz.json"]);
         assert!(
             report
                 .notes
@@ -799,14 +873,14 @@ mod tests {
         let _ = fs::remove_dir_all(
             std::env::temp_dir().join(format!("agm-sync-moved-{}", std::process::id())),
         );
-        let (online, mut fetcher) = two_phases("moved", &["1.0.0"], false);
-        sync(&online, now(), &mut fetcher).unwrap();
+        let (online, fetcher) = two_phases("moved", &["1.0.0"], false);
+        run(&online, &fetcher).unwrap();
         let before = fs::read(online.selection_path("ab")).unwrap();
         drop(online);
         // Upstream publishes bb 1.0.1 in its index, then drops the file
         // before the data phase asks for it.
-        let (online, mut fetcher) = two_phases("moved", &["1.0.0", "1.0.1"], true);
-        let report = sync(&online, now(), &mut fetcher).unwrap();
+        let (online, fetcher) = two_phases("moved", &["1.0.0", "1.0.1"], true);
+        let report = run(&online, &fetcher).unwrap();
         assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
         let (gone, _, _) = crate_file("bb", "1.0.1");
         assert_eq!(
@@ -826,7 +900,7 @@ mod tests {
             report.notes
         );
         assert!(
-            fetcher.calls.iter().any(|(url, _)| url == URL),
+            fetcher.calls.borrow().iter().any(|(url, _)| url == URL),
             "tools synced"
         );
         let _ = fs::remove_dir_all(&online.dir);
@@ -838,23 +912,20 @@ mod tests {
     struct Seen {
         in_flight: BTreeMap<String, usize>,
         most: BTreeMap<String, usize>,
+        all: usize,
+        most_all: usize,
         asked: Vec<String>,
     }
 
-    /// A fake upstream that takes a while to answer and forks, sharing what
-    /// it saw (B25).
-    #[derive(Clone)]
+    /// A fake upstream that takes a while to answer (B25, R61).
     struct Slow {
         files: std::sync::Arc<BTreeMap<String, Vec<u8>>>,
         seen: std::sync::Arc<std::sync::Mutex<Seen>>,
     }
 
     impl Fetcher for Slow {
-        fn get<'a>(
-            &'a mut self,
-            spec: &FetchSpec,
-        ) -> Result<(Headers, Box<dyn Read + 'a>), FetchError> {
-            let host = host_of(&spec.url).to_string();
+        async fn get(&self, spec: &FetchSpec) -> Result<(Headers, BoxBody<'_>), FetchError> {
+            let host = agm_fetch::host_of(&spec.url).to_string();
             {
                 let mut seen = self.seen.lock().unwrap();
                 seen.asked.push(spec.url.clone());
@@ -865,18 +936,23 @@ mod tests {
                 };
                 let most = seen.most.entry(host.clone()).or_default();
                 *most = (*most).max(now);
+                seen.all += 1;
+                seen.most_all = seen.most_all.max(seen.all);
             }
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            *self.seen.lock().unwrap().in_flight.get_mut(&host).unwrap() -= 1;
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            {
+                let mut seen = self.seen.lock().unwrap();
+                *seen.in_flight.get_mut(&host).unwrap() -= 1;
+                seen.all -= 1;
+            }
             let (headers, body, _) = match self.files.get(&spec.url) {
                 Some(body) => answer(200, Some("\"e\""), None, body),
                 None => answer(404, None, None, b""),
             };
-            Ok((headers, Box::new(io::Cursor::new(body))))
-        }
-
-        fn fork(&self) -> Option<Box<dyn Fetcher + Send>> {
-            Some(Box::new(self.clone()))
+            Ok((
+                headers,
+                Box::pin(ReadBody(io::Cursor::new(body))) as BoxBody<'_>,
+            ))
         }
     }
 
@@ -923,11 +999,11 @@ mod tests {
             format!("{line}\n").into_bytes(),
         );
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Seen::default()));
-        let mut fetcher = Slow {
+        let fetcher = Slow {
             files: std::sync::Arc::new(files),
             seen: std::sync::Arc::clone(&seen),
         };
-        let report = sync(&online, now(), &mut fetcher).unwrap();
+        let report = run(&online, &fetcher).unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         crate::release::plan(&online, "2026-12-08T19:47:50Z").unwrap();
         let root = online
@@ -960,6 +1036,51 @@ mod tests {
         assert_eq!(index, index_alone);
         assert_eq!(selection, selection_alone);
         assert_eq!(root, root_alone);
+    }
+
+    /// R61: an `http` repository of many `pool/` files over many hosts,
+    /// through an engine whose cap is below the hosts' limits added up:
+    /// never more in flight than either limit, and every file stored.
+    #[test]
+    fn many_hosts_stay_within_both_limits() {
+        let dir = agm_testutil::TestDir::new("online-sync-hosts");
+        let mut files = BTreeMap::new();
+        for n in 0..96u32 {
+            let url = format!("https://mirror{}.example.org/pool/p{n}.deb", n % 8);
+            files.insert(url, format!("package {n}").into_bytes());
+        }
+        let urls: Vec<String> = files.keys().map(|url| format!("{url:?}")).collect();
+        fs::write(
+            dir.join(crate::config::CONFIG_FILE),
+            format!(
+                "[sync]\nfetch_concurrency = 3\n\n\
+                 [repository.pool]\nkind = \"http\"\nurls = [{}]\n",
+                urls.join(", ")
+            ),
+        )
+        .unwrap();
+        let online = Online::open(&dir).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Seen::default()));
+        let fetcher = Slow {
+            files: std::sync::Arc::new(files.clone()),
+            seen: std::sync::Arc::clone(&seen),
+        };
+        let engine = Engine::with_cap(fetcher, 10).unwrap();
+        let report = sync(&online, now(), &engine).unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(report.fetched, 96);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.most_all, 10, "the cap over all hosts");
+        assert_eq!(seen.most.len(), 8);
+        assert!(seen.most.values().all(|&most| most <= 3), "{:?}", seen.most);
+        let index = online.fetch_index("pool").unwrap();
+        for (url, body) in &files {
+            assert_eq!(index.get(url).unwrap().sha256, Hash::of(body));
+            assert_eq!(
+                online.store.get(&Hash::of(body)).unwrap().as_ref(),
+                Some(body)
+            );
+        }
     }
 
     #[test]
@@ -1015,16 +1136,13 @@ mod tests {
         .unwrap();
         let online = Online::open(&dir).unwrap();
         let body = br#"{"dl":"https://static.crates.io/crates","api":"https://crates.io"}"#;
-        let mut fetcher = Scripted {
-            answers: vec![
-                answer(404, None, None, b""),
-                answer(200, Some("\"config\""), None, body),
-            ],
-            calls: Vec::new(),
-        };
-        let report = sync(&online, now(), &mut fetcher).unwrap();
+        let fetcher = Scripted::new(vec![
+            answer(404, None, None, b""),
+            answer(200, Some("\"config\""), None, body),
+        ]);
+        let report = run(&online, &fetcher).unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
-        assert_eq!(fetcher.calls.len(), 2, "the dump and config.json");
+        assert_eq!(fetcher.calls.borrow().len(), 2, "the dump and config.json");
         assert!(
             report
                 .notes
@@ -1049,14 +1167,11 @@ mod tests {
         let whole = body();
         let mut first = answer(200, Some("\"v1\""), None, &whole);
         first.2 = Some(1000);
-        let mut fetcher = Scripted {
-            answers: vec![
-                first,
-                answer(206, Some("\"v1\""), Some(1000), &whole[1000..]),
-            ],
-            calls: Vec::new(),
-        };
-        let report = sync(&online, now(), &mut fetcher).unwrap();
+        let fetcher = Scripted::new(vec![
+            first,
+            answer(206, Some("\"v1\""), Some(1000), &whole[1000..]),
+        ]);
+        let report = run(&online, &fetcher).unwrap();
         assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
         assert_eq!(
             partial_files(&online),
@@ -1064,9 +1179,9 @@ mod tests {
             "the bytes and the validator stay"
         );
 
-        let report = sync(&online, now(), &mut fetcher).unwrap();
+        let report = run(&online, &fetcher).unwrap();
         assert_eq!(report.fetched, 1, "{:?}", report.failed);
-        let resumed = &fetcher.calls[1];
+        let resumed = &fetcher.calls.borrow()[1];
         assert_eq!(resumed.range_from, 1000);
         assert_eq!(resumed.if_range.as_deref(), Some("\"v1\""));
         assert_eq!(online.store.get(&Hash::of(&whole)).unwrap(), Some(whole));
@@ -1081,19 +1196,21 @@ mod tests {
         let new: Vec<u8> = old.iter().map(|byte| byte ^ 0x5a).collect();
         let mut first = answer(200, Some("\"v1\""), None, &old);
         first.2 = Some(1000);
-        let mut fetcher = Scripted {
-            answers: vec![
-                first,
-                // `If-Range` did not match: the whole new object.
-                answer(200, Some("\"v2\""), None, &new),
-                answer(200, Some("\"v2\""), None, &new),
-            ],
-            calls: Vec::new(),
-        };
-        sync(&online, now(), &mut fetcher).unwrap();
-        let report = sync(&online, now(), &mut fetcher).unwrap();
+        let fetcher = Scripted::new(vec![
+            first,
+            // `If-Range` did not match: the whole new object.
+            answer(200, Some("\"v2\""), None, &new),
+            answer(200, Some("\"v2\""), None, &new),
+        ]);
+        run(&online, &fetcher).unwrap();
+        let report = run(&online, &fetcher).unwrap();
         assert_eq!(report.fetched, 1, "{:?}", report.failed);
-        let offsets: Vec<u64> = fetcher.calls.iter().map(|call| call.range_from).collect();
+        let offsets: Vec<u64> = fetcher
+            .calls
+            .borrow()
+            .iter()
+            .map(|call| call.range_from)
+            .collect();
         assert_eq!(offsets, [0, 1000, 0]);
         assert_eq!(online.store.get(&Hash::of(&new)).unwrap(), Some(new));
         assert!(!online.store.contains(&Hash::of(&old)).unwrap());
@@ -1107,14 +1224,11 @@ mod tests {
         // A weak `ETag` promises nothing about bytes.
         let mut first = answer(200, Some("W/\"v1\""), None, &whole);
         first.2 = Some(1000);
-        let mut fetcher = Scripted {
-            answers: vec![first, answer(200, None, None, &whole)],
-            calls: Vec::new(),
-        };
-        sync(&online, now(), &mut fetcher).unwrap();
-        let report = sync(&online, now(), &mut fetcher).unwrap();
+        let fetcher = Scripted::new(vec![first, answer(200, None, None, &whole)]);
+        run(&online, &fetcher).unwrap();
+        let report = run(&online, &fetcher).unwrap();
         assert_eq!(report.fetched, 1, "{:?}", report.failed);
-        assert_eq!(fetcher.calls[1].range_from, 0);
+        assert_eq!(fetcher.calls.borrow()[1].range_from, 0);
         assert_eq!(online.store.get(&Hash::of(&whole)).unwrap(), Some(whole));
         let _ = fs::remove_dir_all(&online.dir);
     }

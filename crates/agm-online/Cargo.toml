@@ -12,6 +12,8 @@ workspace = true
 [dependencies]
 agm-core = { path = "../agm-core" }
 agm-export = { path = "../agm-export" }
+# The fetch engine (decision 39), without its HTTPS client.
+agm-fetch = { path = "../agm-fetch" }
 agm-plan = { path = "../agm-plan" }
 agm-src-apt = { path = "../agm-src-apt" }
 agm-src-cargo = { path = "../agm-src-cargo" }
@@ -25,11 +27,15 @@ jiff = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
+# The store writes of a batch answer on a oneshot channel (decision 39).
+tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
 # The apt plan test serves its snapshot (B7).
 agm-serve = { path = "../agm-serve" }
 agm-testutil = { path = "../agm-testutil" }
+# The slow fake upstream of the concurrency test waits on the runtime.
+tokio = { version = "1", features = ["time"] }
 # Already a dependency of agm-src-apt; its encoder writes the apt test
 # archives' `Packages.xz` (B6).
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "encoder"] }

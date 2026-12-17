@@ -10,6 +10,8 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
 use agm_core::store::Hash;
 
@@ -107,39 +109,77 @@ impl From<io::Error> for FetchError {
     }
 }
 
+/// A response body, read as it arrives.
+///
+/// The shape of an async reader, so a transport can hand over bytes as
+/// they come off the connection, and dyn-compatible, so [`Fetcher::get`]
+/// can return any transport's body.
+pub trait Body {
+    /// Read into `buf`, as [`Read::read`] does: `Ready(Ok(0))` at the end,
+    /// `Pending` while nothing has arrived, with `cx` woken when it does.
+    ///
+    /// # Errors
+    /// Returns the error of the connection.
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>>;
+}
+
+/// A response body as [`Fetcher::get`] returns it.
+pub type BoxBody<'a> = Pin<Box<dyn Body + 'a>>;
+
+/// A body whose bytes are all at hand: a reader that never waits, such as
+/// a scripted answer in a test.
+pub struct ReadBody<R>(pub R);
+
+impl<R: Read + Unpin> Body for ReadBody<R> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(self.get_mut().0.read(buf))
+    }
+}
+
+/// Read the next bytes of `body` into `buf`: `0` at the end.
+///
+/// # Errors
+/// Returns the error of the connection.
+pub async fn read_body(body: &mut BoxBody<'_>, buf: &mut [u8]) -> io::Result<usize> {
+    std::future::poll_fn(|cx| body.as_mut().poll_read(cx, buf)).await
+}
+
 /// The only I/O surface of this crate.
 ///
 /// Implement it for a transport: HTTP, or a scripted source in tests.
 /// [`fetch`] and [`fetch_resumable`] send the request through
-/// [`Fetcher::get`], stream the body and do all the hashing.
+/// [`Fetcher::get`], stream the body and do all the hashing. It takes
+/// `&self`, so one fetcher serves every request in flight (decision 39):
+/// it keeps its own connections behind it.
+//
+// The futures are polled where they are made, never spawned, so no `Send`
+// bound is promised on them.
+#[allow(async_fn_in_trait, reason = "the futures are never spawned")]
 pub trait Fetcher {
-    /// Send `spec` and return the status and headers, and the body as a
-    /// stream.
+    /// Send `spec` and return the status and headers, and the body as it
+    /// streams in.
     ///
     /// # Errors
     /// Returns [`FetchError`] when the transport itself fails.
-    fn get<'a>(&'a mut self, spec: &FetchSpec)
-    -> Result<(Headers, Box<dyn Read + 'a>), FetchError>;
-
-    /// Another fetcher of the same kind, for a thread of its own, with its
-    /// own connections: requests sent through it run beside this one's.
-    /// `None`, the default, when the transport cannot: its requests are
-    /// then sent one at a time.
-    fn fork(&self) -> Option<Box<dyn Fetcher + Send>> {
-        None
-    }
+    async fn get(&self, spec: &FetchSpec) -> Result<(Headers, BoxBody<'_>), FetchError>;
 }
 
-impl<F: Fetcher + ?Sized> Fetcher for Box<F> {
-    fn get<'a>(
-        &'a mut self,
+/// A borrowed fetcher, so a caller can lend one to an engine and look at
+/// it again afterwards, as a test does with a scripted upstream.
+impl<F: Fetcher> Fetcher for &F {
+    fn get(
+        &self,
         spec: &FetchSpec,
-    ) -> Result<(Headers, Box<dyn Read + 'a>), FetchError> {
+    ) -> impl Future<Output = Result<(Headers, BoxBody<'_>), FetchError>> {
         (**self).get(spec)
-    }
-
-    fn fork(&self) -> Option<Box<dyn Fetcher + Send>> {
-        (**self).fork()
     }
 }
 
@@ -155,12 +195,12 @@ impl<F: Fetcher + ?Sized> Fetcher for Box<F> {
 /// `304`, [`FetchError::HashMismatch`] when the body does not hash to
 /// `expected_sha256`, [`FetchError::Io`] when the body or the sink fails,
 /// or the error the [`Fetcher`] returned.
-pub fn fetch(
-    fetcher: &mut impl Fetcher,
+pub async fn fetch(
+    fetcher: &impl Fetcher,
     spec: &FetchSpec,
     sink: &mut impl Write,
 ) -> Result<Fetched, FetchError> {
-    fetch_resumable(fetcher, spec, io::empty(), sink, |_| Ok(()))
+    fetch_resumable(fetcher, spec, io::empty(), sink, |_| Ok(())).await
 }
 
 /// Fetch `spec` as the continuation of `existing`, append the body to
@@ -179,14 +219,14 @@ pub fn fetch(
 /// As [`fetch`], plus [`FetchError::RangeIgnored`] when a request with a
 /// nonzero `range_from` is answered `200`, or `206` from another offset,
 /// and the error `started` returns.
-pub fn fetch_resumable(
-    fetcher: &mut impl Fetcher,
+pub async fn fetch_resumable(
+    fetcher: &impl Fetcher,
     spec: &FetchSpec,
-    existing: impl Read,
+    mut existing: impl Read,
     sink: &mut impl Write,
     started: impl FnOnce(&Headers) -> io::Result<()>,
 ) -> Result<Fetched, FetchError> {
-    let (headers, body) = fetcher.get(spec)?;
+    let (headers, mut body) = fetcher.get(spec).await?;
     if headers.status == 304 {
         return Ok(Fetched {
             sha256: Hash::of(&[]),
@@ -210,8 +250,24 @@ pub fn fetch_resumable(
         return Err(FetchError::RangeIgnored);
     }
     started(&headers)?;
-    let tee = Tee { body, sink };
-    let (sha256, size) = Hash::of_reader(existing.chain(tee))?;
+    let mut hasher = Hash::hasher();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = existing.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    loop {
+        let n = read_body(&mut body, &mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        sink.write_all(&buf[..n])?;
+        hasher.update(&buf[..n]);
+    }
+    let (sha256, size) = hasher.finish();
     if let Some(expected) = spec.expected_sha256
         && sha256 != expected
     {
@@ -225,48 +281,56 @@ pub fn fetch_resumable(
     })
 }
 
-/// A reader over the body that copies every byte it yields to the sink.
-struct Tee<'a, W: Write> {
-    /// The response body.
-    body: Box<dyn Read + 'a>,
-    /// Where the body goes.
-    sink: &'a mut W,
-}
-
-impl<W: Write> Read for Tee<'_, W> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.body.read(buf)?;
-        self.sink.write_all(&buf[..n])?;
-        Ok(n)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Run `future` to its end on this thread, for a future that never waits:
+    /// one over a [`ReadBody`] fetcher, in tests.
+    ///
+    fn now_or_never<T>(future: impl std::future::Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => value,
+            Poll::Pending => panic!("a future that waits, run by now_or_never"),
+        }
+    }
+
     struct FakeFetcher {
-        responses: Vec<(Headers, Vec<u8>)>,
-        calls: Vec<FetchSpec>,
+        responses: std::sync::Mutex<Vec<(Headers, Vec<u8>)>>,
+        calls: std::sync::Mutex<Vec<FetchSpec>>,
     }
 
     impl FakeFetcher {
         fn new(responses: Vec<(Headers, Vec<u8>)>) -> Self {
             Self {
-                responses,
-                calls: Vec::new(),
+                responses: std::sync::Mutex::new(responses),
+                calls: std::sync::Mutex::new(Vec::new()),
             }
+        }
+
+        fn calls(&self) -> Vec<FetchSpec> {
+            self.calls.lock().unwrap().clone()
         }
     }
 
     impl Fetcher for FakeFetcher {
-        fn get<'a>(
-            &'a mut self,
+        fn get(
+            &self,
             spec: &FetchSpec,
-        ) -> Result<(Headers, Box<dyn Read + 'a>), FetchError> {
-            self.calls.push(spec.clone());
-            let (headers, body) = self.responses.pop().expect("the test ran out of responses");
-            Ok((headers, Box::new(io::Cursor::new(body))))
+        ) -> impl Future<Output = Result<(Headers, BoxBody<'_>), FetchError>> {
+            self.calls.lock().unwrap().push(spec.clone());
+            let (headers, body) = self
+                .responses
+                .lock()
+                .unwrap()
+                .pop()
+                .expect("the test ran out of responses");
+            std::future::ready(Ok((
+                headers,
+                Box::pin(ReadBody(io::Cursor::new(body))) as BoxBody<'_>,
+            )))
         }
     }
 
@@ -319,15 +383,16 @@ mod tests {
         let body = b"agm fetch index";
         let expected = Hash::of(body);
         let request = spec("https://example.test/file", None, None, Some(expected), 0);
-        let mut fetcher = FakeFetcher::new(vec![ok(200, None, None, body)]);
+        let fetcher = FakeFetcher::new(vec![ok(200, None, None, body)]);
         let mut sink = Vec::new();
-        let response = fetch(&mut fetcher, &request, &mut sink).expect("the body matches");
+        let response =
+            now_or_never(fetch(&fetcher, &request, &mut sink)).expect("the body matches");
         assert_eq!(sink, body);
         assert_eq!(response.sha256, expected);
         assert_eq!(response.size, 15);
         assert!(!response.not_modified);
         assert_eq!(response.headers.status, 200);
-        assert_eq!(fetcher.calls, vec![request]);
+        assert_eq!(fetcher.calls(), vec![request]);
     }
 
     #[test]
@@ -340,9 +405,9 @@ mod tests {
             Some(Hash::of(b"another body")),
             0,
         );
-        let mut fetcher = FakeFetcher::new(vec![ok(200, None, None, body)]);
-        let error =
-            fetch(&mut fetcher, &request, &mut Vec::new()).expect_err("the body does not match");
+        let fetcher = FakeFetcher::new(vec![ok(200, None, None, body)]);
+        let error = now_or_never(fetch(&fetcher, &request, &mut Vec::new()))
+            .expect_err("the body does not match");
         assert_eq!(error, FetchError::HashMismatch);
     }
 
@@ -355,9 +420,10 @@ mod tests {
             Some(Hash::of(b"old body")),
             0,
         );
-        let mut fetcher = FakeFetcher::new(vec![ok(304, Some("\"v1\""), None, b"")]);
+        let fetcher = FakeFetcher::new(vec![ok(304, Some("\"v1\""), None, b"")]);
         let mut sink = Vec::new();
-        let response = fetch(&mut fetcher, &request, &mut sink).expect("304 is not an error");
+        let response =
+            now_or_never(fetch(&fetcher, &request, &mut sink)).expect("304 is not an error");
         assert!(response.not_modified);
         assert_eq!(sink, Vec::<u8>::new());
         assert_eq!(response.sha256, Hash::of(&[]));
@@ -373,13 +439,14 @@ mod tests {
             Some(Hash::of(b"body")),
             0,
         );
-        let mut fetcher = FakeFetcher::new(vec![ok(200, Some("\"v1\""), None, b"body")]);
-        let response = fetch(&mut fetcher, &request, &mut Vec::new()).expect("the body matches");
+        let fetcher = FakeFetcher::new(vec![ok(200, Some("\"v1\""), None, b"body")]);
+        let response =
+            now_or_never(fetch(&fetcher, &request, &mut Vec::new())).expect("the body matches");
         // The fetcher saw both conditional headers.
-        assert_eq!(fetcher.calls, vec![request.clone()]);
-        assert_eq!(fetcher.calls[0].etag.as_deref(), Some("\"v1\""));
+        assert_eq!(fetcher.calls(), vec![request.clone()]);
+        assert_eq!(fetcher.calls()[0].etag.as_deref(), Some("\"v1\""));
         assert_eq!(
-            fetcher.calls[0].last_modified.as_deref(),
+            fetcher.calls()[0].last_modified.as_deref(),
             Some("2026-12-08T19:47:50Z")
         );
         assert_eq!(response.headers.etag.as_deref(), Some("\"v1\""));
@@ -398,12 +465,12 @@ mod tests {
             Some(Hash::of(&full)),
             range_from,
         );
-        let mut fetcher = FakeFetcher::new(vec![continued(range_from, &tail)]);
+        let fetcher = FakeFetcher::new(vec![continued(range_from, &tail)]);
         // The sink already holds the prefix, as a partial file would.
         let mut sink = prefix.clone();
         let mut seen = None;
-        let response = fetch_resumable(
-            &mut fetcher,
+        let response = now_or_never(fetch_resumable(
+            &fetcher,
             &request,
             prefix.as_slice(),
             &mut sink,
@@ -411,7 +478,7 @@ mod tests {
                 seen = Some(headers.status);
                 Ok(())
             },
-        )
+        ))
         .expect("the concatenation matches");
         assert_eq!(seen, Some(206), "the caller saw the headers");
         assert_eq!(sink, full);
@@ -419,8 +486,8 @@ mod tests {
         assert_eq!(response.sha256, Hash::of(&full));
         assert!(!response.not_modified);
         assert_eq!(response.headers.status, 206);
-        assert_eq!(fetcher.calls.len(), 1);
-        assert_eq!(fetcher.calls[0].range_from, range_from);
+        assert_eq!(fetcher.calls().len(), 1);
+        assert_eq!(fetcher.calls()[0].range_from, range_from);
     }
 
     #[test]
@@ -434,14 +501,14 @@ mod tests {
             Some(Hash::of(b"not this")),
             u64::try_from(prefix.len()).expect("a length fits in a `u64`"),
         );
-        let mut fetcher = FakeFetcher::new(vec![continued(6, &tail)]);
-        let error = fetch_resumable(
-            &mut fetcher,
+        let fetcher = FakeFetcher::new(vec![continued(6, &tail)]);
+        let error = now_or_never(fetch_resumable(
+            &fetcher,
             &request,
             prefix.as_slice(),
             &mut Vec::new(),
             |_| Ok(()),
-        )
+        ))
         .expect_err("the hash does not match");
         assert_eq!(error, FetchError::HashMismatch);
     }
@@ -458,11 +525,15 @@ mod tests {
             u64::try_from(prefix.len()).expect("a length fits in a `u64`"),
         );
         // The server ignores `Range` and sends everything with a `200`.
-        let mut fetcher = FakeFetcher::new(vec![ok(200, None, None, &full)]);
+        let fetcher = FakeFetcher::new(vec![ok(200, None, None, &full)]);
         let mut sink = prefix.clone();
-        let error = fetch_resumable(&mut fetcher, &request, prefix.as_slice(), &mut sink, |_| {
-            panic!("a refused answer never starts")
-        })
+        let error = now_or_never(fetch_resumable(
+            &fetcher,
+            &request,
+            prefix.as_slice(),
+            &mut sink,
+            |_| panic!("a refused answer never starts"),
+        ))
         .expect_err("a 200 cannot be appended");
         assert_eq!(error, FetchError::RangeIgnored);
         assert_eq!(sink, prefix, "nothing was appended");
@@ -472,11 +543,15 @@ mod tests {
     fn fetch_resumable_refuses_a_206_from_another_offset() {
         let prefix = b"prefix".to_vec();
         let request = spec("https://example.test/file", None, None, None, 6);
-        let mut fetcher = FakeFetcher::new(vec![continued(3, b"fix-suffix")]);
+        let fetcher = FakeFetcher::new(vec![continued(3, b"fix-suffix")]);
         let mut sink = prefix.clone();
-        let error = fetch_resumable(&mut fetcher, &request, prefix.as_slice(), &mut sink, |_| {
-            Ok(())
-        })
+        let error = now_or_never(fetch_resumable(
+            &fetcher,
+            &request,
+            prefix.as_slice(),
+            &mut sink,
+            |_| Ok(()),
+        ))
         .expect_err("the body starts elsewhere");
         assert_eq!(error, FetchError::RangeIgnored);
         assert_eq!(sink, prefix, "nothing was appended");
@@ -485,8 +560,9 @@ mod tests {
     #[test]
     fn an_unasked_206_is_refused() {
         let request = spec("https://example.test/file", None, None, None, 0);
-        let mut fetcher = FakeFetcher::new(vec![continued(0, b"body")]);
-        let error = fetch(&mut fetcher, &request, &mut Vec::new()).expect_err("no range asked");
+        let fetcher = FakeFetcher::new(vec![continued(0, b"body")]);
+        let error =
+            now_or_never(fetch(&fetcher, &request, &mut Vec::new())).expect_err("no range asked");
         assert_eq!(error, FetchError::Status { status: 206 });
     }
 
@@ -502,8 +578,9 @@ mod tests {
             }
         }
         let request = spec("https://example.test/file", None, None, None, 0);
-        let mut fetcher = FakeFetcher::new(vec![ok(200, None, None, b"body")]);
-        let error = fetch(&mut fetcher, &request, &mut Full).expect_err("the sink is full");
+        let fetcher = FakeFetcher::new(vec![ok(200, None, None, b"body")]);
+        let error =
+            now_or_never(fetch(&fetcher, &request, &mut Full)).expect_err("the sink is full");
         assert_eq!(error, FetchError::Io(io::ErrorKind::StorageFull));
     }
 }

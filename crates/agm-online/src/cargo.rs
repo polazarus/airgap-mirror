@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 
 use agm_core::cjson;
 use agm_core::store::Hash;
+use agm_fetch::Engine;
 use agm_plan::{Cargo, Dep, Ecosystem, PkgVer, PlanConfig, PlanInput, plan as run_plan};
 use agm_src_cargo::{
     CrateEntry, base_url_host, crate_url, drop_versions, index_path, is_valid_crate_name,
@@ -110,11 +111,11 @@ pub fn sync(
     online: &Online,
     views: &[&CargoRepository],
     now: jiff::Timestamp,
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
 ) -> Result<Report, Error> {
-    let mut pending = metadata(online, views, now, fetcher)?;
+    let mut pending = metadata(online, views, now, engine)?;
     for view in views {
-        pending.data(online, &view.id, fetcher)?;
+        pending.data(online, &view.id, engine)?;
     }
     Ok(pending.finish())
 }
@@ -134,13 +135,13 @@ pub fn metadata(
     online: &Online,
     views: &[&CargoRepository],
     now: jiff::Timestamp,
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
 ) -> Result<Pending, Error> {
     let mut report = Report::default();
     let Some(first) = views.first() else {
         return Err(Error::Config("a cargo upstream with no view".to_string()));
     };
-    refresh_names(online, first, now, fetcher, &mut report)?;
+    refresh_names(online, first, now, engine, &mut report)?;
     // The fetch index and the name list are the upstream's (decision 38).
     let mut run = Run {
         index: online.fetch_index(&first.upstream)?,
@@ -152,14 +153,14 @@ pub fn metadata(
     // config.json first: it is part of every snapshot and cheap.
     let synced = fetch(
         online,
-        fetcher,
+        engine,
         &mut run,
         &format!("https://{CARGO_INDEX_HOST}/{CONFIG_FILE}"),
         &mut report,
     )
     .map(|()| {
         for view in views {
-            match sync_view(online, view, fetcher, &mut run, &mut report) {
+            match sync_view(online, view, engine, &mut run, &mut report) {
                 Ok(wants) => {
                     closed.insert(view.id.clone(), wants);
                 }
@@ -222,13 +223,13 @@ impl Pending {
         &mut self,
         online: &Online,
         id: &str,
-        fetcher: &mut impl Fetcher,
+        engine: &Engine<impl Fetcher>,
     ) -> Result<(), Error> {
         let Some(wants) = self.closed.remove(id) else {
             return Ok(());
         };
         let before = self.report.selected;
-        let outcome = fetch_crates(online, &wants, fetcher, &mut self.run, &mut self.report)
+        let outcome = fetch_crates(online, &wants, engine, &mut self.run, &mut self.report)
             .and_then(|mut selected| save_selection(online, id, &mut selected));
         match outcome {
             Ok(()) => self.report.notes.push(format!(
@@ -280,7 +281,7 @@ struct Run {
 fn sync_view(
     online: &Online,
     repository: &CargoRepository,
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
     run: &mut Run,
     report: &mut Report,
 ) -> Result<Vec<Want>, Error> {
@@ -310,13 +311,13 @@ fn sync_view(
     // A round at a time: the index files the round names are asked at once
     // (B25), then the round is followed, which names the next.
     while !wanted.is_empty() {
-        prefetch(online, fetcher, run, &wanted, report);
+        prefetch(online, engine, run, &wanted, report);
         let round = std::mem::take(&mut wanted);
         for (name, req, follow) in round.into_iter().rev() {
             follow_one(
                 repository,
                 online,
-                fetcher,
+                engine,
                 run,
                 report,
                 (&mut entries, &mut followed, &mut wanted),
@@ -339,7 +340,7 @@ type Closure<'a> = (
 /// read, at once (B25).
 fn prefetch(
     online: &Online,
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
     run: &mut Run,
     wanted: &[(String, String, bool)],
     report: &mut Report,
@@ -361,7 +362,7 @@ fn prefetch(
             expected: None,
         })
         .collect();
-    let results = sync_urls(online, fetcher, &jobs);
+    let results = sync_urls(online, engine, &jobs);
     for (UrlJob { url, .. }, result) in jobs.into_iter().zip(results) {
         run.asked.insert(url.clone());
         match result {
@@ -383,7 +384,7 @@ fn prefetch(
 fn follow_one(
     repository: &CargoRepository,
     online: &Online,
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
     run: &mut Run,
     report: &mut Report,
     (entries, followed, wanted): Closure<'_>,
@@ -401,7 +402,7 @@ fn follow_one(
             let layout =
                 index_path(&name).map_err(|error| Error::selection(&repository.id, error))?;
             let url = format!("https://{CARGO_INDEX_HOST}/{layout}");
-            fetch(online, fetcher, run, &url, report)?;
+            fetch(online, engine, run, &url, report)?;
             let text = stored(online, &run.index, &url)?;
             let parsed = parse_index_file(&text).map_err(|error| Error::upstream(&url, error))?;
             run.entries.insert(name.clone(), parsed);
@@ -560,7 +561,7 @@ fn select(
 fn fetch_crates(
     online: &Online,
     wants: &[Want],
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
     run: &mut Run,
     report: &mut Report,
 ) -> Result<Vec<Selected>, Error> {
@@ -574,7 +575,7 @@ fn fetch_crates(
     {
         report.selected += 1;
         if !in_store(online, &mut run.index, url, cksum)? {
-            fetch_data(online, fetcher, run, url, report)?;
+            fetch_data(online, engine, run, url, report)?;
         } else if run.asked.insert(url.clone()) {
             report.known += 1;
         }
@@ -865,7 +866,7 @@ fn in_store(
 /// report.
 fn fetch(
     online: &Online,
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
     run: &mut Run,
     url: &str,
     report: &mut Report,
@@ -877,7 +878,7 @@ fn fetch(
         };
     }
     let previous = run.index.get(url).cloned();
-    let changed = sync_url(online, fetcher, previous.as_ref(), url)?;
+    let changed = sync_url(online, engine, previous.as_ref(), url)?;
     match changed {
         Some(entry) => {
             run.index.insert(entry);
@@ -897,7 +898,7 @@ fn fetch(
 /// it.
 fn fetch_data(
     online: &Online,
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
     run: &mut Run,
     url: &str,
     report: &mut Report,
@@ -906,7 +907,7 @@ fn fetch_data(
         return Ok(());
     }
     let previous = run.index.get(url).cloned();
-    match sync_url_status(online, fetcher, previous.as_ref(), url) {
+    match sync_url_status(online, engine, previous.as_ref(), url) {
         Ok(Some(entry)) => {
             run.index.insert(entry);
             report.crates += 1;
@@ -1117,7 +1118,7 @@ fn refresh_names(
     online: &Online,
     repository: &CargoRepository,
     now: jiff::Timestamp,
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
     report: &mut Report,
 ) -> Result<(), Error> {
     if let Some(state) = names_state(online, &repository.upstream)? {
@@ -1138,7 +1139,7 @@ fn refresh_names(
         range_from: 0,
         if_range: None,
     };
-    let (headers, body) = match fetcher.get(&spec) {
+    let (headers, body) = match engine.stream(&spec) {
         Ok(response) => response,
         Err(error) => {
             report.notes.push(format!(

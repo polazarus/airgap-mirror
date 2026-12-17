@@ -62,10 +62,10 @@ const APPSTREAM_TARGETS: &str = r#"Acquire::IndexTargets {
 struct Files(BTreeMap<String, Vec<u8>>);
 
 impl agm_src_http::Fetcher for Files {
-    fn get<'a>(
-        &'a mut self,
+    fn get(
+        &self,
         spec: &FetchSpec,
-    ) -> Result<(Headers, Box<dyn std::io::Read + 'a>), FetchError> {
+    ) -> impl Future<Output = Result<(Headers, agm_src_http::BoxBody<'_>), FetchError>> {
         let body = self.0.get(&spec.url).cloned();
         let headers = Headers {
             etag: None,
@@ -74,10 +74,12 @@ impl agm_src_http::Fetcher for Files {
             range_start: None,
             status: if body.is_some() { 200 } else { 404 },
         };
-        Ok((
+        std::future::ready(Ok((
             headers,
-            Box::new(std::io::Cursor::new(body.unwrap_or_default())),
-        ))
+            Box::pin(agm_src_http::ReadBody(std::io::Cursor::new(
+                body.unwrap_or_default(),
+            ))) as agm_src_http::BoxBody<'_>,
+        )))
     }
 }
 
@@ -144,7 +146,12 @@ fn serve(dir: &Path, config: &str, files: BTreeMap<String, Vec<u8>>) -> Served {
     )
     .unwrap();
     let online = Online::open(&online_dir).unwrap();
-    let report = sync(&online, SYNC_TIME.parse().unwrap(), &mut Files(files)).unwrap();
+    let report = sync(
+        &online,
+        SYNC_TIME.parse().unwrap(),
+        &agm_fetch::Engine::new(Files(files)).unwrap(),
+    )
+    .unwrap();
     assert_eq!(report.failed, Vec::<String>::new());
     let lines = plan(&online, SYNC_TIME).unwrap();
     assert!(lines[0].starts_with("deb: #1 "), "{lines:?}");

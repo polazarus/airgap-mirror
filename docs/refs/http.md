@@ -27,6 +27,7 @@ So every host `agm` fetches from today offers a strong validator and ranges: int
 
 - **Revalidation:** the fetch index keeps each URL's `ETag` and `Last-Modified` and sends them back; a `304` keeps the entry (DESIGN §3.5).
 - **Resumption:** an interrupted download continues with `Range` and `If-Range`, using the strong `ETag` (or `Last-Modified`) of the response that started it, so a changed file starts over whole, never spliced; a `200` to a range request, or a `206` from another offset, starts over (RFC 9110 §13.1.5, §14). A download with no validator is not resumed.
+- **At once:** an `http` repository's URLs are asked as one batch through the fetch engine, up to `[sync] fetch_concurrency` per host and 64 over all, each URL once (R61, DESIGN §3.5); the fetch index is written in the order of the configuration, whatever order the answers came in. Connections are kept alive per host for the whole sync.
 - **Only `https://`** URLs are fetched, except where a kind decides otherwise (none today).
 
 ## 4. Other tools
@@ -39,7 +40,7 @@ Covered by §3; a host that sends no validator would make every sync download it
 
 ## 6. Checking against the real thing
 
-- **L1:** `agm_src_http::downloads` tests (`304`, conditional headers, a resumed prefix, a `206` from another offset or a whole object refused) and `agm_online::sync` tests (`an_interrupted_download_resumes_where_it_stopped`, `a_changed_object_starts_over`, `a_download_without_a_validator_is_not_resumed`) against a local HTTPS server.
+- **L1:** `agm_src_http::downloads` tests (`304`, conditional headers, a resumed prefix, a `206` from another offset or a whole object refused) and `agm_online::sync` tests (`an_interrupted_download_resumes_where_it_stopped`, `a_changed_object_starts_over`, `a_download_without_a_validator_is_not_resumed`, and `many_hosts_stay_within_both_limits` for the limits) against a local HTTPS server.
 - **L3:** every real sync goes through this path; the table of §2 is rerun with `curl -sIL <url> | grep -i '^etag\|^last-modified\|^accept-ranges'` on each host a new kind adds.
 
 ## 7. Watch

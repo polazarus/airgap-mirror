@@ -401,21 +401,28 @@ fn scale_check() {
     }
 }
 
-/// A server answering from a map of URLs, `404` for the rest.
-/// A fake upstream: a body per URL, and the URLs asked for.
+/// A fake upstream: a body per URL, `404` for the rest, and the URLs
+/// asked for.
 #[derive(Default)]
 struct Files {
     files: std::collections::BTreeMap<String, Vec<u8>>,
-    asked: Vec<String>,
+    asked: std::sync::Mutex<Vec<String>>,
 }
 
 impl agm_src_http::Fetcher for Files {
-    fn get<'a>(
-        &'a mut self,
+    fn get(
+        &self,
         spec: &agm_src_http::FetchSpec,
-    ) -> Result<(agm_src_http::Headers, Box<dyn std::io::Read + 'a>), agm_src_http::FetchError>
-    {
-        self.asked.push(spec.url.clone());
+    ) -> impl Future<
+        Output = Result<
+            (agm_src_http::Headers, agm_src_http::BoxBody<'_>),
+            agm_src_http::FetchError,
+        >,
+    > {
+        self.asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(spec.url.clone());
         let body = self.files.get(&spec.url).cloned();
         let headers = agm_src_http::Headers {
             etag: None,
@@ -424,10 +431,12 @@ impl agm_src_http::Fetcher for Files {
             range_start: None,
             status: if body.is_some() { 200 } else { 404 },
         };
-        Ok((
+        std::future::ready(Ok((
             headers,
-            Box::new(std::io::Cursor::new(body.unwrap_or_default())),
-        ))
+            Box::pin(agm_src_http::ReadBody(std::io::Cursor::new(
+                body.unwrap_or_default(),
+            ))) as agm_src_http::BoxBody<'_>,
+        )))
     }
 }
 
@@ -497,7 +506,8 @@ fn the_shrunk_suites_sync_at_the_real_count() {
     .unwrap();
     let online = Online::open(&dir).unwrap();
     let full = online.config.repositories["full"].apt().unwrap().clone();
-    let pending = agm_online::apt::metadata(&online, "full", &[&full], &mut archive).unwrap();
+    let engine = agm_fetch::Engine::new(archive).unwrap();
+    let pending = agm_online::apt::metadata(&online, "full", &[&full], &engine).unwrap();
     let report = pending.report();
     assert_eq!(report.failed, Vec::<String>::new());
     let view = &report.views[0];
@@ -515,7 +525,15 @@ fn the_shrunk_suites_sync_at_the_real_count() {
         "{missing}"
     );
     assert!(bytes < 100 * view.packages * 10, "{bytes}");
-    assert!(!archive.asked.iter().any(|url| url.contains("/pool/")));
+    assert!(
+        !engine
+            .fetcher()
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|url| url.contains("/pool/"))
+    );
     eprintln!(
         "shrunk: {}; the data phase would fetch {missing} files, {bytes} bytes",
         view.summary()
@@ -601,10 +619,11 @@ fn shrunk_suite_pipeline() {
     let report = agm_online::sync::sync(
         &online,
         time.parse().unwrap(),
-        &mut Files {
+        &agm_fetch::Engine::new(Files {
             files,
-            asked: Vec::new(),
-        },
+            asked: std::sync::Mutex::default(),
+        })
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(report.failed, Vec::<String>::new());

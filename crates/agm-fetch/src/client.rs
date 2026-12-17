@@ -2,21 +2,26 @@
 //! HTTP/1.1 client connection and `tokio-rustls` (DESIGN §11.3, "The phase
 //! 1a commands").
 //!
-//! A connection is kept alive per host and reused for the next request to
-//! it (B25): the metadata phase is many small files, where a TLS handshake
-//! each would cost more than the file. A fork is another client, with its
-//! own runtime and connections, for a thread of its own. The body is read
-//! frame by frame as the caller reads it, so nothing is held whole.
+//! One client serves every request of a sync, on the engine's runtime
+//! (decision 39). Connections are kept alive per host for the whole sync
+//! and reused (B25): the metadata phase is many small files, where a TLS
+//! handshake each would cost more than the file. A connection carries one
+//! request at a time; it goes back to the host's idle ones when its body
+//! has been read to the end, so a host has as many as it has requests in
+//! flight. The body is read frame by frame as it arrives, so nothing is
+//! held whole.
 
 use std::collections::BTreeMap;
-use std::io::{self, Read};
+use std::future::Future as _;
+use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use agm_src_http::{FetchError, FetchSpec, Fetcher, Headers};
+use agm_src_http::{Body, BoxBody, FetchError, FetchSpec, Fetcher, Headers};
 use bytes::Bytes;
 use hyper::body::{Body as _, Incoming};
 use hyper::header::{self, HeaderValue};
@@ -25,7 +30,6 @@ use hyper_util::rt::TokioIo;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::net::TcpStream;
-use tokio::runtime::Runtime;
 use tokio_rustls::TlsConnector;
 
 /// How long a connection, a handshake or one body read may take.
@@ -41,17 +45,19 @@ const READY_TIMEOUT: Duration = Duration::from_secs(1);
 /// The sending half of an HTTP/1.1 connection.
 type Sender = hyper::client::conn::http1::SendRequest<http_body_util_empty::Empty>;
 
+/// A host and port.
+type Key = (String, u16);
+
 /// The HTTP client of `agm sync`.
-pub(crate) struct HttpFetcher {
-    /// The runtime the connections run on, driven by the blocking calls.
-    runtime: Runtime,
+pub struct HttpFetcher {
     /// The TLS client configuration.
     tls: TlsConnector,
     /// When set, every connection goes to this address; the TLS name and
     /// the `Host` header still come from the URL.
     connect_to: Option<SocketAddr>,
-    /// The connections kept alive, by host and port.
-    connections: BTreeMap<(String, u16), Sender>,
+    /// The connections kept alive and free for a request, by host and
+    /// port.
+    idle: Mutex<BTreeMap<Key, Vec<Sender>>>,
 }
 
 impl HttpFetcher {
@@ -59,12 +65,8 @@ impl HttpFetcher {
     /// certificates in `ca_file`.
     ///
     /// # Errors
-    /// Returns the message for stderr when no root can be loaded or the
-    /// runtime cannot start.
-    pub(crate) fn new(
-        ca_file: Option<&Path>,
-        connect_to: Option<SocketAddr>,
-    ) -> Result<Self, String> {
+    /// Returns the message for stderr when no root can be loaded.
+    pub fn new(ca_file: Option<&Path>, connect_to: Option<SocketAddr>) -> Result<Self, String> {
         let mut roots = rustls::RootCertStore::empty();
         let native = rustls_native_certs::load_native_certs();
         for certificate in native.certs {
@@ -93,52 +95,61 @@ impl HttpFetcher {
             .with_no_client_auth();
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(Self {
-            runtime: runtime()?,
             tls: TlsConnector::from(Arc::new(config)),
             connect_to,
-            connections: BTreeMap::new(),
+            idle: Mutex::new(BTreeMap::new()),
         })
     }
-}
 
-/// The runtime a client's connections run on, driven by its blocking calls.
-fn runtime() -> Result<Runtime, String> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("starting the runtime: {error}"))
-}
-
-/// Send one `GET` for `url` with the validators and range of `spec`: on the
-/// connection kept alive to its host when it is ready, else on a new one,
-/// which is then kept.
-async fn request(
-    tls: &TlsConnector,
-    connect_to: Option<SocketAddr>,
-    connections: &mut BTreeMap<(String, u16), Sender>,
-    url: &Url,
-    spec: &FetchSpec,
-) -> Result<hyper::Response<Incoming>, String> {
-    let key = (url.host.clone(), url.port);
-    if let Some(mut sender) = connections.remove(&key)
-        && matches!(
-            tokio::time::timeout(READY_TIMEOUT, sender.ready()).await,
-            Ok(Ok(()))
-        )
-        && let Ok(Ok(response)) =
-            tokio::time::timeout(TIMEOUT, sender.send_request(build(url, spec)?)).await
-    {
-        connections.insert(key, sender);
-        return Ok(response);
+    /// An idle connection to `key`, if any.
+    fn take(&self, key: &Key) -> Option<Sender> {
+        self.idle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(key)?
+            .pop()
     }
-    // No connection, or one the server closed meanwhile: a new one.
-    let mut sender = connect(tls, connect_to, url).await?;
-    let response = tokio::time::timeout(TIMEOUT, sender.send_request(build(url, spec)?))
-        .await
-        .map_err(|_| "the response timed out".to_string())?
-        .map_err(|error| format!("HTTP: {error}"))?;
-    connections.insert(key, sender);
-    Ok(response)
+
+    /// Give back a connection whose response has been read whole.
+    fn keep(&self, key: Key, sender: Sender) {
+        if sender.is_closed() {
+            return;
+        }
+        self.idle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(key)
+            .or_default()
+            .push(sender);
+    }
+
+    /// Send one `GET` for `url` with the validators and range of `spec`: on
+    /// an idle connection to its host when one is ready, else on a new one.
+    /// The connection is the caller's until the response is read.
+    async fn request(
+        &self,
+        url: &Url,
+        spec: &FetchSpec,
+    ) -> Result<(Sender, hyper::Response<Incoming>), String> {
+        let key = (url.host.clone(), url.port);
+        while let Some(mut sender) = self.take(&key) {
+            if matches!(
+                tokio::time::timeout(READY_TIMEOUT, sender.ready()).await,
+                Ok(Ok(()))
+            ) && let Ok(Ok(response)) =
+                tokio::time::timeout(TIMEOUT, sender.send_request(build(url, spec)?)).await
+            {
+                return Ok((sender, response));
+            }
+            // The server closed it meanwhile: the next one.
+        }
+        let mut sender = connect(&self.tls, self.connect_to, url).await?;
+        let response = tokio::time::timeout(TIMEOUT, sender.send_request(build(url, spec)?))
+            .await
+            .map_err(|_| "the response timed out".to_string())?
+            .map_err(|error| format!("HTTP: {error}"))?;
+        Ok((sender, response))
+    }
 }
 
 /// A new connection to the host of `url`.
@@ -212,7 +223,8 @@ fn build(url: &Url, spec: &FetchSpec) -> Result<Request<http_body_util_empty::Em
 // rustls deprecates `ring`'s provider for offering no post-quantum key
 // exchange; decision 21 keeps it (DESIGN §12).
 #[allow(deprecated)]
-pub(crate) fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+#[must_use]
+pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
@@ -222,22 +234,14 @@ fn value(text: &str) -> Result<HeaderValue, String> {
 }
 
 impl Fetcher for HttpFetcher {
-    fn get<'a>(
-        &'a mut self,
-        spec: &FetchSpec,
-    ) -> Result<(Headers, Box<dyn Read + 'a>), FetchError> {
+    async fn get(&self, spec: &FetchSpec) -> Result<(Headers, BoxBody<'_>), FetchError> {
         let mut url = Url::parse(&spec.url).map_err(|error| transport(&spec.url, &error))?;
         for _ in 0..=MAX_REDIRECTS {
-            let response = self
-                .runtime
-                .block_on(request(
-                    &self.tls,
-                    self.connect_to,
-                    &mut self.connections,
-                    &url,
-                    spec,
-                ))
+            let (sender, response) = self
+                .request(&url, spec)
+                .await
                 .map_err(|error| transport(&url.text, &error))?;
+            let key = (url.host.clone(), url.port);
             let status = response.status();
             if status.is_redirection() && status != StatusCode::NOT_MODIFIED {
                 let location = response
@@ -248,26 +252,23 @@ impl Fetcher for HttpFetcher {
                 url = url
                     .join(location)
                     .map_err(|error| transport(&url.text, &error))?;
+                if response.body().is_end_stream() {
+                    self.keep(key, sender);
+                }
                 continue;
             }
             let headers = headers(&response);
-            let body = BodyReader {
-                runtime: &self.runtime,
+            let body = HttpBody {
+                fetcher: self,
+                key,
+                sender: Some(sender),
                 body: response.into_body(),
                 chunk: Bytes::new(),
+                timer: Box::pin(tokio::time::sleep(TIMEOUT)),
             };
-            return Ok((headers, Box::new(body)));
+            return Ok((headers, Box::pin(body)));
         }
         Err(transport(&url.text, "too many redirects"))
-    }
-
-    fn fork(&self) -> Option<Box<dyn Fetcher + Send>> {
-        Some(Box::new(Self {
-            runtime: runtime().ok()?,
-            tls: self.tls.clone(),
-            connect_to: self.connect_to,
-            connections: BTreeMap::new(),
-        }))
     }
 }
 
@@ -303,42 +304,80 @@ fn range_start(value: &str) -> Option<u64> {
     first.parse().ok()
 }
 
-/// A response body, read frame by frame on the runtime as the caller reads.
-struct BodyReader<'a> {
-    /// The runtime the connection runs on.
-    runtime: &'a Runtime,
+/// A response body, read frame by frame as it arrives. Its connection
+/// goes back to the client's idle ones once the body has ended.
+struct HttpBody<'a> {
+    /// The client the connection goes back to.
+    fetcher: &'a HttpFetcher,
+    /// The host and port of the connection.
+    key: Key,
+    /// The connection, until it is given back or broken.
+    sender: Option<Sender>,
     /// The body.
     body: Incoming,
     /// What is left of the last data frame.
     chunk: Bytes,
+    /// When the next frame is late: [`TIMEOUT`] after the last one.
+    timer: Pin<Box<tokio::time::Sleep>>,
 }
 
-impl Read for BodyReader<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        while self.chunk.is_empty() {
-            let body = &mut self.body;
-            let frame = self.runtime.block_on(async {
-                tokio::time::timeout(
-                    TIMEOUT,
-                    std::future::poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx)),
-                )
-                .await
-            });
-            match frame {
-                Err(_) => return Err(io::ErrorKind::TimedOut.into()),
-                Ok(None) => return Ok(0),
-                Ok(Some(Err(error))) => return Err(io::Error::other(error)),
-                Ok(Some(Ok(frame))) => {
+impl HttpBody<'_> {
+    /// Give the connection back, the body having ended.
+    fn release(&mut self) {
+        if let Some(sender) = self.sender.take() {
+            self.fetcher.keep(self.key.clone(), sender);
+        }
+    }
+}
+
+impl Body for HttpBody<'_> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        while this.chunk.is_empty() {
+            match Pin::new(&mut this.body).poll_frame(cx) {
+                Poll::Ready(None) => {
+                    this.release();
+                    return Poll::Ready(Ok(0));
+                }
+                Poll::Ready(Some(Err(error))) => {
+                    this.sender = None;
+                    return Poll::Ready(Err(io::Error::other(error)));
+                }
+                Poll::Ready(Some(Ok(frame))) => {
+                    this.timer
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + TIMEOUT);
                     if let Ok(data) = frame.into_data() {
-                        self.chunk = data;
+                        this.chunk = data;
                     }
+                }
+                Poll::Pending => {
+                    if this.timer.as_mut().poll(cx).is_ready() {
+                        this.sender = None;
+                        return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+                    }
+                    return Poll::Pending;
                 }
             }
         }
-        let n = buf.len().min(self.chunk.len());
-        buf[..n].copy_from_slice(&self.chunk[..n]);
-        let _ = self.chunk.split_to(n);
-        Ok(n)
+        let n = buf.len().min(this.chunk.len());
+        buf[..n].copy_from_slice(&this.chunk[..n]);
+        let _ = this.chunk.split_to(n);
+        Poll::Ready(Ok(n))
+    }
+}
+
+impl Drop for HttpBody<'_> {
+    fn drop(&mut self) {
+        // A body with nothing left, such as a `304`'s, frees its
+        // connection even unread; one dropped half-read closes it.
+        if self.chunk.is_empty() && self.body.is_end_stream() {
+            self.release();
+        }
     }
 }
 

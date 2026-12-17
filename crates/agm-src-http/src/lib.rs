@@ -10,6 +10,9 @@
 pub mod downloads;
 pub mod index;
 
-pub use downloads::{FetchError, FetchSpec, Fetched, Fetcher, Headers, fetch, fetch_resumable};
+pub use downloads::{
+    Body, BoxBody, FetchError, FetchSpec, Fetched, Fetcher, Headers, ReadBody, fetch,
+    fetch_resumable, read_body,
+};
 pub use index::Error as FetchIndexError;
 pub use index::{Error, FORMAT, FetchIndex, IndexEntry, diff};

@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 
 use agm_core::store::Hash;
+use agm_fetch::Engine;
 use agm_src_http::Fetcher;
 
 use crate::Error;
@@ -51,7 +52,7 @@ impl ScrubReport {
 /// # Errors
 /// Returns an error when the store, a history or a fetch
 /// index cannot be read or written. Damage is in the report instead.
-pub fn verify(online: &Online, fetcher: &mut impl Fetcher) -> Result<ScrubReport, Error> {
+pub fn verify(online: &Online, engine: &Engine<impl Fetcher>) -> Result<ScrubReport, Error> {
     let mut report = ScrubReport::default();
     // One read transaction for every lookup: one each costs more than the
     // lookup (check C5).
@@ -100,7 +101,7 @@ pub fn verify(online: &Online, fetcher: &mut impl Fetcher) -> Result<ScrubReport
         .copied()
         .collect();
     for hash in damaged {
-        match refetch(online, fetcher, hash)? {
+        match refetch(online, engine, hash)? {
             Ok(()) => report.repaired.push(hash),
             Err(problem) => report.problems.push(problem),
         }
@@ -112,7 +113,7 @@ pub fn verify(online: &Online, fetcher: &mut impl Fetcher) -> Result<ScrubReport
 /// one served it intact, the problem otherwise.
 fn refetch(
     online: &Online,
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
     hash: Hash,
 ) -> Result<Result<(), String>, Error> {
     let mut tried = Vec::new();
@@ -130,7 +131,7 @@ fn refetch(
             // The damaged copy must go first: the store does not replace
             // a blob it already holds.
             online.store.remove(&hash)?;
-            match sync_url(online, fetcher, None, url) {
+            match sync_url(online, engine, None, url) {
                 Ok(Some(entry)) => {
                     let same = entry.sha256 == hash;
                     index.insert(entry);
@@ -158,24 +159,25 @@ fn refetch(
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::io::{self, Read};
+    use std::io;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
-    use agm_src_http::{FetchError, FetchSpec, Headers, IndexEntry};
+    use agm_src_http::{BoxBody, FetchError, FetchSpec, Headers, IndexEntry, ReadBody};
 
     use super::*;
     use crate::release::plan;
 
     const URL: &str = "https://example.org/tool.tar.gz";
 
-    /// A server that always sends `body`.
-    struct Serves(Vec<u8>, u32);
+    /// A server that always sends `body`, and counts the requests.
+    struct Serves(Vec<u8>, AtomicU32);
 
     impl Fetcher for Serves {
-        fn get<'a>(
-            &'a mut self,
+        fn get(
+            &self,
             _: &FetchSpec,
-        ) -> Result<(Headers, Box<dyn Read + 'a>), FetchError> {
-            self.1 += 1;
+        ) -> impl Future<Output = Result<(Headers, BoxBody<'_>), FetchError>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
             let headers = Headers {
                 etag: None,
                 last_modified: None,
@@ -183,8 +185,19 @@ mod tests {
                 range_start: None,
                 status: 200,
             };
-            Ok((headers, Box::new(io::Cursor::new(self.0.clone()))))
+            std::future::ready(Ok((
+                headers,
+                Box::pin(ReadBody(io::Cursor::new(self.0.clone()))) as BoxBody<'_>,
+            )))
         }
+    }
+
+    /// Verify `online`, fetching again from a server that sends `body`:
+    /// the report, and how many requests the server saw.
+    fn verify_serving(online: &Online, body: Vec<u8>) -> (ScrubReport, u32) {
+        let engine = Engine::new(Serves(body, AtomicU32::new(0))).unwrap();
+        let report = verify(online, &engine).unwrap();
+        (report, engine.fetcher().1.load(Ordering::SeqCst))
     }
 
     /// An online directory, and the guard that removes it.
@@ -235,11 +248,10 @@ mod tests {
     fn a_sound_store_verifies_without_fetching() {
         let (_dir, online) = online("sound");
         fetched(&online, &body(0));
-        let mut server = Serves(Vec::new(), 0);
-        let report = verify(&online, &mut server).unwrap();
+        let (report, asked) = verify_serving(&online, Vec::new());
         assert!(report.ok(), "{report:?}");
         assert!(report.blobs >= 3, "a body, a node and a root: {report:?}");
-        assert_eq!(server.1, 0);
+        assert_eq!(asked, 0);
     }
 
     #[test]
@@ -248,12 +260,12 @@ mod tests {
         let good = body(0);
         let hash = fetched(&online, &good);
         corrupt(&online, &hash);
-        let report = verify(&online, &mut Serves(good.clone(), 0)).unwrap();
+        let report = verify_serving(&online, good.clone()).0;
         assert_eq!(report.corrupt, vec![hash]);
         assert_eq!(report.repaired, vec![hash]);
         assert!(report.ok(), "{report:?}");
         assert_eq!(online.store.get(&hash).unwrap().unwrap(), good);
-        let again = verify(&online, &mut Serves(Vec::new(), 0)).unwrap();
+        let again = verify_serving(&online, Vec::new()).0;
         assert_eq!(again.corrupt, Vec::new());
     }
 
@@ -263,7 +275,7 @@ mod tests {
         let hash = fetched(&online, &body(0));
         corrupt(&online, &hash);
         let newer = body(7);
-        let report = verify(&online, &mut Serves(newer.clone(), 0)).unwrap();
+        let report = verify_serving(&online, newer.clone()).0;
         assert_eq!(report.repaired, Vec::new());
         assert_eq!(report.problems.len(), 1, "{report:?}");
         assert!(report.problems[0].contains("other bytes"), "{report:?}");
@@ -272,7 +284,7 @@ mod tests {
         assert_eq!(index.get(URL).unwrap().sha256, Hash::of(&newer));
 
         // A missing blob that no URL serves any more is reported too.
-        let report = verify(&online, &mut Serves(Vec::new(), 0)).unwrap();
+        let report = verify_serving(&online, Vec::new()).0;
         assert_eq!(report.missing, vec![hash], "{report:?}");
         assert!(
             report.problems[0].contains("restore it from a backup"),

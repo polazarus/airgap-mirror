@@ -86,6 +86,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "agm-fetch"
+version = "0.1.0"
+dependencies = [
+ "agm-src-http",
+ "bytes",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "rustls-native-certs",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "agm-import"
 version = "0.1.0"
 dependencies = [
@@ -102,6 +116,7 @@ version = "0.1.0"
 dependencies = [
  "agm-core",
  "agm-export",
+ "agm-fetch",
  "agm-plan",
  "agm-serve",
  "agm-sign",
@@ -116,6 +131,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tar",
+ "tokio",
  "toml",
 ]
 
@@ -242,6 +258,7 @@ dependencies = [
  "agm-archive",
  "agm-core",
  "agm-export",
+ "agm-fetch",
  "agm-import",
  "agm-online",
  "agm-pki",
@@ -252,7 +269,6 @@ dependencies = [
  "agm-src-cargo",
  "agm-src-http",
  "agm-testutil",
- "bytes",
  "clap",
  "clap_complete",
  "flate2",
@@ -262,7 +278,6 @@ dependencies = [
  "lzma-rust2",
  "nix",
  "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "tokio",

@@ -4,12 +4,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 
 use agm_online::release::{ExportKind, export, plan};
 use agm_online::sync::sync;
-use agm_online::{Error, Online};
-use agm_src_http::{FetchError, FetchSpec, Fetcher, Headers};
+use agm_online::{Engine, Error, Online};
+use agm_src_http::{BoxBody, FetchError, FetchSpec, Fetcher, Headers, ReadBody};
 
 /// The time every step runs at.
 const TIME: &str = "2026-12-16T00:00:00Z";
@@ -18,10 +18,10 @@ const TIME: &str = "2026-12-16T00:00:00Z";
 struct Upstream(BTreeMap<String, Vec<u8>>);
 
 impl Fetcher for Upstream {
-    fn get<'a>(
-        &'a mut self,
+    fn get(
+        &self,
         spec: &FetchSpec,
-    ) -> Result<(Headers, Box<dyn Read + 'a>), FetchError> {
+    ) -> impl Future<Output = Result<(Headers, BoxBody<'_>), FetchError>> {
         let body = self.0.get(&spec.url).cloned();
         let headers = Headers {
             etag: None,
@@ -30,7 +30,10 @@ impl Fetcher for Upstream {
             range_start: None,
             status: if body.is_some() { 200 } else { 404 },
         };
-        Ok((headers, Box::new(io::Cursor::new(body.unwrap_or_default()))))
+        std::future::ready(Ok((
+            headers,
+            Box::pin(ReadBody(io::Cursor::new(body.unwrap_or_default()))) as BoxBody<'_>,
+        )))
     }
 }
 
@@ -51,7 +54,7 @@ fn online(dir: &agm_testutil::TestDir) -> Online {
 fn sync_plan_and_export_run_through_the_library() {
     let dir = agm_testutil::TestDir::new("online-lib");
     let online = online(&dir);
-    let mut upstream = Upstream(BTreeMap::from([
+    let upstream = Upstream(BTreeMap::from([
         (
             "https://example.org/a.tar.gz".to_string(),
             b"first".to_vec(),
@@ -62,7 +65,12 @@ fn sync_plan_and_export_run_through_the_library() {
         ),
     ]));
 
-    let report = sync(&online, TIME.parse().unwrap(), &mut upstream).unwrap();
+    let report = sync(
+        &online,
+        TIME.parse().unwrap(),
+        &Engine::new(upstream).unwrap(),
+    )
+    .unwrap();
     assert_eq!((report.fetched, report.failed.len()), (2, 0));
 
     let lines = plan(&online, TIME).unwrap();
@@ -112,8 +120,13 @@ fn failures_are_typed() {
     // A URL upstream does not serve: the sync goes on and reports it,
     // and a plan of nothing fetched leaves the repository out.
     let online = online(&dir);
-    let mut upstream = Upstream(BTreeMap::new());
-    let report = sync(&online, TIME.parse().unwrap(), &mut upstream).unwrap();
+    let upstream = Upstream(BTreeMap::new());
+    let report = sync(
+        &online,
+        TIME.parse().unwrap(),
+        &Engine::new(upstream).unwrap(),
+    )
+    .unwrap();
     assert_eq!(report.failed.len(), 2, "{:?}", report.failed);
     assert!(report.failed[0].contains("404"), "{:?}", report.failed);
 

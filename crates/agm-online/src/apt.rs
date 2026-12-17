@@ -35,6 +35,7 @@ use std::fmt::Write as _;
 
 use agm_core::cjson;
 use agm_core::store::Hash;
+use agm_fetch::Engine;
 use agm_src_apt::{IndexChoice, Kind, MAX_INDEX, parse_release, select_indexes};
 use agm_src_http::{FetchIndex, Fetcher, IndexEntry};
 
@@ -225,7 +226,7 @@ struct Verified {
 /// asked once, and every `InRelease` verified once.
 struct Run<'a, F: Fetcher> {
     online: &'a Online,
-    fetcher: &'a mut F,
+    engine: &'a Engine<F>,
     keyring: Vec<u8>,
     index: FetchIndex,
     /// What each URL asked gave: its hash and size, `None` for a `404`, or
@@ -249,11 +250,11 @@ pub fn sync(
     online: &Online,
     upstream: &str,
     views: &[&AptRepository],
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
 ) -> Result<Report, Error> {
-    let mut pending = metadata(online, upstream, views, fetcher)?;
+    let mut pending = metadata(online, upstream, views, engine)?;
     for view in views {
-        pending.data(online, &view.id, fetcher)?;
+        pending.data(online, &view.id, engine)?;
     }
     Ok(pending.finish())
 }
@@ -271,7 +272,7 @@ pub fn metadata(
     online: &Online,
     upstream: &str,
     views: &[&AptRepository],
-    fetcher: &mut impl Fetcher,
+    engine: &Engine<impl Fetcher>,
 ) -> Result<Pending, Error> {
     let Some(first) = views.first() else {
         return Ok(Pending::default());
@@ -286,7 +287,7 @@ pub fn metadata(
     };
     let mut run = Run {
         online,
-        fetcher,
+        engine,
         keyring,
         index: online.fetch_index(upstream)?,
         asked: BTreeMap::new(),
@@ -398,7 +399,7 @@ impl Pending {
         &mut self,
         online: &Online,
         id: &str,
-        fetcher: &mut impl Fetcher,
+        engine: &Engine<impl Fetcher>,
     ) -> Result<(), Error> {
         let Some((view, suites)) = self.views.remove(id) else {
             return Ok(());
@@ -427,7 +428,7 @@ impl Pending {
             }
         }
         let (jobs, sizes): (Vec<UrlJob>, Vec<u64>) = jobs.into_iter().unzip();
-        let results = sync_urls(online, fetcher, &jobs);
+        let results = sync_urls(online, engine, &jobs);
         let mut failed = Vec::new();
         for ((job, size), result) in jobs.iter().zip(sizes).zip(results) {
             match result {
@@ -769,7 +770,7 @@ impl<F: Fetcher> Run<'_, F> {
 
     fn fetch_now(&mut self, url: &str) -> Result<Option<(Hash, u64)>, Error> {
         let previous = self.index.get(url).cloned();
-        let result = sync_url_status(self.online, self.fetcher, previous.as_ref(), url);
+        let result = sync_url_status(self.online, self.engine, previous.as_ref(), url);
         self.record(url, previous, result)
     }
 
@@ -858,7 +859,7 @@ impl<F: Fetcher> Run<'_, F> {
                 expected: None,
             })
             .collect();
-        let results = sync_urls(self.online, self.fetcher, &jobs);
+        let results = sync_urls(self.online, self.engine, &jobs);
         for (job, result) in jobs.into_iter().zip(results) {
             let asked = self.record(&job.url, job.previous, result);
             self.asked.insert(job.url, asked);
@@ -1438,27 +1439,29 @@ fn read_selection(
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::io::{self, Read};
+    use std::io;
     use std::path::{Path, PathBuf};
 
-    use agm_src_http::{FetchError, FetchSpec, Headers};
+    use agm_src_http::{BoxBody, FetchError, FetchSpec, Headers, ReadBody};
 
     use super::*;
 
     /// A server answering from a map of URLs, `404` for the rest, that
-    /// keeps the URLs asked.
+    /// keeps the URLs asked: in `log` while an engine has it, in `asked`
+    /// after ([`with_engine`]).
     #[derive(Default)]
     struct Archive {
         files: BTreeMap<String, Vec<u8>>,
         asked: Vec<String>,
+        log: std::cell::RefCell<Vec<String>>,
     }
 
     impl Fetcher for Archive {
-        fn get<'a>(
-            &'a mut self,
+        fn get(
+            &self,
             spec: &FetchSpec,
-        ) -> Result<(Headers, Box<dyn Read + 'a>), FetchError> {
-            self.asked.push(spec.url.clone());
+        ) -> impl Future<Output = Result<(Headers, BoxBody<'_>), FetchError>> {
+            self.log.borrow_mut().push(spec.url.clone());
             let body = self.files.get(&spec.url).cloned();
             let headers = Headers {
                 etag: None,
@@ -1467,8 +1470,19 @@ mod tests {
                 range_start: None,
                 status: if body.is_some() { 200 } else { 404 },
             };
-            Ok((headers, Box::new(io::Cursor::new(body.unwrap_or_default()))))
+            std::future::ready(Ok((
+                headers,
+                Box::pin(ReadBody(io::Cursor::new(body.unwrap_or_default()))) as BoxBody<'_>,
+            )))
         }
+    }
+
+    /// Run `run` with an engine over `archive`, then keep what it was asked.
+    fn with_engine<T>(archive: &mut Archive, run: impl FnOnce(&Engine<&Archive>) -> T) -> T {
+        let result = run(&Engine::new(&*archive).unwrap());
+        let log = archive.log.take();
+        archive.asked.extend(log);
+        result
     }
 
     const BASE: &str = "https://archive.example.org/debian";
@@ -1644,7 +1658,9 @@ mod tests {
 
     /// Sync the upstream of `repository` for it alone.
     fn sync_one(online: &Online, repository: &AptRepository, archive: &mut Archive) -> Report {
-        sync(online, &repository.upstream, &[repository], archive).unwrap()
+        with_engine(archive, |engine| {
+            sync(online, &repository.upstream, &[repository], engine).unwrap()
+        })
     }
 
     fn asked(archive: &Archive) -> Vec<&str> {
@@ -2128,11 +2144,9 @@ mod tests {
         files.push(("main/binary-amd64/Packages.gz", &packages, true));
         let mut archive = suite(&dir, &files);
         serve_pool(&mut archive, &PACKAGES);
-        let report = crate::sync::sync(
-            &online,
-            "2026-12-15T00:00:00Z".parse().unwrap(),
-            &mut archive,
-        )
+        let report = with_engine(&mut archive, |engine| {
+            crate::sync::sync(&online, "2026-12-15T00:00:00Z".parse().unwrap(), engine)
+        })
         .unwrap();
         assert_eq!(report.failed, Vec::<String>::new());
         // One upstream line, then one line per view.
@@ -2182,7 +2196,9 @@ mod tests {
     }
 
     fn sync_all(online: &Online, archive: &mut Archive) -> Result<crate::sync::SyncReport, Error> {
-        crate::sync::sync(online, "2026-12-15T00:00:00Z".parse().unwrap(), archive)
+        with_engine(archive, |engine| {
+            crate::sync::sync(online, "2026-12-15T00:00:00Z".parse().unwrap(), engine)
+        })
     }
 
     /// [`sync_all`] with a store that has `free` bytes free.
@@ -2191,12 +2207,14 @@ mod tests {
         archive: &mut Archive,
         free: u64,
     ) -> Result<crate::sync::SyncReport, Error> {
-        crate::sync::sync_within(
-            online,
-            "2026-12-15T00:00:00Z".parse().unwrap(),
-            archive,
-            |_| Ok(free),
-        )
+        with_engine(archive, |engine| {
+            crate::sync::sync_within(
+                online,
+                "2026-12-15T00:00:00Z".parse().unwrap(),
+                engine,
+                |_| Ok(free),
+            )
+        })
     }
 
     /// B7: a synced view plans a `snapshot/2` root naming its upstream and
@@ -2620,7 +2638,9 @@ mod tests {
             let full = online.config.repositories["full"].apt().unwrap().clone();
             // The metadata phase only: no `pool/` file is asked (B6), and a
             // full view's size is read from its `Packages`.
-            let pending = metadata(&online, "real", &[&subset, &full], &mut archive).unwrap();
+            let pending = with_engine(&mut archive, |engine| {
+                metadata(&online, "real", &[&subset, &full], engine).unwrap()
+            });
             let report = &pending.report;
             assert_eq!(report.failed, Vec::<String>::new(), "{name}");
             assert_eq!(report.views[0].suites, 2, "{name}");

@@ -18,7 +18,7 @@ use agm_serve::server::CertResolver;
 use agm_serve::{Lookup, Response, TreeView};
 use agm_src_http::{FetchSpec, fetch};
 
-use crate::client::HttpFetcher;
+use agm_fetch::{Engine, HttpFetcher};
 use agm_online::config::CONFIG_FILE;
 use agm_online::dir::Online;
 use agm_online::release::{ExportKind, export, plan};
@@ -117,8 +117,8 @@ impl Upstream {
         }
     }
 
-    fn fetcher(&self) -> HttpFetcher {
-        HttpFetcher::new(Some(&self.ca_file), Some(self.address)).unwrap()
+    fn fetcher(&self) -> Engine<HttpFetcher> {
+        Engine::new(HttpFetcher::new(Some(&self.ca_file), Some(self.address)).unwrap()).unwrap()
     }
 }
 
@@ -195,7 +195,7 @@ fn weekly_releases_reach_two_sites_and_a_seeded_one() {
 
     // Week 1: both sites import release 1.
     let upstream = Upstream::start(&dir, 1, &[("a.txt", b"one".to_vec()), ("big.bin", big(0))]);
-    let report = sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
+    let report = sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
     assert_eq!(
         (report.fetched, report.failed.len()),
         (2, 0),
@@ -227,7 +227,7 @@ fn weekly_releases_reach_two_sites_and_a_seeded_one() {
 
     // Week 2: only `a.txt` changes; site B misses the release.
     let upstream = Upstream::start(&dir, 2, &[("a.txt", b"two".to_vec()), ("big.bin", big(0))]);
-    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-14T00:00:00Z").unwrap();
     let week2 = release(&online, &dir, 2, "2026-12-14T00:00:00Z");
@@ -241,7 +241,7 @@ fn weekly_releases_reach_two_sites_and_a_seeded_one() {
         3,
         &[("a.txt", b"three".to_vec()), ("big.bin", big(0))],
     );
-    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-21T00:00:00Z").unwrap();
     let week3 = release(&online, &dir, 3, "2026-12-21T00:00:00Z");
@@ -341,7 +341,7 @@ fn a_release_split_across_volumes_applies_in_any_order() {
     let weekly = ExportKind::Channel("weekly".to_string());
     let release = |n: u32, files: &[(&str, Vec<u8>)], time: &str, size: u64| {
         let upstream = Upstream::start(&dir, u64::from(n), files);
-        let report = sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
+        let report = sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         drop(upstream);
         plan(&online, time).unwrap();
@@ -470,9 +470,12 @@ fn serve_and_fetch(site_b: &Path) {
         Arc::new(view),
         Arc::new(log),
     ));
-    let mut client = HttpFetcher::new(
-        Some(&site_b.join(crate::site::CA_DIR).join("ca.pem")),
-        Some(address),
+    let client = Engine::new(
+        HttpFetcher::new(
+            Some(&site_b.join(crate::site::CA_DIR).join("ca.pem")),
+            Some(address),
+        )
+        .unwrap(),
     )
     .unwrap();
     for (name, expected) in [("a.txt", b"three".to_vec()), ("big.bin", big(0))] {
@@ -485,7 +488,9 @@ fn serve_and_fetch(site_b: &Path) {
             range_from: 0,
             if_range: None,
         };
-        fetch(&mut client, &spec, &mut body).unwrap();
+        client
+            .block_on(fetch(client.fetcher(), &spec, &mut body))
+            .unwrap();
         assert_eq!(body, expected, "{name}");
     }
     // A resumed download continues from the offset it asks for.
@@ -500,8 +505,15 @@ fn serve_and_fetch(site_b: &Path) {
         if_range: None,
     };
     let mut body = held.to_vec();
-    let resumed =
-        agm_src_http::fetch_resumable(&mut client, &spec, held, &mut body, |_| Ok(())).unwrap();
+    let resumed = client
+        .block_on(agm_src_http::fetch_resumable(
+            client.fetcher(),
+            &spec,
+            held,
+            &mut body,
+            |_| Ok(()),
+        ))
+        .unwrap();
     assert_eq!(
         (resumed.headers.status, resumed.headers.range_start),
         (206, Some(1000))
@@ -515,7 +527,9 @@ fn serve_and_fetch(site_b: &Path) {
         range_from: 0,
         if_range: None,
     };
-    let error = fetch(&mut client, &spec, &mut Vec::new()).unwrap_err();
+    let error = client
+        .block_on(fetch(client.fetcher(), &spec, &mut Vec::new()))
+        .unwrap_err();
     assert_eq!(error, agm_src_http::FetchError::Status { status: 404 });
     server.abort();
     let wishes =
@@ -571,7 +585,7 @@ fn get(site: &Path, name: &str) -> Result<Vec<u8>, agm_src_http::FetchError> {
         Arc::new(view),
         Arc::new(NoLog),
     ));
-    let mut client = HttpFetcher::new(
+    let client = HttpFetcher::new(
         Some(&site.join(crate::site::CA_DIR).join("ca.pem")),
         Some(address),
     )
@@ -585,7 +599,9 @@ fn get(site: &Path, name: &str) -> Result<Vec<u8>, agm_src_http::FetchError> {
         if_range: None,
     };
     let mut body = Vec::new();
-    let result = fetch(&mut client, &spec, &mut body).map(|_| body);
+    let result = runtime
+        .block_on(fetch(&client, &spec, &mut body))
+        .map(|_| body);
     // Dropping the runtime stops the server and closes the store.
     drop(runtime);
     result
@@ -615,7 +631,7 @@ fn holes_late_copies_replays_and_a_resumed_export() {
     .unwrap();
     let online = Online::open(&online_dir).unwrap();
     let upstream = Upstream::start(&dir, 1, &[("a.txt", b"one".to_vec()), ("big.bin", big(0))]);
-    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-07T00:00:00Z").unwrap();
 
@@ -680,7 +696,7 @@ fn holes_late_copies_replays_and_a_resumed_export() {
     // Release 2; then release 1 again, replayed: it is ignored and the
     // site stays at #2.
     let upstream = Upstream::start(&dir, 2, &[("a.txt", b"two".to_vec()), ("big.bin", big(0))]);
-    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-14T00:00:00Z").unwrap();
     let week2 = release(&online, &dir, 2, "2026-12-14T00:00:00Z");
@@ -715,7 +731,7 @@ fn release_unsigned(online: &Online, dir: &Path, n: u32, time: &str) -> PathBuf 
 /// A new release of `a.txt` with `body`, planned at `time`.
 fn new_upstream(online: &Online, dir: &Path, generation: u64, body: &[u8], time: &str) {
     let upstream = Upstream::start(dir, generation, &[("a.txt", body.to_vec())]);
-    sync(online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
+    sync(online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
     drop(upstream);
     plan(online, time).unwrap();
 }
@@ -881,7 +897,7 @@ fn a_watched_landing_directory_settles_and_takes_late_files() {
     };
 
     let upstream = Upstream::start(&dir, 1, &[("a.txt", b"one".to_vec()), ("big.bin", big(0))]);
-    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-07T00:00:00Z").unwrap();
     let week1 = release(&online, &dir, 1, "2026-12-07T00:00:00Z");
@@ -918,7 +934,7 @@ fn a_watched_landing_directory_settles_and_takes_late_files() {
     // Release 2 loses its payload on the way: it settles by the timeout,
     // with holes, and the next pass of the carousel fills them.
     let upstream = Upstream::start(&dir, 2, &[("a.txt", b"two".to_vec()), ("big.bin", big(0))]);
-    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-14T00:00:00Z").unwrap();
     let week2 = release(&online, &dir, 2, "2026-12-14T00:00:00Z");
@@ -966,7 +982,7 @@ fn an_export_for_a_medium_is_sized_and_checked_for_it() {
     .unwrap();
     let online = Online::open(&online_dir).unwrap();
     let upstream = Upstream::start(&dir, 1, &[("a.txt", b"one".to_vec()), ("big.bin", big(0))]);
-    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-07T00:00:00Z").unwrap();
     let kind = ExportKind::Channel("weekly".to_string());
@@ -1192,7 +1208,7 @@ fn a_fresh_site_bootstraps_from_the_first_medium_and_updates_agm() {
     let online = Online::open(&online_dir).unwrap();
     let new_agm = b"#!/bin/sh\necho agm 2\n".to_vec();
     let upstream = Upstream::start(&dir, 1, &[(binary.as_str(), new_agm.clone())]);
-    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-07T00:00:00Z").unwrap();
     let week1 = release(&online, &dir, 1, "2026-12-07T00:00:00Z");
@@ -1236,7 +1252,7 @@ fn a_bundle_landing_shuffled_and_duplicated_settles_whole() {
     .unwrap();
     let online = Online::open(&online_dir).unwrap();
     let upstream = Upstream::start(&dir, 1, &[("a.bin", big(1)), ("b.bin", big(2))]);
-    sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher()).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
     drop(upstream);
     plan(&online, "2026-12-07T00:00:00Z").unwrap();
     // Two files of 200 kB under a 250 kB limit: the release travels as
@@ -1470,7 +1486,7 @@ fn a_cargo_sync_leaves_out_what_a_yanked_dependency_breaks() {
             &online,
             &[&repository],
             SYNC_TIME.parse().unwrap(),
-            &mut upstream.fetcher(),
+            &upstream.fetcher(),
         );
         let selection = fs::read_to_string(online.selection_path("crates-io")).ok();
         (result, selection)
@@ -1536,8 +1552,7 @@ fn cargo_views_share_one_download(dir: &Path, upstream: &Upstream, alone: u64) {
     .unwrap();
     let online = Online::open(&online_dir).unwrap();
     let report =
-        agm_online::sync::sync(&online, SYNC_TIME.parse().unwrap(), &mut upstream.fetcher())
-            .unwrap();
+        agm_online::sync::sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert_eq!(report.fetched, alone, "{:?}", report.notes);
     assert!(
@@ -1593,13 +1608,13 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
         .cargo()
         .expect("a cargo repository")
         .clone();
-    let mut fetcher = upstream.fetcher();
+    let fetcher = upstream.fetcher();
 
     let report = agm_online::cargo::sync(
         &online,
         &[&repository],
         SYNC_TIME.parse().unwrap(),
-        &mut fetcher,
+        &fetcher,
     )
     .unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -1628,7 +1643,7 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
         &online,
         &[&repository],
         SYNC_TIME.parse().unwrap(),
-        &mut fetcher,
+        &fetcher,
     )
     .unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -1669,7 +1684,7 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
 
     // Eight days later the dump is due again (default `names_refresh`).
     let later: jiff::Timestamp = "2026-12-15T00:00:00Z".parse().unwrap();
-    let report = agm_online::cargo::sync(&online, &[&repository], later, &mut fetcher).unwrap();
+    let report = agm_online::cargo::sync(&online, &[&repository], later, &fetcher).unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(report.names, "the dump is read again after eight days");
     let _ = fs::remove_dir_all(&dir);
@@ -2380,7 +2395,7 @@ fn tls_client(ca: &Path) -> std::sync::Arc<rustls::ClientConfig> {
         roots.add(certificate.unwrap()).unwrap();
     }
     std::sync::Arc::new(
-        rustls::ClientConfig::builder_with_provider(crate::client::provider())
+        rustls::ClientConfig::builder_with_provider(agm_fetch::client::provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(roots)
@@ -2636,12 +2651,12 @@ fn without_a_dump_the_names_come_from_the_index_files() {
         .cargo()
         .expect("a cargo repository")
         .clone();
-    let mut fetcher = upstream.fetcher();
+    let fetcher = upstream.fetcher();
     let synced = agm_online::cargo::sync(
         &online,
         &[&repository],
         SYNC_TIME.parse().unwrap(),
-        &mut fetcher,
+        &fetcher,
     )
     .unwrap();
     assert!(synced.failed.is_empty(), "{:?}", synced.failed);

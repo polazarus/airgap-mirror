@@ -18,7 +18,7 @@ mod backup;
 #[cfg(test)]
 mod bench;
 mod bootstrap;
-mod client;
+
 mod copy;
 #[cfg(test)]
 mod e2e;
@@ -1130,8 +1130,8 @@ fn run_online_verify(
     connect_to: Option<std::net::SocketAddr>,
 ) -> ExitCode {
     let report = match message(agm_online::dir::Online::open(dir)).and_then(|online| {
-        let mut fetcher = client::HttpFetcher::new(ca_file, connect_to)?;
-        message(agm_online::verify::verify(&online, &mut fetcher))
+        let engine = fetch_engine(ca_file, connect_to)?;
+        message(agm_online::verify::verify(&online, &engine))
     }) {
         Ok(report) => report,
         Err(message) => return fail(&message),
@@ -2021,17 +2021,27 @@ fn reference_time(given: Option<&str>) -> Result<String, String> {
     }
 }
 
+/// The fetch engine of `agm sync` and `agm verify --online` over the
+/// HTTPS client (decision 39).
+fn fetch_engine(
+    ca_file: Option<&Path>,
+    connect_to: Option<std::net::SocketAddr>,
+) -> Result<agm_fetch::Engine<agm_fetch::HttpFetcher>, String> {
+    let client = agm_fetch::HttpFetcher::new(ca_file, connect_to)?;
+    agm_fetch::Engine::new(client).map_err(|error| format!("starting the fetch runtime: {error}"))
+}
+
 fn run_sync(
     dir: &Path,
     ca_file: Option<&Path>,
     connect_to: Option<std::net::SocketAddr>,
 ) -> ExitCode {
     let result = message(agm_online::dir::Online::open(dir)).and_then(|online| {
-        let mut fetcher = client::HttpFetcher::new(ca_file, connect_to)?;
+        let engine = fetch_engine(ca_file, connect_to)?;
         message(agm_online::sync::sync(
             &online,
             jiff::Timestamp::now(),
-            &mut fetcher,
+            &engine,
         ))
     });
     match result {
