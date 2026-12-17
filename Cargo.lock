@@ -222,6 +222,7 @@ version = "0.1.0"
 dependencies = [
  "agm-core",
  "agm-plan",
+ "jiff",
  "semver",
  "serde_json",
  "toml",

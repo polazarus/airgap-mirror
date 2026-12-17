@@ -21,6 +21,12 @@
   - every version of every crate: 910 GB on 2026-12-14, about 11 GB a week (DESIGN decision 36);
   - the dump: 2,490,677,261 bytes (2.3 GiB) gzipped on 2026-12-13, downloaded in 54 s on the online test machine; it holds `crates.csv`, `versions.csv`, `dependencies.csv`, `deleted_crates.csv` and SQL files, and reading both large CSVs took 65 s of CPU for 35.7 million rows;
   - the index files of the fixtures: 76 B to 870 KiB.
+- **The dump's layout** (the dump of 2026-12-17, listed with `tar tzv` and read through; crates.io's `crates/crates_io_database_dump/src/dump-db.toml` names the public columns): 2,534,933,760 bytes gzipped, one directory named after the export (`2026-12-17-020008/`) holding `README.md`, `metadata.json` (`timestamp`, `crates_io_commit`), SQL files, then `data/<table>.csv`, written in dependency order: `crate_downloads.csv`, `crates.csv`, …, `versions.csv`, …, `dependencies.csv`, `version_downloads.csv` last. Each CSV's header lists its columns in alphabetical order.
+  - `crates.csv` (1.69 GB, mostly readmes): `id`, `name` and descriptive fields; no download count since crates.io moved it to `crate_downloads.csv` (`crate_id`, `downloads`, all-time).
+  - `versions.csv` (2.67 GB): `id`, `crate_id`, `num`, `crate_size` (no row without it on that day), `downloads`, `yanked`, …
+  - `version_downloads.csv` (1.06 GB): `version_id`, `date`, `downloads`, one row per version and day, from 2026-09-17 to 2026-12-17: the last 90 days and the export's own, partial, day.
+  - 413,160 crates and 4,104,007 versions; 169 versions have a text longer than the 64 characters `agm` allows a `.crate` URL segment (such as `0.3.0-alpha-20251213163120-6ae46aee0b8c59c2c15e23065b1aba199d6aaf13`), so no snapshot carries them.
+  - **Read for popularity** (E1, release build, the online test machine): the names, the all-time downloads, every version's size and its downloads in the 90 days ending on the dump's day, in one streaming pass of 131 s, with a peak of 661 MB resident including the 110 MB `cargo-popularity/1` blob it gives; memory grows with the number of versions, not with the dump's 7.7 GB of text.
 - **Integrity:** no signature anywhere; the `.crate` is checked against `cksum`, and the index files are trusted through TLS only (DESIGN §7.2).
 
 ## 3. What clients fetch
@@ -71,3 +77,4 @@ Both mirror whole registries or explicit lists and serve them under a host of th
 - 2026-12-13, L1 (A4, A5, A7): `syn`'s closure and four `.crate` files; the dump measured (§2).
 - 2026-12-14, L3 (D4): a real lockfile from crates.io to `cargo build` on a site, twice.
 - 2026-12-15: the links of §1 resolve; the Registry index page read for §2 and §3.
+- 2026-12-17, L2 (E1): the dump of the day read whole for its popularity; its layout and columns checked against `dump-db.toml` (§2).

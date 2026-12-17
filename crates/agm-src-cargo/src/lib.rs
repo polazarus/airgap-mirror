@@ -24,6 +24,8 @@ mod filter;
 // index files and filters them (`filter`), and builds without `online`.
 #[cfg(feature = "online")]
 mod lockfile;
+/// The popularity list from the database dump (phase 2c, E1).
+pub mod popularity;
 #[cfg(feature = "online")]
 mod registry;
 

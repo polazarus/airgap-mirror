@@ -1254,9 +1254,12 @@ async fn refresh_names(
         ));
         return Ok(());
     }
-    let (names, crates) = crate::db_dump::read_body(body)
+    // The popularity list is read once a view needs it (E5).
+    let names = crate::db_dump::read_body(body, false)
         .await
-        .map_err(|error| Error::upstream(crate::db_dump::DUMP_URL, error))?;
+        .map_err(|error| Error::upstream(crate::db_dump::DUMP_URL, error))?
+        .names;
+    let crates = names.len();
     let bytes = agm_src_cargo::names_bytes(&names);
     let hash = Hash::of(&bytes);
     online.store.insert(&hash, &bytes)?;

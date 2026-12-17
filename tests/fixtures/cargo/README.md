@@ -25,6 +25,7 @@ URLs again; the tests check the shapes below, not the versions.
 | `quote-1.0.47.crate` | <https://static.crates.io/crates/quote/quote-1.0.47.crate> | the same, for `quote` |
 | `unicode-ident-1.0.27.crate` | <https://static.crates.io/crates/unicode-ident/unicode-ident-1.0.27.crate> | the same, for `unicode-ident` |
 | `db-dump.tar.gz` | a slice of <https://static.crates.io/db-dump.tar.gz>, cut by hand | the shape of the crates.io database dump for A7: one `db-dump-2026-12-13/crates.csv` with a realistic header, five rows, and a description holding a comma and escaped quotes |
+| `db-dump-2026-12-17.tar.gz` | written by `make-db-dump.py`, with the members, order and headers of the real dump of 2026-12-17 | the popularity list of E1: four crates, one without a download count and one without versions, five versions (one yanked), a quoted description and readme over several lines, daily downloads on the window's first day and the day before, and members to skip |
 | `Cargo.lock.v3` | <https://raw.githubusercontent.com/BurntSushi/ripgrep/13.0.0/Cargo.lock> | lockfile format 3, crates.io sources |
 | `Cargo.lock.v4` | <https://raw.githubusercontent.com/BurntSushi/ripgrep/669cb4c755db20b26c3af3d923c042ae224c7496/Cargo.lock> | lockfile format 4, crates.io sources; pinned to the commit, since `master` moves |
 
@@ -46,6 +47,9 @@ which checks each download against the `cksum` the index files above give.
 `db-dump.tar.gz` (555 bytes) is a hand-cut slice of the real database dump,
 not a download: the real one is 2.3 GiB (DESIGN §9.5), far too large for git,
 and A7's reader only needs one `crates.csv` with the real columns.
+`db-dump-2026-12-17.tar.gz` (1.1 KB) is made, not cut: `make-db-dump.py`
+writes it from rows chosen for the cases above, byte for byte the same each
+run, and `db_dump`'s golden popularity list is worked out from them by hand.
 
 **What is not here.** No fetched crate has its *newest* version yanked, nor
 every version yanked: those are rare, and hunting one would make the fetch
