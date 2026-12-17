@@ -460,10 +460,13 @@ impl Default for PlanConfig {
 }
 
 /// Which versions of a root the planner keeps (DESIGN §6.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+///
+/// There is no single default: a root someone named and a root taken for
+/// its popularity default differently (decision 42), [`Self::NAMED`] and
+/// [`Self::POPULAR`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VersionPolicy {
     /// The newest matching version.
-    #[default]
     Latest,
     /// The newest version of each compatibility line ([`Ecosystem::line`]),
     /// of the `max` newest lines when it is given (at least one).
@@ -487,6 +490,25 @@ pub enum VersionPolicy {
     },
 }
 
+impl VersionPolicy {
+    /// The default for a root someone named: the newest version of each
+    /// of the two newest compatibility lines (decision 42).
+    pub const NAMED: Self = Self::LatestPerMajor { max: Some(2) };
+
+    /// The default for a root of a popularity view: the newest versions
+    /// that cover 80 % of the crate's recent downloads, at most four
+    /// (decision 42).
+    pub const POPULAR: Self = Self::CoverRecent {
+        numerator: 4,
+        denominator: 5,
+        max: Some(4),
+    };
+}
+
+/// How many roots a popularity view takes by default: the top 5,000 by
+/// recent downloads (decision 42).
+pub const DEFAULT_TOP: u32 = 5_000;
+
 /// A root candidate: a package plus a popularity score.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Root<E: Ecosystem = Cargo> {
@@ -494,19 +516,28 @@ pub struct Root<E: Ecosystem = Cargo> {
     pub dep: Dep<E>,
     /// Its popularity score.
     pub score: u64,
-    /// Which versions of the root are kept; [`VersionPolicy::Latest`]
-    /// unless the repository configuration says otherwise.
+    /// Which versions of the root are kept.
     pub policy: VersionPolicy,
 }
 
 impl<E: Ecosystem> Root<E> {
-    /// A root with the default (latest) version policy.
+    /// A root someone named, with [`VersionPolicy::NAMED`].
     #[must_use]
     pub fn new(dep: Dep<E>, score: u64) -> Self {
         Self {
             dep,
             score,
-            policy: VersionPolicy::Latest,
+            policy: VersionPolicy::NAMED,
+        }
+    }
+
+    /// A root of a popularity view, with [`VersionPolicy::POPULAR`].
+    #[must_use]
+    pub fn popular(dep: Dep<E>, score: u64) -> Self {
+        Self {
+            dep,
+            score,
+            policy: VersionPolicy::POPULAR,
         }
     }
 }
@@ -1919,6 +1950,39 @@ mod tests {
         assert!(outcome.unresolved.contains("dependency missing of ^1"));
         assert!(outcome.unresolved.contains("dependency b of ^1.1"));
         assert_closure_complete(&input, &outcome);
+    }
+
+    #[test]
+    fn the_defaults_of_decision_42() {
+        // rand: three lines, 0.9 with two versions; downloads mostly on
+        // the older 0.8.5 that lockfiles hold.
+        let mut registry = Registry::new();
+        for (version, downloads) in [
+            ("0.7.3", 50),
+            ("0.8.4", 100),
+            ("0.8.5", 600),
+            ("0.9.0", 100),
+            ("0.9.1", 150),
+        ] {
+            registry.insert(info(pv("rand", version), vec![], 1));
+            registry.set_recent_downloads(pv("rand", version), downloads);
+        }
+        let any = dep("rand", "*");
+        // Named: the newest of the two newest lines.
+        let named = registry.policy_seeds(&any, Root::new(any.clone(), 1).policy, &[]);
+        assert_eq!(named, [pv("rand", "0.9.1"), pv("rand", "0.8.5")]);
+        // Popular: newest first until 80 % of 1,000 downloads, so 0.9.1,
+        // 0.9.0 and 0.8.5 (850).
+        let popular = registry.policy_seeds(&any, Root::popular(any.clone(), 1).policy, &[]);
+        assert_eq!(
+            popular,
+            [
+                pv("rand", "0.9.1"),
+                pv("rand", "0.9.0"),
+                pv("rand", "0.8.5")
+            ]
+        );
+        assert_eq!(DEFAULT_TOP, 5_000);
     }
 
     #[test]
