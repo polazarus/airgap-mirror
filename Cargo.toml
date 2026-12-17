@@ -82,6 +82,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # The shrunk suites' `.deb` files (B9) are gzip.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# E6's fake crates.io dumps; already in the tree through agm-archive.
+tar = { version = "0.4", default-features = false }
 agm-plan = { path = "crates/agm-plan" }
 agm-src-cargo = { path = "crates/agm-src-cargo" }
 agm-testutil = { path = "crates/agm-testutil" }

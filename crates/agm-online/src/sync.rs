@@ -1402,6 +1402,8 @@ mod tests {
                 note: String::new(),
                 kind: agm_core::root::Kind::Http,
                 view: None,
+                instead: None,
+                recorded: None,
             }))
         }
     }

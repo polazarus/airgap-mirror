@@ -140,5 +140,7 @@ fn plan(online: &Online, http: &HttpRepository) -> Result<Built, Error> {
         },
         kind: Kind::Http,
         view: None,
+        instead: None,
+        recorded: None,
     }))
 }

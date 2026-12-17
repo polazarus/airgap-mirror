@@ -85,6 +85,14 @@ enum OnlineSubcommands {
         /// Reference time, RFC 3339 UTC; now when absent.
         #[arg(long, value_name = "TIME")]
         reference_time: Option<String>,
+        /// Print the planner's report of each repository (sizes, what was
+        /// chosen, what was cut and why) and record nothing.
+        #[arg(long, conflicts_with = "explain")]
+        dry_run: bool,
+        /// Print why one package is in or out of each repository's plan,
+        /// and record nothing.
+        #[arg(long, value_name = "PACKAGE")]
+        explain: Option<String>,
         /// Online directory that holds agm.toml.
         #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
         online: PathBuf,
@@ -645,8 +653,19 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
             connect_to,
         } => run_sync(online, ca_file.as_deref(), *connect_to),
         OnlineSubcommands::Plan {
+            dry_run: true,
+            online,
+            ..
+        } => run_dry_run(online, None),
+        OnlineSubcommands::Plan {
+            explain: Some(package),
+            online,
+            ..
+        } => run_dry_run(online, Some(package)),
+        OnlineSubcommands::Plan {
             reference_time,
             online,
+            ..
         } => run_plan(online, reference_time.as_deref()),
         OnlineSubcommands::Export {
             channel,
@@ -1670,6 +1689,22 @@ fn run_plan(dir: &Path, given: Option<&str>) -> ExitCode {
                 .and_then(|online| agm_online::release::plan(&online, &time)),
         )
     });
+    match result {
+        Ok(lines) => {
+            for line in lines {
+                writeln!(io::stdout(), "{line}").ok();
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(&error),
+    }
+}
+
+fn run_dry_run(dir: &Path, package: Option<&str>) -> ExitCode {
+    let result = message(
+        agm_online::dir::Online::open(dir)
+            .and_then(|online| agm_online::release::dry_run(&online, package)),
+    );
     match result {
         Ok(lines) => {
             for line in lines {

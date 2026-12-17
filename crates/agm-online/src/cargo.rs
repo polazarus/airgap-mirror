@@ -40,14 +40,18 @@ use std::path::{Path, PathBuf};
 use agm_core::cjson;
 use agm_core::store::Hash;
 use agm_fetch::Engine;
-use agm_plan::{Cargo, Dep, Ecosystem, PkgVer, PlanConfig, PlanInput, plan as run_plan};
+use agm_plan::{
+    Cargo, Dep, Ecosystem, PkgVer, PlanConfig, PlanInput, PlanOutcome, PrevVer, Root,
+    plan as run_plan,
+};
+use agm_src_cargo::popularity::Popularity;
 use agm_src_cargo::{
     CrateEntry, base_url_host, crate_url, drop_versions, index_path, is_valid_crate_name,
     lockfile_deps, parse_index_file, parse_lockfile, registry,
 };
 use agm_src_http::{FetchIndex, FetchSpec, Fetcher};
 
-use crate::config::CargoRepository;
+use crate::config::{CargoRepository, PopularityView, Rank};
 use crate::dir::Online;
 use crate::error::{Error, FetchFailure};
 use crate::kind::{Local, Missing, UpstreamSync};
@@ -193,8 +197,9 @@ struct Pending {
     run: Run,
     /// The report so far.
     report: Report,
-    /// The `.crate` files of each view, by id.
-    closed: BTreeMap<String, Vec<Want>>,
+    /// The `.crate` files of each view, by id, with the crates whose index
+    /// files its closure read.
+    closed: BTreeMap<String, (Vec<Want>, Vec<String>)>,
 }
 
 impl Pending {
@@ -207,7 +212,7 @@ impl Pending {
     /// [`Error::Store`] when the store cannot be read.
     pub fn missing(&self, online: &Online) -> Result<u64, Error> {
         let mut missing = BTreeSet::new();
-        for want in self.closed.values().flatten() {
+        for want in self.closed.values().flat_map(|(wants, _)| wants) {
             let hash = Hash::from_hex(&want.cksum)
                 .map_err(|error| Error::upstream(&want.url, format!("cksum: {error}")))?;
             if online.store.size(&hash)?.is_none() {
@@ -227,13 +232,13 @@ impl Pending {
     /// Returns an error when the fetch index cannot be
     /// written. A view that fails is in the report instead.
     async fn data(&mut self, online: &Online, id: &str, fetch: &Fetch<'_>) -> Result<(), Error> {
-        let Some(wants) = self.closed.remove(id) else {
+        let Some((wants, index)) = self.closed.remove(id) else {
             return Ok(());
         };
         let before = self.report.selected;
         let outcome = fetch_crates(online, &wants, fetch, &mut self.run, &mut self.report)
             .await
-            .and_then(|mut selected| save_selection(online, id, &mut selected));
+            .and_then(|mut selected| save_selection(online, id, &mut selected, &index));
         match outcome {
             Ok(()) => self.report.notes.push(format!(
                 "{id}: {} versions selected",
@@ -331,6 +336,110 @@ impl UpstreamSync for Adapter<'_> {
             .ok_or_else(|| Error::Config(format!("{view}: not a cargo view")))?;
         plan(online, repository)
     }
+
+    fn explain(
+        &self,
+        online: &Online,
+        view: &str,
+        package: Option<&str>,
+    ) -> Result<Option<String>, Error> {
+        let repository = self
+            .views
+            .iter()
+            .find(|repository| repository.id == view)
+            .ok_or_else(|| Error::Config(format!("{view}: not a cargo view")))?;
+        explain(online, repository, package).map(Some)
+    }
+}
+
+/// The planner's report of a cargo view, or why `package` is in or out,
+/// for the plan that makes a new snapshot (DESIGN §6, E6).
+///
+/// It plans again from what the last sync read: the index files its
+/// selection names, from the store, the popularity list, the lockfiles and
+/// the live snapshot's ages, so it is the sync's plan when nothing changed
+/// in between.
+///
+/// # Errors
+/// Returns an error when the selection, an index file, the popularity list
+/// or the ages cannot be read, or the input cannot be built.
+fn explain(
+    online: &Online,
+    repository: &CargoRepository,
+    package: Option<&str>,
+) -> Result<String, Error> {
+    let Some(SelectionDocument { index, .. }) = read_selection(online, &repository.id)? else {
+        return Ok("nothing synced yet; run `agm sync`\n".to_string());
+    };
+    let fetched = online.fetch_index(&repository.upstream)?;
+    let mut entries = BTreeMap::new();
+    for name in index {
+        let layout = index_path(&name).map_err(|error| Error::selection(&repository.id, error))?;
+        let url = format!("https://{CARGO_INDEX_HOST}/{layout}");
+        let text = stored(online, &fetched, &url)?;
+        let parsed = parse_index_file(&text).map_err(|error| Error::upstream(&url, error))?;
+        entries.insert(name, parsed);
+    }
+    let requested = mandatory(online, repository)?;
+    let previous = live_ages(online, repository)?;
+    let list = match &repository.popularity {
+        Some(_) => Some(popularity_list(online, repository)?),
+        None => None,
+    };
+    let roots = match (&repository.popularity, &list) {
+        (Some(view), Some(list)) => popular_roots(view, list),
+        _ => Vec::new(),
+    };
+    let mut report = Report::default();
+    let mut view = view_input(
+        repository,
+        &requested,
+        &previous,
+        (&roots, list.as_ref()),
+        &entries,
+        &mut report,
+    )?;
+    let (now, new) = both_plans(&mut view);
+    // The plan `agm plan` would record: the one that ages nothing when its
+    // files are the live snapshot's, the one that ages otherwise.
+    let mut kept: BTreeSet<&PkgVer<Cargo>> = now.selected.keys().chain(&view.locked).collect();
+    view.input.new_snapshot = false;
+    for (ver, age) in &view.locked_before {
+        if locked_stays(&view.input, ver, *age) {
+            kept.insert(ver);
+        }
+    }
+    let selected = kept
+        .into_iter()
+        .map(|ver| {
+            let version = ver.version_text();
+            Ok(Selected {
+                cksum: checksum(&entries, &ver.name, &version)?,
+                name: ver.name.clone(),
+                version,
+                ages: Ages::default(),
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let selected: Vec<&Selected> = selected.iter().collect();
+    let unchanged = !selected.is_empty()
+        && crate::release::is_live(
+            online,
+            "1970-01-01T00:00:00Z",
+            &repository.id,
+            plan_files(online, repository, &selected)?,
+        )?;
+    let (outcome, line) = if unchanged {
+        view.input.new_snapshot = false;
+        (now, "next plan: unchanged, nothing ages\n")
+    } else {
+        (new, "next plan: a new snapshot\n")
+    };
+    let text = match package {
+        Some(package) => agm_plan::explain::explain(&view.input, &outcome, package),
+        None => agm_plan::explain::report(&view.input, &outcome),
+    };
+    Ok(format!("{line}{text}"))
 }
 
 /// A `.crate` file a view needs: its version and where it is.
@@ -344,6 +453,21 @@ pub(crate) struct Want {
     cksum: String,
     /// The download URL.
     url: String,
+    /// Its ages in the two plans (decision 40).
+    ages: Ages,
+}
+
+/// The age of a selected version in each of the two plans of decision 40:
+/// the one that makes no new snapshot and the one that does; `None` when
+/// that plan leaves the version out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) struct Ages {
+    /// Its age when no new snapshot is made.
+    pub now: Option<u32>,
+    /// Its age in a new snapshot.
+    pub new: Option<u32>,
+    /// Whether it is a lockfile entry, taken exactly, without a closure.
+    pub locked: bool,
 }
 
 /// What the views of one upstream share in one sync.
@@ -366,8 +490,17 @@ async fn sync_view(
     fetch: &Fetch<'_>,
     run: &mut Run,
     report: &mut Report,
-) -> Result<Vec<Want>, Error> {
+) -> Result<(Vec<Want>, Vec<String>), Error> {
     let requested = mandatory(online, repository)?;
+    let previous = live_ages(online, repository)?;
+    let list = match &repository.popularity {
+        Some(_) => Some(popularity_list(online, repository)?),
+        None => None,
+    };
+    let roots = match (&repository.popularity, &list) {
+        (Some(view), Some(list)) => popular_roots(view, list),
+        _ => Vec::new(),
+    };
 
     // The index files, to a fixed point over the requirements the
     // selection reaches. `wanted` keeps every (crate, requirement, whether
@@ -389,26 +522,174 @@ async fn sync_view(
                 .iter()
                 .map(|dep| (dep.name.clone(), dep.req_text(), true)),
         )
-        .collect();
-    // A round at a time: the index files the round names are asked at once
-    // (B25), then the round is followed, which names the next.
-    while !wanted.is_empty() {
-        prefetch(fetch, run, &wanted, report).await;
-        let round = std::mem::take(&mut wanted);
-        for (name, req, follow) in round.into_iter().rev() {
-            follow_one(
-                repository,
-                online,
-                fetch,
-                run,
-                report,
-                (&mut entries, &mut followed, &mut wanted),
-                (name, req, follow),
+        // The live snapshot's versions, each exactly, with its closure
+        // unless a lockfile named it (decision 40).
+        .chain(previous.iter().map(|aged| {
+            (
+                aged.name.clone(),
+                format!("={}", aged.version),
+                !aged.locked,
             )
-            .await?;
+        }))
+        // The roots' index files first: their policy picks the versions to
+        // follow (DESIGN §6.1).
+        .chain(
+            roots
+                .iter()
+                .map(|(name, _)| (name.clone(), "*".to_string(), false)),
+        )
+        .collect();
+    let mut seeded = false;
+    loop {
+        // A round at a time: the index files the round names are asked at
+        // once (B25), then the round is followed, which names the next.
+        while !wanted.is_empty() {
+            prefetch(fetch, run, &wanted, report).await;
+            let round = std::mem::take(&mut wanted);
+            for (name, req, follow) in round.into_iter().rev() {
+                follow_one(
+                    repository,
+                    online,
+                    fetch,
+                    run,
+                    report,
+                    (&mut entries, &mut followed, &mut wanted),
+                    (name, req, follow),
+                )
+                .await?;
+            }
+        }
+        if seeded {
+            break;
+        }
+        seeded = true;
+        for (name, version) in root_seeds(repository, &roots, list.as_ref(), &entries)? {
+            wanted.push((name, format!("={version}"), true));
         }
     }
-    select(repository, &requested, &entries, report)
+    let index: Vec<String> = entries.keys().cloned().collect();
+    let wants = select(
+        repository,
+        &requested,
+        &previous,
+        (&roots, list.as_ref()),
+        &entries,
+        report,
+    )?;
+    Ok((wants, index))
+}
+
+/// The versions each popularity root keeps under the view's policy (DESIGN
+/// §6.1), from the root's own index file, so the sync follows exactly their
+/// closures.
+fn root_seeds(
+    repository: &CargoRepository,
+    roots: &[(String, u64)],
+    list: Option<&Popularity>,
+    entries: &BTreeMap<String, Vec<CrateEntry>>,
+) -> Result<Vec<(String, String)>, Error> {
+    let Some(view) = &repository.popularity else {
+        return Ok(Vec::new());
+    };
+    let mut seeds = Vec::new();
+    for (name, _) in roots {
+        let Some(versions) = entries.get(name) else {
+            continue;
+        };
+        let mut registry = registry(versions, repository.dev_deps)
+            .map_err(|error| Error::selection(&repository.id, error))?;
+        if let Some(list) = list {
+            add_popularity(&mut registry, list, [name.as_str()]);
+        }
+        let dep = Dep::parse(name.clone(), "*")
+            .ok_or_else(|| Error::selection(&repository.id, "`*` is a requirement"))?;
+        let dropped = drop_versions(&registry, &repository.drop);
+        for ver in registry.policy_seeds(&dep, view.versions, &dropped) {
+            seeds.push((ver.name.clone(), ver.version_text()));
+        }
+    }
+    Ok(seeds)
+}
+
+/// Give the versions of the crates `names` their sizes and recent
+/// downloads from the popularity list (E1): the index gives neither.
+fn add_popularity<'a>(
+    registry: &mut agm_plan::Registry<Cargo>,
+    list: &Popularity,
+    names: impl IntoIterator<Item = &'a str>,
+) {
+    for name in names {
+        let Ok(at) = list
+            .crates
+            .binary_search_by(|krate| krate.name.as_bytes().cmp(name.as_bytes()))
+        else {
+            continue;
+        };
+        for version in &list.crates[at].versions {
+            let Some(ver) = PkgVer::<Cargo>::parse(name, &version.num) else {
+                continue;
+            };
+            if registry.set_size(&ver, version.size) {
+                registry.set_recent_downloads(ver, version.recent);
+            }
+        }
+    }
+}
+
+/// The roots of a popularity view (DESIGN §6.1, E6): the top N of each
+/// ranking, less the crates `exclude` matches, each worth its recent
+/// downloads (plus one, so no root is worth nothing). Sorted by name.
+fn popular_roots(view: &PopularityView, list: &Popularity) -> Vec<(String, u64)> {
+    let mut roots: BTreeMap<String, u64> = BTreeMap::new();
+    for from in &view.roots {
+        let count = |at: usize| {
+            let krate = &list.crates[at];
+            match from.rank {
+                Rank::Recent => krate.recent,
+                Rank::AllTime => krate.all_time,
+            }
+        };
+        let mut ranked: Vec<usize> = (0..list.crates.len()).collect();
+        // By downloads, then by name: the list is sorted by name, so a
+        // stable sort keeps names in order among equals.
+        ranked.sort_by_key(|&at| std::cmp::Reverse(count(at)));
+        for at in ranked
+            .into_iter()
+            .take(usize::try_from(from.top).unwrap_or(usize::MAX))
+        {
+            let krate = &list.crates[at];
+            if view
+                .exclude
+                .iter()
+                .any(|pattern| crate::glob::matches(pattern, &krate.name))
+            {
+                continue;
+            }
+            roots.insert(krate.name.clone(), krate.recent.saturating_add(1));
+        }
+    }
+    roots.into_iter().collect()
+}
+
+/// The popularity list of the view's upstream, as the sync read it (E5).
+fn popularity_list(online: &Online, repository: &CargoRepository) -> Result<Popularity, Error> {
+    let state = names_state(online, &repository.upstream)?
+        .and_then(|state| state.popularity)
+        .ok_or_else(|| {
+            Error::selection(
+                &repository.id,
+                "its roots need the popularity list, and the db dump has not been read",
+            )
+        })?;
+    let hash = Hash::from_hex(&state.sha256)
+        .map_err(|_| Error::state(&repository.upstream, "the popularity list: not a hash"))?;
+    let bytes = online.store.get(&hash)?.ok_or_else(|| {
+        Error::state(
+            &repository.upstream,
+            "the popularity list is not in the store",
+        )
+    })?;
+    Popularity::parse(&bytes).map_err(|error| Error::state(&repository.upstream, error))
 }
 
 /// The state of one view's closure: its index files, the requirements
@@ -526,19 +807,32 @@ async fn follow_one(
     Ok(())
 }
 
-/// The closure of the mandatory entries, and the `.crate` file of every
-/// selected version (A4, A5).
-///
-/// The holds restrict the registry and the drop list is expanded to
-/// versions, exactly as the planner's input expects. An incomplete closure
-/// is an error: nothing is saved, so `agm plan` never plans a snapshot that
-/// cannot be applied.
-fn select(
+/// The planner's input for one view, and what the planner does not see:
+/// lockfile entries are taken exactly, outside it (decision 30).
+pub(crate) struct ViewInput {
+    /// The planner's input, for the plan that makes no new snapshot.
+    pub input: PlanInput<Cargo>,
+    /// The lockfile entries, chosen this run.
+    pub locked: BTreeSet<PkgVer<Cargo>>,
+    /// The lockfile entries of the live snapshot no lockfile names now,
+    /// with their age: sticky, exactly.
+    pub locked_before: Vec<(PkgVer<Cargo>, u32)>,
+    /// What a lockfile names that nothing gives.
+    pub missing: Vec<String>,
+}
+
+/// The planner's input for one view (DESIGN §6, E6): the registry of the
+/// index files its closure read, with sizes and recent downloads from the
+/// popularity list, the holds and the drop list; its pins as mandatory, its
+/// popularity roots, and the live snapshot's versions with their ages.
+pub(crate) fn view_input(
     repository: &CargoRepository,
     requested: &Requested,
+    previous: &[Aged],
+    (roots, list): (&[(String, u64)], Option<&Popularity>),
     entries: &BTreeMap<String, Vec<CrateEntry>>,
     report: &mut Report,
-) -> Result<Vec<Want>, Error> {
+) -> Result<ViewInput, Error> {
     let all: Vec<CrateEntry> = entries.values().flatten().cloned().collect();
     let mut registry = registry(&all, repository.dev_deps)
         .map_err(|error| Error::selection(&repository.id, error))?;
@@ -551,10 +845,13 @@ fn select(
             ));
         }
     }
+    if let Some(list) = list {
+        add_popularity(&mut registry, list, entries.keys().map(String::as_str));
+    }
     let dropped = drop_versions(&registry, &repository.drop);
     // Lockfile entries, exactly: a yanked version too, as Cargo accepts it
     // from a lockfile. `drop` still wins, and says so.
-    let mut versions: BTreeSet<PkgVer<Cargo>> = BTreeSet::new();
+    let mut locked: BTreeSet<PkgVer<Cargo>> = BTreeSet::new();
     let mut missing: Vec<String> = Vec::new();
     for dep in &requested.locked {
         match registry.resolve_mandatory(dep) {
@@ -564,33 +861,107 @@ fn select(
                 info.ver.version_text()
             )),
             Some(info) => {
-                versions.insert(info.ver.clone());
+                locked.insert(info.ver.clone());
             }
             None => missing.push(format!("{} {}", dep.name, dep.req_text())),
         }
     }
-    let outcome = run_plan(&PlanInput {
-        registry,
-        roots: Vec::new(),
-        mandatory: requested.pins.clone(),
-        previous: Vec::new(),
-        drop: dropped,
-        config: PlanConfig::default(),
-        // Phase 2a records no ages: without a previous selection, a new
-        // snapshot or not plans the same.
-        new_snapshot: false,
-    });
-    // A pin or lockfile entry left out is fatal. An unresolvable dependency
-    // deeper in a pin's closure is not: the planner left out the version
-    // that needs it (often an old one, behind a yanked dependency) and its
-    // dependents moved to another, so it is a note.
+    let mut previous_versions = Vec::new();
+    let mut locked_before = Vec::new();
+    for aged in previous {
+        let Some(ver) = PkgVer::<Cargo>::parse(aged.name.clone(), &aged.version) else {
+            continue;
+        };
+        if aged.locked {
+            if !locked.contains(&ver) {
+                locked_before.push((ver, aged.age));
+            }
+        } else {
+            previous_versions.push(PrevVer { ver, age: aged.age });
+        }
+    }
+    let policy = repository
+        .popularity
+        .as_ref()
+        .map_or(agm_plan::VersionPolicy::POPULAR, |view| view.versions);
+    let roots = roots
+        .iter()
+        .filter_map(|(name, score)| {
+            Dep::parse(name.clone(), "*").map(|dep| Root {
+                dep,
+                score: *score,
+                policy,
+            })
+        })
+        .collect();
+    Ok(ViewInput {
+        input: PlanInput {
+            registry,
+            roots,
+            mandatory: requested.pins.clone(),
+            previous: previous_versions,
+            drop: dropped,
+            config: PlanConfig {
+                stick: repository.stick,
+                budget: repository.budget,
+            },
+            new_snapshot: false,
+        },
+        locked,
+        locked_before,
+        missing,
+    })
+}
+
+/// Whether a lockfile entry of the live snapshot that no lockfile names
+/// now stays, as a sticky version does (DESIGN §6.3).
+fn locked_stays(input: &PlanInput<Cargo>, ver: &PkgVer<Cargo>, age: u32) -> bool {
+    let Some(info) = input.registry.get(&ver.name, &ver.version) else {
+        return false;
+    };
+    !input.drop.contains(ver)
+        && (!input.new_snapshot || !info.yanked)
+        && age.saturating_add(u32::from(input.new_snapshot)) < input.config.stick
+}
+
+/// The two plans of a view (decision 40): the one that makes no new
+/// snapshot, then the one that does.
+pub(crate) fn both_plans(view: &mut ViewInput) -> (PlanOutcome<Cargo>, PlanOutcome<Cargo>) {
+    view.input.new_snapshot = false;
+    let now = run_plan(&view.input);
+    view.input.new_snapshot = true;
+    let new = run_plan(&view.input);
+    (now, new)
+}
+
+/// The two plans of a view, and the `.crate` file of every version either
+/// selects (A4, A5, E6).
+///
+/// The holds restrict the registry and the drop list is expanded to
+/// versions, exactly as the planner's input expects. An incomplete closure
+/// is an error: nothing is saved, so `agm plan` never plans a snapshot that
+/// cannot be applied.
+fn select(
+    repository: &CargoRepository,
+    requested: &Requested,
+    previous: &[Aged],
+    popularity: (&[(String, u64)], Option<&Popularity>),
+    entries: &BTreeMap<String, Vec<CrateEntry>>,
+    report: &mut Report,
+) -> Result<Vec<Want>, Error> {
+    let mut view = view_input(repository, requested, previous, popularity, entries, report)?;
+    let (now, new) = both_plans(&mut view);
+    let mut missing = std::mem::take(&mut view.missing);
+    // A pin left out is fatal. An unresolvable dependency deeper in a
+    // pin's closure is not: the planner left out the version that needs it
+    // (often an old one, behind a yanked dependency) and its dependents
+    // moved to another, so it is a note.
     missing.extend(
         requested
             .pins
             .iter()
             .filter(|dep| {
-                !outcome
-                    .selected
+                !new.selected
                     .keys()
                     .any(|ver| ver.name == dep.name && Cargo::req_matches(&dep.req, &ver.version))
             })
@@ -606,29 +977,75 @@ fn select(
              Not selected ({}):\n  {}\nUnresolved ({}):\n  {}",
                 missing.len(),
                 first_few(&missing),
-                outcome.unresolved.len(),
-                first_few(&outcome.unresolved.iter().cloned().collect::<Vec<_>>()),
+                new.unresolved.len(),
+                first_few(&new.unresolved.iter().cloned().collect::<Vec<_>>()),
             ),
         ));
     }
-    for unresolved in &outcome.unresolved {
+    for unresolved in &new.unresolved {
         report.notes.push(format!(
             "{}: left out, unresolvable: {unresolved}",
             repository.id
         ));
     }
-    for conflict in &outcome.conflicts {
+    for conflict in &new.conflicts {
         report
             .failed
             .push(format!("dropped, not selected: {conflict}"));
+    }
+    let fits = new
+        .cut
+        .iter()
+        .filter(|cut| cut.reason == agm_plan::CutReason::DoesNotFit)
+        .count();
+    if fits > 0 {
+        report.notes.push(format!(
+            "{}: {fits} roots do not fit the budget",
+            repository.id
+        ));
+    }
+
+    // Each version, with its age in each plan.
+    let mut aged: BTreeMap<PkgVer<Cargo>, Ages> = BTreeMap::new();
+    for (ver, age) in now.selected {
+        aged.entry(ver).or_default().now = Some(age);
+    }
+    for (ver, age) in new.selected {
+        aged.entry(ver).or_default().new = Some(age);
+    }
+    for ver in &view.locked {
+        aged.insert(
+            ver.clone(),
+            Ages {
+                now: Some(0),
+                new: Some(0),
+                locked: true,
+            },
+        );
+    }
+    for (ver, age) in &view.locked_before {
+        let mut kept = Ages {
+            locked: true,
+            ..Ages::default()
+        };
+        view.input.new_snapshot = false;
+        if locked_stays(&view.input, ver, *age) {
+            kept.now = Some(*age);
+        }
+        view.input.new_snapshot = true;
+        if locked_stays(&view.input, ver, *age) {
+            kept.new = Some(age + 1);
+        }
+        if kept.now.is_some() || kept.new.is_some() {
+            aged.insert(ver.clone(), kept);
+        }
     }
 
     // One `.crate` file per selected version, for the data phase.
     base_url_host(&repository.base_url)
         .map_err(|error| Error::Config(format!("{}: {error}", repository.id)))?;
-    versions.extend(outcome.selected.into_keys());
-    let mut wants = Vec::with_capacity(versions.len());
-    for ver in versions {
+    let mut wants = Vec::with_capacity(aged.len());
+    for (ver, ages) in aged {
         let version = ver.version_text();
         wants.push(Want {
             cksum: checksum(entries, &ver.name, &version)?,
@@ -636,6 +1053,7 @@ fn select(
                 .map_err(|error| Error::Config(format!("{}: {error}", repository.id)))?,
             name: ver.name,
             version,
+            ages,
         });
     }
     Ok(wants)
@@ -695,6 +1113,7 @@ async fn fetch_crates(
         version,
         cksum,
         url,
+        ages,
     } in wants
     {
         report.selected += 1;
@@ -712,6 +1131,7 @@ async fn fetch_crates(
             name: name.clone(),
             version: version.clone(),
             cksum: cksum.clone(),
+            ages: *ages,
         });
     }
     Ok(selected)
@@ -754,19 +1174,57 @@ pub(crate) fn plan(
     online: &Online,
     repository: &CargoRepository,
 ) -> Result<crate::release::Built, Error> {
-    use crate::release::{Built, Planned};
-    let Some((_text, selected)) = read_selection(online, &repository.id)? else {
+    use crate::release::Built;
+    let Some(SelectionDocument { selected, .. }) = read_selection(online, &repository.id)? else {
         return Ok(Built::Skip(format!(
             "{}: nothing synced yet; run `agm sync`",
             repository.id
         )));
     };
-    if selected.is_empty() {
+    // Decision 40: the plan that makes no new snapshot, and the one that
+    // does, which `release::record` takes only if the first is not the live
+    // snapshot; recording it writes its ages.
+    let now: Vec<&Selected> = selected.iter().filter(|s| s.ages.now.is_some()).collect();
+    let new: Vec<&Selected> = selected.iter().filter(|s| s.ages.new.is_some()).collect();
+    if new.is_empty() {
         return Ok(Built::Skip(format!(
             "{}: the selection is empty; nothing to plan",
             repository.id
         )));
     }
+    let mut with_ages = plan_files(online, repository, &new)?;
+    let aged: Vec<Aged> = new
+        .iter()
+        .map(|selected| Aged {
+            name: selected.name.clone(),
+            version: selected.version.clone(),
+            age: selected.ages.new.unwrap_or(0),
+            locked: selected.ages.locked,
+        })
+        .collect();
+    let path = online.ages_path(&repository.id);
+    let id = repository.id.clone();
+    with_ages.recorded = Some(Box::new(move |_seq, root| {
+        let text = ages_text(&id, root, &aged)?;
+        agm_core::fsio::write_atomic(&path, text.as_bytes())
+            .map_err(|error| Error::io(format!("writing {}", path.display()), error))
+    }));
+    if now.is_empty() {
+        return Ok(Built::Go(with_ages));
+    }
+    let mut as_is = plan_files(online, repository, &now)?;
+    as_is.instead = Some(Box::new(with_ages));
+    Ok(Built::Go(as_is))
+}
+
+/// The files of a snapshot of `selected`, from the fetch index, ready to
+/// be recorded (A6).
+fn plan_files(
+    online: &Online,
+    repository: &CargoRepository,
+    selected: &[&Selected],
+) -> Result<crate::release::Planned, Error> {
+    use crate::release::Planned;
     let entries: Vec<CrateEntry> = selected
         .iter()
         .map(|selected| CrateEntry {
@@ -830,7 +1288,7 @@ pub(crate) fn plan(
             size,
         });
     }
-    Ok(Built::Go(Planned {
+    Ok(Planned {
         upstream_point: upstream_point(&files),
         files,
         note: match &names {
@@ -848,7 +1306,9 @@ pub(crate) fn plan(
             upstream: repository.upstream.clone(),
             suites: Vec::new(),
         }),
-    }))
+        instead: None,
+        recorded: None,
+    })
 }
 
 /// The upstream point of a cargo snapshot: the hash of its file list.
@@ -868,91 +1328,136 @@ fn upstream_point(files: &[agm_core::build::SnapshotFile]) -> String {
     Hash::of(text.as_bytes()).to_hex()
 }
 
-/// The selection document of `repository`, with its text.
+/// A selection document, as read: its versions, and the crates whose index
+/// files the view's closure read.
+struct SelectionDocument {
+    selected: Vec<Selected>,
+    index: Vec<String>,
+}
+
+/// The selection document of `repository`, when the sync has written one.
 ///
-/// Strict like every document: the format tag, the repository and one
-/// object per crate, with `name`, `version` and `cksum`.
-fn read_selection(
-    online: &Online,
-    repository: &str,
-) -> Result<Option<(String, Vec<Selected>)>, Error> {
+/// Strict like every document: the format tag, the repository, one object
+/// per crate with `name`, `version`, `cksum` and its ages, and the index
+/// names. A `cargo-selection/1` document, from before E6, has no ages: its
+/// versions are read as chosen in both plans.
+fn read_selection(online: &Online, repository: &str) -> Result<Option<SelectionDocument>, Error> {
     let path = online.selection_path(repository);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(Error::io(format!("reading {}", path.display()), error)),
     };
-    let value = cjson::from_cjson(&text)
-        .map_err(|error| Error::state(path.display().to_string(), error))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| Error::state(path.display().to_string(), "not a selection"))?;
-    for key in object.keys() {
-        if !["agm", "repository", "crates"].contains(&key.as_str()) {
-            return Err(Error::state(
-                path.display().to_string(),
-                format!("unknown field {key:?}"),
-            ));
-        }
+    parse_selection(&text, repository)
+        .map(Some)
+        .map_err(|error| Error::state(path.display().to_string(), error))
+}
+
+/// [`read_selection`]'s parse.
+fn parse_selection(text: &str, repository: &str) -> Result<SelectionDocument, String> {
+    let value = cjson::from_cjson(text).map_err(|error| error.to_string())?;
+    let object = value.as_object().ok_or("not a selection")?;
+    if let Some(key) = object
+        .keys()
+        .find(|key| !["agm", "repository", "crates", "index"].contains(&key.as_str()))
+    {
+        return Err(format!("unknown field {key:?}"));
     }
-    let string = |field: &str| -> Result<String, Error> {
+    let string = |field: &str| {
         object
             .get(field)
             .and_then(serde_json::Value::as_str)
-            .map(ToString::to_string)
-            .ok_or_else(|| Error::state(path.display().to_string(), format!("{field} is missing")))
+            .ok_or_else(|| format!("{field} is missing"))
     };
-    if string("agm")? != SELECTION_FORMAT {
-        return Err(Error::state(
-            path.display().to_string(),
-            format!("not a {SELECTION_FORMAT}"),
-        ));
+    let format = string("agm")?;
+    if format != SELECTION_FORMAT && format != SELECTION_FORMAT_1 {
+        return Err(format!("not a {SELECTION_FORMAT}"));
     }
+    let second = format == SELECTION_FORMAT;
     if string("repository")? != repository {
-        return Err(Error::state(
-            path.display().to_string(),
-            "the selection of another repository",
-        ));
+        return Err("the selection of another repository".to_string());
     }
     let crates = object
         .get("crates")
         .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| Error::state(path.display().to_string(), "crates is missing"))?;
-    let mut selected = Vec::with_capacity(crates.len());
-    for (index, entry) in crates.iter().enumerate() {
-        let object = entry.as_object().ok_or_else(|| {
-            Error::state(
-                path.display().to_string(),
-                format!("crates[{index}] is not an object"),
-            )
-        })?;
-        for key in object.keys() {
-            if !["name", "version", "cksum"].contains(&key.as_str()) {
-                return Err(Error::state(
-                    path.display().to_string(),
-                    format!("crates[{index}] has an unknown field {key:?}"),
-                ));
-            }
-        }
-        let field = |name: &str| -> Result<String, Error> {
-            object
-                .get(name)
-                .and_then(serde_json::Value::as_str)
-                .map(ToString::to_string)
-                .ok_or_else(|| {
-                    Error::state(
-                        path.display().to_string(),
-                        format!("crates[{index}].{name} is missing"),
-                    )
-                })
-        };
-        selected.push(Selected {
-            name: field("name")?,
-            version: field("version")?,
-            cksum: field("cksum")?,
-        });
+        .ok_or("crates is missing")?;
+    let selected = crates
+        .iter()
+        .enumerate()
+        .map(|(at, entry)| {
+            selected_entry(entry, second).map_err(|error| format!("crates[{at}]{error}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let index = match object.get("index") {
+        None if !second => Vec::new(),
+        None => return Err("index is missing".to_string()),
+        Some(value) => value
+            .as_array()
+            .and_then(|names| {
+                names
+                    .iter()
+                    .map(|name| name.as_str().map(ToString::to_string))
+                    .collect::<Option<Vec<String>>>()
+            })
+            .ok_or("index is not a list of names")?,
+    };
+    Ok(SelectionDocument { selected, index })
+}
+
+/// One `crates` entry of a selection document; errors start with the
+/// field, after the entry's place.
+fn selected_entry(entry: &serde_json::Value, second: bool) -> Result<Selected, String> {
+    let object = entry.as_object().ok_or(" is not an object")?;
+    let known: &[&str] = if second {
+        &["name", "version", "cksum", "age", "new_age", "locked"]
+    } else {
+        &["name", "version", "cksum"]
+    };
+    if let Some(key) = object.keys().find(|key| !known.contains(&key.as_str())) {
+        return Err(format!(" has an unknown field {key:?}"));
     }
-    Ok(Some((text, selected)))
+    let field = |name: &str| {
+        object
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(ToString::to_string)
+            .ok_or_else(|| format!(".{name} is missing"))
+    };
+    let age = |name: &str| match object.get(name) {
+        None => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .and_then(|age| u32::try_from(age).ok())
+            .map(Some)
+            .ok_or_else(|| format!(".{name} is not an age")),
+    };
+    let ages = if second {
+        let ages = Ages {
+            now: age("age")?,
+            new: age("new_age")?,
+            locked: match object.get("locked") {
+                None => false,
+                Some(serde_json::Value::Bool(true)) => true,
+                Some(_) => return Err(".locked is only ever true".to_string()),
+            },
+        };
+        if ages.now.is_none() && ages.new.is_none() {
+            return Err(" is in neither plan".to_string());
+        }
+        ages
+    } else {
+        Ages {
+            now: Some(0),
+            new: Some(0),
+            locked: false,
+        }
+    };
+    Ok(Selected {
+        name: field("name")?,
+        version: field("version")?,
+        cksum: field("cksum")?,
+        ages,
+    })
 }
 
 /// Whether the `.crate` file at `url` is in the store under its index
@@ -1046,16 +1551,32 @@ fn stored(online: &Online, index: &FetchIndex, url: &str) -> Result<String, Erro
 /// one.
 ///
 /// The sync follows exactly what the planner will select, so it fetches
-/// exactly the closure (A5).
+/// exactly the closure (A5). An exact requirement with only a yanked match
+/// resolves to it: the live snapshot's yanked versions stay sticky until
+/// the next new snapshot (decision 40), so their closures are read.
 fn resolve<'a>(
     entries: &'a [CrateEntry],
     req: &<Cargo as Ecosystem>::Req,
     hold: Option<&Dep<Cargo>>,
     drop: &[String],
 ) -> Option<&'a CrateEntry> {
+    resolve_among(entries, req, hold, drop, false).or_else(|| {
+        Cargo::exact_pin(req).and_then(|_| resolve_among(entries, req, hold, drop, true))
+    })
+}
+
+/// [`resolve`] among the versions that are not yanked, or among all of
+/// them.
+fn resolve_among<'a>(
+    entries: &'a [CrateEntry],
+    req: &<Cargo as Ecosystem>::Req,
+    hold: Option<&Dep<Cargo>>,
+    drop: &[String],
+    yanked: bool,
+) -> Option<&'a CrateEntry> {
     entries
         .iter()
-        .filter(|entry| !entry.yanked)
+        .filter(|entry| yanked || !entry.yanked)
         .filter(|entry| !drop.iter().any(|name| name == &entry.name))
         .filter(|entry| {
             Cargo::parse_version(&entry.version)
@@ -1115,7 +1636,7 @@ fn mandatory(online: &Online, repository: &CargoRepository) -> Result<Requested,
 /// and lockfile entries, each exactly as named. A lockfile is already
 /// Cargo's resolution of its project, on every target and with the
 /// features it enables, so its entries need no closure of their own.
-struct Requested {
+pub(crate) struct Requested {
     /// `name@requirement` pins, closed over all their dependencies.
     pins: Vec<Dep<Cargo>>,
     /// Lockfile entries, `=version` each, taken alone.
@@ -1491,10 +2012,157 @@ pub(crate) struct Selected {
     pub version: String,
     /// The index `cksum` of its `.crate` file.
     pub cksum: String,
+    /// Its age in each of the two plans (decision 40).
+    pub ages: Ages,
 }
 
-/// The format tag of a selection document.
-pub(crate) const SELECTION_FORMAT: &str = "cargo-selection/1";
+/// The format tag of a selection document (E6: the ages of each plan, and
+/// the crates whose index files the closure read).
+pub(crate) const SELECTION_FORMAT: &str = "cargo-selection/2";
+
+/// The selection format before E6: no ages, read as a selection whose
+/// versions are all chosen.
+const SELECTION_FORMAT_1: &str = "cargo-selection/1";
+
+/// The format tag of an ages document (decision 40, E6).
+pub(crate) const AGES_FORMAT: &str = "cargo-ages/1";
+
+/// A version of a live snapshot, with its age: the number of new snapshots
+/// since it was last chosen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Aged {
+    /// The crate name.
+    pub name: String,
+    /// The exact version.
+    pub version: String,
+    /// New snapshots since it was last chosen.
+    pub age: u32,
+    /// Whether a lockfile named it: then it stays exactly, without a
+    /// closure.
+    pub locked: bool,
+}
+
+/// The ages of the live snapshot of `repository` (decision 40): empty when
+/// none were recorded, or when they are of another snapshot than the live
+/// one, which only a history rewritten by hand gives.
+///
+/// # Errors
+/// Returns an error when the document or the history cannot be read.
+pub(crate) fn live_ages(online: &Online, repository: &CargoRepository) -> Result<Vec<Aged>, Error> {
+    let path = online.ages_path(&repository.id);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(Error::io(format!("reading {}", path.display()), error)),
+    };
+    let (root, crates) = parse_ages(&text, &repository.id)
+        .map_err(|error| Error::state(path.display().to_string(), error))?;
+    let live = online
+        .store
+        .snapshots(&repository.id)?
+        .and_then(|history| history.latest().map(|snapshot| snapshot.root.to_hex()));
+    Ok(if live.as_deref() == Some(root.as_str()) {
+        crates
+    } else {
+        Vec::new()
+    })
+}
+
+/// An ages document, strictly: its root and its versions.
+fn parse_ages(text: &str, repository: &str) -> Result<(String, Vec<Aged>), String> {
+    let value = cjson::from_cjson(text).map_err(|error| error.to_string())?;
+    let object = value.as_object().ok_or("not an ages document")?;
+    if let Some(key) = object
+        .keys()
+        .find(|key| !["agm", "repository", "root", "crates"].contains(&key.as_str()))
+    {
+        return Err(format!("unknown field {key:?}"));
+    }
+    let string = |field: &str| {
+        object
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("{field} is missing"))
+    };
+    if string("agm")? != AGES_FORMAT {
+        return Err(format!("not a {AGES_FORMAT}"));
+    }
+    if string("repository")? != repository {
+        return Err("the ages of another repository".to_string());
+    }
+    let root = string("root")?.to_string();
+    Hash::from_hex(&root).map_err(|_| "root is not a hash".to_string())?;
+    let entries = object
+        .get("crates")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("crates is missing")?;
+    let mut crates = Vec::with_capacity(entries.len());
+    for (at, entry) in entries.iter().enumerate() {
+        let entry = entry
+            .as_object()
+            .ok_or_else(|| format!("crates[{at}] is not an object"))?;
+        if let Some(key) = entry
+            .keys()
+            .find(|key| !["name", "version", "age", "locked"].contains(&key.as_str()))
+        {
+            return Err(format!("crates[{at}] has an unknown field {key:?}"));
+        }
+        let text = |field: &str| {
+            entry
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .map(ToString::to_string)
+                .ok_or_else(|| format!("crates[{at}].{field} is missing"))
+        };
+        let age = entry
+            .get("age")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|age| u32::try_from(age).ok())
+            .ok_or_else(|| format!("crates[{at}].age is missing or too large"))?;
+        let locked = match entry.get("locked") {
+            None => false,
+            Some(serde_json::Value::Bool(true)) => true,
+            Some(_) => return Err(format!("crates[{at}].locked is only ever true")),
+        };
+        crates.push(Aged {
+            name: text("name")?,
+            version: text("version")?,
+            age,
+            locked,
+        });
+    }
+    Ok((root, crates))
+}
+
+/// The text of an ages document: `crates` sorted by name and version, and
+/// `locked` only when true.
+fn ages_text(repository: &str, root: Hash, crates: &[Aged]) -> Result<String, Error> {
+    let mut sorted: Vec<&Aged> = crates.iter().collect();
+    sorted.sort_by(|left, right| {
+        (left.name.as_str(), left.version.as_str())
+            .cmp(&(right.name.as_str(), right.version.as_str()))
+    });
+    let crates: Vec<serde_json::Value> = sorted
+        .into_iter()
+        .map(|aged| {
+            let mut object = serde_json::Map::new();
+            object.insert("name".to_string(), aged.name.clone().into());
+            object.insert("version".to_string(), aged.version.clone().into());
+            object.insert("age".to_string(), aged.age.into());
+            if aged.locked {
+                object.insert("locked".to_string(), true.into());
+            }
+            serde_json::Value::Object(object)
+        })
+        .collect();
+    let document = serde_json::json!({
+        "agm": AGES_FORMAT,
+        "repository": repository,
+        "root": root.to_hex(),
+        "crates": crates,
+    });
+    cjson::to_cjson(&document).map_err(|error| Error::state(repository, error))
+}
 
 /// Write the selection of `repository` for `agm plan` (A6).
 ///
@@ -1505,6 +2173,7 @@ fn save_selection(
     online: &Online,
     repository: &str,
     selected: &mut [Selected],
+    index: &[String],
 ) -> Result<(), Error> {
     selected.sort_by(|left, right| {
         left.name
@@ -1539,10 +2208,23 @@ fn save_selection(
                         "cksum".to_string(),
                         serde_json::Value::String(selected.cksum.clone()),
                     );
+                    if let Some(age) = selected.ages.now {
+                        object.insert("age".to_string(), age.into());
+                    }
+                    if let Some(age) = selected.ages.new {
+                        object.insert("new_age".to_string(), age.into());
+                    }
+                    if selected.ages.locked {
+                        object.insert("locked".to_string(), true.into());
+                    }
                     serde_json::Value::Object(object)
                 })
                 .collect(),
         ),
+    );
+    object.insert(
+        "index".to_string(),
+        serde_json::Value::Array(index.iter().cloned().map(Into::into).collect()),
     );
     let text = cjson::to_cjson(&serde_json::Value::Object(object))
         .map_err(|error| Error::state(repository, error))?;

@@ -63,6 +63,21 @@ pub(crate) trait UpstreamSync {
     /// # Errors
     /// Returns an error when a state file or the store cannot be read.
     fn plan(&self, online: &Online, view: &str) -> Result<Built, Error>;
+
+    /// The planner's report of the view `view` (`agm plan --dry-run`), or
+    /// why `package` is in or out (`--explain`), from what the syncs
+    /// saved (DESIGN §6); `None` for a kind without a planner.
+    ///
+    /// # Errors
+    /// Returns an error when a state file or the store cannot be read.
+    fn explain(
+        &self,
+        _online: &Online,
+        _view: &str,
+        _package: Option<&str>,
+    ) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
 }
 
 /// What the data phase still needs.

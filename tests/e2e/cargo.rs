@@ -177,7 +177,7 @@ fn a_cargo_sync_leaves_out_what_a_yanked_dependency_breaks() {
     );
     let selection = selection.unwrap();
     assert!(
-        selection.contains("\"name\":\"b\",\"version\":\"1.0.0\""),
+        selected_in(&selection).contains(&("b".to_string(), "1.0.0".to_string())),
         "{selection}"
     );
     assert!(!selection.contains("1.1.0"), "{selection}");
@@ -297,14 +297,16 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
     );
     // The selection document names the four selected versions.
     let selection = fs::read_to_string(online.selection_path("crates-io")).unwrap();
-    for needle in [
-        "\"name\":\"syn\",\"version\":\"3.0.10\"",
-        "\"name\":\"proc-macro2\",\"version\":\"1.0.107\"",
-        "\"name\":\"quote\",\"version\":\"1.0.47\"",
-        "\"name\":\"unicode-ident\",\"version\":\"1.0.27\"",
-    ] {
-        assert!(selection.contains(needle), "{needle}: {selection}");
-    }
+    assert_eq!(
+        selected_in(&selection),
+        [
+            ("proc-macro2", "1.0.107"),
+            ("quote", "1.0.47"),
+            ("syn", "3.0.10"),
+            ("unicode-ident", "1.0.27"),
+        ]
+        .map(|(name, version)| (name.to_string(), version.to_string()))
+    );
 
     // A second sync asks for the index files with validators and changes
     // nothing, and finds the crates in the store by their cksum without
@@ -407,7 +409,13 @@ fn a_popularity_view_makes_the_sync_read_the_popularity_list() {
     // With roots, the dump is read again at the same time, for the list.
     fs::write(
         online_dir.join(CONFIG_FILE),
-        format!("{explicit}roots = [{{ rank = \"recent\", top = 3 }}]\n"),
+        // Of the dump's crates, the fake upstream serves syn only, and one
+        // version of it: the others are no roots here.
+        format!(
+            "{explicit}roots = [{{ rank = \"recent\", top = 10 }}]\n\
+             exclude = [\"serde\", \"gone\", \"tiny\"]\n\
+             versions = {{ policy = \"latest\" }}\n"
+        ),
     )
     .unwrap();
     let online = Online::open(&online_dir).unwrap();
@@ -875,6 +883,22 @@ fn without_a_dump_the_names_come_from_the_index_files() {
         std::str::from_utf8(&names).unwrap(),
         "proc-macro2\nquote\nsyn\nunicode-ident\n"
     );
+}
+
+/// The versions a selection document lists, in its order.
+pub(super) fn selected_in(selection: &str) -> Vec<(String, String)> {
+    let document: serde_json::Value = serde_json::from_str(selection).expect("a selection");
+    document["crates"]
+        .as_array()
+        .expect("crates")
+        .iter()
+        .map(|entry| {
+            (
+                entry["name"].as_str().expect("a name").to_string(),
+                entry["version"].as_str().expect("a version").to_string(),
+            )
+        })
+        .collect()
 }
 
 /// The bytes of the file at snapshot path `path` in the snapshot `root`.

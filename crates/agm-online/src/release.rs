@@ -59,6 +59,31 @@ pub(crate) fn plan_upstreams(
     Ok(lines)
 }
 
+/// `agm plan --dry-run` and `--explain`: the planner's report of each
+/// view, or why `package` is in or out of each, for the plan that makes a
+/// new snapshot; nothing is recorded (DESIGN §6). A view whose kind has no
+/// planner says so.
+///
+/// # Errors
+/// As [`plan`].
+pub fn dry_run(online: &Online, package: Option<&str>) -> Result<Vec<String>, Error> {
+    let upstreams = Upstreams::of(&online.config);
+    let mut views: Vec<_> = upstreams.views.iter().collect();
+    views.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut lines = Vec::new();
+    for view in views {
+        let id = view.id.as_str();
+        match upstreams.upstreams[view.upstream].explain(online, id, package)? {
+            Some(text) => {
+                lines.push(format!("{id}:"));
+                lines.extend(text.lines().map(|line| format!("  {line}")));
+            }
+            None => lines.push(format!("{id}: its kind has no planner report")),
+        }
+    }
+    Ok(lines)
+}
+
 /// What a repository's planner produced.
 pub enum Built {
     /// Nothing to plan, with the line that says why.
@@ -80,7 +105,18 @@ pub struct Planned {
     /// The upstream, when the repository is a view of another (decision
     /// 38, protocol §3.1); apt always names it, with its suites (B7).
     pub view: Option<agm_core::root::View>,
+    /// The plan to record instead when these files are not the live
+    /// snapshot's (decision 40): these are the plan that makes no new
+    /// snapshot, `instead` the one that does, with its versions aged. A
+    /// kind without ages leaves it out.
+    pub instead: Option<Box<Planned>>,
+    /// What to do once this plan is recorded as a new snapshot, given its
+    /// sequence number and root: a cargo view writes its ages.
+    pub recorded: Option<Recorded>,
 }
+
+/// The step that follows the recording of a new snapshot.
+pub type Recorded = Box<dyn FnOnce(u64, Hash) -> Result<(), Error>>;
 
 /// Record the planned snapshot of `id`, or say that nothing changed.
 ///
@@ -99,29 +135,30 @@ pub fn record(
         .unwrap_or_else(|| History::new(id));
     let latest = history.latest().cloned();
     let seq = latest.as_ref().map_or(1, |snapshot| snapshot.seq + 1);
-    let root = build_snapshot(
-        &online.store,
-        &SnapshotSpec {
-            repository: id.to_string(),
-            kind: planned.kind,
+    let mut planned = planned;
+    let mut root = build(
+        online,
+        reference_time,
+        id,
+        seq,
+        latest.as_ref(),
+        &mut planned,
+    )?;
+    let mut unchanged = same_tree(online, latest.as_ref(), root)?;
+    // Decision 40: only a new snapshot ages, so the plan that ages is
+    // recorded only when the one that does not would make a new snapshot.
+    if !unchanged && let Some(instead) = planned.instead.take() {
+        planned = *instead;
+        root = build(
+            online,
+            reference_time,
+            id,
             seq,
-            created: reference_time.to_string(),
-            upstream_point: planned.upstream_point,
-            parent: latest.as_ref().map(|snapshot| snapshot.root),
-            files: planned.files,
-            view: planned.view.clone(),
-        },
-    )
-    .map_err(|error| Error::plan(id, error))?;
-    let unchanged = match &latest {
-        // A new upstream is a new snapshot, even over the same tree: the
-        // site checks it (B20).
-        Some(snapshot) => {
-            let (before, now) = (root_of(online, snapshot.root)?, root_of(online, root)?);
-            before.tree == now.tree && before.view == now.view
-        }
-        None => false,
-    };
+            latest.as_ref(),
+            &mut planned,
+        )?;
+        unchanged = same_tree(online, latest.as_ref(), root)?;
+    }
     if unchanged {
         let seq = latest.map_or(0, |snapshot| snapshot.seq);
         return Ok(format!("{id}: unchanged at #{seq}{}", planned.note));
@@ -136,7 +173,76 @@ pub fn record(
     let mut txn = online.store.begin_write()?;
     txn.put_snapshots(&history)?;
     txn.commit()?;
+    if let Some(recorded) = planned.recorded.take() {
+        recorded(seq, root)?;
+    }
     Ok(format!("{id}: #{seq} {root}{}", planned.note))
+}
+
+/// Whether `planned` would leave the live snapshot of `id` as it is: then
+/// `agm plan` records nothing (decision 40). Its nodes are built in the
+/// store, as `agm plan` builds them; nothing is recorded.
+///
+/// # Errors
+/// As [`record`].
+pub(crate) fn is_live(
+    online: &Online,
+    reference_time: &str,
+    id: &str,
+    mut planned: Planned,
+) -> Result<bool, Error> {
+    let latest = online
+        .store
+        .snapshots(id)?
+        .and_then(|history| history.latest().cloned());
+    let seq = latest.as_ref().map_or(1, |snapshot| snapshot.seq + 1);
+    let root = build(
+        online,
+        reference_time,
+        id,
+        seq,
+        latest.as_ref(),
+        &mut planned,
+    )?;
+    same_tree(online, latest.as_ref(), root)
+}
+
+/// The root of `planned` as snapshot `seq` of `id`, built in the store.
+fn build(
+    online: &Online,
+    reference_time: &str,
+    id: &str,
+    seq: u64,
+    latest: Option<&Snapshot>,
+    planned: &mut Planned,
+) -> Result<Hash, Error> {
+    build_snapshot(
+        &online.store,
+        &SnapshotSpec {
+            repository: id.to_string(),
+            kind: planned.kind,
+            seq,
+            created: reference_time.to_string(),
+            upstream_point: planned.upstream_point.clone(),
+            parent: latest.map(|snapshot| snapshot.root),
+            files: std::mem::take(&mut planned.files),
+            view: planned.view.clone(),
+        },
+    )
+    .map_err(|error| Error::plan(id, error))
+}
+
+/// Whether `root` has the tree and view of the live snapshot `latest`.
+/// A new upstream is a new snapshot, even over the same tree: the site
+/// checks it (B20).
+fn same_tree(online: &Online, latest: Option<&Snapshot>, root: Hash) -> Result<bool, Error> {
+    match latest {
+        Some(snapshot) => {
+            let (before, now) = (root_of(online, snapshot.root)?, root_of(online, root)?);
+            Ok(before.tree == now.tree && before.view == now.view)
+        }
+        None => Ok(false),
+    }
 }
 
 /// The root document `root`.

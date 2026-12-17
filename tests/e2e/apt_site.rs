@@ -58,6 +58,8 @@ fn an_apt_site_serves_a_dropped_deb_while_the_root_that_had_it_is_kept() {
                     upstream: "deb".to_string(),
                     suites: vec![format!("https://{host}/{dists}")],
                 }),
+                instead: None,
+                recorded: None,
             },
         )
         .unwrap();

@@ -329,6 +329,20 @@ impl<E: Ecosystem> Registry<E> {
         self.get(&dep.name, &pinned)
     }
 
+    /// Set the size of every version `ver` names (the index gives none;
+    /// the popularity list does, E6). Returns whether one was found.
+    pub fn set_size(&mut self, ver: &PkgVer<E>, size: u64) -> bool {
+        let Some(versions) = self.map.get_mut(&ver.name) else {
+            return false;
+        };
+        let mut found = false;
+        for info in versions.iter_mut().filter(|info| info.ver == *ver) {
+            info.size = size;
+            found = true;
+        }
+        found
+    }
+
     /// Record a version's recent (90-day) download count, which
     /// [`VersionPolicy::CoverRecent`] uses.
     pub fn set_recent_downloads(&mut self, ver: PkgVer<E>, downloads: u64) {

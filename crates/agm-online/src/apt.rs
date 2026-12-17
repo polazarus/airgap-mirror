@@ -1390,6 +1390,8 @@ pub(crate) fn plan(
             upstream: repository.upstream.clone(),
             suites: agm_src_apt::served_suites(&suites),
         }),
+        instead: None,
+        recorded: None,
     }))
 }
 

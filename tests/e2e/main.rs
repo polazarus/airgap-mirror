@@ -37,6 +37,7 @@ mod apt_site;
 mod bench;
 mod cargo;
 mod landing;
+mod popularity;
 mod releases;
 mod scale;
 mod serving;

@@ -35,7 +35,14 @@ impl Online {
             .map_err(|error| Error::io(format!("reading {}", path.display()), error))?;
         let config = Config::parse(&text)
             .map_err(|error| Error::Config(format!("{}: {error}", path.display())))?;
-        for sub in ["fetch-index", "names", "releases", "selection", "tmp"] {
+        for sub in [
+            "ages",
+            "fetch-index",
+            "names",
+            "releases",
+            "selection",
+            "tmp",
+        ] {
             fs::create_dir_all(dir.join(sub)).map_err(|error| {
                 Error::io(format!("creating {}", dir.join(sub).display()), error)
             })?;
@@ -86,7 +93,15 @@ impl Online {
             .join(format!("{repository}.json"))
     }
 
-    /// The path of the names document of a cargo upstream (A7, decision 38).
+    /// The path of the ages document of a cargo repository: the age of
+    /// every version of its live snapshot (decision 40, E6).
+    #[must_use]
+    pub(crate) fn ages_path(&self, repository: &str) -> PathBuf {
+        self.dir.join("ages").join(format!("{repository}.json"))
+    }
+
+    /// The path of the names document of a cargo upstream, with its
+    /// popularity list (A7, decision 38, E5).
     #[must_use]
     pub(crate) fn names_path(&self, upstream: &str) -> PathBuf {
         self.dir.join("names").join(format!("{upstream}.json"))
