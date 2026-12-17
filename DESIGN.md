@@ -325,6 +325,16 @@ loop:
 
 Dependencies are shared, so marginal cost falls as the set grows. A root whose closure doesn't fit is skipped whole, never added partly.
 
+**At the scale of the whole registry (E10).** A popularity view has tens of thousands of roots, and with optional dependencies followed a closure runs to thousands of versions. So `plan` works on a numbered graph, built once per run:
+
+- every version of the registry gets a `u32`, in name then version order, so the numbering depends only on the input;
+- a dependency is resolved once per distinct name and requirement, and a version's edges only when it is first reached;
+- whether a version is **alive** (every required dependency resolves, transitively, §7.3) does not depend on where it is reached from, so it is settled once: an expansion reaches everything new from a seed, through optional edges too, marks the versions with a failing required edge dead, and spreads that back along required edges. What an earlier expansion reached is settled already and none of its edges lead into the new versions, so one backward pass suffices;
+- a closure is then plain reachability through alive versions (an optional edge to a dead or missing one is left out, §7.3), kept as a sorted `Vec<u32>`, one per root;
+- the budget loop keeps, per candidate, its closure, how much of it is unselected and what that costs; the selection is a bitset over numbers, and a list per number of the candidates that hold it says which ones a take touches. A candidate is pushed again once per take, however many of its versions the take covered.
+
+The straightforward closure stays in the tests as the reference the graph is checked against, on random graphs with cycles, optional, missing, yanked and dropped dependencies.
+
 - **One budget per repository:** the size of one snapshot. Mandatory entries may exceed it; the report says so.
 - **No transfer budget:** a transition always carries everything its result needs, since cutting it per disk would leave sites with different contents and bring back site state. A transition bigger than one medium is split across volumes (carry transitions, protocol §5.3), filled in priority order: requests, pins and lockfiles, updates (security fixes), new roots.
 
@@ -685,6 +695,8 @@ keep_catchups      = false    # protocol §4.0
 | store database | `redb` | pure Rust, 3 crates in total, transactional, single file; readers never block the writer, so serving continues during import. Small blobs and all metadata (§3.1). SQLite was ruled out: `rusqlite` bundles C code (15 crates). |
 
 The only external runtime dependency is `git`, plus `xorriso` if ISO images are produced by `agm` itself.
+
+**Considered and not taken.** `salsa` (incremental queries, as in rust-analyzer), for the planner (2026-12-17, E10). It pays off in a long-lived process whose inputs change a little at a time; `agm` plans in a command that starts and ends, and salsa keeps nothing across runs. It memoizes every query result, which is the planner's memory problem, not its cure; closures over a dependency graph with cycles are its hardest case; and it brings a sizeable tree of crates for about a hundred lines of our own. Its two useful ideas, interning (versions as `u32`) and computing once per run, are in §6.2. If planning across runs ever needs to be incremental, a cache of settled closures keyed by the digest of the index state does it deterministically.
 
 ### 11.2 Workspace layout
 
@@ -1076,7 +1088,27 @@ Whichever phase first brings content a site wants (2a or 2b). These were done fo
 | top 20,000 | `latest-per-major`, `max = 2` | 7.67 GB | 43,509 versions of 20,113 crates, 9.29 GB | 580 |
 | top 20,000 | `latest-per-major`, `max = 3` | 10.48 GB | 57,608 versions of 20,212 crates, 12.28 GB | 639 |
 
-*With optional dependencies followed, measured so far: top 1,000 `latest` 2,853 versions of 1,924 crates, 0.45 GB, none cut; `max = 2` 3,894 versions, 0.58 GB; `max = 3` 4,623 versions, 0.69 GB; top 5,000 `latest` 11,367 versions of 6,920 crates, 2.05 GB, 33 cut (as many as with required ones only: optional dependencies no longer cut anything), in 170 s. The top 5,000 with `latest-per-major` and the top 20,000 were killed for memory on this machine (7.7 GB, no swap): the planner keeps a full closure per root, every version cloned into it, and closures through optional edges run to thousands of versions. Required ones only, the top 20,000 peaked at 2.3 GB. Making the closures compact comes before the rest of the table and the proposal (E10). The roots cut with required dependencies only are cut by a required dependency with no usable version (only pre-releases, or all yanked).*
+*With optional dependencies followed (E10, the numbered graph of §6.2; the same machine, the same inputs; `% downloads` is the share of all 90-day downloads of the dump that went to the selected versions):*
+
+| Roots | Policy | Roots alone | Selected | Roots cut | Optional left out | % downloads |
+|---|---|---|---|---|---|---|
+| top 1,000 | `latest` | 0.13 GB | 2,853 versions of 1,924 crates, 0.45 GB | 0 | 2 | 45.5 |
+| top 1,000 | `latest-per-major`, `max = 2` | 0.26 GB | 3,894 versions of 2,083 crates, 0.58 GB | 2 | 4 | 48.9 |
+| top 1,000 | `latest-per-major`, `max = 3` | 0.36 GB | 4,623 versions of 2,133 crates, 0.69 GB | 8 | 7 | 49.9 |
+| top 1,000 | `cover-recent` 80 %, `max = 4` | 0.44 GB | 4,639 versions of 1,939 crates, 0.77 GB | 0 | 2 | 68.8 |
+| top 1,000 | `cover-recent` 90 %, `max = 8` | 0.82 GB | 6,549 versions of 1,965 crates, 1.15 GB | 0 | 2 | 75.8 |
+| top 5,000 | `latest` | 0.85 GB | 11,367 versions of 6,920 crates, 2.05 GB | 33 | 9 | 57.1 |
+| top 5,000 | `latest-per-major`, `max = 2` | 1.58 GB | 16,138 versions of 7,131 crates, 3.01 GB | 44 | 16 | 59.2 |
+| top 5,000 | `latest-per-major`, `max = 3` | 2.19 GB | 20,402 versions of 7,269 crates, 3.68 GB | 65 | 29 | 60.2 |
+| top 5,000 | `cover-recent` 80 %, `max = 4` | 2.75 GB | 20,437 versions of 6,967 crates, 4.07 GB | 41 | 15 | 81.6 |
+| top 5,000 | `cover-recent` 90 %, `max = 8` | 4.77 GB | 30,106 versions of 7,032 crates, 6.20 GB | 48 | 21 | 88.9 |
+| top 20,000 | `latest` | 4.33 GB | 35,471 versions of 21,816 crates, 7.69 GB | 523 | 427 | 64.9 |
+| top 20,000 | `latest-per-major`, `max = 2` | 7.67 GB | 53,402 versions of 22,056 crates, 11.47 GB | 580 | 809 | 67.2 |
+| top 20,000 | `latest-per-major`, `max = 3` | 10.48 GB | 67,643 versions of 22,230 crates, 14.48 GB | 639 | 880 | 67.9 |
+| top 20,000 | `cover-recent` 80 %, `max = 4` | 12.75 GB | 70,414 versions of 21,890 crates, 16.54 GB | 564 | 838 | 85.7 |
+| top 20,000 | `cover-recent` 90 %, `max = 8` | 21.47 GB | 104,838 versions of 21,992 crates, 25.58 GB | 615 | 1,357 | 91.8 |
+
+*Every row also measured before E10 gives the same figures. Reading the index files and planning, a row takes 4 s at the top 1,000, 21–28 s at the top 5,000 and 83–119 s at the top 20,000; the whole test peaks at 3.7 GB (VmHWM), the parsed popularity list and the loaded index files included. Downloads go largely to older patch releases that lockfiles hold, so policies that keep only the newest version of each line stop near two thirds of the downloads however many roots they take, and `cover-recent` reaches more of them for less: the top 5,000 at 80 % cover more than the top 20,000 with any `latest` policy, in about a third of the space. The roots cut are cut by a required dependency with no usable version (only pre-releases, or all yanked); optional dependencies cut nothing since E3.*
 
 The cargo part of this phase is in the MVP (decision 36); what it needs for PyPI comes with phase 4.
 
@@ -1189,7 +1221,7 @@ Decided 2026-12-14:
 
 ## 13. Open questions
 
-No design decision is open, apart from the store engine (below). Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1, C2 and C5 are done, C5 except its large half (R40):
+No design decision is open, apart from the store engine and the default cargo policy (below). Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1, C2 and C5 are done, C5 except its large half (R40):
 
 | Check | Question | Phase |
 |---|---|---|
@@ -1200,6 +1232,11 @@ No design decision is open, apart from the store engine (below). Five checks are
 | C5 | the store at scale: a million small blobs and 100 GB of large ones | before phase 2; the small half at full size (R31a, R36), the large half at this disk's size and extrapolated (R40, decision 28) |
 
 One follow-up is recorded from C1: rPGP 0.22's crypto stack carries four advisories with no fixed release. They are ignored with reasons in `deny.toml` and analysed in §4; re-run C1 when rPGP 0.23 appears, and treat a cryptography fix in `ml-dsa` or `curve25519-dalek` as a reason to patch the dependency tree even without a new rPGP release.
+
+**The closure rule and the default cargo policy (E4, the owner's decision).** Proposed from the table in §11.3 (2026-12-17):
+
+- *Rule:* keep following optional dependencies, with E3's rule that an optional one that fails is left out and reported, never cutting its dependent. Required ones only would save about a quarter (7.69 against 5.61 GB at the top 20,000 with `latest`), but features are unknown, and common ones turn on optional dependencies (`serde`'s `derive` is `serde_derive`): a site would break on ordinary builds, which is what a mirror is for.
+- *Default policy:* `cover-recent` at 80 %, `max = 4`, over the top 5,000 by 90-day downloads: 4.07 GB, 81.6 % of the downloads. `latest-per-major` with `max = 2` stays the policy for named roots, where the newest of each line is what someone asked for. A larger site raises the top N and the share, or sets a budget and lets §6.2 choose: the top 20,000 at 90 %, `max = 8`, is 25.58 GB and 91.8 %.
 
 **The store engine.** redb is kept: its page cliff is avoided by the 3 KiB inline limit, and what remains of C5's costs is `agm`'s own (R32 removed the last copies; §11.3). Two of its limits may matter later: copy-on-write pages rewritten up to the root on every change, and one process per database, so a separate `agm serve` cannot read while `agm import` writes (proposal §3). R34 measured fjall behind the trait the engine now sits behind (§3.1, R33) and kept redb (decision 28). LMDB and SQLite would allow readers in other processes, but bring C code, against decision 21. If R31 or serving from a separate process needs more, the fit for immutable, content-addressed blobs is append-only pack files with a sorted index, with a small database for the metadata.
 

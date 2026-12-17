@@ -12,7 +12,8 @@
 //!
 //! `AGM_TOP_N` lists the sizes (default `1000,5000,20000`) and
 //! `AGM_TOP_N_RULES` the rules, `optional`, `required` or `both` (the
-//! default): followed optional dependencies make closures large, and the
+//! default), and `AGM_TOP_N_POLICIES` the policies by name prefix
+//! (`latest,cover-recent`, default all): followed optional dependencies make closures large, and the
 //! planner's memory with them (E10).
 //!
 //! The roots are the top N crates by 90-day downloads, each with the
@@ -38,6 +39,18 @@ struct Sizes<'a>(&'a Popularity);
 
 impl Sizes<'_> {
     fn of(&self, name: &str, num: &str) -> Option<u64> {
+        self.version(name, num).map(|version| version.size)
+    }
+
+    fn recent(&self, name: &str, num: &str) -> u64 {
+        self.version(name, num).map_or(0, |version| version.recent)
+    }
+
+    fn version(
+        &self,
+        name: &str,
+        num: &str,
+    ) -> Option<&agm_src_cargo::popularity::VersionPopularity> {
         let crates = &self.0.crates;
         let at = crates
             .binary_search_by(|krate| krate.name.as_bytes().cmp(name.as_bytes()))
@@ -46,7 +59,7 @@ impl Sizes<'_> {
         let at = versions
             .binary_search_by(|version| version.num.as_bytes().cmp(num.as_bytes()))
             .ok()?;
-        Some(versions[at].size)
+        Some(&versions[at])
     }
 }
 
@@ -102,8 +115,11 @@ impl Lazy<'_> {
                 });
             }
             let size = self.sizes.of(&entry.name, &entry.version).unwrap_or(0);
+            let ver = PkgVer::new(entry.name.clone(), version);
+            self.registry
+                .set_recent_downloads(ver.clone(), self.sizes.recent(&entry.name, &entry.version));
             self.registry.insert(PkgVersionInfo {
-                ver: PkgVer::new(entry.name.clone(), version),
+                ver,
                 deps,
                 yanked: entry.yanked,
                 size,
@@ -141,6 +157,8 @@ struct Row {
     bytes: u64,
     cut: usize,
     left_out: usize,
+    /// The selection's 90-day downloads.
+    recent: u64,
 }
 
 fn measure(
@@ -195,6 +213,11 @@ fn measure(
             .map(|ver| size(&input.registry, ver))
             .sum(),
         cut: outcome.cut.len(),
+        recent: outcome
+            .selected
+            .keys()
+            .map(|ver| Sizes(popularity).recent(&ver.name, &ver.version_text()))
+            .sum(),
         left_out: outcome
             .unresolved
             .iter()
@@ -207,6 +230,12 @@ fn size(registry: &Registry, ver: &PkgVer) -> u64 {
     registry
         .get(&ver.name, &ver.version)
         .map_or(0, |info| info.size)
+}
+
+fn percent(part: u64, whole: u64) -> f64 {
+    #[allow(clippy::cast_precision_loss, reason = "a figure for a table")]
+    let share = part as f64 * 100.0 / whole.max(1) as f64;
+    share
 }
 
 fn gb(bytes: u64) -> String {
@@ -228,6 +257,7 @@ fn top_n_closures() {
         .collect();
     ranked.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(right.0)));
     let ranked: Vec<&str> = ranked.into_iter().map(|(name, _)| name).collect();
+    let all_recent: u64 = popularity.crates.iter().map(|krate| krate.recent).sum();
     println!(
         "popularity of {}, window {} to {}",
         popularity.dump, popularity.first_day, popularity.last_day
@@ -242,7 +272,33 @@ fn top_n_closures() {
             "latest-per-major max 3",
             VersionPolicy::LatestPerMajor { max: Some(3) },
         ),
+        (
+            "cover-recent 80% max 4",
+            VersionPolicy::CoverRecent {
+                numerator: 4,
+                denominator: 5,
+                max: Some(4),
+            },
+        ),
+        (
+            "cover-recent 90% max 8",
+            VersionPolicy::CoverRecent {
+                numerator: 9,
+                denominator: 10,
+                max: Some(8),
+            },
+        ),
     ];
+    // `AGM_TOP_N_POLICIES`: the names of the policies to run, by prefix.
+    let wanted = std::env::var("AGM_TOP_N_POLICIES").ok();
+    let policies: Vec<_> = policies
+        .into_iter()
+        .filter(|(name, _)| {
+            wanted
+                .as_deref()
+                .is_none_or(|wanted| wanted.split(',').any(|prefix| name.starts_with(prefix)))
+        })
+        .collect();
     let tops: Vec<usize> = std::env::var("AGM_TOP_N")
         .unwrap_or_else(|_| "1000,5000,20000".to_string())
         .split(',')
@@ -260,7 +316,7 @@ fn top_n_closures() {
                 let started = Instant::now();
                 let row = measure(&index, &popularity, &ranked[..top], optional, *policy);
                 let line = format!(
-                    "top {top:>6} | {policy_name:<22} | {} | roots alone {} | {} versions of {} crates, {} | cut {} | optional left out {} | {:.0?}",
+                    "top {top:>6} | {policy_name:<22} | {} | roots alone {} | {} versions of {} crates, {} | cut {} | optional left out {} | {:.1}% of 90-day downloads | {:.0?}",
                     if optional {
                         "optional followed"
                     } else {
@@ -272,6 +328,7 @@ fn top_n_closures() {
                     gb(row.bytes),
                     row.cut,
                     row.left_out,
+                    percent(row.recent, all_recent),
                     started.elapsed()
                 );
                 println!("{line}");

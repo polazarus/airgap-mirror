@@ -10,7 +10,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Cut, CutReason, Ecosystem, PkgVer, PlanInput, PlanOutcome, closure_set, size_of};
+use super::{Cut, CutReason, Ecosystem, Graph, PkgVer, PlanInput, PlanOutcome, size_of};
 
 /// The text of a cut reason, as printed by the explanations.
 #[must_use]
@@ -26,11 +26,12 @@ const fn reason_text(reason: &CutReason) -> &'static str {
 #[must_use]
 fn pinned_versions<E: Ecosystem>(input: &PlanInput<E>) -> BTreeSet<PkgVer<E>> {
     let mut pinned = BTreeSet::new();
+    let mut graph = Graph::new(input);
     for dependency in &input.mandatory {
         let Some(seed) = input.registry.resolve_mandatory(dependency) else {
             continue;
         };
-        let Some(closure) = closure_set(input, &seed.ver) else {
+        let Some(closure) = graph.closure_of(&seed.ver) else {
             continue;
         };
         pinned.extend(closure);
@@ -45,11 +46,12 @@ fn pinned_versions<E: Ecosystem>(input: &PlanInput<E>) -> BTreeSet<PkgVer<E>> {
 #[must_use]
 fn root_closures<E: Ecosystem>(input: &PlanInput<E>) -> Vec<(String, BTreeSet<PkgVer<E>>)> {
     let mut roots: Vec<(String, BTreeSet<PkgVer<E>>)> = Vec::new();
+    let mut graph = Graph::new(input);
     for root in &input.roots {
         let Some(seed) = input.registry.resolve_dep_skipping(&root.dep, &input.drop) else {
             continue;
         };
-        let Some(closure) = closure_set(input, &seed) else {
+        let Some(closure) = graph.closure_of(&seed) else {
             continue;
         };
         roots.push((root.dep.name.clone(), closure));

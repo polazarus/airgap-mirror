@@ -586,6 +586,7 @@ pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
     let mut chosen: BTreeSet<PkgVer<E>> = BTreeSet::new();
     let mut unresolved: BTreeSet<String> = BTreeSet::new();
     let mut conflicts: BTreeSet<String> = BTreeSet::new();
+    let mut graph = Graph::new(input);
 
     // 1. Mandatory entries: pins, lockfile entries, this run's requests.
     //    Resolution skips dropped versions, so a mandatory entry that only
@@ -607,7 +608,7 @@ pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
         }
     }
     // Their closure is chosen this run as well.
-    settle_closure(input, &mut chosen, &mut unresolved);
+    settle_closure(input, &mut graph, &mut chosen, &mut unresolved);
 
     // 2. Sticky selection: versions of the previous snapshot younger than
     //    `stick` after this run's aging, unless explicitly dropped, with
@@ -637,23 +638,22 @@ pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
     // 3. Closure over the selected versions. A version whose dependency
     //    cannot be resolved is dropped from the selection (DESIGN §7.1),
     //    which can in turn unseat its dependents, so this settles in rounds.
-    settle_closure(input, &mut selected, &mut unresolved);
+    settle_closure(input, &mut graph, &mut selected, &mut unresolved);
     // Versions that survive from the chosen closure stay "chosen this run".
     chosen.retain(|v| selected.contains(v));
 
     // 4. Budget: greedy by marginal cost (score / cost), all or nothing.
     //    Without a budget every root is taken, in rank order.
-    let mut closures = Closures::new();
     apply_budget(
         input,
+        &mut graph,
         &mut selected,
         &mut chosen,
         input.config.budget.unwrap_or(u64::MAX),
-        &mut closures,
     );
 
     // 5. Cut roots.
-    let cut = cut_roots(input, &selected, &mut unresolved, &mut closures);
+    let cut = cut_roots(input, &mut graph, &selected, &mut unresolved);
 
     // Every optional dependency of the selection left out (E3).
     for ver in &selected {
@@ -699,93 +699,297 @@ pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
     }
 }
 
-/// A cache of closures per seed version, shared by the budget loop and
-/// the cut computation so each closure is computed once per run.
-#[derive(Debug)]
-struct Closures<E: Ecosystem> {
-    map: BTreeMap<PkgVer<E>, Option<BTreeSet<PkgVer<E>>>>,
+/// One resolved dependency edge of the version graph: its target's
+/// number, or [`Graph::NONE`] when nothing resolves.
+#[derive(Clone, Copy, Debug)]
+struct Edge {
+    to: u32,
+    optional: bool,
 }
 
-impl<E: Ecosystem> Closures<E> {
-    fn new() -> Self {
-        Self {
-            map: BTreeMap::new(),
+/// Where a version stands in the graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// Not reached yet.
+    Unknown,
+    /// Being reached by the current expansion.
+    Pending,
+    /// Its required dependencies all resolve, transitively.
+    Alive,
+    /// A required dependency fails, transitively (DESIGN §7.1).
+    Dead,
+}
+
+/// The registry's versions as a numbered graph, built once per run (E10).
+///
+/// Every version gets a `u32`, in name then version order, so closures are
+/// sorted `Vec<u32>` instead of sets of cloned names and versions.
+/// Dependencies are resolved against `drop` once per distinct requirement,
+/// and a version's edges only when it is first reached. Whether a version
+/// is alive is a property of the graph, not of the seed it is reached
+/// from: it is settled once, for everything one expansion reaches.
+pub(crate) struct Graph<'a, E: Ecosystem> {
+    input: &'a PlanInput<E>,
+    infos: Vec<&'a PkgVersionInfo<E>>,
+    ranges: BTreeMap<&'a str, (u32, u32)>,
+    resolved: BTreeMap<(&'a str, String), u32>,
+    edges: Vec<Option<Box<[Edge]>>>,
+    state: Vec<State>,
+    /// Marks for one traversal: `stamp[id] == generation` when visited.
+    stamp: Vec<u32>,
+    generation: u32,
+}
+
+impl<'a, E: Ecosystem> Graph<'a, E> {
+    const NONE: u32 = u32::MAX;
+
+    pub(crate) fn new(input: &'a PlanInput<E>) -> Self {
+        let mut infos: Vec<&'a PkgVersionInfo<E>> = Vec::new();
+        let mut ranges = BTreeMap::new();
+        for (name, versions) in &input.registry.map {
+            let start = infos.len();
+            let mut sorted: Vec<&PkgVersionInfo<E>> = versions.iter().collect();
+            // Stable, so of two equal versions the first inserted comes
+            // first, the one `Registry::get` finds.
+            sorted.sort_by(|a, b| a.ver.version.cmp(&b.ver.version));
+            infos.extend(sorted);
+            ranges.insert(name.as_str(), (number(start), number(infos.len())));
         }
+        let count = infos.len();
+        Self {
+            input,
+            infos,
+            ranges,
+            resolved: BTreeMap::new(),
+            edges: vec![None; count],
+            state: vec![State::Unknown; count],
+            stamp: vec![0; count],
+            generation: 0,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.infos.len()
+    }
+
+    fn ver(&self, id: u32) -> &'a PkgVer<E> {
+        &self.infos[id as usize].ver
+    }
+
+    fn size(&self, id: u32) -> u64 {
+        self.infos[id as usize].size
+    }
+
+    /// The number of a version, `None` when the registry does not hold it.
+    fn id(&self, ver: &PkgVer<E>) -> Option<u32> {
+        let &(start, end) = self.ranges.get(ver.name.as_str())?;
+        let slice = &self.infos[start as usize..end as usize];
+        let at = slice.partition_point(|info| info.ver.version < ver.version);
+        (at < slice.len() && slice[at].ver.version == ver.version).then(|| start + number(at))
+    }
+
+    /// Resolve a dependency as `Registry::resolve_skipping` does with
+    /// `drop`, once per distinct name and requirement.
+    fn resolve(&mut self, dep: &'a Dep<E>) -> u32 {
+        let key = (dep.name.as_str(), dep.req_text());
+        if let Some(&to) = self.resolved.get(&key) {
+            return to;
+        }
+        let to = self
+            .input
+            .registry
+            .resolve_skipping(dep, &self.input.drop)
+            .and_then(|info| self.id(&info.ver))
+            .unwrap_or(Self::NONE);
+        self.resolved.insert(key, to);
+        to
+    }
+
+    /// Reach everything `seed` reaches, through optional edges too, and
+    /// settle which of the newly reached versions are alive.
+    ///
+    /// What an earlier expansion reached is settled already, and none of
+    /// its edges lead into the new versions (it reached all it could), so
+    /// one backward pass over the new ones settles them.
+    fn expand(&mut self, seed: u32) {
+        if self.state[seed as usize] != State::Unknown {
+            return;
+        }
+        let mut new: Vec<u32> = Vec::new();
+        let mut work = vec![seed];
+        while let Some(id) = work.pop() {
+            if self.state[id as usize] != State::Unknown {
+                continue;
+            }
+            self.state[id as usize] = State::Pending;
+            new.push(id);
+            let info = self.infos[id as usize];
+            let edges: Box<[Edge]> = info
+                .deps
+                .iter()
+                .map(|dep| Edge {
+                    to: self.resolve(dep),
+                    optional: dep.optional,
+                })
+                .collect();
+            for edge in &edges {
+                if edge.to != Self::NONE && self.state[edge.to as usize] == State::Unknown {
+                    work.push(edge.to);
+                }
+            }
+            self.edges[id as usize] = Some(edges);
+        }
+        // Required edges between new versions, by target.
+        let mut back: Vec<(u32, u32)> = Vec::new();
+        let mut dead: Vec<u32> = Vec::new();
+        for &id in &new {
+            let mut bad = false;
+            for edge in self.edges[id as usize].iter().flatten() {
+                if edge.optional {
+                    continue;
+                }
+                if edge.to == Self::NONE {
+                    bad = true;
+                } else {
+                    match self.state[edge.to as usize] {
+                        State::Dead => bad = true,
+                        State::Pending => back.push((edge.to, id)),
+                        State::Alive | State::Unknown => {}
+                    }
+                }
+            }
+            if bad {
+                self.state[id as usize] = State::Dead;
+                dead.push(id);
+            }
+        }
+        back.sort_unstable();
+        while let Some(id) = dead.pop() {
+            let from = back.partition_point(|&(to, _)| to < id);
+            for &(to, source) in &back[from..] {
+                if to != id {
+                    break;
+                }
+                if self.state[source as usize] == State::Pending {
+                    self.state[source as usize] = State::Dead;
+                    dead.push(source);
+                }
+            }
+        }
+        for id in new {
+            if self.state[id as usize] == State::Pending {
+                self.state[id as usize] = State::Alive;
+            }
+        }
+    }
+
+    /// Whether the version's closure is complete: every required
+    /// dependency resolves, transitively.
+    fn alive(&mut self, id: u32) -> bool {
+        self.expand(id);
+        self.state[id as usize] == State::Alive
+    }
+
+    /// The closure of `seed`, sorted, or `None` when it is incomplete: the
+    /// seed plus every alive version it reaches through alive ones. An
+    /// optional dependency that is dead or does not resolve is left out
+    /// with what only it brings in (E3); a required one cannot be, or the
+    /// seed would be dead.
+    fn closure(&mut self, seed: u32) -> Option<Vec<u32>> {
+        if !self.alive(seed) {
+            return None;
+        }
+        self.generation += 1;
+        let generation = self.generation;
+        let mut set = Vec::new();
+        let mut work = vec![seed];
+        while let Some(id) = work.pop() {
+            if self.stamp[id as usize] == generation {
+                continue;
+            }
+            self.stamp[id as usize] = generation;
+            set.push(id);
+            for edge in self.edges[id as usize].iter().flatten() {
+                if edge.to != Self::NONE
+                    && self.state[edge.to as usize] == State::Alive
+                    && self.stamp[edge.to as usize] != generation
+                {
+                    work.push(edge.to);
+                }
+            }
+        }
+        set.sort_unstable();
+        Some(set)
+    }
+
+    /// The closure of a version, as versions, or `None` when it is
+    /// incomplete or the registry does not hold it.
+    pub(crate) fn closure_of(&mut self, ver: &PkgVer<E>) -> Option<BTreeSet<PkgVer<E>>> {
+        let id = self.id(ver)?;
+        let closure = self.closure(id)?;
+        Some(closure.into_iter().map(|id| self.ver(id).clone()).collect())
     }
 
     /// The closure of a root under its version policy: the union of the
     /// closures of the versions the policy keeps, or `None` when any of
-    /// them is unresolved or the policy keeps nothing.
-    fn for_root(&mut self, input: &PlanInput<E>, root: &Root<E>) -> Option<BTreeSet<PkgVer<E>>> {
-        let seeds = input
+    /// them is incomplete or the policy keeps nothing.
+    fn root_closure(&mut self, root: &Root<E>) -> Option<Vec<u32>> {
+        let seeds = self
+            .input
             .registry
-            .policy_seeds(&root.dep, root.policy, &input.drop);
+            .policy_seeds(&root.dep, root.policy, &self.input.drop);
         if seeds.is_empty() {
             return None;
         }
-        let mut union: BTreeSet<PkgVer<E>> = BTreeSet::new();
+        let mut union: Vec<u32> = Vec::new();
         for seed in &seeds {
-            union.extend(self.get(input, seed)?.iter().cloned());
+            let id = self.id(seed)?;
+            union.extend(self.closure(id)?);
         }
+        union.sort_unstable();
+        union.dedup();
         Some(union)
     }
 
-    /// The closure of `seed`, or `None` when it is incomplete.
-    fn get(&mut self, input: &PlanInput<E>, seed: &PkgVer<E>) -> Option<&BTreeSet<PkgVer<E>>> {
-        if !self.map.contains_key(seed) {
-            let closure = closure_set(input, seed);
-            self.map.insert(seed.clone(), closure);
-        }
-        self.map.get(seed).and_then(Option::as_ref)
+    /// Whether every version a root's policy keeps has a complete closure.
+    fn root_resolvable(&mut self, root: &Root<E>) -> bool {
+        let seeds = self
+            .input
+            .registry
+            .policy_seeds(&root.dep, root.policy, &self.input.drop);
+        !seeds.is_empty()
+            && seeds
+                .iter()
+                .all(|seed| self.id(seed).is_some_and(|id| self.alive(id)))
     }
 }
 
-/// A budget candidate: a root plus its marginal closure, kept up to date
-/// (P7).
+/// A position as a version number.
+fn number(at: usize) -> u32 {
+    u32::try_from(at).expect("fewer than 4 billion versions")
+}
+
+/// A budget candidate: a root and its closure, with what of it is not
+/// selected yet (P7, E10).
 ///
-/// The full closures are computed once, at the start. After a root is
-/// taken, only the versions that were taken are removed from the other
-/// candidates' marginal sets, so a round costs one pass over the roots
-/// instead of one closure per root.
+/// The closures are computed once, at the start. After a root is taken,
+/// only the candidates holding the taken versions are updated, so a round
+/// costs no closure and no pass over every root.
 struct Candidate<'a, E: Ecosystem> {
     root: &'a Root<E>,
-    /// Position in the input, to keep the ordering total and stable.
-    index: usize,
-    /// Position in the candidate list.
+    /// Position in the candidate list, which keeps the input's order: the
+    /// last tie-break.
     pos: usize,
-    /// The root's full closure.
-    closure: BTreeSet<PkgVer<E>>,
-    /// The versions of the closure that are not selected yet.
-    marginal: BTreeSet<PkgVer<E>>,
-    /// The cost of `marginal`, in bytes.
+    /// The root's closure, as version numbers.
+    closure: Vec<u32>,
+    /// How many versions of the closure are not selected yet.
+    remaining: usize,
+    /// Their cost, in bytes.
     cost: u64,
-    /// Whether its chosen time was already refreshed in this run.
+    /// Whether it was already chosen again in this run.
     refreshed: bool,
     /// Bumped whenever `cost` changes, to invalidate stale heap entries.
     version: u64,
-}
-
-impl<E: Ecosystem> PartialEq for Candidate<'_, E> {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-
-impl<E: Ecosystem> Eq for Candidate<'_, E> {}
-
-impl<E: Ecosystem> PartialOrd for Candidate<'_, E> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl<E: Ecosystem> Ord for Candidate<'_, E> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        compare_ratio(self.root.score, self.cost, other.root.score, other.cost)
-            .then_with(|| self.root.score.cmp(&other.root.score))
-            .then_with(|| other.root.dep.name.cmp(&self.root.dep.name))
-            .then_with(|| other.index.cmp(&self.index))
-    }
 }
 
 /// Compare two score/cost ratios; a zero cost beats any other.
@@ -799,16 +1003,17 @@ fn compare_ratio(score_a: u64, cost_a: u64, score_b: u64, cost_b: u64) -> Orderi
     }
 }
 
-/// Record that a root was chosen this run: its whole selection is
-/// refreshed to the reference time.
+/// Record that a root was chosen this run: every selected version of its
+/// closure is chosen.
 fn refresh_chosen<E: Ecosystem>(
+    graph: &Graph<'_, E>,
     candidate: &Candidate<'_, E>,
-    selected: &BTreeSet<PkgVer<E>>,
+    sel: &[bool],
     chosen: &mut BTreeSet<PkgVer<E>>,
 ) {
-    for ver in &candidate.closure {
-        if selected.contains(ver) {
-            chosen.insert(ver.clone());
+    for &id in &candidate.closure {
+        if sel[id as usize] {
+            chosen.insert(graph.ver(id).clone());
         }
     }
 }
@@ -818,47 +1023,45 @@ fn refresh_chosen<E: Ecosystem>(
 /// A take changes the costs of the candidates that contain the taken
 /// versions, so their entries are re-pushed with a new `version`; stale
 /// entries are skipped when popped (P7).
-struct Entry<E: Ecosystem> {
+struct Entry<'a> {
     root_score: u64,
     cost: u64,
-    name: Name,
+    name: &'a str,
     pos: usize,
     version: u64,
-    _eco: std::marker::PhantomData<E>,
 }
 
-impl<E: Ecosystem> Entry<E> {
-    fn new(candidate: &Candidate<'_, E>) -> Self {
+impl<'a> Entry<'a> {
+    fn new<E: Ecosystem>(candidate: &Candidate<'a, E>) -> Self {
         Self {
             root_score: candidate.root.score,
             cost: candidate.cost,
-            name: candidate.root.dep.name.clone(),
+            name: &candidate.root.dep.name,
             pos: candidate.pos,
             version: candidate.version,
-            _eco: std::marker::PhantomData,
         }
     }
 }
 
-impl<E: Ecosystem> PartialEq for Entry<E> {
+impl PartialEq for Entry<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other) == Ordering::Equal
     }
 }
 
-impl<E: Ecosystem> Eq for Entry<E> {}
+impl Eq for Entry<'_> {}
 
-impl<E: Ecosystem> PartialOrd for Entry<E> {
+impl PartialOrd for Entry<'_> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl<E: Ecosystem> Ord for Entry<E> {
+impl Ord for Entry<'_> {
     fn cmp(&self, other: &Self) -> Ordering {
         compare_ratio(self.root_score, self.cost, other.root_score, other.cost)
             .then_with(|| self.root_score.cmp(&other.root_score))
-            .then_with(|| other.name.cmp(&self.name))
+            .then_with(|| other.name.cmp(self.name))
             .then_with(|| other.pos.cmp(&self.pos))
     }
 }
@@ -866,56 +1069,65 @@ impl<E: Ecosystem> Ord for Entry<E> {
 /// Greedy budget loop, lazily (P7).
 ///
 /// A priority queue over the cached ratios yields the best candidate; its
-/// marginal closure is exact, so it is taken when it fits the budget and
+/// remaining closure is exact, so it is taken when it fits the budget and
 /// skipped (not dropped) when it does not, to be reconsidered after the
-/// selection grew. Marginal sets and the queue are maintained
-/// incrementally through a version-to-candidate index, so no round
-/// recomputes a closure and no round scans every root.
+/// selection grew. Costs and the queue are maintained incrementally
+/// through a version-to-candidate index, so no round recomputes a closure
+/// and no round scans every root.
 fn apply_budget<E: Ecosystem>(
     input: &PlanInput<E>,
+    graph: &mut Graph<'_, E>,
     selected: &mut BTreeSet<PkgVer<E>>,
     chosen: &mut BTreeSet<PkgVer<E>>,
     budget: u64,
-    closures: &mut Closures<E>,
 ) {
+    let mut sel = vec![false; graph.len()];
+    for ver in selected.iter() {
+        if let Some(id) = graph.id(ver) {
+            sel[id as usize] = true;
+        }
+    }
     let mut candidates: Vec<Candidate<'_, E>> = Vec::new();
-    for (index, root) in input.roots.iter().enumerate() {
+    for root in &input.roots {
         // A root whose closure is incomplete is never added: it is cut as
         // unresolved instead (DESIGN §7.1). The closure covers every
         // version the root's policy keeps (DESIGN §6.1).
-        let Some(closure) = closures.for_root(input, root) else {
+        let Some(closure) = graph.root_closure(root) else {
             continue;
         };
-        let marginal: BTreeSet<PkgVer<E>> = closure.difference(selected).cloned().collect();
-        let cost: u64 = marginal.iter().map(|v| size_of(input, v)).sum();
+        let (remaining, cost) = closure
+            .iter()
+            .filter(|&&id| !sel[id as usize])
+            .fold((0, 0u64), |(count, cost), &id| {
+                (count + 1, cost + graph.size(id))
+            });
         let pos = candidates.len();
         candidates.push(Candidate {
             root,
-            index,
             pos,
             closure,
-            marginal,
+            remaining,
             cost,
             version: 0,
             refreshed: false,
         });
     }
-    // Which candidates contain which version, so a take only touches the
+    // Which candidates hold which version, so a take only touches the
     // candidates it can affect.
-    let mut holders: BTreeMap<PkgVer<E>, Vec<usize>> = BTreeMap::new();
+    let mut holders: Vec<Vec<u32>> = vec![Vec::new(); graph.len()];
     for candidate in &candidates {
-        for ver in &candidate.closure {
-            holders.entry(ver.clone()).or_default().push(candidate.pos);
+        for &id in &candidate.closure {
+            holders[id as usize].push(number(candidate.pos));
         }
     }
-    let mut heap: BinaryHeap<Entry<E>> = BinaryHeap::new();
+    let mut heap: BinaryHeap<Entry<'_>> = BinaryHeap::new();
     let mut total = total_size(input, selected);
     for candidate in &mut candidates {
-        if candidate.marginal.is_empty() {
+        if candidate.remaining == 0 {
             // The whole closure is already selected: the root is chosen
-            // again, so its last-chosen time is refreshed.
+            // again.
             if !candidate.closure.is_empty() {
-                refresh_chosen(candidate, selected, chosen);
+                refresh_chosen(graph, candidate, &sel, chosen);
                 candidate.refreshed = true;
             }
             continue;
@@ -923,11 +1135,11 @@ fn apply_budget<E: Ecosystem>(
         heap.push(Entry::new(candidate));
     }
     loop {
-        let mut deferred: Vec<Entry<E>> = Vec::new();
+        let mut deferred: Vec<Entry<'_>> = Vec::new();
         let mut best: Option<usize> = None;
         while let Some(entry) = heap.pop() {
             let candidate = &candidates[entry.pos];
-            if entry.version != candidate.version || candidate.marginal.is_empty() {
+            if entry.version != candidate.version || candidate.remaining == 0 {
                 continue; // a stale entry from before the last update
             }
             if total.saturating_add(candidate.cost) <= budget {
@@ -940,38 +1152,39 @@ fn apply_budget<E: Ecosystem>(
         let Some(pos) = best else {
             return;
         };
-        let marginal = candidates[pos].marginal.clone();
-        for ver in &marginal {
-            let size = size_of(input, ver);
+        let taken: Vec<u32> = candidates[pos]
+            .closure
+            .iter()
+            .copied()
+            .filter(|&id| !sel[id as usize])
+            .collect();
+        let mut touched: Vec<u32> = Vec::new();
+        for &id in &taken {
+            let size = graph.size(id);
+            sel[id as usize] = true;
+            let ver = graph.ver(id);
             selected.insert(ver.clone());
             // A root taken by the budget is chosen this run.
             chosen.insert(ver.clone());
             total = total.saturating_add(size);
-            if let Some(positions) = holders.get(ver) {
-                for &holder in positions {
-                    if candidates[holder].marginal.remove(ver) {
-                        candidates[holder].cost -= size;
-                        candidates[holder].version += 1;
-                        heap.push(Entry::new(&candidates[holder]));
-                    }
-                }
+            for &holder in &holders[id as usize] {
+                let candidate = &mut candidates[holder as usize];
+                candidate.remaining -= 1;
+                candidate.cost -= size;
+                touched.push(holder);
             }
         }
-        // The taken root is chosen this run.
-        candidates[pos].marginal.clear();
-        candidates[pos].cost = 0;
-        candidates[pos].version += 1;
-        refresh_chosen(&candidates[pos], selected, chosen);
-        candidates[pos].refreshed = true;
-        // Any candidate that just became fully selected was chosen again.
-        for ver in &marginal {
-            if let Some(positions) = holders.get(ver) {
-                for &holder in positions {
-                    if candidates[holder].marginal.is_empty() && !candidates[holder].refreshed {
-                        refresh_chosen(&candidates[holder], selected, chosen);
-                        candidates[holder].refreshed = true;
-                    }
-                }
+        touched.sort_unstable();
+        touched.dedup();
+        for &holder in &touched {
+            let candidate = &mut candidates[holder as usize];
+            candidate.version += 1;
+            if candidate.remaining > 0 {
+                heap.push(Entry::new(candidate));
+            } else if !candidate.refreshed {
+                // Taken, or just became fully selected: chosen again.
+                refresh_chosen(graph, candidate, &sel, chosen);
+                candidate.refreshed = true;
             }
         }
     }
@@ -980,17 +1193,13 @@ fn apply_budget<E: Ecosystem>(
 /// Compute the cut roots, recording unresolvable roots in `unresolved`.
 fn cut_roots<E: Ecosystem>(
     input: &PlanInput<E>,
+    graph: &mut Graph<'_, E>,
     selected: &BTreeSet<PkgVer<E>>,
     unresolved: &mut BTreeSet<String>,
-    closures: &mut Closures<E>,
 ) -> Vec<Cut> {
     let mut cut: Vec<Cut> = Vec::new();
     for root in ranked_roots(input) {
-        let seeds = input
-            .registry
-            .policy_seeds(&root.dep, root.policy, &input.drop);
-        let resolvable =
-            !seeds.is_empty() && seeds.iter().all(|seed| closures.get(input, seed).is_some());
+        let resolvable = graph.root_resolvable(root);
         if !resolvable {
             let text = format!("{} {}", root.dep.name, root.dep.req_text());
             if !unresolved.contains(&text) {
@@ -1002,6 +1211,9 @@ fn cut_roots<E: Ecosystem>(
             });
             continue;
         }
+        let seeds = input
+            .registry
+            .policy_seeds(&root.dep, root.policy, &input.drop);
         if seeds.iter().all(|seed| selected.contains(seed)) {
             continue;
         }
@@ -1039,91 +1251,6 @@ fn total_size<E: Ecosystem>(input: &PlanInput<E>, selected: &BTreeSet<PkgVer<E>>
     selected.iter().map(|v| size_of(input, v)).sum()
 }
 
-/// The closure of one seed version: the seed plus everything reachable
-/// through resolved dependencies.
-///
-/// Returns `None` when a required dependency of a version the seed needs
-/// is unresolvable (no matching version, or only dropped ones), because
-/// such a closure would break the dependency rule of DESIGN §7.1. An
-/// optional dependency is followed only when its own closure is complete;
-/// otherwise it is left out with everything only it brought in (E3). So
-/// the closure is settled: every version reachable through all resolved
-/// edges, less those whose required dependencies fail, transitively, and
-/// what the seed still reaches through the rest.
-fn closure_set<E: Ecosystem>(
-    input: &PlanInput<E>,
-    seed: &PkgVer<E>,
-) -> Option<BTreeSet<PkgVer<E>>> {
-    // 1. Every version reachable, optional edges included, with its
-    //    resolved dependencies; a version without metadata has one
-    //    unresolvable required edge.
-    type Edges<E> = Vec<(Option<PkgVer<E>>, bool)>;
-    let mut reach: BTreeMap<PkgVer<E>, Edges<E>> = BTreeMap::new();
-    let mut work: Vec<PkgVer<E>> = vec![seed.clone()];
-    while let Some(ver) = work.pop() {
-        if reach.contains_key(&ver) {
-            continue;
-        }
-        let edges: Edges<E> = match input.registry.get(&ver.name, &ver.version) {
-            Some(info) => info
-                .deps
-                .iter()
-                .map(|dep| {
-                    let next = input
-                        .registry
-                        .resolve_skipping(dep, &input.drop)
-                        .map(|info| info.ver.clone());
-                    (next, dep.optional)
-                })
-                .collect(),
-            None => vec![(None, false)],
-        };
-        for next in edges.iter().filter_map(|(next, _)| next.as_ref()) {
-            if !reach.contains_key(next) {
-                work.push(next.clone());
-            }
-        }
-        reach.insert(ver, edges);
-    }
-    // 2. Remove every version a required edge fails, until it settles.
-    let mut removed: BTreeSet<PkgVer<E>> = BTreeSet::new();
-    loop {
-        let mut changed = false;
-        for (ver, edges) in &reach {
-            if removed.contains(ver) {
-                continue;
-            }
-            let incomplete = edges.iter().any(|(next, optional)| {
-                !optional && next.as_ref().is_none_or(|next| removed.contains(next))
-            });
-            if incomplete {
-                removed.insert(ver.clone());
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    if removed.contains(seed) {
-        return None;
-    }
-    // 3. What the seed reaches through what is left.
-    let mut set: BTreeSet<PkgVer<E>> = BTreeSet::new();
-    let mut work: Vec<PkgVer<E>> = vec![seed.clone()];
-    while let Some(ver) = work.pop() {
-        if !set.insert(ver.clone()) {
-            continue;
-        }
-        for next in reach[&ver].iter().filter_map(|(next, _)| next.as_ref()) {
-            if !removed.contains(next) && !set.contains(next) {
-                work.push(next.clone());
-            }
-        }
-    }
-    Some(set)
-}
-
 /// Grow `selected` to its closure and settle it: a version whose
 /// dependency cannot be resolved is removed, which can remove its
 /// dependents too, so the loop repeats until nothing changes.
@@ -1135,12 +1262,11 @@ fn closure_set<E: Ecosystem>(
 /// most once and the set of versions is finite, so the loop ends.
 fn settle_closure<E: Ecosystem>(
     input: &PlanInput<E>,
+    graph: &mut Graph<'_, E>,
     selected: &mut BTreeSet<PkgVer<E>>,
     unresolved: &mut BTreeSet<String>,
 ) {
     let mut skip: Vec<PkgVer<E>> = input.drop.clone();
-    // Whether an optional dependency's target has a complete closure.
-    let mut complete_closure: BTreeMap<PkgVer<E>, bool> = BTreeMap::new();
     loop {
         let mut changed = false;
         let mut work: Vec<PkgVer<E>> = selected.iter().cloned().collect();
@@ -1157,10 +1283,7 @@ fn settle_closure<E: Ecosystem>(
             let mut complete = true;
             for dep in &info.deps {
                 let resolved = input.registry.resolve_skipping(dep, &skip).filter(|next| {
-                    !dep.optional
-                        || *complete_closure
-                            .entry(next.ver.clone())
-                            .or_insert_with(|| closure_set(input, &next.ver).is_some())
+                    !dep.optional || graph.id(&next.ver).is_some_and(|id| graph.alive(id))
                 });
                 if let Some(next) = resolved {
                     if selected.insert(next.ver.clone()) {
@@ -1934,6 +2057,92 @@ mod tests {
         assert!(outcome.conflicts.is_empty());
     }
 
+    /// The closure of one seed version, the straightforward way, to check
+    /// [`Graph::closure`] against: the seed plus everything reachable
+    /// through resolved dependencies.
+    ///
+    /// Returns `None` when a required dependency of a version the seed needs
+    /// is unresolvable (no matching version, or only dropped ones), because
+    /// such a closure would break the dependency rule of DESIGN §7.1. An
+    /// optional dependency is followed only when its own closure is complete;
+    /// otherwise it is left out with everything only it brought in (E3). So
+    /// the closure is settled: every version reachable through all resolved
+    /// edges, less those whose required dependencies fail, transitively, and
+    /// what the seed still reaches through the rest.
+    fn closure_set<E: Ecosystem>(
+        input: &PlanInput<E>,
+        seed: &PkgVer<E>,
+    ) -> Option<BTreeSet<PkgVer<E>>> {
+        // 1. Every version reachable, optional edges included, with its
+        //    resolved dependencies; a version without metadata has one
+        //    unresolvable required edge.
+        type Edges<E> = Vec<(Option<PkgVer<E>>, bool)>;
+        let mut reach: BTreeMap<PkgVer<E>, Edges<E>> = BTreeMap::new();
+        let mut work: Vec<PkgVer<E>> = vec![seed.clone()];
+        while let Some(ver) = work.pop() {
+            if reach.contains_key(&ver) {
+                continue;
+            }
+            let edges: Edges<E> = match input.registry.get(&ver.name, &ver.version) {
+                Some(info) => info
+                    .deps
+                    .iter()
+                    .map(|dep| {
+                        let next = input
+                            .registry
+                            .resolve_skipping(dep, &input.drop)
+                            .map(|info| info.ver.clone());
+                        (next, dep.optional)
+                    })
+                    .collect(),
+                None => vec![(None, false)],
+            };
+            for next in edges.iter().filter_map(|(next, _)| next.as_ref()) {
+                if !reach.contains_key(next) {
+                    work.push(next.clone());
+                }
+            }
+            reach.insert(ver, edges);
+        }
+        // 2. Remove every version a required edge fails, until it settles.
+        let mut removed: BTreeSet<PkgVer<E>> = BTreeSet::new();
+        loop {
+            let mut changed = false;
+            for (ver, edges) in &reach {
+                if removed.contains(ver) {
+                    continue;
+                }
+                let incomplete = edges.iter().any(|(next, optional)| {
+                    !optional && next.as_ref().is_none_or(|next| removed.contains(next))
+                });
+                if incomplete {
+                    removed.insert(ver.clone());
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        if removed.contains(seed) {
+            return None;
+        }
+        // 3. What the seed reaches through what is left.
+        let mut set: BTreeSet<PkgVer<E>> = BTreeSet::new();
+        let mut work: Vec<PkgVer<E>> = vec![seed.clone()];
+        while let Some(ver) = work.pop() {
+            if !set.insert(ver.clone()) {
+                continue;
+            }
+            for next in reach[&ver].iter().filter_map(|(next, _)| next.as_ref()) {
+                if !removed.contains(next) && !set.contains(next) {
+                    work.push(next.clone());
+                }
+            }
+        }
+        Some(set)
+    }
+
     /// The straightforward greedy loop, used to check the fast one (P7):
     /// every round recomputes every root's marginal closure.
     fn apply_budget_naive(
@@ -2048,12 +2257,78 @@ mod tests {
     }
 
     #[test]
+    fn the_numbered_graph_gives_the_straightforward_closures() {
+        // Cycles, optional dependencies, dependencies on missing packages,
+        // yanked and dropped versions: every version's closure from the
+        // graph (E10) is the one `closure_set` computes on its own.
+        for seed in 1..300u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let mut registry = Registry::new();
+            let mut drop = Vec::new();
+            for p in 0..10 {
+                for v in 0..3 {
+                    let mut deps = Vec::new();
+                    for _ in 0..rng.below(4) {
+                        // p10 does not exist.
+                        let target = dep(
+                            &format!("p{}", rng.below(11)),
+                            &format!("^1.{}", rng.below(3)),
+                        );
+                        deps.push(if rng.below(3) == 0 {
+                            target.optional()
+                        } else {
+                            target
+                        });
+                    }
+                    let ver = pv(&format!("p{p}"), &format!("1.{v}.0"));
+                    if rng.below(12) == 0 {
+                        drop.push(ver.clone());
+                    }
+                    registry.insert(PkgVersionInfo {
+                        ver,
+                        deps,
+                        yanked: rng.below(8) == 0,
+                        size: 1,
+                    });
+                }
+            }
+            let input = PlanInput {
+                registry,
+                roots: vec![],
+                mandatory: vec![],
+                previous: vec![],
+                drop,
+                config: PlanConfig::default(),
+                new_snapshot: false,
+            };
+            let mut graph = Graph::new(&input);
+            for p in 0..10 {
+                for v in 0..3 {
+                    let ver = pv(&format!("p{p}"), &format!("1.{v}.0"));
+                    assert_eq!(
+                        graph.closure_of(&ver),
+                        closure_set(&input, &ver),
+                        "seed {seed}, {} {}",
+                        ver.name,
+                        ver.version_text()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn lazy_budget_matches_the_naive_loop() {
         for seed in 1..200u64 {
             let input = random_input(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let outcome = plan(&input);
             let mut naive = BTreeSet::new();
-            settle_closure(&input, &mut naive, &mut BTreeSet::new());
+            settle_closure(
+                &input,
+                &mut Graph::new(&input),
+                &mut naive,
+                &mut BTreeSet::new(),
+            );
             let naive = apply_budget_naive(&input, &mut naive, input.config.budget.unwrap());
             let lazy: BTreeSet<PkgVer> = outcome.selected.keys().cloned().collect();
             assert_eq!(lazy, naive, "seed {seed} diverged");

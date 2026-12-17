@@ -79,3 +79,4 @@ Both mirror whole registries or explicit lists and serve them under a host of th
 - 2026-12-15: the links of §1 resolve; the Registry index page read for §2 and §3.
 - 2026-12-17, L2 (E1): the dump of the day read whole for its popularity; its layout and columns checked against `dump-db.toml` (§2).
 - 2026-12-17, L2 (E3): a shallow clone of the index (commit `3536881`, 413,612 files) with the dump of the day: every popular root closed by `agm-plan` (`agm-src-cargo`'s `top_n`), table in DESIGN §11.3.
+- 2026-12-17, L2 (E10): the same index and dump, every row of the top-N table with optional dependencies followed, `cover-recent` and the share of 90-day downloads covered (DESIGN §11.3).
