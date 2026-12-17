@@ -21,8 +21,9 @@ pub mod explain;
 /// A package name.
 pub type Name = String;
 
-/// Default stick window: 26 weeks.
-pub const DEFAULT_STICK_SECS: u64 = 26 * 7 * 24 * 60 * 60;
+/// How many new snapshots a version stays after it is last chosen, by
+/// default (DESIGN §6.3, decision 40).
+pub const DEFAULT_STICK: u32 = 26;
 
 // ---------------------------------------------------------------------------
 // ecosystems
@@ -411,8 +412,9 @@ impl<E: Ecosystem> Registry<E> {
 /// Configuration of one planning run.
 #[derive(Clone, Debug)]
 pub struct PlanConfig {
-    /// Stick window in seconds (default 26 weeks).
-    pub stick_secs: u64,
+    /// How many new snapshots a version stays after it is last chosen
+    /// (default [`DEFAULT_STICK`]; DESIGN §6.3).
+    pub stick: u32,
     /// Total snapshot size budget, if any; `None` means no limit.
     pub budget: Option<u64>,
 }
@@ -420,7 +422,7 @@ pub struct PlanConfig {
 impl Default for PlanConfig {
     fn default() -> Self {
         Self {
-            stick_secs: DEFAULT_STICK_SECS,
+            stick: DEFAULT_STICK,
             budget: None,
         }
     }
@@ -470,13 +472,15 @@ impl<E: Ecosystem> Root<E> {
     }
 }
 
-/// A version of the previous snapshot, with the time it was last chosen.
+/// A version of the previous snapshot, with its age: the number of new
+/// snapshots since it was last chosen, as the selection recorded it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrevVer<E: Ecosystem = Cargo> {
     /// The package version.
     pub ver: PkgVer<E>,
-    /// When it was last chosen.
-    pub since: u64,
+    /// New snapshots since it was last chosen; `0` in the snapshot that
+    /// chose it.
+    pub age: u32,
 }
 
 /// Inputs of the planner.
@@ -494,8 +498,13 @@ pub struct PlanInput<E: Ecosystem = Cargo> {
     pub drop: Vec<PkgVer<E>>,
     /// The run's configuration.
     pub config: PlanConfig,
-    /// The declared reference time (seconds since the epoch).
-    pub reference_time: u64,
+    /// Whether this run makes a new snapshot (DESIGN §6.3): the versions
+    /// not chosen age by one, those that reach `stick` leave, and a yanked
+    /// version is sticky no more. A plan runs first without it; only if
+    /// its files differ from the live snapshot's does it run again with
+    /// it, and that run's result is the new snapshot. So an unchanged
+    /// plan ages nothing, and no clock is read.
+    pub new_snapshot: bool,
 }
 
 /// Why a root was cut from the plan.
@@ -519,10 +528,10 @@ pub struct Cut {
 /// The result of a planning run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanOutcome<E: Ecosystem = Cargo> {
-    /// The selected package versions, each with the time it was last
-    /// chosen: the reference time if it was chosen this run, otherwise
-    /// the carried `since` of a sticky version.
-    pub selected: BTreeMap<PkgVer<E>, u64>,
+    /// The selected package versions, each with its age: `0` if it was
+    /// chosen this run, otherwise the recorded age of a sticky version,
+    /// plus one when the run makes a new snapshot.
+    pub selected: BTreeMap<PkgVer<E>, u32>,
     /// Descriptions of unresolvable mandatory entries and dependencies.
     pub unresolved: BTreeSet<String>,
     /// Roots that were cut, sorted by name.
@@ -561,15 +570,24 @@ pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
     // Their closure is chosen this run as well.
     settle_closure(input, &mut chosen, &mut unresolved);
 
-    // 2. Sticky selection: versions of the previous snapshot that are
-    //    still inside the stick window, unless explicitly dropped, with
-    //    their closure. These keep their old `since` (DESIGN §6.3).
+    // 2. Sticky selection: versions of the previous snapshot younger than
+    //    `stick` after this run's aging, unless explicitly dropped, with
+    //    their closure (DESIGN §6.3). A new snapshot ends a yanked
+    //    version's stickiness; a pin or lockfile entry still chooses it.
+    let aging = u32::from(input.new_snapshot);
     let mut selected = chosen.clone();
     for prev in &input.previous {
         if is_dropped(&input.drop, &prev.ver) {
             continue;
         }
-        if input.reference_time.saturating_sub(prev.since) < input.config.stick_secs {
+        let yanked = input
+            .registry
+            .get(&prev.ver.name, &prev.ver.version)
+            .is_some_and(|info| info.yanked);
+        if input.new_snapshot && yanked {
+            continue;
+        }
+        if prev.age.saturating_add(aging) < input.config.stick {
             selected.insert(prev.ver.clone());
         }
     }
@@ -598,20 +616,22 @@ pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
     // 5. Cut roots.
     let cut = cut_roots(input, &selected, &mut unresolved, &mut closures);
 
-    // 6. The last-chosen time of every selected version (DESIGN §6.3).
+    // 6. The age of every selected version (DESIGN §6.3). A version only
+    //    the closure of a sticky one brings in, and not in the previous
+    //    snapshot, starts at 0.
     let selected = selected
         .into_iter()
         .map(|ver| {
-            let since = if chosen.contains(&ver) {
-                input.reference_time
+            let age = if chosen.contains(&ver) {
+                0
             } else {
                 input
                     .previous
                     .iter()
                     .find(|prev| prev.ver == ver)
-                    .map_or(input.reference_time, |prev| prev.since)
+                    .map_or(0, |prev| prev.age.saturating_add(aging))
             };
-            (ver, since)
+            (ver, age)
         })
         .collect();
 
@@ -1111,7 +1131,7 @@ mod tests {
             previous: vec![],
             drop: vec![],
             config: PlanConfig::default(),
-            reference_time: 0,
+            new_snapshot: false,
         }
     }
 
@@ -1240,54 +1260,167 @@ mod tests {
         assert_closure_complete(&input, &outcome);
     }
 
-    #[test]
-    fn sticky_keeps_recent_versions() {
-        let mut registry = Registry::new();
-        registry.insert(info(pv("x", "1.0.0"), vec![], 1));
-        registry.insert(info(pv("y", "1.0.0"), vec![], 1));
-        let now = 1_000_000_000;
-        let input = PlanInput {
-            registry,
-            roots: vec![],
+    /// The input of the next run after `previous`, as the caller builds it
+    /// from the recorded selection (DESIGN §6.3).
+    fn next_input(
+        registry: &Registry,
+        roots: Vec<Root>,
+        previous: &PlanOutcome,
+        new_snapshot: bool,
+    ) -> PlanInput {
+        PlanInput {
+            registry: Registry {
+                map: registry.map.clone(),
+                recent_downloads: registry.recent_downloads.clone(),
+            },
+            roots,
             mandatory: vec![],
-            previous: vec![
-                PrevVer {
-                    ver: pv("x", "1.0.0"),
-                    since: now,
-                },
-                PrevVer {
-                    ver: pv("y", "1.0.0"),
-                    since: now - DEFAULT_STICK_SECS - 1,
-                },
-            ],
+            previous: previous
+                .selected
+                .iter()
+                .map(|(ver, age)| PrevVer {
+                    ver: ver.clone(),
+                    age: *age,
+                })
+                .collect(),
             drop: vec![],
             config: PlanConfig::default(),
-            reference_time: now,
+            new_snapshot,
+        }
+    }
+
+    /// A root on `name`, at the latest version.
+    fn root(name: &str) -> Root {
+        Root {
+            dep: dep(name, "*"),
+            policy: VersionPolicy::Latest,
+            score: 10,
+        }
+    }
+
+    #[test]
+    fn a_version_stays_for_25_new_snapshots_and_leaves_at_the_26th() {
+        let mut registry = Registry::new();
+        registry.insert(info(pv("x", "1.0.0"), vec![], 1));
+        // Chosen as a root, at age 0.
+        let empty = PlanOutcome {
+            selected: BTreeMap::new(),
+            unresolved: BTreeSet::new(),
+            cut: vec![],
+            conflicts: BTreeSet::new(),
         };
-        let outcome = plan(&input);
-        assert!(outcome.selected.contains_key(&pv("x", "1.0.0")));
-        assert!(!outcome.selected.contains_key(&pv("y", "1.0.0")));
+        let mut run = plan(&next_input(&registry, vec![root("x")], &empty, true));
+        assert_eq!(run.selected.get(&pv("x", "1.0.0")), Some(&0));
+        // No longer a root: each new snapshot ages it by one.
+        for snapshot in 1..DEFAULT_STICK {
+            run = plan(&next_input(&registry, vec![], &run, true));
+            assert_eq!(
+                run.selected.get(&pv("x", "1.0.0")),
+                Some(&snapshot),
+                "new snapshot {snapshot}"
+            );
+        }
+        run = plan(&next_input(&registry, vec![], &run, true));
+        assert!(
+            run.selected.is_empty(),
+            "gone at new snapshot {DEFAULT_STICK}"
+        );
+    }
+
+    #[test]
+    fn an_unchanged_plan_ages_nothing() {
+        let mut registry = Registry::new();
+        registry.insert(info(pv("x", "1.0.0"), vec![], 1));
+        let previous = PlanOutcome {
+            selected: BTreeMap::from([(pv("x", "1.0.0"), DEFAULT_STICK - 1)]),
+            unresolved: BTreeSet::new(),
+            cut: vec![],
+            conflicts: BTreeSet::new(),
+        };
+        // Any number of plans that make no new snapshot keep it as it was.
+        let mut run = plan(&next_input(&registry, vec![], &previous, false));
+        for _ in 0..100 {
+            run = plan(&next_input(&registry, vec![], &run, false));
+        }
+        assert_eq!(run.selected, previous.selected);
+        // The next new snapshot is its last chance, gone.
+        let run = plan(&next_input(&registry, vec![], &run, true));
+        assert!(run.selected.is_empty());
+    }
+
+    #[test]
+    fn chosen_again_starts_over_at_0() {
+        let mut registry = Registry::new();
+        registry.insert(info(pv("x", "1.0.0"), vec![], 1));
+        let previous = PlanOutcome {
+            selected: BTreeMap::from([(pv("x", "1.0.0"), DEFAULT_STICK - 1)]),
+            unresolved: BTreeSet::new(),
+            cut: vec![],
+            conflicts: BTreeSet::new(),
+        };
+        let run = plan(&next_input(&registry, vec![root("x")], &previous, true));
+        assert_eq!(run.selected.get(&pv("x", "1.0.0")), Some(&0));
+        let run = plan(&next_input(&registry, vec![], &run, true));
+        assert_eq!(run.selected.get(&pv("x", "1.0.0")), Some(&1));
+    }
+
+    #[test]
+    fn a_yanked_version_leaves_at_the_next_new_snapshot_unless_pinned() {
+        let mut registry = Registry::new();
+        registry.insert(yanked(pv("y", "1.0.0"), 1));
+        registry.insert(info(pv("y", "1.5.0"), vec![], 1));
+        let previous = PlanOutcome {
+            selected: BTreeMap::from([(pv("y", "1.0.0"), 3)]),
+            unresolved: BTreeSet::new(),
+            cut: vec![],
+            conflicts: BTreeSet::new(),
+        };
+        // Without a new snapshot, the yank changes nothing yet.
+        let run = plan(&next_input(&registry, vec![], &previous, false));
+        assert_eq!(run.selected, previous.selected);
+        // At the next new snapshot it leaves, young as it is.
+        let run = plan(&next_input(&registry, vec![], &previous, true));
+        assert!(run.selected.is_empty(), "{:?}", run.selected);
+        // Unless a pin or lockfile entry names it, which chooses it again.
+        let mut pinned = next_input(&registry, vec![], &previous, true);
+        pinned.mandatory = vec![dep("y", "=1.0.0")];
+        let run = plan(&pinned);
+        assert_eq!(run.selected.get(&pv("y", "1.0.0")), Some(&0));
     }
 
     #[test]
     fn drop_overrides_sticky() {
         let mut registry = Registry::new();
         registry.insert(info(pv("x", "1.0.0"), vec![], 1));
-        let now = 1_000_000;
-        let input = PlanInput {
-            registry,
-            roots: vec![],
-            mandatory: vec![],
-            previous: vec![PrevVer {
-                ver: pv("x", "1.0.0"),
-                since: now,
-            }],
-            drop: vec![pv("x", "1.0.0")],
-            config: PlanConfig::default(),
-            reference_time: now,
+        let previous = PlanOutcome {
+            selected: BTreeMap::from([(pv("x", "1.0.0"), 0)]),
+            unresolved: BTreeSet::new(),
+            cut: vec![],
+            conflicts: BTreeSet::new(),
         };
-        let outcome = plan(&input);
-        assert!(!outcome.selected.contains_key(&pv("x", "1.0.0")));
+        let mut input = next_input(&registry, vec![], &previous, false);
+        input.drop = vec![pv("x", "1.0.0")];
+        assert!(plan(&input).selected.is_empty());
+    }
+
+    #[test]
+    fn sticky_closure_is_kept_sticky() {
+        // x is chosen by a root in run 1; in run 2 nothing is a root, but x
+        // stays sticky and drags its dependency y along, both one older.
+        let mut registry = Registry::new();
+        registry.insert(info(pv("x", "1.0.0"), vec![dep("y", "^1")], 1));
+        registry.insert(info(pv("y", "1.0.0"), vec![], 1));
+        let empty = PlanOutcome {
+            selected: BTreeMap::new(),
+            unresolved: BTreeSet::new(),
+            cut: vec![],
+            conflicts: BTreeSet::new(),
+        };
+        let run1 = plan(&next_input(&registry, vec![root("x")], &empty, true));
+        assert_eq!(run1.selected.get(&pv("y", "1.0.0")), Some(&0));
+        let run2 = plan(&next_input(&registry, vec![], &run1, true));
+        assert_eq!(run2.selected.get(&pv("x", "1.0.0")), Some(&1));
+        assert_eq!(run2.selected.get(&pv("y", "1.0.0")), Some(&1));
     }
 
     #[test]
@@ -1314,10 +1447,10 @@ mod tests {
             previous: vec![],
             drop: vec![],
             config: PlanConfig {
-                stick_secs: DEFAULT_STICK_SECS,
+                stick: DEFAULT_STICK,
                 budget: Some(20),
             },
-            reference_time: 0,
+            new_snapshot: false,
         };
         let outcome = plan(&input);
         // r2 has the better score/cost (9 > 100/15), so it is taken first;
@@ -1355,10 +1488,10 @@ mod tests {
             previous: vec![],
             drop: vec![],
             config: PlanConfig {
-                stick_secs: DEFAULT_STICK_SECS,
+                stick: DEFAULT_STICK,
                 budget: Some(10),
             },
-            reference_time: 0,
+            new_snapshot: false,
         };
         let outcome = plan(&input);
         // big alone (20) does not fit, so it is skipped whole; small (5) fits.
@@ -1494,10 +1627,10 @@ mod tests {
             previous: vec![],
             drop: vec![],
             config: PlanConfig {
-                stick_secs: DEFAULT_STICK_SECS,
+                stick: DEFAULT_STICK,
                 budget: Some(100),
             },
-            reference_time: 0,
+            new_snapshot: false,
         };
         let outcome = plan(&input);
         assert!(outcome.selected.contains_key(&pv("ok", "1.0.0")));
@@ -1543,140 +1676,6 @@ mod tests {
         assert!(outcome.unresolved.contains("dependency missing of ^1"));
         assert!(outcome.unresolved.contains("dependency b of ^1.1"));
         assert_closure_complete(&input, &outcome);
-    }
-
-    /// Build a plan input at `reference_time` from the previous outcome.
-    fn next_input(
-        registry: &Registry,
-        roots: Vec<Root>,
-        previous: &PlanOutcome,
-        reference_time: u64,
-    ) -> PlanInput {
-        PlanInput {
-            registry: Registry {
-                map: registry.map.clone(),
-                recent_downloads: registry.recent_downloads.clone(),
-            },
-            roots,
-            mandatory: vec![],
-            previous: previous
-                .selected
-                .iter()
-                .map(|(ver, since)| PrevVer {
-                    ver: ver.clone(),
-                    since: *since,
-                })
-                .collect(),
-            drop: vec![],
-            config: PlanConfig::default(),
-            reference_time,
-        }
-    }
-
-    #[test]
-    fn stickiness_carries_across_runs() {
-        let mut registry = Registry::new();
-        registry.insert(info(pv("x", "1.0.0"), vec![], 1));
-        let t0 = 1_000_000_000u64;
-        let stick = DEFAULT_STICK_SECS;
-
-        // Run 1: x is a root, so it is chosen at t0.
-        let roots = vec![Root {
-            dep: dep("x", "*"),
-            policy: VersionPolicy::Latest,
-            score: 10,
-        }];
-        let run1 = plan(&PlanInput {
-            registry: Registry {
-                map: registry.map.clone(),
-                recent_downloads: registry.recent_downloads.clone(),
-            },
-            roots: roots.clone(),
-            mandatory: vec![],
-            previous: vec![],
-            drop: vec![],
-            config: PlanConfig::default(),
-            reference_time: t0,
-        });
-        assert_eq!(run1.selected.get(&pv("x", "1.0.0")), Some(&t0));
-
-        // Run 2: x is no longer a root, but it is still sticky, and the
-        // carried time is the one from run 1, not the new reference time.
-        let t1 = t0 + stick / 2;
-        let run2 = plan(&next_input(&registry, vec![], &run1, t1));
-        assert_eq!(run2.selected.get(&pv("x", "1.0.0")), Some(&t0));
-
-        // Run 3: the stick window has passed since x was last chosen.
-        let t2 = t0 + stick;
-        let run3 = plan(&next_input(&registry, vec![], &run2, t2));
-        assert!(!run3.selected.contains_key(&pv("x", "1.0.0")));
-        assert!(run3.selected.is_empty());
-    }
-
-    #[test]
-    fn chosen_again_refreshes_the_stick_window() {
-        let mut registry = Registry::new();
-        registry.insert(info(pv("x", "1.0.0"), vec![], 1));
-        let t0 = 5_000_000u64;
-        let stick = DEFAULT_STICK_SECS;
-        let roots = vec![Root {
-            dep: dep("x", "*"),
-            policy: VersionPolicy::Latest,
-            score: 10,
-        }];
-        let run1 = plan(&PlanInput {
-            registry: Registry {
-                map: registry.map.clone(),
-                recent_downloads: registry.recent_downloads.clone(),
-            },
-            roots: roots.clone(),
-            mandatory: vec![],
-            previous: vec![],
-            drop: vec![],
-            config: PlanConfig::default(),
-            reference_time: t0,
-        });
-        // Chosen again at t1: the window restarts there.
-        let t1 = t0 + stick - 1;
-        let run2 = plan(&next_input(&registry, roots, &run1, t1));
-        assert_eq!(run2.selected.get(&pv("x", "1.0.0")), Some(&t1));
-        // At t1 + stick - 1 it is still inside the window; at t1 + stick it is not.
-        let run3 = plan(&next_input(&registry, vec![], &run2, t1 + stick - 1));
-        assert!(run3.selected.contains_key(&pv("x", "1.0.0")));
-        let run4 = plan(&next_input(&registry, vec![], &run3, t1 + stick));
-        assert!(!run4.selected.contains_key(&pv("x", "1.0.0")));
-    }
-
-    #[test]
-    fn sticky_closure_is_kept_sticky() {
-        // x is pinned by a root in run 1; in run 2 nothing is a root, but
-        // x stays sticky and drags its dependency y along, both at the old
-        // time rather than the new reference time.
-        let mut registry = Registry::new();
-        registry.insert(info(pv("x", "1.0.0"), vec![dep("y", "^1")], 1));
-        registry.insert(info(pv("y", "1.0.0"), vec![], 1));
-        let t0 = 100_000u64;
-        let run1 = plan(&PlanInput {
-            registry: Registry {
-                map: registry.map.clone(),
-                recent_downloads: registry.recent_downloads.clone(),
-            },
-            roots: vec![Root {
-                dep: dep("x", "*"),
-                policy: VersionPolicy::Latest,
-                score: 10,
-            }],
-            mandatory: vec![],
-            previous: vec![],
-            drop: vec![],
-            config: PlanConfig::default(),
-            reference_time: t0,
-        });
-        assert_eq!(run1.selected.get(&pv("y", "1.0.0")), Some(&t0));
-        let t1 = t0 + 10;
-        let run2 = plan(&next_input(&registry, vec![], &run1, t1));
-        assert_eq!(run2.selected.get(&pv("x", "1.0.0")), Some(&t0));
-        assert_eq!(run2.selected.get(&pv("y", "1.0.0")), Some(&t0));
     }
 
     #[test]
@@ -1844,10 +1843,10 @@ mod tests {
             previous: vec![],
             drop: vec![],
             config: PlanConfig {
-                stick_secs: DEFAULT_STICK_SECS,
+                stick: DEFAULT_STICK,
                 budget: Some(rng.below(150) + 10),
             },
-            reference_time: 0,
+            new_snapshot: false,
         }
     }
 
@@ -1898,10 +1897,10 @@ mod tests {
             previous: vec![],
             drop: vec![],
             config: PlanConfig {
-                stick_secs: DEFAULT_STICK_SECS,
+                stick: DEFAULT_STICK,
                 budget: Some(50_000),
             },
-            reference_time: 0,
+            new_snapshot: false,
         };
         let started = std::time::Instant::now();
         let outcome = plan(&input);
@@ -1939,14 +1938,14 @@ mod tests {
                 mandatory: vec![dep("d", "^0.3")],
                 previous: vec![PrevVer {
                     ver: pv("e", "1.0.0"),
-                    since: 500,
+                    age: 3,
                 }],
                 drop: vec![],
                 config: PlanConfig {
-                    stick_secs: DEFAULT_STICK_SECS,
+                    stick: DEFAULT_STICK,
                     budget: Some(30),
                 },
-                reference_time: 1_000,
+                new_snapshot: false,
             }
         }
         let roots = vec![
@@ -2101,7 +2100,7 @@ mod tests {
             previous: vec![],
             drop: vec![],
             config: PlanConfig::default(),
-            reference_time: 0,
+            new_snapshot: false,
         };
         let outcome = plan(&input);
         assert!(outcome.selected.contains_key(&pv("x", "2.1.0")));
@@ -2124,7 +2123,7 @@ mod tests {
             previous: vec![],
             drop: vec![pv("x", "1.0.0")],
             config: PlanConfig::default(),
-            reference_time: 0,
+            new_snapshot: false,
         };
         let outcome = plan(&input);
         assert!(outcome.selected.is_empty());

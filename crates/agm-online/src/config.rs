@@ -1303,7 +1303,7 @@ base_url  = "https://static.crates.io"
             ("roots", "[{ rank = \"recent\", top = 5000 }]"),
             ("budget", "\"150GiB\""),
             ("versions", "{ policy = \"cover-recent\" }"),
-            ("stick", "\"26w\""),
+            ("stick", "26"),
             ("exclude", "[\"windows-*\"]"),
         ] {
             let text = format!("[repository.x]\nkind = \"cargo\"\n{field} = {value}\n");

@@ -171,7 +171,7 @@ mod tests {
             previous: Vec::new(),
             drop,
             config: PlanConfig::default(),
-            reference_time: 0,
+            new_snapshot: false,
         });
         assert!(outcome.unresolved.is_empty(), "{:?}", outcome.unresolved);
         outcome
@@ -387,7 +387,7 @@ mod tests {
             previous: Vec::new(),
             drop: drop_versions(&syn_closure_registry(), &["proc-macro2".to_string()]),
             config: PlanConfig::default(),
-            reference_time: 0,
+            new_snapshot: false,
         });
         assert!(!outcome.unresolved.is_empty(), "{outcome:?}");
         assert!(!outcome.selected.keys().any(|ver| ver.name == "proc-macro2"));

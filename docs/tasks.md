@@ -6,10 +6,6 @@ The plan's next steps, broken into tasks, and other open work. The phases are pl
 
 ## Open
 
-### The planner, before phase 2c
-
-- [ ] **R62. Stickiness counted in snapshots** (decision 40, DESIGN §6.3). `agm_plan` carries a `since` time per version and a `stick_secs` window; it becomes a count of snapshots since the version was last chosen and a `stick` count (default 26), yanked versions lose their stickiness, and aging applies only when the plan makes a new snapshot (`PrevVer`, `PlanOutcome::selected`, `explain`, the `stick` field in `agm.toml`, now a number). *Done when* planner tests show a version kept for 25 new snapshots and gone at the 26th, kept through any number of unchanged plans, gone at the next new snapshot once yanked unless a pin names it, and `planner_output_is_identical_across_runs` still passes.
-
 ### Before the first deployment (DESIGN §11.3)
 
 - [ ] **D5. The guide and a dry run for the whole MVP** (decision 32). Add apt, rustup and git to `docs/operator.md` as their phases land, then dry-run the guide as D4 did: an apt subset with `apt-get install`, `rustup toolchain install` and `git clone` on the client, beside cargo. *Done when* a second run by the corrected guide goes through without a fix, and DESIGN §11.3 records it.
@@ -98,8 +94,9 @@ Each line is one commit; `git log` has the details.
 - **R69** the end-to-end flows, the scale checks (C5, B9, B11), the shrunk suites and the serve benchmark out of the binary, into one integration test, `tests/e2e/`, through `agm-online` and `agm-site`; `agm import`'s run over several volumes is `agm_site::import::run_all`, so the test calls no command; the same 798 tests pass and 6 are ignored; B9, B11 (70,415 fetched, site 162 MiB), B29 and C5 at 20,000 files pass as `cargo test --release --test e2e`, which `AGENTS.md` and CI now run.
 - **R59** one sync interface per kind, `kind::UpstreamSync` (DESIGN §11.2): metadata, what the data phase lacks, a view's data, its report lines and a view's plan, implemented by apt, cargo and http; `sync::run` and `release::plan_upstreams` name no kind, one arm per kind maps a configuration to its adapter; the kinds are async and reach the engine through `sync::Fetch`, one `block_on` and one writer thread per sync; `Engine::stream` gone, the dump's body read on the runtime and parsed on a thread of its own; a test kind with a fake upstream is synced and planned by one adapter and one arm.
 
-### The site store (R63–)
+### The site store and the planner (R62–)
 
+- **R62** stickiness counted in new snapshots (decision 40, DESIGN §6.3): `PrevVer::age` and `PlanConfig::stick` (default 26) replace `since` and `stick_secs`; `PlanInput::new_snapshot` replaces `reference_time`, so the planner reads no time: a run that makes a new snapshot ages the versions not chosen by one, drops those that reach `stick` and ends a yanked version's stickiness unless a pin chooses it; `explain` prints `(age <n>, …)`; `stick` in `agm.toml` is a number (still refused until phase 2c); tests: kept for 25 new snapshots and gone at the 26th, kept through 100 unchanged plans, a yanked version gone at the next new snapshot unless pinned, and `planner_output_is_identical_across_runs` passes.
 - **R63** each import run that applied a transition ends by collecting the main store, after pruning staging, as protocol §6.3 step 8 and §7.4 and the operator guide say (`import::end_run`, `Ended::collected`); a `--watch` pass that imports ends its run the same way, with `--pending-retention`, which it took and ignored, so a landing directory no longer kept staging copies either; B27's test moves from 1 to 3 by imports alone and the blob only 1 reached is gone.
 - **R64** import already drops the staging copies of what it applied at the end of each run (protocol §6.3 step 8): B11 had called `import::run` without that end; `import::end_run` is now shared by `agm import` and the scale runs, which assert that staging holds no blob afterwards (B11: site 162 MiB, staging 0), and the operator guide's §10 counts the store plus the largest release during an import.
 

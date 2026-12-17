@@ -575,7 +575,9 @@ fn select(
         previous: Vec::new(),
         drop: dropped,
         config: PlanConfig::default(),
-        reference_time: 0,
+        // Phase 2a records no ages: without a previous selection, a new
+        // snapshot or not plans the same.
+        new_snapshot: false,
     });
     // A pin or lockfile entry left out is fatal. An unresolvable dependency
     // deeper in a pin's closure is not: the planner left out the version

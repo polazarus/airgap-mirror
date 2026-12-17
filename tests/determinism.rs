@@ -530,14 +530,14 @@ fn planner_input(roots: Vec<PlanRoot>) -> PlanInput {
         mandatory: vec![dep("d", "^0.3")],
         previous: vec![PrevVer {
             ver: PkgVer::parse("e", "1.0.0").expect("a version"),
-            since: 500,
+            age: 3,
         }],
         drop: Vec::new(),
         config: PlanConfig {
-            stick_secs: 26 * 7 * 24 * 60 * 60,
+            stick: 26,
             budget: Some(30),
         },
-        reference_time: 1_000,
+        new_snapshot: true,
     }
 }
 

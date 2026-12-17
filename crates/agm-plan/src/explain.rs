@@ -87,8 +87,10 @@ fn why_selected<E: Ecosystem>(
     "sticky".to_owned()
 }
 
-/// Explain one package: one line per selected version, or why the package
-/// is not selected.
+/// Explain one package: one line per selected version, `<name> <version>
+/// (age <n>, <size> bytes) - <why>`, the age counting the new snapshots
+/// since it was last chosen (DESIGN §6.3), or why the package is not
+/// selected.
 ///
 /// A selected version is `pinned` when it is in the closure of a mandatory
 /// entry, `root <name>` for the first root by name whose closure contains
@@ -103,10 +105,10 @@ pub fn explain<E: Ecosystem>(
 ) -> String {
     let pinned = pinned_versions(input);
     let roots = root_closures(input);
-    let mut selected: Vec<(&PkgVer<E>, u64)> = outcome
+    let mut selected: Vec<(&PkgVer<E>, u32)> = outcome
         .selected
         .iter()
-        .map(|(version, since)| (version, *since))
+        .map(|(version, age)| (version, *age))
         .filter(|(version, _)| version.name == package)
         .collect();
     selected.sort_by_key(|(version, _)| (*version).clone());
@@ -138,14 +140,12 @@ pub fn explain<E: Ecosystem>(
             }
         }
     } else {
-        for &(version, since) in &selected {
+        for &(version, age) in &selected {
             let name = &version.name;
             let text = version.version_text();
             let size = size_of(input, version);
             let why = why_selected(&pinned, &roots, version);
-            lines.push(format!(
-                "{name} {text} (chosen {since}, {size} bytes) - {why}"
-            ));
+            lines.push(format!("{name} {text} (age {age}, {size} bytes) - {why}"));
         }
     }
     format!("{}\n", lines.join("\n"))
@@ -193,7 +193,7 @@ pub fn report<E: Ecosystem>(input: &PlanInput<E>, outcome: &PlanOutcome<E>) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Cargo, DEFAULT_STICK_SECS, Dep, PlanConfig};
+    use crate::{Cargo, DEFAULT_STICK, Dep, PlanConfig};
     use crate::{PkgVersionInfo, PrevVer, Registry, Root, plan};
 
     #[must_use]
@@ -226,7 +226,7 @@ mod tests {
         }
     }
 
-    /// `app` with its dependency `lib`, chosen at the reference time.
+    /// `app` with its dependency `lib`, chosen this run.
     #[must_use]
     fn sample() -> PlanInput {
         let mut registry = Registry::new();
@@ -243,7 +243,7 @@ mod tests {
             previous: vec![],
             drop: vec![],
             config: PlanConfig::default(),
-            reference_time: 1_000,
+            new_snapshot: false,
         }
     }
 
@@ -272,10 +272,10 @@ mod tests {
             previous: vec![],
             drop: vec![pkg("pin", "1.0.0")],
             config: PlanConfig {
-                stick_secs: DEFAULT_STICK_SECS,
+                stick: DEFAULT_STICK,
                 budget: Some(10),
             },
-            reference_time: 500,
+            new_snapshot: false,
         }
     }
 
@@ -285,11 +285,11 @@ mod tests {
         let outcome = plan(&input);
         assert_eq!(
             explain(&input, &outcome, "lib"),
-            "lib 1.2.0 (chosen 1000, 7 bytes) - root app\n"
+            "lib 1.2.0 (age 0, 7 bytes) - root app\n"
         );
         assert_eq!(
             explain(&input, &outcome, "app"),
-            "app 1.0.0 (chosen 1000, 10 bytes) - root app\n"
+            "app 1.0.0 (age 0, 10 bytes) - root app\n"
         );
     }
 
@@ -305,12 +305,12 @@ mod tests {
             previous: vec![],
             drop: vec![],
             config: PlanConfig::default(),
-            reference_time: 42,
+            new_snapshot: false,
         };
         let outcome = plan(&input);
         assert_eq!(
             explain(&input, &outcome, "lib"),
-            "lib 1.0.0 (chosen 42, 5 bytes) - pinned\n"
+            "lib 1.0.0 (age 0, 5 bytes) - pinned\n"
         );
     }
 
@@ -318,23 +318,22 @@ mod tests {
     fn explain_sticky_version() {
         let mut registry = Registry::new();
         registry.insert(entry(pkg("old", "1.0.0"), vec![], 6));
-        let now = 1_000u64;
         let input = PlanInput {
             registry,
             roots: vec![],
             mandatory: vec![],
             previous: vec![PrevVer {
                 ver: pkg("old", "1.0.0"),
-                since: now,
+                age: 4,
             }],
             drop: vec![],
             config: PlanConfig::default(),
-            reference_time: now + 10,
+            new_snapshot: false,
         };
         let outcome = plan(&input);
         assert_eq!(
             explain(&input, &outcome, "old"),
-            "old 1.0.0 (chosen 1000, 6 bytes) - sticky\n"
+            "old 1.0.0 (age 4, 6 bytes) - sticky\n"
         );
     }
 
@@ -353,10 +352,10 @@ mod tests {
             previous: vec![],
             drop: vec![],
             config: PlanConfig {
-                stick_secs: DEFAULT_STICK_SECS,
+                stick: DEFAULT_STICK,
                 budget: Some(10),
             },
-            reference_time: 0,
+            new_snapshot: false,
         };
         let outcome = plan(&input);
         assert_eq!(
@@ -376,7 +375,7 @@ mod tests {
             previous: vec![],
             drop: vec![pkg("old", "1.0.0")],
             config: PlanConfig::default(),
-            reference_time: 0,
+            new_snapshot: false,
         };
         let outcome = plan(&input);
         assert_eq!(
@@ -396,7 +395,7 @@ mod tests {
             previous: vec![],
             drop: vec![pkg("pin", "1.0.0")],
             config: PlanConfig::default(),
-            reference_time: 7,
+            new_snapshot: false,
         };
         let outcome = plan(&input);
         assert_eq!(
