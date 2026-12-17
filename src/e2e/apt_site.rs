@@ -118,8 +118,8 @@ pub(super) fn grace_answers(
     host: &str,
     expected: &[(&str, Option<&[u8]>)],
 ) {
-    crate::static_tree::write(site, to, crate::static_tree::Link::Hardlink, 1).unwrap();
-    let (view, _, _) = crate::site::open_site(site).unwrap();
+    agm_site::static_tree::write(site, to, agm_site::static_tree::Link::Hardlink, 1).unwrap();
+    let (view, _, _) = agm_site::site::open_site(site).unwrap();
     for (path, body) in expected {
         let served = match view.lookup(host, path).unwrap() {
             Response::File { hash, size, .. } => {

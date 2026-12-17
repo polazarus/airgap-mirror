@@ -47,7 +47,7 @@ struct Seen {
 
 /// One pass's outcome for one volume.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Event {
+pub enum Event {
     /// Waiting for files, or for the directory to stop changing.
     Settling,
     /// Imported: the import's summary.
@@ -62,9 +62,19 @@ pub(crate) enum Event {
 /// volume directory that changed state, by name.
 ///
 /// # Errors
-/// Returns the message for stderr when the landing directory or the
+/// Returns [`Error::Landing`](crate::Error::Landing) when the landing directory or the
 /// watcher's memory cannot be read or written.
-pub(crate) fn pass(
+pub fn pass(
+    landing: &Path,
+    store_dir: &Path,
+    settle: SignedDuration,
+    now: Timestamp,
+) -> Result<Vec<(String, Event)>, crate::Error> {
+    pass_text(landing, store_dir, settle, now).map_err(crate::Error::Landing)
+}
+
+/// [`pass`], its errors as text.
+fn pass_text(
     landing: &Path,
     store_dir: &Path,
     settle: SignedDuration,
@@ -95,7 +105,7 @@ pub(crate) fn pass(
             Some(_) if !stable => Event::Settling,
             Some(_) => match crate::import::run(&dir, store_dir, true) {
                 Ok(report) => Event::Repaired(report.summary()),
-                Err(message) => Event::Refused(message),
+                Err(error) => Event::Refused(error.to_string()),
             },
             None => {
                 let first: Timestamp = seen.first.parse().unwrap_or(now);
@@ -103,7 +113,7 @@ pub(crate) fn pass(
                 if complete || now.duration_since(first) >= settle {
                     match crate::import::run(&dir, store_dir, true) {
                         Ok(report) => Event::Imported(report.summary()),
-                        Err(message) => Event::Refused(message),
+                        Err(error) => Event::Refused(error.to_string()),
                     }
                 } else {
                     Event::Settling

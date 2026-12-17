@@ -19,20 +19,20 @@ use std::fmt::Write as _;
 
 /// One request of an access log.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Entry {
+pub struct Entry {
     /// The virtual host, lowercased and without its port, when the line
     /// has one.
-    pub(crate) host: Option<String>,
+    pub host: Option<String>,
     /// The request method.
-    pub(crate) method: String,
+    pub method: String,
     /// The path of the request target, as sent, without the query.
-    pub(crate) path: String,
+    pub path: String,
     /// The status answered.
-    pub(crate) status: u16,
+    pub status: u16,
 }
 
 /// The longest line read; a longer one is not a request line.
-pub(crate) const MAX_LINE: usize = 64 * 1024;
+pub const MAX_LINE: usize = 64 * 1024;
 
 /// Parse one line, or say why it is not a request of a known format.
 ///
@@ -105,22 +105,23 @@ fn strip_port(host: &str) -> Result<&str, &'static str> {
 
 /// What one log gave.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Read {
+pub struct Read {
     /// Lines read.
-    pub(crate) lines: u64,
+    pub lines: u64,
     /// Misses on a mirrored host, recorded.
-    pub(crate) recorded: u64,
+    pub recorded: u64,
     /// Lines of no known format, with the first few line numbers.
-    pub(crate) unreadable: u64,
-    pub(crate) first_unreadable: Vec<(u64, &'static str)>,
+    pub unreadable: u64,
+    pub first_unreadable: Vec<(u64, &'static str)>,
     /// `404` lines without a host, and no `--host`.
-    pub(crate) hostless: u64,
+    pub hostless: u64,
     /// Misses on a host the site does not mirror, not recorded.
-    pub(crate) foreign: u64,
+    pub foreign: u64,
 }
 
 impl Read {
-    pub(crate) fn summary(&self) -> String {
+    #[must_use]
+    pub fn summary(&self) -> String {
         let mut text = format!(
             "wishlist: {} lines, {} misses recorded, {} on hosts not mirrored",
             self.lines, self.recorded, self.foreign

@@ -398,7 +398,7 @@ pub(super) fn a_cargo_seed_carries_its_index_as_structural(
     let nodes = agm_export::structure(&online.store, root).unwrap().len();
     let structural: u64 = manifest.meta.iter().map(|archive| archive.blobs).sum();
     assert_eq!(structural, (nodes + index_leaves) as u64);
-    crate::test_signing::sign(&built[0].path);
+    agm_site::testing::sign(&built[0].path);
 
     // A site imports it whole, and the snapshot goes live with no hole.
     let site_a = site(dir, "a");
@@ -418,7 +418,7 @@ pub(super) fn a_cargo_seed_carries_its_index_as_structural(
     copy_dir(&built[0].path, &stripped);
     fs::remove_dir_all(stripped.join("payload")).unwrap();
     let site_b = site(dir, "b");
-    let report = crate::import::run(&stripped, &site_b, true).unwrap();
+    let report = agm_site::import::run(&stripped, &site_b, true).unwrap();
     assert!(report.ok(), "{:?}", report.notes);
     let state = ImportStore::open(&site_b)
         .unwrap()
@@ -440,7 +440,7 @@ pub(super) fn a_real_cargo_resolves_and_fetches_from_the_site(site: &Path, dir: 
         interop_skipped("cargo is not at hand ($CARGO is unset): the cargo client test is skipped");
         return;
     };
-    let (view, resolver, _) = crate::site::open_site(site).unwrap();
+    let (view, resolver, _) = agm_site::site::open_site(site).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -460,7 +460,7 @@ pub(super) fn a_real_cargo_resolves_and_fetches_from_the_site(site: &Path, dir: 
 
     let home = dir.join("cargo-home");
     fs::create_dir_all(&home).unwrap();
-    let ca = site.join(crate::site::CA_DIR).join("ca.pem");
+    let ca = site.join(agm_site::site::CA_DIR).join("ca.pem");
     fs::write(
         home.join("config.toml"),
         format!(
@@ -632,7 +632,7 @@ pub(super) fn a_cargo_overlay_lists_what_the_site_can_install(
 
     // A late copy, the whole volume again, fills site b's holes and its
     // overlay becomes site a's, node for node.
-    let report = crate::import::run(&built.path, site_b, true).unwrap();
+    let report = agm_site::import::run(&built.path, site_b, true).unwrap();
     let b = ImportStore::open(site_b).unwrap();
     assert!(report.ok(), "{:?}", report.notes);
     let state = b.state("crates-io").unwrap().expect("a state");

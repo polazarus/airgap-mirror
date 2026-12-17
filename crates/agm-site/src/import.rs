@@ -34,7 +34,7 @@ use crate::{NEWEST_SIGNATURE_FILE, SIGNATURE_FILE, VOLUME_FILE};
 
 /// What one import run did.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Report {
+pub struct Report {
     /// One line per transition: `<repository> <seq> <tid-or-dash> <status>`.
     pub lines: Vec<String>,
     /// Lines for stderr: a transition that failed, or a result that is
@@ -189,9 +189,18 @@ struct Collected {
 /// run, staging holds only the volumes still waiting, and their blobs.
 ///
 /// # Errors
-/// Returns the message for stderr when the store cannot be opened or
+/// Returns [`Error::Import`](crate::Error::Import) when the store cannot be opened or
 /// staging cannot be read or pruned.
-pub(crate) fn end_run(
+pub fn end_run(
+    store_dir: &Path,
+    now: Timestamp,
+    retention: jiff::SignedDuration,
+) -> Result<agm_import::import::Pruned, crate::Error> {
+    end_run_text(store_dir, now, retention).map_err(crate::Error::Import)
+}
+
+/// [`end_run`], its errors as text.
+fn end_run_text(
     store_dir: &Path,
     now: Timestamp,
     retention: jiff::SignedDuration,
@@ -213,11 +222,16 @@ pub(crate) fn end_run(
 /// trust store (protocol §6.1 check 2, §9.2).
 ///
 /// # Errors
-/// Returns the message for stderr when the manifest cannot be read or
+/// Returns [`Error::Import`](crate::Error::Import) when the manifest cannot be read or
 /// parsed, its signature is missing or not accepted (the message starts
 /// with the protocol §6.5 code), an archive cannot be scanned, a blob
 /// cannot be staged or committed, or a repository state cannot be read.
-pub(crate) fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<Report, String> {
+pub fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<Report, crate::Error> {
+    run_text(volume_dir, store_dir, verify).map_err(crate::Error::Import)
+}
+
+/// [`run`], its errors as text.
+fn run_text(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<Report, String> {
     let manifest = volume_dir.join(VOLUME_FILE);
     let bytes =
         fs::read(&manifest).map_err(|error| format!("reading {}: {error}", manifest.display()))?;
@@ -1136,7 +1150,7 @@ mod tests {
         };
         let built = write_volume(plan.clone(), &store, &dir.join("media"), options)
             .expect("write the volume");
-        crate::test_signing::sign(&built.path);
+        crate::testing::sign(&built.path);
         (built, root, payload)
     }
 
@@ -1150,7 +1164,7 @@ mod tests {
         let dir = temp_dir("large");
         let (built, _root, payload) = exported_with(&dir, &bytes);
         let site = dir.join("site");
-        crate::test_signing::trust(&site);
+        crate::testing::trust(&site);
         let report = run(&built.path, &site, true).expect("import the volume");
         assert!(report.ok(), "{:?}", report.notes);
         let hex = payload.to_hex();
@@ -1184,7 +1198,7 @@ mod tests {
             }
         }
         let site = dir.join("site");
-        crate::test_signing::trust(&site);
+        crate::testing::trust(&site);
         let report = run(&built.path, &site, true).expect("the import runs");
         let staging = site.join(super::STAGING_DIR);
         assert!(
@@ -1201,7 +1215,7 @@ mod tests {
     /// Import `volume` into a fresh site and check that its one transition
     /// applied with nothing missing.
     fn imports_whole(volume: &Path, site: &Path, payload: Hash) {
-        crate::test_signing::trust(site);
+        crate::testing::trust(site);
         let report = run(volume, site, true).expect("import the volume");
         assert!(report.ok(), "{:?}", report.notes);
         assert!(
@@ -1247,7 +1261,7 @@ mod tests {
         // file is a hole.
         fs::remove_file(built.path.join(path)).unwrap();
         let site = dir.join("site-scanned");
-        crate::test_signing::trust(&site);
+        crate::testing::trust(&site);
         let report = run(&built.path, &site, true).expect("import the volume");
         assert_eq!(report.applied, 1, "{report:?}");
         let state = ImportStore::open(&site)
@@ -1285,7 +1299,7 @@ mod tests {
         // `agm join` puts the file back whole for a scanner, then import
         // takes it as a plain file.
         fs::rename(&moved, built.path.join(part_path(path, 2))).unwrap();
-        let done = crate::media_cmds::join(&built.path).unwrap();
+        let done = crate::media::join(&built.path).unwrap();
         assert_eq!(done.joined, std::slice::from_ref(path));
         assert_eq!(fs::read(built.path.join(path)).unwrap(), bytes);
         assert!(!built.path.join(part_path(path, 1)).exists());
@@ -1295,10 +1309,10 @@ mod tests {
         fs::remove_file(built.path.join(path)).unwrap();
         let built = exported_as(&dir, &bytes, &options).0;
         fs::remove_file(built.path.join(part_path(path, 3))).unwrap();
-        let joined = crate::media_cmds::join(&built.path).unwrap();
+        let joined = crate::media::join(&built.path).unwrap();
         assert_eq!(joined.joined.len() + joined.bad.len(), 1, "{joined:?}");
         let site = dir.join("site-lost");
-        crate::test_signing::trust(&site);
+        crate::testing::trust(&site);
         let report = run(&built.path, &site, true).expect("import the volume");
         assert_eq!(report.applied, 1, "{report:?}");
         let state = ImportStore::open(&site)
@@ -1349,12 +1363,12 @@ mod tests {
         // transition applies, its root is live and its payload file is in
         // the store.
         let site = dir.join("site");
-        crate::test_signing::trust(&site);
+        crate::testing::trust(&site);
         let report = run(&built.path, &site, true).expect("import the volume");
         assert!(report.ok(), "{:?}", report.notes);
         assert_eq!(
             report.signer.as_deref(),
-            Some(crate::test_signing::key().fingerprint().as_str())
+            Some(crate::testing::key().fingerprint().as_str())
         );
         assert_eq!(report.summary(), "applied 1, waiting 0, staged 5 blobs");
         assert_eq!(report.lines, vec![format!("{REPOSITORY} 1 {tid} applied")]);
@@ -1419,7 +1433,7 @@ mod tests {
         // data is complete (protocol §5.5 case 4, §7.1).
         fs::remove_file(built.path.join("payload/0001.zip")).expect("remove the payload archive");
         let holes = dir.join("site-without-payload");
-        crate::test_signing::trust(&holes);
+        crate::testing::trust(&holes);
         let report = run(&built.path, &holes, true).expect("import the partial volume");
         assert!(report.ok(), "{:?}", report.notes);
         assert_eq!(report.summary(), "applied 1, waiting 0, staged 4 blobs");
@@ -1499,7 +1513,7 @@ mod tests {
         };
         let built = write_volume(plan, &store, &dir.join("media"), &WriteOptions::default())
             .expect("write the volume");
-        crate::test_signing::sign(&built.path);
+        crate::testing::sign(&built.path);
         built
     }
 
@@ -1511,7 +1525,7 @@ mod tests {
         // A fresh site starts the first view and not the second, with a
         // note: the import does not fail for a choice it did not make.
         let site = dir.join("site");
-        crate::test_signing::trust(&site);
+        crate::testing::trust(&site);
         let report = run(&built.path, &site, true).expect("import");
         assert!(report.ok(), "{:?}", report.notes);
         assert_eq!(report.lines.len(), 2, "{:?}", report.lines);
@@ -1537,7 +1551,7 @@ mod tests {
 
         // A site that subscribed to the second view first gets that one.
         let chosen = dir.join("chosen");
-        crate::test_signing::trust(&chosen);
+        crate::testing::trust(&chosen);
         ImportStore::open(&chosen)
             .expect("open")
             .set_structural_missing("crates-top", &[])
@@ -1558,7 +1572,7 @@ mod tests {
         // Subscribing to both is the operator's mistake: the import fails,
         // naming both.
         let both = dir.join("both");
-        crate::test_signing::trust(&both);
+        crate::testing::trust(&both);
         let store = ImportStore::open(&both).expect("open");
         store
             .set_structural_missing("crates-full", &[])
@@ -1584,7 +1598,7 @@ mod tests {
         let dir = temp_dir("no-verify");
         let (built, root, _payload) = exported(&dir);
         let site = dir.join("site");
-        crate::test_signing::trust(&site);
+        crate::testing::trust(&site);
         let report = run(&built.path, &site, false).expect("import the volume");
         assert!(report.ok(), "{:?}", report.notes);
         assert_eq!(report.summary(), "applied 1, waiting 0, staged 5 blobs");
@@ -1605,10 +1619,10 @@ mod tests {
             .expect("write the manifest");
         // Signed and trusted, so the refusal is the parser's, not the
         // signature check's.
-        crate::test_signing::sign(&volume);
+        crate::testing::sign(&volume);
         let site = dir.join("site");
-        crate::test_signing::trust(&site);
-        let error = run(&volume, &site, true).expect_err("refused");
+        crate::testing::trust(&site);
+        let error = run(&volume, &site, true).expect_err("refused").to_string();
         assert!(error.contains("volume.json"), "{error}");
         assert!(!error.starts_with("bad-signature"), "{error}");
     }
@@ -1616,7 +1630,9 @@ mod tests {
     /// Assert that importing `volume` into `site` is refused with `code`,
     /// and that nothing was staged or applied (protocol §6.1).
     fn assert_refused(volume: &Path, site: &Path, code: &str) {
-        let error = run(volume, site, true).expect_err("the volume is refused");
+        let error = run(volume, site, true)
+            .expect_err("the volume is refused")
+            .to_string();
         assert!(error.starts_with(&format!("{code}: ")), "{error}");
         let store = ImportStore::open(site).expect("open the site");
         assert_eq!(store.state(REPOSITORY).expect("read the state"), None);
@@ -1636,7 +1652,7 @@ mod tests {
         let (built, _root, _payload) = exported(&dir);
         fs::remove_file(built.path.join(crate::SIGNATURE_FILE)).expect("remove the signature");
         let site = dir.join("site");
-        crate::test_signing::trust(&site);
+        crate::testing::trust(&site);
         assert_refused(&built.path, &site, "bad-signature");
     }
 
@@ -1648,7 +1664,7 @@ mod tests {
             .expect("generate another key");
         let site = dir.join("site");
         let mut trust = agm_sign::TrustStore::new();
-        for (key, label) in [(crate::test_signing::key(), "first"), (&other, "second")] {
+        for (key, label) in [(crate::testing::key(), "first"), (&other, "second")] {
             let certificate = key.certificate_armored().expect("armor");
             trust
                 .add(
@@ -1657,12 +1673,12 @@ mod tests {
                 )
                 .expect("add");
         }
-        crate::save_trust(&site, &trust).expect("save the trust store");
+        crate::trust::save_trust(&site, &trust).expect("save the trust store");
         let policy = agm_sign::Policy::from_json(
             r#"{"agm":"trust-policy/1","accept":[{"all":[{"signers":2,"algorithms":[30]}]}]}"#,
         )
         .expect("policy");
-        crate::save_policy(&site, &agm_sign::Groups::default(), &policy).expect("save");
+        crate::trust::save_policy(&site, &agm_sign::Groups::default(), &policy).expect("save");
         assert_refused(&built.path, &site, "policy-not-met");
 
         // `agm cosign` appends the second signature.
@@ -1676,7 +1692,7 @@ mod tests {
         let signers = report.signer.expect("the signers");
         assert!(signers.contains(&other.fingerprint()), "{signers}");
         assert!(
-            signers.contains(&crate::test_signing::key().fingerprint()),
+            signers.contains(&crate::testing::key().fingerprint()),
             "{signers}"
         );
     }
@@ -1688,7 +1704,7 @@ mod tests {
         let other = agm_sign::SigningKey::generate("Other <other@example.com>")
             .expect("generate another key");
         let site = dir.join("site");
-        crate::test_signing::trust_only(&site, &other);
+        crate::testing::trust_only(&site, &other);
         assert_refused(&built.path, &site, "untrusted-signer");
     }
 
@@ -1702,8 +1718,10 @@ mod tests {
         assert_ne!(text, tampered, "the manifest names the repository");
         fs::write(&manifest, tampered).expect("tamper with the manifest");
         let site = dir.join("site");
-        crate::test_signing::trust(&site);
-        let error = run(&built.path, &site, true).expect_err("the volume is refused");
+        crate::testing::trust(&site);
+        let error = run(&built.path, &site, true)
+            .expect_err("the volume is refused")
+            .to_string();
         assert!(
             error.starts_with("bad-signature: ") || error.starts_with("untrusted-signer: "),
             "{error}"
@@ -1715,7 +1733,7 @@ mod tests {
         let dir = temp_dir("too-old");
         let (built, _root, _payload) = exported(&dir);
         let site = dir.join("site");
-        crate::test_signing::trust(&site);
+        crate::testing::trust(&site);
         // The site already accepted a volume signed 91 days from now, so a
         // signature made today is beyond the bound (protocol §9.2).
         let newest = Timestamp::now() + jiff::SignedDuration::from_hours(91 * 24);
@@ -1729,7 +1747,7 @@ mod tests {
         let dir = temp_dir("newest");
         let (built, _root, _payload) = exported(&dir);
         let site = dir.join("site");
-        crate::test_signing::trust(&site);
+        crate::testing::trust(&site);
         run(&built.path, &site, true).expect("import the volume");
         let read = |site: &Path| -> Timestamp {
             fs::read_to_string(site.join(NEWEST_SIGNATURE_FILE))

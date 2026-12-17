@@ -6,53 +6,45 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use agm_core::root::is_rfc3339_utc;
-use agm_core::store::Hash;
 use agm_import::ImportStore;
-use agm_import::import::STATE_DIR;
-use agm_sign::{SigningKey, TrustStore, TrustedKey};
+use agm_sign::SigningKey;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
-mod access_log;
-mod backup;
 #[cfg(test)]
 mod bench;
-mod bootstrap;
-
-mod copy;
 #[cfg(test)]
 mod e2e;
-mod holes;
-mod import;
-mod media_cmds;
 #[cfg(test)]
 mod scale;
 #[cfg(test)]
 mod shrunk;
-mod site;
-mod static_tree;
-#[cfg(test)]
-mod test_signing;
-mod trust_chain;
-mod validity;
-mod watch;
-mod web_config;
+
+use agm_site::{
+    backup, bootstrap, copy, import, media as media_cmds, site, state, static_tree, trust,
+    trust_chain, volume, watch, web_config,
+};
 
 /// The offline store directory when `--store` is not given.
 const DEFAULT_STORE: &str = "./agm-store";
 
-/// The trust store document below the offline store directory.
-const TRUST_FILE: &str = "trust.json";
+/// `agm static --link`: how the static tree's files refer to the pool.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum LinkArg {
+    /// A hard link: no second copy; pool and tree on one file system.
+    Hardlink,
+    /// A copy, cloned where the file system can.
+    Copy,
+}
 
-/// The manifest of a volume: the file `volume.json.sig` signs (protocol §9.1).
-const VOLUME_FILE: &str = "volume.json";
-
-/// The detached signature of [`VOLUME_FILE`], beside it on the medium.
-const SIGNATURE_FILE: &str = "volume.json.sig";
-
-/// The creation time of the newest volume signature the store accepted,
-/// as RFC 3339 UTC, for the age bound (protocol §9.2).
-const NEWEST_SIGNATURE_FILE: &str = "newest-signature";
+impl From<LinkArg> for static_tree::Link {
+    fn from(link: LinkArg) -> Self {
+        match link {
+            LinkArg::Hardlink => Self::Hardlink,
+            LinkArg::Copy => Self::Copy,
+        }
+    }
+}
 
 // Each group is an `Args` wrapper; flattening it into `Cli` merges its
 // subcommands into the top-level command tree.
@@ -430,7 +422,7 @@ enum OfflineSubcommands {
         /// How the files refer to the pool: hard links (the default; one
         /// file system), or copies, cloned where the file system can.
         #[arg(long, value_enum, default_value = "hardlink")]
-        link: static_tree::Link,
+        link: LinkArg,
         /// How many generations to keep: the newest, and older ones a
         /// client may still be reading.
         #[arg(long, value_name = "N", default_value_t = 2)]
@@ -884,7 +876,7 @@ fn run_static(commands: &OfflineSubcommands) -> ExitCode {
             link,
             keep,
             ..
-        } => match static_tree::write(store, to, *link, *keep) {
+        } => match static_tree::write(store, to, (*link).into(), *keep) {
             Ok(written) => finish(write_stdout(&written.summary())),
             Err(message) => fail(&message),
         },
@@ -958,7 +950,7 @@ fn run_both(commands: &BothSubcommands) -> ExitCode {
 fn run_backup(store_dir: &Path, to_dir: &Path) -> ExitCode {
     match backup::run(store_dir, to_dir) {
         Ok(report) => finish(write_stdout(&report.summary())),
-        Err(lines) => fail_lines(&lines),
+        Err(error) => fail(&error),
     }
 }
 
@@ -966,7 +958,7 @@ fn run_backup(store_dir: &Path, to_dir: &Path) -> ExitCode {
 fn run_copy(volume_dir: &Path, medium_dir: &Path) -> ExitCode {
     match copy::run(volume_dir, medium_dir) {
         Ok(report) => finish(write_stdout(&report.summary())),
-        Err(lines) => fail_lines(&lines),
+        Err(error) => fail(&error),
     }
 }
 
@@ -1040,9 +1032,9 @@ fn run_import(
     pending_retention: jiff::SignedDuration,
     expect_digest: Option<&str>,
 ) -> ExitCode {
-    let volume_dirs = match volume_dirs(paths) {
+    let volume_dirs = match volume::dirs(paths) {
         Ok(dirs) => dirs,
-        Err(message) => return fail(&message),
+        Err(error) => return fail(&error),
     };
     if volume_dirs.len() > 1 && expect_digest.is_some() {
         return fail(&"--expect-digest names one volume; import the others in their own run");
@@ -1054,12 +1046,12 @@ fn run_import(
         if volume_dirs.len() > 1 && !write_stdout(&volume_dir.display().to_string()) {
             return ExitCode::FAILURE;
         }
-        let imported = check_digest(volume_dir, expect_digest)
+        let imported = volume::check_digest(volume_dir, expect_digest)
             .and_then(|()| import::run(volume_dir, store_dir, verify));
         let ok = match imported {
             Ok(report) => print_import(&report),
-            Err(message) => {
-                write_stderr(&message);
+            Err(error) => {
+                write_stderr(&error.to_string());
                 false
             }
         };
@@ -1184,59 +1176,18 @@ fn run_gc(store_dir: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Print one line per repository, or only `repository` when it is given.
+/// Print one line per repository, or only `repository` when it is given,
+/// each with its apt suites; an expired suite's warning goes to stderr.
 fn run_status(repository: Option<&str>, store_dir: &Path) -> ExitCode {
-    let store = match ImportStore::open(store_dir) {
-        Ok(store) => store,
+    let lines = match state::status(store_dir, repository, jiff::Timestamp::now()) {
+        Ok(lines) => lines,
         Err(error) => return fail(&error),
     };
-    let repositories = match store.repositories() {
-        Ok(repositories) => repositories,
-        Err(error) => return fail(&error),
-    };
-    let selected = match repository {
-        Some(repository) if repositories.iter().any(|entry| entry == repository) => {
-            vec![repository.to_string()]
-        }
-        Some(repository) => {
-            write_stderr(&format!("the store has no state for {repository:?}"));
+    for line in &lines {
+        if line.starts_with("warning: ") {
+            write_stderr(line);
+        } else if !write_stdout(line) {
             return ExitCode::FAILURE;
-        }
-        None => repositories,
-    };
-    for repository in &selected {
-        let state = match store.state(repository) {
-            Ok(Some(state)) => state,
-            Ok(None) => continue,
-            Err(error) => return fail(&error),
-        };
-        if !write_stdout(&format!(
-            "{} seq={} root={} live={} missing={}",
-            state.repository,
-            state.seq,
-            hex_or_none(state.root),
-            hex_or_none(state.live),
-            state.missing.len()
-        )) {
-            return ExitCode::FAILURE;
-        }
-        // An apt repository's suites, dated, and a warning for each
-        // expired one (B14): the site's own clock, as its clients use.
-        let suites = match validity::suites(store_dir, repository) {
-            Ok(suites) => suites,
-            Err(message) => return fail(&message),
-        };
-        for line in validity::lines(&suites, jiff::Timestamp::now()) {
-            let written = match line.strip_prefix("warning: ") {
-                Some(_) => {
-                    write_stderr(&line);
-                    true
-                }
-                None => write_stdout(&line),
-            };
-            if !written {
-                return ExitCode::FAILURE;
-            }
         }
     }
     ExitCode::SUCCESS
@@ -1244,59 +1195,23 @@ fn run_status(repository: Option<&str>, store_dir: &Path) -> ExitCode {
 
 /// Make `root` live for `repository` and print it.
 fn run_activate(repository: &str, root: &str, store_dir: &Path) -> ExitCode {
-    let root = match Hash::from_hex(root) {
-        Ok(hash) => hash,
-        Err(error) => return fail(&error),
-    };
-    let store = match ImportStore::open(store_dir) {
-        Ok(store) => store,
-        Err(error) => return fail(&error),
-    };
-    if let Err(error) = store.activate(repository, &root) {
-        return fail(&error);
+    match state::activate(store_dir, repository, root) {
+        Ok(root) => finish(write_stdout(&root.to_hex())),
+        Err(error) => fail(&error),
     }
-    finish(write_stdout(&root.to_hex()))
 }
 
 /// Print one line per hole in `repository`, or in every repository of the
 /// store; with `affected`, what the holes of apt `repository` break.
 fn run_holes(repository: Option<&str>, affected: bool, store_dir: &Path) -> ExitCode {
-    if let (true, Some(repository)) = (affected, repository) {
-        return match crate::holes::affected_lines(store_dir, repository) {
-            Ok(lines) => print_lines(&lines),
-            Err(message) => fail(&message),
-        };
-    }
-    let store = match ImportStore::open(store_dir) {
-        Ok(store) => store,
-        Err(error) => return fail(&error),
+    let lines = match (affected, repository) {
+        (true, Some(repository)) => agm_site::holes::affected_lines(store_dir, repository),
+        _ => state::holes(store_dir, repository),
     };
-    match hole_lines(&store, repository) {
+    match lines {
         Ok(lines) => print_lines(&lines),
-        Err(message) => fail(&message),
+        Err(error) => fail(&error),
     }
-}
-
-/// The hole lines of `repository`, or of every repository of the store:
-/// one line per hash in the missing set, sorted, repositories in id order.
-///
-/// Returns the message for stderr when a state cannot be read or
-/// `repository` has none.
-fn hole_lines(store: &ImportStore, repository: Option<&str>) -> Result<Vec<String>, String> {
-    let repositories = match repository {
-        Some(repository) => vec![repository.to_string()],
-        None => store.repositories().map_err(|error| error.to_string())?,
-    };
-    let mut lines = Vec::new();
-    for repository in &repositories {
-        let Some(state) = store.state(repository).map_err(|error| error.to_string())? else {
-            return Err(format!("the store has no state for {repository:?}"));
-        };
-        let mut missing = state.missing;
-        missing.sort_unstable();
-        lines.extend(missing.into_iter().map(|hash| hash.to_hex()));
-    }
-    Ok(lines)
 }
 
 /// Add the certificate at `path` to the trust store and print its
@@ -1308,268 +1223,54 @@ fn run_trust_add(
     groups: &[String],
     store_dir: &Path,
 ) -> ExitCode {
-    let certificate = match fs::read_to_string(path) {
-        Ok(certificate) => certificate,
-        Err(error) => return fail(&format!("reading {}: {error}", path.display())),
-    };
-    // Parsing the certificate here is what verifies it: a file that is not
-    // an armored v6 certificate whose self-signatures verify is refused.
-    let key = match TrustedKey::from_certificate(&certificate, label, at) {
-        Ok(key) => key,
-        Err(error) => return fail(&error),
-    };
-    let mut trust = match read_trust(store_dir) {
-        Ok(trust) => trust,
-        Err(message) => return fail(&message),
-    };
-    let fingerprint = key.fingerprint.clone();
-    if let Err(error) = trust.add(key) {
-        return fail(&error);
+    match trust::add(store_dir, path, label, at, groups) {
+        Ok(fingerprint) => finish(write_stdout(&fingerprint)),
+        Err(error) => fail(&error),
     }
-    // The groups first: a group name is checked before the signer counts.
-    if !groups.is_empty() {
-        let (mut current, policy) = match read_policy(store_dir) {
-            Ok(both) => both,
-            Err(message) => return fail(&message),
-        };
-        for group in groups {
-            current
-                .groups
-                .entry(group.clone())
-                .or_default()
-                .insert(fingerprint.clone());
-        }
-        // A round trip through the document checks the names.
-        let checked = current
-            .to_cjson()
-            .and_then(|text| agm_sign::Groups::from_json(&text));
-        if let Err(error) = checked.and_then(|groups| {
-            save_policy(store_dir, &groups, &policy).map_err(agm_sign::Error::Trust)
-        }) {
-            return fail(&error);
-        }
-    }
-    if let Err(message) = save_trust(store_dir, &trust) {
-        return fail(&message);
-    }
-    finish(write_stdout(&fingerprint))
 }
 
 /// Install the verification policy in `path`, after checking it.
 fn run_trust_set_policy(path: &Path, store_dir: &Path) -> ExitCode {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) => return fail(&format!("reading {}: {error}", path.display())),
-    };
-    let policy = match agm_sign::Policy::from_json(&text) {
-        Ok(policy) => policy,
-        Err(error) => return fail(&format!("{}: {error}", path.display())),
-    };
-    let result = read_policy(store_dir).and_then(|(groups, _)| {
-        for group in policy
-            .accept
-            .iter()
-            .flat_map(|entry| &entry.all)
-            .filter_map(|clause| clause.group.as_ref())
-        {
-            if !groups.groups.contains_key(group) {
+    match trust::set_policy(store_dir, path) {
+        Ok(set) => {
+            for group in &set.empty_groups {
                 write_stderr(&format!("warning: no signer is in the group {group:?} yet"));
             }
+            finish(write_stdout(&set.text))
         }
-        save_policy(store_dir, &groups, &policy)
-    });
-    match result.and_then(|()| policy.to_cjson().map_err(|error| error.to_string())) {
-        Ok(text) => finish(write_stdout(&text)),
-        Err(message) => fail(&message),
+        Err(error) => fail(&error),
     }
 }
 
-/// Print every signer of the trust store.
+/// Print every signer of the trust store, the groups, the policy and the
+/// epoch.
 fn run_trust_list(store_dir: &Path) -> ExitCode {
-    let trust = match read_trust(store_dir) {
-        Ok(trust) => trust,
-        Err(message) => return fail(&message),
-    };
-    let (groups, policy) = match read_policy(store_dir) {
-        Ok(both) => both,
-        Err(message) => return fail(&message),
-    };
-    let mut lines = trust_lines(&trust);
-    for (name, members) in &groups.groups {
-        let members: Vec<&str> = members.iter().map(String::as_str).collect();
-        lines.push(format!("group {name}: {}", members.join(" ")));
+    match trust::list(store_dir) {
+        Ok(lines) => print_lines(&lines),
+        Err(error) => fail(&error),
     }
-    match policy.to_cjson() {
-        Ok(text) => lines.push(format!("policy {text}")),
-        Err(error) => return fail(&error),
-    }
-    lines.push(format!("epoch {}", trust.epoch()));
-    match trust_chain::pending(store_dir) {
-        Ok(Some((statement, _))) => lines.push(format!(
-            "waiting: the {} at epoch {}; `agm trust accept-policy` to apply it",
-            statement.action.name(),
-            statement.epoch
-        )),
-        Ok(None) => {}
-        Err(message) => return fail(&message),
-    }
-    print_lines(&lines)
 }
 
 /// Revoke a signer of the trust store and print its fingerprint.
 fn run_trust_revoke(fingerprint: &str, at: &str, store_dir: &Path) -> ExitCode {
-    let mut trust = match read_trust(store_dir) {
-        Ok(trust) => trust,
-        Err(message) => return fail(&message),
-    };
-    if let Err(error) = trust.revoke(fingerprint, at) {
-        return fail(&error);
+    match trust::revoke(store_dir, fingerprint, at) {
+        Ok(()) => finish(write_stdout(fingerprint)),
+        Err(error) => fail(&error),
     }
-    if let Err(message) = save_trust(store_dir, &trust) {
-        return fail(&message);
-    }
-    finish(write_stdout(fingerprint))
 }
 
-/// The trust store as one line per signer, sorted by fingerprint:
-/// `<fingerprint> <label> revoked|ok`.
-fn trust_lines(trust: &TrustStore) -> Vec<String> {
-    let mut lines = Vec::new();
-    for fingerprint in trust.fingerprints() {
-        let Some(entry) = trust.get(fingerprint) else {
-            continue;
-        };
-        let state = if entry.revoked_at.is_some() {
-            "revoked"
-        } else {
-            "ok"
-        };
-        lines.push(format!("{fingerprint} {} {state}", entry.label));
-    }
-    lines
-}
-
-/// Read the trust store document below `store_dir`; a missing file is an
-/// empty store, so a site that has not bootstrapped yet lists nothing.
-///
-/// Returns the message for stderr when the document cannot be read or does
-/// not parse.
-fn read_trust(store_dir: &Path) -> Result<TrustStore, String> {
-    let path = store_dir.join(TRUST_FILE);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(TrustStore::new()),
-        Err(error) => return Err(format!("reading {}: {error}", path.display())),
-    };
-    TrustStore::from_cjson(&text).map_err(|error| error.to_string())
-}
-
-/// The directory of the site's groups and policy (protocol §9.2).
-const TRUST_DIR: &str = "trust";
-
-/// The groups file below [`TRUST_DIR`].
-const GROUPS_FILE: &str = "groups.json";
-
-/// The policy file below [`TRUST_DIR`].
-const POLICY_FILE: &str = "policy.json";
-
-/// Read the site's signer groups and verification policy: no groups, and
-/// one signer with algorithm 30, when the files are absent.
-///
-/// Returns the message for stderr when a file cannot be read or parsed.
-fn read_policy(store_dir: &Path) -> Result<(agm_sign::Groups, agm_sign::Policy), String> {
-    let read = |name: &str| {
-        let path = store_dir.join(TRUST_DIR).join(name);
-        match fs::read_to_string(&path) {
-            Ok(text) => Ok(Some((path, text))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("reading {}: {error}", path.display())),
-        }
-    };
-    let groups = match read(GROUPS_FILE)? {
-        Some((path, text)) => agm_sign::Groups::from_json(&text)
-            .map_err(|error| format!("{}: {error}", path.display()))?,
-        None => agm_sign::Groups::default(),
-    };
-    let policy = match read(POLICY_FILE)? {
-        Some((path, text)) => agm_sign::Policy::from_json(&text)
-            .map_err(|error| format!("{}: {error}", path.display()))?,
-        None => agm_sign::Policy::default(),
-    };
-    Ok((groups, policy))
-}
-
-/// Write the site's groups and policy below `store_dir`.
-fn save_policy(
-    store_dir: &Path,
-    groups: &agm_sign::Groups,
-    policy: &agm_sign::Policy,
-) -> Result<(), String> {
-    let dir = store_dir.join(TRUST_DIR);
-    fs::create_dir_all(&dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
-    for (name, text) in [
-        (GROUPS_FILE, groups.to_cjson()),
-        (POLICY_FILE, policy.to_cjson()),
-    ] {
-        let text = text.map_err(|error| error.to_string())?;
-        let path = dir.join(name);
-        agm_core::fsio::write_atomic(&path, text.as_bytes())
-            .map_err(|error| format!("writing {}: {error}", path.display()))?;
-    }
-    Ok(())
-}
-
-/// Write the trust store document below `store_dir`, creating the store
-/// directory, through a temporary file and a rename.
-fn save_trust(store_dir: &Path, trust: &TrustStore) -> Result<(), String> {
-    let path = store_dir.join(TRUST_FILE);
-    let text = trust.to_cjson().map_err(|error| error.to_string())?;
-    if let Err(error) = fs::create_dir_all(store_dir) {
-        return Err(format!("creating {}: {error}", store_dir.display()));
-    }
-    agm_core::fsio::write_atomic(&path, text.as_bytes())
-        .map_err(|error| format!("writing {}: {error}", path.display()))
-}
-
-/// Create the empty state of `repository`.
-///
-/// The state document is written at sequence `0` with no root, no kept
-/// roots and nothing missing: a subscription before the first transition,
-/// which is what a volume with a `null` base applies to (protocol §4.1,
-/// §6.3). An existing state is refused, so subscribing never resets one.
+/// Create the empty state of `repository` (protocol §4.1, §6.3).
 fn run_subscribe(repository: &str, store_dir: &Path) -> ExitCode {
-    let store = match ImportStore::open(store_dir) {
-        Ok(store) => store,
-        Err(error) => return fail(&error),
-    };
-    match store.state(repository) {
-        Ok(Some(_)) => {
-            write_stderr(&format!("the store already has a state for {repository:?}"));
-            ExitCode::FAILURE
-        }
-        // Recording an empty structural list is the state module's write of
-        // a repository at nothing: it stores the empty state when the
-        // repository has no document yet.
-        Ok(None) => match store.set_structural_missing(repository, &[]) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => fail(&error),
-        },
+    match state::subscribe(store_dir, repository) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => fail(&error),
     }
 }
 
 /// Delete the state document of `repository` and print it.
 fn run_unsubscribe(repository: &str, store_dir: &Path) -> ExitCode {
-    let path = match state_path(store_dir, repository) {
-        Ok(path) => path,
-        Err(error) => return fail(&error),
-    };
-    match fs::remove_file(&path) {
+    match state::unsubscribe(store_dir, repository) {
         Ok(()) => finish(write_stdout(repository)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            write_stderr(&format!("the store has no state for {repository:?}"));
-            ExitCode::FAILURE
-        }
         Err(error) => fail(&error),
     }
 }
@@ -1645,54 +1346,6 @@ fn run_statement(command: &StatementCommands) -> ExitCode {
     }
 }
 
-/// The characters of a manual digest: 100 bits of SHA-256, beyond a
-/// second-preimage search by whoever holds a signing key (modes.md §3.1).
-const DIGEST_CHARS: usize = 20;
-
-/// The short digest of `volume.json` an operator copies on paper: the
-/// first 100 bits of its SHA-256 in Crockford base32, in four groups of
-/// five, such as `7KQ2M-9XW4T-B3H8D-1RFZC`.
-fn volume_digest(manifest: &[u8]) -> String {
-    let encoded = agm_core::crockford::encode(Hash::of(manifest).as_bytes(), DIGEST_CHARS);
-    encoded
-        .as_bytes()
-        .chunks(5)
-        .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
-        .collect::<Vec<_>>()
-        .join("-")
-}
-
-/// With `--expect-digest`, refuse a volume whose `volume.json` does not
-/// have the digest the operator typed (modes.md §3.1).
-fn check_digest(volume: &Path, expected: Option<&str>) -> Result<(), String> {
-    let Some(expected) = expected else {
-        return Ok(());
-    };
-    let manifest = volume.join(VOLUME_FILE);
-    let bytes =
-        fs::read(&manifest).map_err(|error| format!("reading {}: {error}", manifest.display()))?;
-    if digest_matches(expected, &bytes) {
-        Ok(())
-    } else {
-        Err(format!(
-            "digest-mismatch: volume.json has the digest {}, not {expected}",
-            volume_digest(&bytes)
-        ))
-    }
-}
-
-/// Whether `expected`, as an operator typed it, is the digest of
-/// `manifest`: case, hyphens, spaces and the look-alikes `O`, `I`, `L` do
-/// not matter.
-fn digest_matches(expected: &str, manifest: &[u8]) -> bool {
-    let typed: String = expected
-        .chars()
-        .filter(|c| !matches!(c, '-' | ' '))
-        .collect();
-    agm_core::crockford::is_valid(&typed, DIGEST_CHARS)
-        && agm_core::crockford::canonical(&typed) == volume_digest(manifest).replace('-', "")
-}
-
 /// Write the bootstrap directory (protocol §9.4) and print its hashes and
 /// the signer's fingerprint, the values to send out of band.
 fn run_bootstrap(to: &Path, key: &Path, binaries: &[String]) -> ExitCode {
@@ -1715,7 +1368,7 @@ fn run_bootstrap(to: &Path, key: &Path, binaries: &[String]) -> ExitCode {
         let text = fs::read_to_string(key)
             .map_err(|error| format!("reading {}: {error}", key.display()))?;
         let key = SigningKey::from_armored(&text).map_err(|error| error.to_string())?;
-        bootstrap::write(to, &key, &binaries)
+        bootstrap::write(to, &key, &binaries).map_err(|error| error.to_string())
     });
     match result {
         Ok(written) => {
@@ -1808,41 +1461,6 @@ fn write_new(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     file.sync_all()
 }
 
-/// The volume directories `paths` name, in the order given: a path that
-/// holds `volume.json` is one; any other stands for the volumes directly
-/// inside it, in name order (protocol §6).
-///
-/// # Errors
-/// Returns the message for stderr when a path cannot be read or holds no
-/// volume.
-fn volume_dirs(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
-    let mut dirs = Vec::new();
-    for path in paths {
-        if path.join(VOLUME_FILE).is_file() {
-            dirs.push(path.clone());
-            continue;
-        }
-        let entries =
-            fs::read_dir(path).map_err(|error| format!("reading {}: {error}", path.display()))?;
-        let mut inside = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|error| format!("reading {}: {error}", path.display()))?;
-            if entry.path().join(VOLUME_FILE).is_file() {
-                inside.push(entry.path());
-            }
-        }
-        if inside.is_empty() {
-            return Err(format!(
-                "{} holds no {VOLUME_FILE}, and no volume directory",
-                path.display()
-            ));
-        }
-        inside.sort();
-        dirs.extend(inside);
-    }
-    Ok(dirs)
-}
-
 /// Sign each volume's `volume.json`, replacing `volume.json.sig`, or with
 /// `cosign` append to it: the existing file must hold a signature, and none
 /// by this key. Stops at the first volume that fails.
@@ -1861,12 +1479,12 @@ fn run_sign(paths: &[PathBuf], key: &Path, at: &str, cosign: bool) -> ExitCode {
         Ok(key) => key,
         Err(error) => return fail(&error),
     };
-    let volumes = match volume_dirs(paths) {
+    let volumes = match volume::dirs(paths) {
         Ok(volumes) => volumes,
-        Err(message) => return fail(&message),
+        Err(error) => return fail(&error),
     };
     for volume_dir in &volumes {
-        let printed = match sign_volume(volume_dir, &key, cosign) {
+        let printed = match volume::sign(volume_dir, &key, cosign) {
             // Several volumes: each one's lines under its name.
             Ok(text) if volumes.len() > 1 => format!("{}\n{text}", volume_dir.display()),
             Ok(text) => text,
@@ -1877,78 +1495,6 @@ fn run_sign(paths: &[PathBuf], key: &Path, at: &str, cosign: bool) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
-}
-
-/// Sign, or with `cosign` add a signature to, the volume in `volume_dir`,
-/// and return what to print: the signature's size, the signer and the
-/// digest.
-fn sign_volume(volume_dir: &Path, key: &SigningKey, cosign: bool) -> Result<String, String> {
-    let manifest = volume_dir.join(VOLUME_FILE);
-    let bytes =
-        fs::read(&manifest).map_err(|error| format!("reading {}: {error}", manifest.display()))?;
-    let path = volume_dir.join(SIGNATURE_FILE);
-    let mut file = Vec::new();
-    if cosign {
-        file = fs::read(&path).map_err(|error| {
-            format!(
-                "reading {}: {error}; `agm sign` the volume first",
-                path.display()
-            )
-        })?;
-        let certificate = key
-            .certificate_armored()
-            .map_err(|error| error.to_string())?;
-        match agm_sign::verify_detached(&file, &bytes, &certificate, &[]) {
-            Ok(_) => {
-                return Err(format!(
-                    "{} already holds a signature by {}",
-                    path.display(),
-                    key.fingerprint()
-                ));
-            }
-            Err(agm_sign::Error::NotSignedByCertificate) => {}
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-        }
-    }
-    file.extend(
-        key.sign_detached(&bytes)
-            .map_err(|error| error.to_string())?,
-    );
-    if file.len() > agm_sign::MAX_SIGNATURE {
-        return Err(format!(
-            "{} would exceed {} bytes",
-            path.display(),
-            agm_sign::MAX_SIGNATURE
-        ));
-    }
-    let signature = file;
-    agm_core::fsio::write_atomic(&path, &signature)
-        .map_err(|error| format!("writing {}: {error}", path.display()))?;
-    // The digest an operator may carry to the offline side on paper
-    // (modes.md §3.1, `agm import --expect-digest`).
-    Ok(format!(
-        "signed {} bytes as {}\ndigest {}",
-        signature.len(),
-        key.fingerprint(),
-        volume_digest(&bytes)
-    ))
-}
-
-/// The state document of `repository` below the store directory, refusing a
-/// repository id that cannot name a file safely (protocol §1).
-fn state_path(store_dir: &Path, repository: &str) -> Result<PathBuf, agm_import::Error> {
-    if !agm_core::root::is_repository_id(repository) {
-        return Err(agm_import::Error::InvalidRepository(repository.to_string()));
-    }
-    Ok(store_dir.join(STATE_DIR).join(format!("{repository}.json")))
-}
-
-/// `hash` in lowercase hex, or `none`.
-fn hex_or_none(hash: Option<Hash>) -> String {
-    match hash {
-        Some(hash) => hash.to_hex(),
-        None => "none".to_string(),
-    }
 }
 
 /// Print `line` to stdout; `false` when it cannot be written.
@@ -2161,7 +1707,27 @@ mod tests {
     use agm_core::volume::{Base, File, FileKind, Transition};
     use agm_export::{BlobSource, VolumePlan, WriteOptions, write_volume};
 
+    use agm_core::store::Hash;
+    use agm_import::ImportStore;
+    use agm_import::import::STATE_DIR;
+    use agm_sign::TrustedKey;
+    use agm_site::{SIGNATURE_FILE, TRUST_FILE, VOLUME_FILE};
+
     use super::*;
+
+    /// The signer lines of `agm trust list`: `<fingerprint> <label>
+    /// revoked|ok`.
+    fn trust_lines(store_dir: &Path) -> Vec<String> {
+        trust::list(store_dir)
+            .expect("list the trust store")
+            .into_iter()
+            .filter(|line| {
+                !["group ", "policy ", "epoch ", "waiting: "]
+                    .iter()
+                    .any(|prefix| line.starts_with(prefix))
+            })
+            .collect()
+    }
 
     const ADDED_AT: &str = "2026-12-10T00:00:00Z";
     const REVOKED_AT: &str = "2026-12-11T00:00:00Z";
@@ -2753,13 +2319,10 @@ mod tests {
     fn holes_lists_the_missing_set_of_a_repository() {
         let root = temp_dir("holes");
         assert_eq!(run_subscribe("pypi", &root), ExitCode::SUCCESS);
-        {
-            let store = ImportStore::open(&root).expect("open the store");
-            assert_eq!(
-                hole_lines(&store, None).expect("no holes"),
-                Vec::<String>::new()
-            );
-        }
+        assert_eq!(
+            state::holes(&root, None).expect("no holes"),
+            Vec::<String>::new()
+        );
 
         // A state with holes lists them sorted.
         let first = Hash::from_bytes([0x22; 32]);
@@ -2779,13 +2342,10 @@ mod tests {
         )
         .expect("write the state");
         let expected = vec![second.to_hex(), first.to_hex()];
-        {
-            let store = ImportStore::open(&root).expect("reopen the store");
-            assert_eq!(hole_lines(&store, None).expect("holes"), expected);
-            assert_eq!(hole_lines(&store, Some("pypi")).expect("holes"), expected);
-            // A named repository without a state is an error.
-            assert!(hole_lines(&store, Some("cargo")).is_err());
-        }
+        assert_eq!(state::holes(&root, None).expect("holes"), expected);
+        assert_eq!(state::holes(&root, Some("pypi")).expect("holes"), expected);
+        // A named repository without a state is an error.
+        assert!(state::holes(&root, Some("cargo")).is_err());
 
         assert_eq!(run_holes(None, false, &root), ExitCode::SUCCESS);
         assert_eq!(run_holes(Some("pypi"), false, &root), ExitCode::SUCCESS);
@@ -2832,7 +2392,7 @@ mod tests {
             run_trust_add(&certificate_path, "a", ADDED_AT, &groups, &root),
             ExitCode::SUCCESS
         );
-        let (read, policy) = read_policy(&root).expect("read");
+        let (read, policy) = trust::read_policy(&root).expect("read");
         assert!(read.contains("build", &key.fingerprint()));
         assert!(read.contains("security", &key.fingerprint()));
         assert_eq!(policy, agm_sign::Policy::default());
@@ -2845,11 +2405,21 @@ mod tests {
         )
         .expect("write");
         assert_eq!(run_trust_set_policy(&file, &root), ExitCode::SUCCESS);
-        assert_eq!(read_policy(&root).expect("read").1.accept[0].all.len(), 2);
+        assert_eq!(
+            trust::read_policy(&root).expect("read").1.accept[0]
+                .all
+                .len(),
+            2
+        );
         // An invalid policy and an invalid group name change nothing.
         fs::write(&file, r#"{"agm":"trust-policy/1","accept":[]}"#).expect("write");
         assert_eq!(run_trust_set_policy(&file, &root), ExitCode::FAILURE);
-        assert_eq!(read_policy(&root).expect("read").1.accept[0].all.len(), 2);
+        assert_eq!(
+            trust::read_policy(&root).expect("read").1.accept[0]
+                .all
+                .len(),
+            2
+        );
         let other = SigningKey::generate("Other <group2@example.com>").expect("generate");
         fs::write(
             &certificate_path,
@@ -2866,7 +2436,10 @@ mod tests {
             ),
             ExitCode::FAILURE
         );
-        assert_eq!(read_trust(&root).expect("read").fingerprints().len(), 1);
+        assert_eq!(
+            trust::read_trust(&root).expect("read").fingerprints().len(),
+            1
+        );
     }
 
     #[test]
@@ -2883,16 +2456,13 @@ mod tests {
 
         // A store without a document lists nothing.
         assert_eq!(run_trust_list(&root), ExitCode::SUCCESS);
-        assert_eq!(
-            trust_lines(&read_trust(&root).expect("empty store")),
-            Vec::<String>::new()
-        );
+        assert_eq!(trust_lines(&root), Vec::<String>::new());
 
         assert_eq!(
             run_trust_add(&certificate_path, "bootstrap", ADDED_AT, &[], &root),
             ExitCode::SUCCESS
         );
-        let trust = read_trust(&root).expect("read the trust store");
+        let trust = trust::read_trust(&root).expect("read the trust store");
         let fingerprint = key.fingerprint();
         assert_eq!(trust.fingerprints(), vec![fingerprint.as_str()]);
         let entry = trust.get(&fingerprint).expect("the added key");
@@ -2900,7 +2470,7 @@ mod tests {
         assert_eq!(entry.added_at, ADDED_AT);
         assert_eq!(entry.revoked_at, None);
         assert_eq!(
-            trust_lines(&trust),
+            trust_lines(&root),
             vec![format!("{fingerprint} bootstrap ok")]
         );
 
@@ -2916,14 +2486,14 @@ mod tests {
             run_trust_add(&broken, "bootstrap", ADDED_AT, &[], &root),
             ExitCode::FAILURE
         );
-        assert_eq!(read_trust(&root).expect("reread"), trust);
+        assert_eq!(trust::read_trust(&root).expect("reread"), trust);
 
         // Revocation keeps the entry and marks it.
         assert_eq!(
             run_trust_revoke(&fingerprint, REVOKED_AT, &root),
             ExitCode::SUCCESS
         );
-        let trust = read_trust(&root).expect("reread the trust store");
+        let trust = trust::read_trust(&root).expect("reread the trust store");
         assert_eq!(
             trust
                 .get(&fingerprint)
@@ -2933,7 +2503,7 @@ mod tests {
             Some(REVOKED_AT)
         );
         assert_eq!(
-            trust_lines(&trust),
+            trust_lines(&root),
             vec![format!("{fingerprint} bootstrap revoked")]
         );
         // A second revocation and an unknown fingerprint are refused.
@@ -2952,33 +2522,8 @@ mod tests {
         let root = temp_dir("trust-broken");
         fs::create_dir_all(&root).expect("create the store directory");
         fs::write(root.join(TRUST_FILE), r#"{"agm":"trust/1"}"#).expect("write the document");
-        assert!(read_trust(&root).is_err());
+        assert!(trust::read_trust(&root).is_err());
         assert_eq!(run_trust_list(&root), ExitCode::FAILURE);
-    }
-
-    #[test]
-    fn a_manual_digest_is_short_and_forgiving_to_copy() {
-        let manifest = br#"{"agm":"volume/1"}"#;
-        let digest = volume_digest(manifest);
-        assert_eq!(digest.len(), 23, "{digest}");
-        assert_eq!(digest.matches('-').count(), 3, "{digest}");
-        assert!(digest_matches(&digest, manifest));
-        // As an operator types it back.
-        let typed = digest
-            .to_lowercase()
-            .replace('-', " ")
-            .replace('0', "o")
-            .replace('1', "l");
-        assert!(digest_matches(&typed, manifest), "{typed}");
-        assert!(!digest_matches(&digest, b"{}"));
-        assert!(
-            !digest_matches(&digest[..17], manifest),
-            "a prefix is not enough"
-        );
-        assert!(!digest_matches("", manifest));
-        // Spec check: the first 100 bits of SHA-256, most significant first.
-        let expected = agm_core::crockford::encode(Hash::of(manifest).as_bytes(), 20);
-        assert_eq!(digest.replace('-', ""), expected);
     }
 
     #[test]
@@ -3226,7 +2771,7 @@ mod tests {
         };
         let built = write_volume(plan.clone(), &source, dir, &WriteOptions::default())
             .expect("write the volume");
-        crate::test_signing::sign(&built.path);
+        agm_site::testing::sign(&built.path);
         VolumeFixture {
             built,
             payload: payload_path,
@@ -3240,7 +2785,7 @@ mod tests {
         let volume = temp_dir("backup-volume");
         let fixture = build_volume(&volume);
         assert_eq!(run_subscribe(FIXTURE_REPOSITORY, &store), ExitCode::SUCCESS);
-        crate::test_signing::trust(&store);
+        agm_site::testing::trust(&store);
         let imported = import::run(&fixture.built.path, &store, true).expect("import the volume");
         assert!(imported.ok(), "{:?}", imported.notes);
 
@@ -3277,7 +2822,11 @@ mod tests {
         fs::create_dir_all(&to).expect("create the destination");
         fs::write(to.join("keep.txt"), b"keep").expect("write the destination");
 
-        let errors = backup::run(&store, &to).expect_err("the destination is not empty");
+        let agm_site::Error::Problems(errors) =
+            backup::run(&store, &to).expect_err("the destination is not empty")
+        else {
+            panic!("a backup fails with its problems")
+        };
         assert!(
             errors.iter().any(|line| line.contains("not empty")),
             "{errors:?}"
@@ -3338,7 +2887,11 @@ mod tests {
             .expect("add the altered file");
         writer.finish().expect("finish the payload archive");
 
-        let errors = copy::run(&fixture.built.path, &medium).expect_err("the payload differs");
+        let agm_site::Error::Problems(errors) =
+            copy::run(&fixture.built.path, &medium).expect_err("the payload differs")
+        else {
+            panic!("a copy fails with its problems")
+        };
         assert!(
             errors.iter().any(|line| line.contains(&fixture.payload)),
             "{errors:?}"

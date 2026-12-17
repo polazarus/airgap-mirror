@@ -187,6 +187,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "agm-site"
+version = "0.1.0"
+dependencies = [
+ "agm-archive",
+ "agm-core",
+ "agm-export",
+ "agm-import",
+ "agm-pki",
+ "agm-serve",
+ "agm-sign",
+ "agm-src-apt",
+ "agm-testutil",
+ "jiff",
+ "lzma-rust2",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "agm-src-apt"
 version = "0.1.0"
 dependencies = [
@@ -267,6 +287,7 @@ dependencies = [
  "agm-plan",
  "agm-serve",
  "agm-sign",
+ "agm-site",
  "agm-src-apt",
  "agm-src-cargo",
  "agm-src-http",

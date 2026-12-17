@@ -208,7 +208,7 @@ fn release(online: &Online, dir: &Path, n: u32, time: &str) -> std::path::PathBu
     )
     .unwrap();
     assert_eq!(built.len(), 1);
-    crate::test_signing::sign(&built[0].path);
+    agm_site::testing::sign(&built[0].path);
     built[0].path.clone()
 }
 
@@ -291,9 +291,9 @@ fn scale_check() {
     }
 
     let site = dir.join("site");
-    crate::site::init(&site, "scale").unwrap();
-    crate::test_signing::trust(&site);
-    let report = crate::import::run(&first, &site, true).unwrap();
+    agm_site::site::init(&site, "scale").unwrap();
+    agm_site::testing::trust(&site);
+    let report = agm_site::import::run(&first, &site, true).unwrap();
     assert!(report.ok(), "{:?}", report.notes);
     end_import(&site);
     if let Some(online) = &online {
@@ -336,7 +336,7 @@ fn scale_check() {
             "export release #2 (incremental)",
             &format!("{} MiB volume", size_mib(&second)),
         );
-        let report = crate::import::run(&second, &site, true).unwrap();
+        let report = agm_site::import::run(&second, &site, true).unwrap();
         assert!(report.ok(), "{:?}", report.notes);
         end_import(&site);
         clock.lap("import release #2", "");
@@ -642,13 +642,13 @@ fn shrunk_suite_pipeline() {
     );
 
     let site = dir.join("site");
-    crate::site::init(&site, "site").unwrap();
-    crate::test_signing::trust(&site);
+    agm_site::site::init(&site, "site").unwrap();
+    agm_site::testing::trust(&site);
     ImportStore::open(&site)
         .unwrap()
         .set_structural_missing("debian", &[])
         .unwrap();
-    let imported = crate::import::run(&volume, &site, true).unwrap();
+    let imported = agm_site::import::run(&volume, &site, true).unwrap();
     assert!(imported.ok(), "{:?}", imported.notes);
     end_import(&site);
     clock.lap(
@@ -658,7 +658,7 @@ fn shrunk_suite_pipeline() {
 
     // Every `.deb` the security suite's `Packages` names, looked up as a
     // client asks for it.
-    let (view, _, _) = crate::site::open_site(&site).unwrap();
+    let (view, _, _) = agm_site::site::open_site(&site).unwrap();
     let packages = agm_src_apt::decompress(
         "Packages.xz",
         &fs::read(
@@ -712,7 +712,7 @@ fn shrunk_suite_pipeline() {
 /// End the import run as `agm import` does, and check that staging holds
 /// no blob afterwards: every volume applied (protocol §6.3 step 8, R64).
 fn end_import(site: &Path) {
-    crate::import::end_run(
+    agm_site::import::end_run(
         site,
         jiff::Timestamp::now(),
         jiff::SignedDuration::from_hours(90 * 24),

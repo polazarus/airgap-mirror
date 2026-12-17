@@ -23,9 +23,14 @@ const MAX_INDEX: u64 = agm_src_apt::MAX_INDEX;
 /// architecture.
 ///
 /// # Errors
-/// Returns the message for stderr when the repository has no state or no
+/// Returns [`Error::Import`](crate::Error::Import) when the repository has no state or no
 /// live snapshot, is not apt, or its snapshot cannot be read.
-pub(crate) fn affected_lines(store_dir: &Path, repository: &str) -> Result<Vec<String>, String> {
+pub fn affected_lines(store_dir: &Path, repository: &str) -> Result<Vec<String>, crate::Error> {
+    affected_lines_text(store_dir, repository).map_err(crate::Error::Import)
+}
+
+/// [`affected_lines`], its errors as text.
+fn affected_lines_text(store_dir: &Path, repository: &str) -> Result<Vec<String>, String> {
     let site = ImportStore::open(store_dir).map_err(|error| error.to_string())?;
     let state = site
         .state(repository)

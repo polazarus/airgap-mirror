@@ -157,8 +157,8 @@ fn serve(dir: &Path, config: &str, files: BTreeMap<String, Vec<u8>>) -> Served {
     let lines = plan(&online, SYNC_TIME).unwrap();
     assert!(lines[0].starts_with("deb: #1 "), "{lines:?}");
     let site = dir.join("site");
-    crate::site::init(&site, "site").unwrap();
-    crate::test_signing::trust(&site);
+    agm_site::site::init(&site, "site").unwrap();
+    agm_site::testing::trust(&site);
     ImportStore::open(&site)
         .unwrap()
         .set_structural_missing("deb", &[])
@@ -171,7 +171,7 @@ fn serve(dir: &Path, config: &str, files: BTreeMap<String, Vec<u8>>) -> Served {
 /// dropped: one process opens a store at a time, so a command that reads
 /// it, such as `agm status`, runs between two of these.
 fn serve_site(site: PathBuf) -> Served {
-    let (view, resolver, _) = crate::site::open_site(&site).unwrap();
+    let (view, resolver, _) = agm_site::site::open_site(&site).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -204,7 +204,7 @@ fn serve_site(site: PathBuf) -> Served {
         reach: Reach {
             https: connect_proxy(server),
             http: relay(plain_server),
-            ca: site.join(crate::site::CA_DIR).join("ca.pem"),
+            ca: site.join(agm_site::site::CA_DIR).join("ca.pem"),
         },
         site,
         log,
@@ -534,8 +534,8 @@ fn apt_file_needs_contents_or_its_target_off(dir: &Path, served: &Served, source
 fn status_min(served: Served, suite: &str) -> (String, Served) {
     let store = served.site.clone();
     drop(served);
-    let suites = crate::validity::suites(&store, "deb").unwrap();
-    let lines = crate::validity::lines(&suites, jiff::Timestamp::now());
+    let suites = agm_site::validity::suites(&store, "deb").unwrap();
+    let lines = agm_site::validity::lines(&suites, jiff::Timestamp::now());
     let warning = lines
         .iter()
         .find(|line| line.starts_with(&format!("warning: {suite} expired")))
@@ -782,7 +782,7 @@ fn default_sources_work_on_plain_http() {
             continue;
         };
         let to = dir.join("static");
-        crate::static_tree::write(&site, &to, crate::static_tree::Link::Hardlink, 1).unwrap();
+        agm_site::static_tree::write(&site, &to, agm_site::static_tree::Link::Hardlink, 1).unwrap();
         let work = dir.join("nginx");
         fs::create_dir_all(work.join("tmp")).unwrap();
         let free = || {
@@ -793,7 +793,7 @@ fn default_sources_work_on_plain_http() {
                 .port()
         };
         let (tls_port, plain_port) = (free(), free());
-        let config = crate::web_config::nginx(&crate::web_config::Nginx {
+        let config = agm_site::web_config::nginx(&agm_site::web_config::Nginx {
             store: &site,
             to: &to,
             certs: &work.join("certs"),

@@ -19,7 +19,7 @@ pub(super) fn deliver(from: &Path, to: &Path, pick: impl Fn(&str) -> bool) {
 
 #[test]
 fn a_watched_landing_directory_settles_and_takes_late_files() {
-    use crate::watch::{Event, pass};
+    use agm_site::watch::{Event, pass};
 
     let dir = agm_testutil::TestDir::new("e2e-watch");
     let online_dir = dir.join("online");
@@ -162,7 +162,7 @@ fn an_export_for_a_medium_is_sized_and_checked_for_it() {
     )
     .unwrap();
     assert_eq!(on_cd.len(), 1);
-    crate::test_signing::sign(&on_cd[0].path);
+    agm_site::testing::sign(&on_cd[0].path);
     let site = site(&dir, "site");
     import(&on_cd[0].path, &site);
     assert_eq!((seq(&site), missing(&site)), (1, 0));
@@ -187,24 +187,27 @@ fn an_export_for_a_medium_is_sized_and_checked_for_it() {
 pub(super) fn iso_round_trip(dir: &Path, volume_dir: &Path) {
     // Through xorriso when it is installed, with the bootstrap
     // directory of a new site beside the volume.
-    let error =
-        crate::media_cmds::iso(volume_dir, None, None, "agm-test-no-such-xorriso").unwrap_err();
+    let error = agm_site::media::iso(volume_dir, None, None, "agm-test-no-such-xorriso")
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("is not installed"), "{error}");
-    let error = crate::media_cmds::iso(volume_dir, None, Some(dir), "xorriso").unwrap_err();
+    let error = agm_site::media::iso(volume_dir, None, Some(dir), "xorriso")
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("is not a bootstrap directory"), "{error}");
-    let platform = crate::bootstrap::platform();
-    let binary = crate::bootstrap::binary_name(&platform);
+    let platform = agm_site::bootstrap::platform();
+    let binary = agm_site::bootstrap::binary_name(&platform);
     let agm = dir.join("agm-binary");
     fs::write(&agm, b"#!/bin/sh\necho agm\n").unwrap();
     let written =
-        crate::bootstrap::write(dir, crate::test_signing::key(), &[(platform, agm)]).unwrap();
-    let boot = dir.join(crate::bootstrap::BOOTSTRAP_DIR);
+        agm_site::bootstrap::write(dir, agm_site::testing::key(), &[(platform, agm)]).unwrap();
+    let boot = dir.join(agm_site::bootstrap::BOOTSTRAP_DIR);
     let installed = std::process::Command::new("xorriso")
         .arg("-version")
         .output()
         .is_ok();
     if installed {
-        let image = crate::media_cmds::iso(volume_dir, None, Some(&boot), "xorriso").unwrap();
+        let image = agm_site::media::iso(volume_dir, None, Some(&boot), "xorriso").unwrap();
         let image_bytes = fs::metadata(&image).unwrap().len();
         assert!(
             image_bytes > 0 && image_bytes < 737_280_000,
@@ -225,7 +228,7 @@ pub(super) fn iso_round_trip(dir: &Path, volume_dir: &Path) {
             String::from_utf8_lossy(&status.stderr)
         );
         check_bootstrap_dir(
-            &extracted.join(crate::bootstrap::BOOTSTRAP_DIR),
+            &extracted.join(agm_site::bootstrap::BOOTSTRAP_DIR),
             &written,
             &binary,
         );
@@ -240,7 +243,11 @@ pub(super) fn iso_round_trip(dir: &Path, volume_dir: &Path) {
 
 /// Check a bootstrap directory: its sums, modes, README and signature,
 /// and with `sqv` when one that knows ML-DSA is at hand.
-pub(super) fn check_bootstrap_dir(boot: &Path, written: &crate::bootstrap::Written, binary: &str) {
+pub(super) fn check_bootstrap_dir(
+    boot: &Path,
+    written: &agm_site::bootstrap::Written,
+    binary: &str,
+) {
     let sums = fs::read_to_string(boot.join("SHA256SUMS")).unwrap();
     assert_eq!(sums.lines().count(), written.sums.len(), "{sums}");
     assert!(sums.contains(&format!("  {binary}\n")), "{sums}");
@@ -286,10 +293,10 @@ pub(super) fn check_bootstrap_dir(boot: &Path, written: &crate::bootstrap::Writt
 
 #[test]
 fn a_fresh_site_bootstraps_from_the_first_medium_and_updates_agm() {
-    use crate::bootstrap::{self, Updated};
+    use agm_site::bootstrap::{self, Updated};
 
     let dir = agm_testutil::TestDir::new("e2e-bootstrap");
-    let key = crate::test_signing::key();
+    let key = agm_site::testing::key();
     let platform = bootstrap::platform();
     let binary = bootstrap::binary_name(&platform);
     let old_agm = dir.join("agm-old");
@@ -312,7 +319,7 @@ fn a_fresh_site_bootstraps_from_the_first_medium_and_updates_agm() {
 
     // Offline: a fresh site trusts the signer from the medium.
     let site = dir.join("site");
-    crate::site::init(&site, "site").unwrap();
+    agm_site::site::init(&site, "site").unwrap();
     let code = crate::run_trust_add(
         &boot.join("signer.pgp"),
         "release",
@@ -321,7 +328,13 @@ fn a_fresh_site_bootstraps_from_the_first_medium_and_updates_agm() {
         &site,
     );
     assert_eq!(code, std::process::ExitCode::SUCCESS);
-    assert_eq!(crate::read_trust(&site).unwrap().fingerprints().len(), 1);
+    assert_eq!(
+        agm_site::trust::read_trust(&site)
+            .unwrap()
+            .fingerprints()
+            .len(),
+        1
+    );
     ImportStore::open(&site)
         .unwrap()
         .set_structural_missing("agm", &[])
@@ -359,16 +372,19 @@ fn a_fresh_site_bootstraps_from_the_first_medium_and_updates_agm() {
         bootstrap::self_update(&site, "agm", None, &platform, &installed).unwrap(),
         Updated::Current(_)
     ));
-    let error =
-        bootstrap::self_update(&site, "agm", None, "riscv64-plan9", &installed).unwrap_err();
+    let error = bootstrap::self_update(&site, "agm", None, "riscv64-plan9", &installed)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("no file named agm-riscv64-plan9"), "{error}");
-    let error = bootstrap::self_update(&site, "nothing", None, &platform, &installed).unwrap_err();
+    let error = bootstrap::self_update(&site, "nothing", None, &platform, &installed)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("no live snapshot"), "{error}");
 }
 
 #[test]
 fn a_bundle_landing_shuffled_and_duplicated_settles_whole() {
-    use crate::watch::{Event, pass};
+    use agm_site::watch::{Event, pass};
 
     let dir = agm_testutil::TestDir::new("e2e-shuffled");
     let online_dir = dir.join("online");
@@ -398,7 +414,7 @@ fn a_bundle_landing_shuffled_and_duplicated_settles_whole() {
     .unwrap();
     assert!(built.len() >= 2, "{} volumes", built.len());
     for volume in &built {
-        crate::test_signing::sign(&volume.path);
+        agm_site::testing::sign(&volume.path);
     }
     let site = site(&dir, "site");
     let landing = dir.join("landing");

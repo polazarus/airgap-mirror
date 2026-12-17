@@ -51,14 +51,14 @@ use agm_import::ImportStore;
 use agm_serve::is_filtered_names;
 
 /// The format tag of `.agm/generation.json`.
-pub(crate) const FORMAT: &str = "static-tree/1";
+pub const FORMAT: &str = "static-tree/1";
 
 /// The name a directory URL's `.` entry is written under.
-pub(crate) const INDEX_NAME: &str = ".agm-index";
+pub const INDEX_NAME: &str = ".agm-index";
 
 /// How a generation's files refer to the pool.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub(crate) enum Link {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
     /// A hard link: no second copy; pool and tree on one file system.
     Hardlink,
     /// A copy, cloned where the file system can.
@@ -67,21 +67,22 @@ pub(crate) enum Link {
 
 /// What one run wrote.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Written {
+pub struct Written {
     /// The generation number.
-    pub(crate) generation: u64,
+    pub generation: u64,
     /// Files in the generation.
-    pub(crate) files: u64,
+    pub files: u64,
     /// Holes listed.
-    pub(crate) holes: u64,
+    pub holes: u64,
     /// Blobs added to the pool.
-    pub(crate) pooled: u64,
+    pub pooled: u64,
     /// Generations removed.
-    pub(crate) removed: u64,
+    pub removed: u64,
 }
 
 impl Written {
-    pub(crate) fn summary(&self) -> String {
+    #[must_use]
+    pub fn summary(&self) -> String {
         format!(
             "static: generation {}, {} files, {} holes, {} new blobs in the pool, {} old generations removed",
             self.generation, self.files, self.holes, self.pooled, self.removed
@@ -121,14 +122,19 @@ impl Answers {
 /// newest generations.
 ///
 /// # Errors
-/// Returns the message for stderr when the site cannot be read, no
+/// Returns [`Error::StaticTree`](crate::Error::StaticTree) when the site cannot be read, no
 /// repository is live, or a file cannot be written.
-pub(crate) fn write(
+pub fn write(
     store_dir: &Path,
     to: &Path,
     link: Link,
     keep: usize,
-) -> Result<Written, String> {
+) -> Result<Written, crate::Error> {
+    write_text(store_dir, to, link, keep).map_err(crate::Error::StaticTree)
+}
+
+/// [`write`], its errors as text.
+fn write_text(store_dir: &Path, to: &Path, link: Link, keep: usize) -> Result<Written, String> {
     let site = ImportStore::open(store_dir).map_err(|error| error.to_string())?;
     let store = site.store();
     let mut answers = Answers::default();
@@ -522,7 +528,8 @@ fn generation_name(generation: u64) -> String {
 }
 
 /// `pool/<hh>/<hex>`.
-pub(crate) fn pool_path(to: &Path, hash: &Hash) -> PathBuf {
+#[must_use]
+pub fn pool_path(to: &Path, hash: &Hash) -> PathBuf {
     let hex = hash.to_hex();
     to.join("pool").join(&hex[..2]).join(hex)
 }

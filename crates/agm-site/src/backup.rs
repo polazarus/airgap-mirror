@@ -24,7 +24,7 @@ use agm_import::import::{STATE_DIR, STORE_DIR};
 
 /// What one backup did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Report {
+pub struct Report {
     /// How many blobs the copy holds.
     pub blobs: u64,
     /// How many bytes those blobs occupy.
@@ -55,11 +55,16 @@ impl Report {
 /// because redb commits atomically.
 ///
 /// # Errors
-/// Returns the lines for stderr when the source is not an offline store,
+/// Returns [`Error::Problems`](crate::Error::Problems) when the source is not an offline store,
 /// when the destination is not an empty directory, when a file cannot be
 /// copied, when the copy cannot be opened, or when verification of the copy
 /// finds problems.
-pub(crate) fn run(store_dir: &Path, to_dir: &Path) -> Result<Report, Vec<String>> {
+pub fn run(store_dir: &Path, to_dir: &Path) -> Result<Report, crate::Error> {
+    run_text(store_dir, to_dir).map_err(crate::Error::Problems)
+}
+
+/// [`run`], its errors as text.
+fn run_text(store_dir: &Path, to_dir: &Path) -> Result<Report, Vec<String>> {
     // A store of another backend is not one file that commits atomically,
     // so it cannot be copied live (R34).
     let backend = store_backend(store_dir);

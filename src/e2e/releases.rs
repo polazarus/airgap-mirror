@@ -74,7 +74,7 @@ fn weekly_releases_reach_two_sites_and_a_seeded_one() {
     drop(upstream);
     plan(&online, "2026-12-21T00:00:00Z").unwrap();
     let week3 = release(&online, &dir, 3, "2026-12-21T00:00:00Z");
-    let manifest = fs::read_to_string(week3.join(crate::VOLUME_FILE)).unwrap();
+    let manifest = fs::read_to_string(week3.join(agm_site::VOLUME_FILE)).unwrap();
     let volume = agm_core::volume::Volume::from_cjson(&manifest).unwrap();
     let transition = &volume.transitions[0];
     assert_eq!(
@@ -107,7 +107,7 @@ fn weekly_releases_reach_two_sites_and_a_seeded_one() {
         0,
     )
     .unwrap();
-    crate::test_signing::sign(&seed[0].path);
+    agm_site::testing::sign(&seed[0].path);
     let site_c = site(&dir, "c");
     import(&seed[0].path, &site_c);
     assert_eq!(seq(&site_c), 3);
@@ -182,7 +182,7 @@ fn a_release_split_across_volumes_applies_in_any_order() {
         built
             .iter()
             .map(|volume| {
-                crate::test_signing::sign(&volume.path);
+                agm_site::testing::sign(&volume.path);
                 volume.path.clone()
             })
             .collect::<Vec<_>>()
@@ -228,7 +228,7 @@ fn a_release_split_across_volumes_applies_in_any_order() {
 
     // Site A: in order.
     let site_a = site(&dir, "a");
-    let report = crate::import::run(&week1[0], &site_a, true).unwrap();
+    let report = agm_site::import::run(&week1[0], &site_a, true).unwrap();
     assert!(
         report.lines.iter().all(|line| line.ends_with(" carried")),
         "{report:?}"
@@ -240,13 +240,13 @@ fn a_release_split_across_volumes_applies_in_any_order() {
 
     // Site B: release 2 first, then the volumes of release 1 backwards.
     let site_b = site(&dir, "b");
-    let report = crate::import::run(&week2[0], &site_b, true).unwrap();
+    let report = agm_site::import::run(&week2[0], &site_b, true).unwrap();
     assert_eq!(report.waiting, 1, "{report:?}");
-    let report = crate::import::run(&week1[1], &site_b, true).unwrap();
+    let report = agm_site::import::run(&week1[1], &site_b, true).unwrap();
     assert_eq!((report.applied, report.waiting), (0, 1), "{report:?}");
     // The last piece: release 1 applies with its carries, then release 2
     // from staging, in one run.
-    let report = crate::import::run(&week1[0], &site_b, true).unwrap();
+    let report = agm_site::import::run(&week1[0], &site_b, true).unwrap();
     assert!(report.ok(), "{:?}", report.notes);
     assert_eq!(report.applied, 2, "{report:?}");
     assert_eq!(seq(&site_b), 2);
@@ -269,7 +269,7 @@ fn a_release_split_across_volumes_applies_in_any_order() {
 /// that a miss lands on the wishlist.
 pub(super) fn serve_and_fetch(site_b: &Path) {
     // The names a resolver must point at the mirror (DESIGN §5.2).
-    let (hosts, skipped) = crate::site::dns(
+    let (hosts, skipped) = agm_site::site::dns(
         site_b,
         agm_serve::dns::DnsFormat::Hosts,
         "10.0.0.5".parse().unwrap(),
@@ -277,9 +277,9 @@ pub(super) fn serve_and_fetch(site_b: &Path) {
     .unwrap();
     assert!(hosts.ends_with(&format!("10.0.0.5\t{HOST}\n")), "{hosts}");
     assert_eq!(skipped, Vec::<String>::new());
-    let (view, resolver, names) = crate::site::open_site(site_b).unwrap();
+    let (view, resolver, names) = agm_site::site::open_site(site_b).unwrap();
     assert_eq!(names, vec!["misc".to_string()]);
-    let log = crate::site::FileLog::open(site_b, view.hosts().unwrap(), true).unwrap();
+    let log = agm_site::site::FileLog::open(site_b, view.hosts().unwrap(), true).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -297,7 +297,7 @@ pub(super) fn serve_and_fetch(site_b: &Path) {
     ));
     let client = Engine::new(
         HttpFetcher::new(
-            Some(&site_b.join(crate::site::CA_DIR).join("ca.pem")),
+            Some(&site_b.join(agm_site::site::CA_DIR).join("ca.pem")),
             Some(address),
         )
         .unwrap(),
@@ -358,7 +358,7 @@ pub(super) fn serve_and_fetch(site_b: &Path) {
     assert_eq!(error, agm_src_http::FetchError::Status { status: 404 });
     server.abort();
     let wishes =
-        fs::read_to_string(site_b.join(crate::site::LOGS_DIR).join("wishlist.log")).unwrap();
+        fs::read_to_string(site_b.join(agm_site::site::LOGS_DIR).join("wishlist.log")).unwrap();
     assert_eq!(wishes, format!("https://{HOST}/missing.txt\n"));
 }
 
@@ -385,7 +385,11 @@ fn holes_late_copies_replays_and_a_resumed_export() {
     // no manifest, and the release not recorded. The re-run writes what is
     // missing and leaves the complete archives alone (protocol §5.5).
     let week1 = release(&online, &dir, 1, "2026-12-07T00:00:00Z");
-    for name in [crate::VOLUME_FILE, crate::SIGNATURE_FILE, "README.txt"] {
+    for name in [
+        agm_site::VOLUME_FILE,
+        agm_site::SIGNATURE_FILE,
+        "README.txt",
+    ] {
         let _ = fs::remove_file(week1.join(name));
     }
     let archives: Vec<PathBuf> = files_below(&week1);
@@ -409,7 +413,7 @@ fn holes_late_copies_replays_and_a_resumed_export() {
         .map(|path| fs::metadata(path).unwrap().modified().unwrap())
         .collect();
     assert_eq!(before, after, "a complete archive was rewritten");
-    assert!(lost.is_file() && week1.join(crate::VOLUME_FILE).is_file());
+    assert!(lost.is_file() && week1.join(agm_site::VOLUME_FILE).is_file());
     assert_eq!(online.releases("weekly").unwrap().releases.len(), 1);
 
     // A copy of the medium that lost its payload: the files become holes,
@@ -448,7 +452,7 @@ fn holes_late_copies_replays_and_a_resumed_export() {
     let week2 = release(&online, &dir, 2, "2026-12-14T00:00:00Z");
     import(&week2, &site_a);
     assert_eq!(seq(&site_a), 2);
-    let report = crate::import::run(&week1, &site_a, true).unwrap();
+    let report = agm_site::import::run(&week1, &site_a, true).unwrap();
     assert!(report.ok(), "{:?}", report.notes);
     assert!(
         report.lines.iter().all(|line| line.ends_with(" ignored")),
@@ -496,11 +500,11 @@ fn a_key_rotation_travels_in_volumes() {
     )
     .unwrap();
     let online = Online::open(&online_dir).unwrap();
-    let old = crate::test_signing::key();
+    let old = agm_site::testing::key();
     let new = agm_sign::SigningKey::generate("New <new@example.org>").unwrap();
     let site_a = site(&dir, "a");
     let site_b = site(&dir, "b");
-    let epoch = |site: &Path| crate::read_trust(site).unwrap().epoch();
+    let epoch = |site: &Path| agm_site::trust::read_trust(site).unwrap().epoch();
 
     // Epoch 1, signed by the old key: trust the new one. Release 1 carries
     // it, and is still signed by the old key.
@@ -510,7 +514,7 @@ fn a_key_rotation_travels_in_volumes() {
     agm_online::statements::sign(&online_dir, 1, old).unwrap();
     new_upstream(&online, &dir, 1, b"one", "2026-12-07T00:00:00Z");
     let week1 = release_unsigned(&online, &dir, 1, "2026-12-07T00:00:00Z");
-    crate::test_signing::sign_with(&week1, old);
+    agm_site::testing::sign_with(&week1, old);
     import(&week1, &site_a);
     assert_eq!(epoch(&site_a), 1);
 
@@ -522,10 +526,10 @@ fn a_key_rotation_travels_in_volumes() {
     agm_online::statements::sign(&online_dir, 2, &new).unwrap();
     new_upstream(&online, &dir, 2, b"two", "2026-12-14T00:00:00Z");
     let week2 = release_unsigned(&online, &dir, 2, "2026-12-14T00:00:00Z");
-    crate::test_signing::sign_with(&week2, &new);
+    agm_site::testing::sign_with(&week2, &new);
     import(&week2, &site_a);
     assert_eq!((epoch(&site_a), seq(&site_a)), (2, 2));
-    let trust = crate::read_trust(&site_a).unwrap();
+    let trust = agm_site::trust::read_trust(&site_a).unwrap();
     assert!(trust.get(&old.fingerprint()).unwrap().revoked_at.is_some());
 
     // Site B missed release 1: release 2 brings it through both epochs.
@@ -534,7 +538,9 @@ fn a_key_rotation_travels_in_volumes() {
 
     // Release 1 replayed at A: its statement is skipped, and its signer
     // is revoked now.
-    let error = crate::import::run(&week1, &site_a, true).unwrap_err();
+    let error = agm_site::import::run(&week1, &site_a, true)
+        .unwrap_err()
+        .to_string();
     assert!(error.starts_with("untrusted-signer: "), "{error}");
     assert_eq!(epoch(&site_a), 2);
 
@@ -567,20 +573,22 @@ fn a_key_rotation_travels_in_volumes() {
     );
     new_upstream(&online, &dir, 3, b"three", "2026-12-21T00:00:00Z");
     let week3 = release_unsigned(&online, &dir, 3, "2026-12-21T00:00:00Z");
-    crate::test_signing::sign_with(&week3, &new);
+    agm_site::testing::sign_with(&week3, &new);
     // One signer is not enough under the policy of epoch 4.
-    let error = crate::import::run(&week3, &site_a, true).unwrap_err();
+    let error = agm_site::import::run(&week3, &site_a, true)
+        .unwrap_err()
+        .to_string();
     assert!(error.starts_with("policy-not-met: "), "{error}");
     assert_eq!(epoch(&site_a), 2, "nothing is kept from a refused volume");
-    let path = week3.join(crate::SIGNATURE_FILE);
+    let path = week3.join(agm_site::SIGNATURE_FILE);
     let mut file = fs::read(&path).unwrap();
     file.extend(
         third
-            .sign_detached(&fs::read(week3.join(crate::VOLUME_FILE)).unwrap())
+            .sign_detached(&fs::read(week3.join(agm_site::VOLUME_FILE)).unwrap())
             .unwrap(),
     );
     fs::write(&path, file).unwrap();
-    let report = crate::import::run(&week3, &site_a, true).unwrap();
+    let report = agm_site::import::run(&week3, &site_a, true).unwrap();
     assert!(report.ok(), "{:?}", report.notes);
     assert!(
         report
@@ -591,7 +599,7 @@ fn a_key_rotation_travels_in_volumes() {
         report.notes
     );
     assert_eq!(epoch(&site_a), 4, "the loosening waits");
-    let (epoch_now, _) = crate::trust_chain::accept_policy(&site_a).unwrap();
+    let (epoch_now, _) = agm_site::trust_chain::accept_policy(&site_a).unwrap();
     assert_eq!(epoch_now, 5);
-    assert_eq!(crate::read_policy(&site_a).unwrap().1, policy(1));
+    assert_eq!(agm_site::trust::read_policy(&site_a).unwrap().1, policy(1));
 }

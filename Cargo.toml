@@ -20,6 +20,7 @@ members = [
     "crates/agm-testutil",
     "crates/agm-online",
     "crates/agm-fetch",
+    "crates/agm-site",
 ]
 resolver = "3"
 
@@ -53,6 +54,8 @@ agm-serve = { path = "crates/agm-serve" }
 agm-src-apt = { path = "crates/agm-src-apt" }
 agm-src-http = { path = "crates/agm-src-http" }
 agm-online = { path = "crates/agm-online" }
+# The site side (R67).
+agm-site = { path = "crates/agm-site" }
 # The fetch engine and its HTTPS client (decision 39).
 agm-fetch = { path = "crates/agm-fetch", features = ["http"] }
 clap = { version = "4", features = ["derive"] }
@@ -69,6 +72,8 @@ tokio = { version = "1", features = ["net", "rt-multi-thread", "time"] }
 nix = { version = "0.32", default-features = false, features = ["fs"] }
 
 [dev-dependencies]
+# The test signing key of the end-to-end tests.
+agm-site = { path = "crates/agm-site", features = ["testing"] }
 # The serving benchmark's client and the end-to-end tests' TLS checks:
 # the stack agm-fetch and agm-serve already bring.
 hyper = { version = "1", features = ["client", "http1"] }

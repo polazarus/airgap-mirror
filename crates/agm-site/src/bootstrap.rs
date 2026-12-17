@@ -22,10 +22,10 @@ use agm_core::tree::{EntryKind, Node};
 use agm_sign::SigningKey;
 
 /// The directory on the first medium.
-pub(crate) const BOOTSTRAP_DIR: &str = "bootstrap";
+pub const BOOTSTRAP_DIR: &str = "bootstrap";
 
 /// The signed list of hashes, in `sha256sum` format.
-pub(crate) const SUMS_FILE: &str = "SHA256SUMS";
+pub const SUMS_FILE: &str = "SHA256SUMS";
 
 /// Its detached signature.
 const SUMS_SIGNATURE: &str = "SHA256SUMS.sig";
@@ -34,15 +34,17 @@ const SUMS_SIGNATURE: &str = "SHA256SUMS.sig";
 const SIGNER_FILE: &str = "signer.pgp";
 
 /// The repository `agm self-update` reads by default.
-pub(crate) const DEFAULT_REPOSITORY: &str = "agm";
+pub const DEFAULT_REPOSITORY: &str = "agm";
 
 /// This platform as `<arch>-<os>`, such as `x86_64-linux`.
-pub(crate) fn platform() -> String {
+#[must_use]
+pub fn platform() -> String {
     format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS)
 }
 
 /// The file name of the `agm` binary for `platform`.
-pub(crate) fn binary_name(platform: &str) -> String {
+#[must_use]
+pub fn binary_name(platform: &str) -> String {
     let extension = if platform.ends_with("-windows") {
         ".exe"
     } else {
@@ -53,7 +55,7 @@ pub(crate) fn binary_name(platform: &str) -> String {
 
 /// What [`write`] wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Written {
+pub struct Written {
     /// The `bootstrap/` directory.
     pub dir: PathBuf,
     /// Each file of `SHA256SUMS` and its hash.
@@ -66,9 +68,18 @@ pub(crate) struct Written {
 /// `key`.
 ///
 /// # Errors
-/// Returns the message for stderr when a binary cannot be read, a file
+/// Returns [`Error::Bootstrap`](crate::Error::Bootstrap) when a binary cannot be read, a file
 /// cannot be written, or signing fails.
-pub(crate) fn write(
+pub fn write(
+    to: &Path,
+    key: &SigningKey,
+    binaries: &[(String, PathBuf)],
+) -> Result<Written, crate::Error> {
+    write_text(to, key, binaries).map_err(crate::Error::Bootstrap)
+}
+
+/// [`write`], its errors as text.
+fn write_text(
     to: &Path,
     key: &SigningKey,
     binaries: &[(String, PathBuf)],
@@ -209,7 +220,7 @@ fn readme(sums: &[(String, Hash)], fingerprint: &str) -> String {
 
 /// What [`self_update`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Updated {
+pub enum Updated {
     /// The target already is that binary.
     Current(Hash),
     /// The target was replaced.
@@ -226,10 +237,21 @@ pub(crate) enum Updated {
 /// else the only leaf named for the platform.
 ///
 /// # Errors
-/// Returns the message for stderr when the repository has no live
+/// Returns [`Error::Bootstrap`](crate::Error::Bootstrap) when the repository has no live
 /// snapshot, the binary is not in it, several are (give `path`), it is a
 /// hole, or the target cannot be replaced.
-pub(crate) fn self_update(
+pub fn self_update(
+    store_dir: &Path,
+    repository: &str,
+    path: Option<&str>,
+    platform: &str,
+    target: &Path,
+) -> Result<Updated, crate::Error> {
+    self_update_text(store_dir, repository, path, platform, target).map_err(crate::Error::Bootstrap)
+}
+
+/// [`self_update`], its errors as text.
+fn self_update_text(
     store_dir: &Path,
     repository: &str,
     path: Option<&str>,

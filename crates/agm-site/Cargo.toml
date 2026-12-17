@@ -1,0 +1,35 @@
+[package]
+name = "agm-site"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+# Not published.
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# The test signing key and its helpers (`agm_site::testing`), for the
+# tests of other crates; never in the binary.
+testing = []
+
+[dependencies]
+agm-archive = { path = "../agm-archive" }
+agm-core = { path = "../agm-core" }
+agm-export = { path = "../agm-export" }
+agm-import = { path = "../agm-import" }
+agm-pki = { path = "../agm-pki" }
+agm-serve = { path = "../agm-serve" }
+agm-sign = { path = "../agm-sign" }
+agm-src-apt = { path = "../agm-src-apt" }
+jiff = { version = "1", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# `agm serve`'s runtime.
+tokio = { version = "1", features = ["net", "rt-multi-thread", "time"] }
+
+[dev-dependencies]
+agm-testutil = { path = "../agm-testutil" }
+# The test archives' `Packages.xz`; already in the tree.
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "encoder"] }

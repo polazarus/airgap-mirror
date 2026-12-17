@@ -24,7 +24,7 @@ use crate::VOLUME_FILE;
 
 /// What one copy did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Report {
+pub struct Report {
     /// How many files were copied.
     pub files: u64,
     /// How many bytes they occupy.
@@ -50,10 +50,15 @@ impl Report {
 /// and check the copy (protocol §5.8).
 ///
 /// # Errors
-/// Returns the lines for stderr when the volume tree cannot be copied, when
+/// Returns [`Error::Problems`](crate::Error::Problems) when the volume tree cannot be copied, when
 /// the copy's `volume.json` cannot be read or parsed, or when a payload
 /// file or a `meta` archive does not match the manifest.
-pub(crate) fn run(volume_dir: &Path, medium_dir: &Path) -> Result<Report, Vec<String>> {
+pub fn run(volume_dir: &Path, medium_dir: &Path) -> Result<Report, crate::Error> {
+    run_text(volume_dir, medium_dir).map_err(crate::Error::Problems)
+}
+
+/// [`run`], its errors as text.
+fn run_text(volume_dir: &Path, medium_dir: &Path) -> Result<Report, Vec<String>> {
     let name = volume_dir.file_name().ok_or_else(|| {
         vec![format!(
             "{} has no name to copy to the medium",

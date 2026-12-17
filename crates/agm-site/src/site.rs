@@ -15,29 +15,34 @@ use agm_serve::{NodeCache, SiteView, TreeView};
 use agm_sign::TrustStore;
 
 /// The CA directory below the store.
-pub(crate) const CA_DIR: &str = "ca";
+pub const CA_DIR: &str = "ca";
 
 /// The request logs directory below the store.
-pub(crate) const LOGS_DIR: &str = "logs";
+pub const LOGS_DIR: &str = "logs";
 
 /// The client trust file below the CA directory: the certificate and one
 /// line per platform, to read, not to run.
-pub(crate) const TRUST_SETUP_FILE: &str = "trust-setup.txt";
+pub const TRUST_SETUP_FILE: &str = "trust-setup.txt";
 
 /// How long the CA is valid, in days: ten years.
 const CA_DAYS: u32 = 3650;
 
 /// How long a leaf certificate is valid, in days (DESIGN §5.1).
-pub(crate) const LEAF_DAYS: u32 = 397;
+pub const LEAF_DAYS: u32 = 397;
 
 /// Create the store, the trust store and the local CA (protocol §9.4).
 /// Returns the paths written and the CA's SHA-256 fingerprint, which
 /// client administrators check the trust file against.
 ///
 /// # Errors
-/// Returns the message for stderr when the store already has a CA, or a
+/// Returns [`Error::Setup`](crate::Error::Setup) when the store already has a CA, or a
 /// file cannot be written.
-pub(crate) fn init(store_dir: &Path, label: &str) -> Result<(Vec<PathBuf>, String), String> {
+pub fn init(store_dir: &Path, label: &str) -> Result<(Vec<PathBuf>, String), crate::Error> {
+    init_text(store_dir, label).map_err(crate::Error::Setup)
+}
+
+/// [`init`], its errors as text.
+fn init_text(store_dir: &Path, label: &str) -> Result<(Vec<PathBuf>, String), String> {
     if label.is_empty() || label.chars().any(char::is_control) {
         return Err("--site needs a printable label".to_string());
     }
@@ -51,7 +56,7 @@ pub(crate) fn init(store_dir: &Path, label: &str) -> Result<(Vec<PathBuf>, Strin
     }
     ImportStore::open(store_dir).map_err(|error| error.to_string())?;
     if !store_dir.join(crate::TRUST_FILE).exists() {
-        crate::save_trust(store_dir, &TrustStore::new())?;
+        crate::trust::save_trust(store_dir, &TrustStore::new())?;
     }
     let ca = agm_pki::Ca::generate(&format!("agm {label} CA"), CA_DAYS, None)
         .map_err(|error| format!("generating the CA: {error}"))?;
@@ -90,9 +95,14 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// leaves.
 ///
 /// # Errors
-/// Returns the message for stderr when the store has no CA, no live root,
+/// Returns [`Error::Setup`](crate::Error::Setup) when the store has no CA, no live root,
 /// or cannot be read.
-pub(crate) fn open_site(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec<String>), String> {
+pub fn open_site(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec<String>), crate::Error> {
+    open_site_text(store_dir).map_err(crate::Error::Setup)
+}
+
+/// [`open_site`], its errors as text.
+fn open_site_text(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec<String>), String> {
     let ca = site_ca(store_dir)?;
     // The state documents are read first: the store's database can be open
     // only once, and the views need it shared.
@@ -179,7 +189,7 @@ fn grace_views(
 
 /// The two request logs as files, one line per request (protocol §7.1.1,
 /// §10).
-pub(crate) struct FileLog {
+pub struct FileLog {
     /// The hosts the site mirrors: only their misses go to the wishlist.
     hosts: BTreeSet<String>,
     /// `logs/wishlist.log`, when the wishlist is recorded: `agm serve`
@@ -195,11 +205,7 @@ impl FileLog {
     ///
     /// # Errors
     /// Returns the message for stderr when a file cannot be opened.
-    pub(crate) fn open(
-        store_dir: &Path,
-        hosts: Vec<String>,
-        wishlist: bool,
-    ) -> Result<Self, String> {
+    pub fn open(store_dir: &Path, hosts: Vec<String>, wishlist: bool) -> Result<Self, String> {
         let dir = store_dir.join(LOGS_DIR);
         fs::create_dir_all(&dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
         let open = |name: &str| {
@@ -258,8 +264,17 @@ impl RequestLog for FileLog {
 /// (A18); `host` names the host of lines that carry none.
 ///
 /// # Errors
-/// Returns the message for stderr when the site or the log cannot be read.
-pub(crate) fn wishlist_from_log(
+/// Returns [`Error::Log`](crate::Error::Log) when the site or the log cannot be read.
+pub fn wishlist_from_log(
+    store_dir: &Path,
+    file: &Path,
+    host: Option<&str>,
+) -> Result<crate::access_log::Read, crate::Error> {
+    wishlist_from_log_text(store_dir, file, host).map_err(crate::Error::Log)
+}
+
+/// [`wishlist_from_log`], its errors as text.
+fn wishlist_from_log_text(
     store_dir: &Path,
     file: &Path,
     host: Option<&str>,
@@ -285,7 +300,7 @@ pub(crate) fn wishlist_from_log(
 ///
 /// # Errors
 /// Returns the message for stderr when its files cannot be read or parsed.
-pub(crate) fn site_ca(store_dir: &Path) -> Result<agm_pki::Ca, String> {
+pub fn site_ca(store_dir: &Path) -> Result<agm_pki::Ca, String> {
     let ca_dir = store_dir.join(CA_DIR);
     let read = |name: &str| {
         let path = ca_dir.join(name);
@@ -300,8 +315,17 @@ pub(crate) fn site_ca(store_dir: &Path) -> Result<agm_pki::Ca, String> {
 /// pointing them at `address` (DESIGN §5.2), and the names left out.
 ///
 /// # Errors
-/// Returns the message for stderr when the site cannot be opened.
-pub(crate) fn dns(
+/// Returns [`Error::Setup`](crate::Error::Setup) when the site cannot be opened.
+pub fn dns(
+    store_dir: &Path,
+    format: agm_serve::dns::DnsFormat,
+    address: std::net::IpAddr,
+) -> Result<(String, Vec<String>), crate::Error> {
+    dns_text(store_dir, format, address).map_err(crate::Error::Setup)
+}
+
+/// [`dns`], its errors as text.
+fn dns_text(
     store_dir: &Path,
     format: agm_serve::dns::DnsFormat,
     address: std::net::IpAddr,
@@ -315,9 +339,19 @@ pub(crate) fn dns(
 /// recording the wishlist only if `wishlist` is set.
 ///
 /// # Errors
-/// Returns the message for stderr when the site cannot be opened, the
+/// Returns [`Error::Setup`](crate::Error::Setup) when the site cannot be opened, the
 /// address cannot be bound, or the server stops.
-pub(crate) fn serve(
+pub fn serve(
+    store_dir: &Path,
+    listen: std::net::SocketAddr,
+    listen_http: Option<std::net::SocketAddr>,
+    wishlist: bool,
+) -> Result<(), crate::Error> {
+    serve_text(store_dir, listen, listen_http, wishlist).map_err(crate::Error::Setup)
+}
+
+/// [`serve`], its errors as text.
+fn serve_text(
     store_dir: &Path,
     listen: std::net::SocketAddr,
     listen_http: Option<std::net::SocketAddr>,

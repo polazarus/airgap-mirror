@@ -24,38 +24,43 @@ use agm_serve::{CONTENT_TYPES, DEFAULT_CONTENT_TYPE};
 use crate::static_tree::INDEX_NAME;
 
 /// What the configuration needs to know.
-pub(crate) struct Nginx<'a> {
+pub struct Nginx<'a> {
     /// The site, whose CA issues the certificates.
-    pub(crate) store: &'a Path,
+    pub store: &'a Path,
     /// The static tree written by `agm static`.
-    pub(crate) to: &'a Path,
+    pub to: &'a Path,
     /// Where the certificates and keys go, `<host>.pem` and `<host>.key`.
-    pub(crate) certs: &'a Path,
+    pub certs: &'a Path,
     /// nginx's `listen` parameter: a port, or an address and a port.
-    pub(crate) listen: &'a str,
+    pub listen: &'a str,
     /// The same for plain HTTP, which the apt hosts answer too (decision
     /// 33); `None` for HTTPS alone.
-    pub(crate) listen_http: Option<&'a str>,
+    pub listen_http: Option<&'a str>,
     /// The access log every server writes, in the `agm_vhost` format that
     /// `agm wishlist --from-log` reads.
-    pub(crate) access_log: Option<&'a Path>,
+    pub access_log: Option<&'a Path>,
 }
 
 /// What one run produced.
-pub(crate) struct Config {
+pub struct Config {
     /// The configuration, for nginx's `http` context.
-    pub(crate) text: String,
+    pub text: String,
     /// The certificates issued by this run.
-    pub(crate) issued: Vec<String>,
+    pub issued: Vec<String>,
 }
 
 /// The nginx configuration of the generation `current` names.
 ///
 /// # Errors
-/// Returns the message for stderr when the tree has no current
+/// Returns [`Error::StaticTree`](crate::Error::StaticTree) when the tree has no current
 /// generation, a list cannot be read, a path cannot be written in nginx's
 /// syntax, or a certificate cannot be issued or written.
-pub(crate) fn nginx(input: &Nginx<'_>) -> Result<Config, String> {
+pub fn nginx(input: &Nginx<'_>) -> Result<Config, crate::Error> {
+    nginx_text(input).map_err(crate::Error::StaticTree)
+}
+
+/// [`nginx`], its errors as text.
+fn nginx_text(input: &Nginx<'_>) -> Result<Config, String> {
     let to = fs::canonicalize(input.to).map_err(|error| io(input.to, &error))?;
     let current = to.join("current.txt");
     let generation = fs::read_to_string(&current).map_err(|error| io(&current, &error))?;

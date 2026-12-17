@@ -17,22 +17,27 @@ const DAY: i64 = 86_400;
 
 /// One suite of a live apt snapshot, as its `Release` dates it.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Suite {
+pub struct Suite {
     /// The suite's URL, as the snapshot names it.
-    pub(crate) url: String,
+    pub url: String,
     /// `Date`, when the `Release` has one that parses.
-    pub(crate) date: Option<Timestamp>,
+    pub date: Option<Timestamp>,
     /// `Valid-Until`, when it has one.
-    pub(crate) valid_until: Option<Timestamp>,
+    pub valid_until: Option<Timestamp>,
 }
 
 /// The suites of the live snapshot of `repository` at `store_dir`;
 /// empty when it is not apt or has no live snapshot.
 ///
 /// # Errors
-/// Returns the message for stderr when the state, the root or a `Release`
+/// Returns [`Error::Import`](crate::Error::Import) when the state, the root or a `Release`
 /// cannot be read, or a date does not parse.
-pub(crate) fn suites(store_dir: &Path, repository: &str) -> Result<Vec<Suite>, String> {
+pub fn suites(store_dir: &Path, repository: &str) -> Result<Vec<Suite>, crate::Error> {
+    suites_text(store_dir, repository).map_err(crate::Error::Import)
+}
+
+/// [`suites`], its errors as text.
+fn suites_text(store_dir: &Path, repository: &str) -> Result<Vec<Suite>, String> {
     let site = ImportStore::open(store_dir).map_err(|error| error.to_string())?;
     let Some(root) = site
         .state(repository)
@@ -123,7 +128,8 @@ fn field_time(release: &str, name: &str) -> Result<Option<Timestamp>, String> {
 /// The status lines of `suites` at `now`: one per suite, then a warning
 /// for each whose `Valid-Until` has passed, with the least
 /// `Valid-Until-Min`, in whole days, that its clients need today.
-pub(crate) fn lines(suites: &[Suite], now: Timestamp) -> Vec<String> {
+#[must_use]
+pub fn lines(suites: &[Suite], now: Timestamp) -> Vec<String> {
     let mut lines = Vec::new();
     let show = |time: Option<Timestamp>| {
         time.map_or_else(

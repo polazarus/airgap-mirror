@@ -148,8 +148,8 @@ fn big(seed: u8) -> Vec<u8> {
 /// An offline site: initialised, trusting the test signer, subscribed.
 fn site(dir: &Path, name: &str) -> PathBuf {
     let site = dir.join(name);
-    crate::site::init(&site, name).unwrap();
-    crate::test_signing::trust(&site);
+    agm_site::site::init(&site, name).unwrap();
+    agm_site::testing::trust(&site);
     ImportStore::open(&site)
         .unwrap()
         .set_structural_missing("misc", &[])
@@ -168,7 +168,7 @@ fn release(online: &Online, dir: &Path, n: u32, time: &str) -> PathBuf {
     )
     .unwrap();
     assert_eq!(built.len(), 1);
-    crate::test_signing::sign(&built[0].path);
+    agm_site::testing::sign(&built[0].path);
     built[0].path.clone()
 }
 
@@ -181,7 +181,7 @@ fn seq(site: &Path) -> u64 {
 }
 
 fn import(volume: &Path, site: &Path) {
-    let report = crate::import::run(volume, site, true).unwrap();
+    let report = agm_site::import::run(volume, site, true).unwrap();
     assert!(report.ok(), "{:?}", report.notes);
 }
 
@@ -217,7 +217,7 @@ fn files_below(dir: &Path) -> Vec<PathBuf> {
 /// Serve `site` for one request of `https://files.test/<name>`: the body,
 /// or the fetch error.
 fn get(site: &Path, name: &str) -> Result<Vec<u8>, agm_src_http::FetchError> {
-    let (view, resolver, _) = crate::site::open_site(site).unwrap();
+    let (view, resolver, _) = agm_site::site::open_site(site).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -234,7 +234,7 @@ fn get(site: &Path, name: &str) -> Result<Vec<u8>, agm_src_http::FetchError> {
         Arc::new(NoLog),
     ));
     let client = HttpFetcher::new(
-        Some(&site.join(crate::site::CA_DIR).join("ca.pem")),
+        Some(&site.join(agm_site::site::CA_DIR).join("ca.pem")),
         Some(address),
     )
     .unwrap();

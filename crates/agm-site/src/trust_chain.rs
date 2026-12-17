@@ -15,7 +15,7 @@ use std::path::Path;
 use agm_sign::{Chain, Statement, TrustState};
 use serde_json::{Map, Value};
 
-use crate::{TRUST_DIR, read_policy, read_trust, save_policy, save_trust};
+use crate::trust::{TRUST_DIR, read_policy, read_trust, save_policy, save_trust};
 
 /// The journal of a trust change, below [`TRUST_DIR`].
 const JOURNAL_FILE: &str = "applying.json";
@@ -74,7 +74,7 @@ pub(crate) fn save_state(store_dir: &Path, state: &TrustState) -> Result<(), Str
 
 fn write_state(store_dir: &Path, state: &TrustState) -> Result<(), String> {
     save_policy(store_dir, &state.groups, &state.policy)?;
-    save_trust(store_dir, &state.trust)
+    Ok(save_trust(store_dir, &state.trust)?)
 }
 
 fn parse_journal(text: &str) -> Result<TrustState, String> {
@@ -161,8 +161,13 @@ fn save_pending(store_dir: &Path, statement: &Statement, at: &str) -> Result<(),
 /// The statement waiting for the operator, with the time to stamp it with.
 ///
 /// # Errors
-/// Returns the message for stderr when the file cannot be read or parsed.
-pub(crate) fn pending(store_dir: &Path) -> Result<Option<(Statement, String)>, String> {
+/// Returns [`Error::Trust`](crate::Error::Trust) when the file cannot be read or parsed.
+pub fn pending(store_dir: &Path) -> Result<Option<(Statement, String)>, crate::Error> {
+    pending_text(store_dir).map_err(crate::Error::Trust)
+}
+
+/// [`pending`], its errors as text.
+fn pending_text(store_dir: &Path) -> Result<Option<(Statement, String)>, String> {
     let path = store_dir.join(TRUST_DIR).join(PENDING_FILE);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -189,9 +194,14 @@ pub(crate) fn pending(store_dir: &Path) -> Result<Option<(Statement, String)>, S
 /// the new epoch and policy.
 ///
 /// # Errors
-/// Returns the message for stderr when nothing waits, or the statement no
+/// Returns [`Error::Trust`](crate::Error::Trust) when nothing waits, or the statement no
 /// longer applies.
-pub(crate) fn accept_policy(store_dir: &Path) -> Result<(u64, String), String> {
+pub fn accept_policy(store_dir: &Path) -> Result<(u64, String), crate::Error> {
+    accept_policy_text(store_dir).map_err(crate::Error::Trust)
+}
+
+/// [`accept_policy`], its errors as text.
+fn accept_policy_text(store_dir: &Path) -> Result<(u64, String), String> {
     let (statement, at) =
         pending(store_dir)?.ok_or_else(|| "no policy change is waiting".to_string())?;
     let mut state = read_state(store_dir)?;
@@ -218,7 +228,7 @@ mod tests {
     #[test]
     fn an_interrupted_change_is_finished_by_the_next_read() {
         let store = agm_testutil::TestDir::new("trust-journal");
-        crate::test_signing::trust(&store);
+        crate::testing::trust(&store);
         let mut state = read_state(&store).unwrap();
         assert_eq!(state.trust.epoch(), 0);
         // The journal of epoch 3 with a stricter policy is written, and the
@@ -241,11 +251,11 @@ mod tests {
             Value::from(state.policy.to_cjson().unwrap()),
         );
         fs::write(dir.join(JOURNAL_FILE), Value::Object(object).to_string()).unwrap();
-        assert_eq!(crate::read_trust(&store).unwrap().epoch(), 0);
+        assert_eq!(crate::trust::read_trust(&store).unwrap().epoch(), 0);
 
         assert_eq!(read_state(&store).unwrap(), state);
         assert!(!dir.join(JOURNAL_FILE).exists());
-        assert_eq!(crate::read_trust(&store).unwrap().epoch(), 3);
-        assert_eq!(crate::read_policy(&store).unwrap().1, state.policy);
+        assert_eq!(crate::trust::read_trust(&store).unwrap().epoch(), 3);
+        assert_eq!(crate::trust::read_policy(&store).unwrap().1, state.policy);
     }
 }

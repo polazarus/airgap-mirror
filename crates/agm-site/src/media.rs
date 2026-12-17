@@ -25,7 +25,7 @@ use crate::VOLUME_FILE;
 
 /// What [`join`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Joined {
+pub struct Joined {
     /// The logical paths of the files joined.
     pub joined: Vec<String>,
     /// The logical paths of the files whose parts do not join to them,
@@ -43,9 +43,14 @@ fn read_volume(volume_dir: &Path) -> Result<Volume, String> {
 /// Join the parts of every listed payload file of the volume.
 ///
 /// # Errors
-/// Returns the message for stderr when the manifest cannot be read, or a
+/// Returns [`Error::Volume`](crate::Error::Volume) when the manifest cannot be read, or a
 /// file cannot be written or renamed.
-pub(crate) fn join(volume_dir: &Path) -> Result<Joined, String> {
+pub fn join(volume_dir: &Path) -> Result<Joined, crate::Error> {
+    join_text(volume_dir).map_err(crate::Error::Volume)
+}
+
+/// [`join`], its errors as text.
+fn join_text(volume_dir: &Path) -> Result<Joined, String> {
     let volume = read_volume(volume_dir)?;
     let mut done = Joined::default();
     let files = volume
@@ -136,11 +141,21 @@ fn label(volume: &Volume) -> String {
 /// path.
 ///
 /// # Errors
-/// Returns the message for stderr when the manifest cannot be read, a file
+/// Returns [`Error::Volume`](crate::Error::Volume) when the manifest cannot be read, a file
 /// is too big for ISO 9660 (cut it with `agm export --media iso:…`),
 /// `bootstrap` is not a bootstrap directory, the program is not installed,
 /// or it fails.
-pub(crate) fn iso(
+pub fn iso(
+    volume_dir: &Path,
+    output: Option<&Path>,
+    bootstrap: Option<&Path>,
+    program: &str,
+) -> Result<PathBuf, crate::Error> {
+    iso_text(volume_dir, output, bootstrap, program).map_err(crate::Error::Volume)
+}
+
+/// [`iso`], its errors as text.
+fn iso_text(
     volume_dir: &Path,
     output: Option<&Path>,
     bootstrap: Option<&Path>,

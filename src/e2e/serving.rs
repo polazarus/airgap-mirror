@@ -58,7 +58,7 @@ pub(super) fn connect_proxy(to: SocketAddr) -> SocketAddr {
 /// `agm serve` gives.
 pub(super) fn static_tree_answers_as_serve(site: &Path, to: &Path) {
     let written =
-        crate::static_tree::write(site, to, crate::static_tree::Link::Hardlink, 2).unwrap();
+        agm_site::static_tree::write(site, to, agm_site::static_tree::Link::Hardlink, 2).unwrap();
     assert!(written.files + written.holes > 0, "{written:?}");
     // Every served path: the leaves of the live roots and the overlays,
     // as URLs, a `.` entry as its directory URL.
@@ -104,7 +104,7 @@ pub(super) fn static_tree_answers_as_serve(site: &Path, to: &Path) {
         urls.insert(format!("{host}/.agm-names"));
         urls.insert(format!("{host}/missing.txt"));
     }
-    let (view, _, _) = crate::site::open_site(site).unwrap();
+    let (view, _, _) = agm_site::site::open_site(site).unwrap();
     let current = to.join("current");
     let mut answers = Vec::new();
     for url in urls {
@@ -157,7 +157,7 @@ pub(super) fn nginx_answers_as_serve(site: &Path, to: &Path, answers: &[(String,
         .local_addr()
         .unwrap()
         .port();
-    let config = crate::web_config::nginx(&crate::web_config::Nginx {
+    let config = agm_site::web_config::nginx(&agm_site::web_config::Nginx {
         store: site,
         to,
         certs: &work.join("certs"),
@@ -169,7 +169,7 @@ pub(super) fn nginx_answers_as_serve(site: &Path, to: &Path, answers: &[(String,
     fs::write(work.join("agm.conf"), &config.text).unwrap();
     let (server, log) = start_nginx(nginx, &work, port);
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let tls = tls_client(&site.join(crate::site::CA_DIR).join("ca.pem"));
+    let tls = tls_client(&site.join(agm_site::site::CA_DIR).join("ca.pem"));
     let mut failures = Vec::new();
     let hosts = fs::read_to_string(to.join("current/.agm/hosts.txt")).unwrap();
     for (url, (status, body, content_type)) in answers {
@@ -218,9 +218,9 @@ pub(super) fn wishlist_from_nginx_log(
     hosts: &str,
     answers: &[(String, Answer)],
 ) {
-    let wishlist = site.join(crate::site::LOGS_DIR).join("wishlist.log");
+    let wishlist = site.join(agm_site::site::LOGS_DIR).join("wishlist.log");
     let before = fs::read_to_string(&wishlist).unwrap_or_default();
-    let read = crate::site::wishlist_from_log(site, log, None).unwrap();
+    let read = agm_site::site::wishlist_from_log(site, log, None).unwrap();
     let added = fs::read_to_string(&wishlist).unwrap()[before.len()..].to_string();
     let expected: Vec<String> = answers
         .iter()
@@ -415,7 +415,7 @@ pub(super) fn https_get(
 /// A12: `current` names the newest generation; `--keep` removes older
 /// ones and the pool files only they linked; copies serve the same.
 pub(super) fn static_generations_are_switched_and_pruned(site: &Path, to: &Path) {
-    use crate::static_tree::{Link, write};
+    use agm_site::static_tree::{Link, write};
     let name = |path: &Path| fs::read_link(path).unwrap().display().to_string();
     assert_eq!(name(&to.join("current")), "g000002");
     assert_eq!(
@@ -465,7 +465,7 @@ pub(super) fn file_server(
     let mut relative = vec![host];
     relative.extend(&names);
     if directory_url {
-        relative.push(crate::static_tree::INDEX_NAME);
+        relative.push(agm_site::static_tree::INDEX_NAME);
     }
     let relative = relative.join("/");
     if list("holes.txt").lines().any(|line| line == relative) {
@@ -522,7 +522,7 @@ pub(super) fn tree_paths(store: &Store, tree: Hash) -> Vec<String> {
 /// gives it through the views `agm serve` builds.
 pub(super) fn served(site: &Path, root: Hash) -> Vec<(String, Response)> {
     let paths = snapshot_paths(ImportStore::open(site).unwrap().store(), root);
-    let (view, _, _) = crate::site::open_site(site).unwrap();
+    let (view, _, _) = agm_site::site::open_site(site).unwrap();
     paths
         .into_iter()
         .map(|path| {
