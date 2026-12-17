@@ -1,18 +1,17 @@
-//! `agm sync`, `agm plan` and `agm export` for the `http` kind (DESIGN
-//! §11.3, "The phase 1a commands").
+//! `agm sync`: the two phases over every upstream, whatever its kind
+//! (B23, R59), and the fetch path every kind uses (DESIGN §3.5).
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use agm_core::store::Hash;
 use agm_fetch::Engine;
-use agm_src_http::{FetchError, FetchSpec, Fetcher, Headers, IndexEntry, fetch_resumable};
+use agm_src_http::{BoxBody, FetchError, FetchSpec, Fetcher, Headers, IndexEntry, fetch_resumable};
 
-use crate::config::Repository;
 use crate::dir::Online;
 use crate::error::{Error, FetchFailure};
+use crate::kind::{Local, Missing, Upstreams};
 
 /// What `agm sync` did.
 #[derive(Debug, Default)]
@@ -62,237 +61,102 @@ pub(crate) fn sync_within(
     engine: &Engine<impl Fetcher>,
     free: impl FnOnce(&Path) -> Result<u64, Error>,
 ) -> Result<SyncReport, Error> {
+    let upstreams = Upstreams::of(&online.config);
+    session(online, engine, async |fetch| {
+        run(online, fetch, now, upstreams, free).await
+    })
+}
+
+/// The two phases over `upstreams`, each through its kind's
+/// [`crate::kind::UpstreamSync`]: nothing here names a kind (R59).
+///
+/// # Errors
+/// As [`sync`].
+pub(crate) async fn run(
+    online: &Online,
+    fetch: &Fetch<'_>,
+    now: jiff::Timestamp,
+    upstreams: Upstreams<'_>,
+    free: impl FnOnce(&Path) -> Result<u64, Error>,
+) -> Result<SyncReport, Error> {
     let mut report = SyncReport::default();
-    let config = &online.config;
-    let in_order = || config.order.iter().map(|id| &config.repositories[id]);
-    // The metadata phase, upstream by upstream, when its first view comes.
-    let mut apt: BTreeMap<&str, crate::apt::Pending> = BTreeMap::new();
-    let mut cargo: BTreeMap<&str, crate::cargo::Pending> = BTreeMap::new();
-    let mut upstreams: Vec<&str> = Vec::new();
-    for repository in in_order() {
-        let Some(upstream) = repository.upstream() else {
-            continue;
-        };
-        if upstreams.contains(&upstream) {
-            continue;
-        }
-        upstreams.push(upstream);
-        if repository.apt().is_some() {
-            let views: Vec<_> = in_order()
-                .filter_map(Repository::apt)
-                .filter(|other| other.upstream == upstream)
-                .collect();
-            match crate::apt::metadata(online, upstream, &views, engine) {
-                Ok(pending) => {
-                    apt.insert(upstream, pending);
-                }
-                Err(error) => report.failed.push(error.to_string()),
-            }
-        } else if repository.cargo().is_some() {
-            let views: Vec<_> = in_order()
-                .filter_map(Repository::cargo)
-                .filter(|other| other.upstream == upstream)
-                .collect();
-            match crate::cargo::metadata(online, &views, now, engine) {
-                Ok(pending) => {
-                    cargo.insert(upstream, pending);
-                }
-                Err(error) => report.failed.push(error.to_string()),
-            }
+    let Upstreams {
+        upstreams,
+        mut views,
+    } = upstreams;
+    // The metadata phase, upstream by upstream, in the order their first
+    // view comes. An upstream whose metadata failed has no data phase.
+    let mut live: Vec<_> = upstreams.into_iter().map(Some).collect();
+    for slot in &mut live {
+        if let Some(upstream) = slot
+            && let Err(error) = upstream.metadata(online, fetch, now).await
+        {
+            report.failed.push(error.to_string());
+            *slot = None;
         }
     }
     // The space check, before any data file. Two upstreams never list the
-    // same `pool/` file, so their bytes add up.
-    let (mut needed, mut unknown) = (0, 0);
-    for pending in apt.values() {
-        needed += pending.missing(online)?.0;
+    // same data file, so their bytes add up.
+    let mut missing = Missing::default();
+    for upstream in live.iter().flatten() {
+        let more = upstream.missing(online)?;
+        missing.bytes += more.bytes;
+        missing.unknown += more.unknown;
     }
-    for pending in cargo.values() {
-        unknown += pending.missing(online)?;
-    }
-    check_space(needed, unknown, || free(&online.dir), &mut report)?;
+    check_space(missing, || free(&online.dir), &mut report)?;
     // The data phase: subset views first, then full ones, in file order.
-    let mut data: Vec<&Repository> = in_order().collect();
-    data.sort_by_key(|repository| !repository.is_subset());
-    for repository in data {
-        if let Some(apt_view) = repository.apt() {
-            if let Some(pending) = apt.get_mut(apt_view.upstream.as_str()) {
-                pending.data(online, &apt_view.id, engine)?;
-            }
-            continue;
+    views.sort_by_key(|view| !view.subset);
+    for view in &views {
+        if let Some(Some(upstream)) = live.get_mut(view.upstream) {
+            upstream.data(online, fetch, &view.id).await?;
         }
-        if let Some(cargo_view) = repository.cargo() {
-            if let Some(pending) = cargo.get_mut(cargo_view.upstream.as_str()) {
-                pending.data(online, &cargo_view.id, engine)?;
-            }
-            continue;
-        }
-        let Some(http) = repository.http() else {
-            continue;
-        };
-        let mut index = online.fetch_index(&http.id)?;
-        // One batch, each URL once.
-        let mut seen = std::collections::BTreeSet::new();
-        let jobs: Vec<UrlJob> = http
-            .urls
-            .iter()
-            .filter(|url| seen.insert(url.as_str()))
-            .map(|url| UrlJob {
-                url: url.clone(),
-                previous: index.get(url).cloned(),
-                expected: None,
-            })
-            .collect();
-        for (job, result) in jobs.iter().zip(sync_urls(online, engine, &jobs)) {
-            match result {
-                Ok(Some(entry)) => {
-                    index.insert(entry);
-                    report.fetched += 1;
-                }
-                Ok(None) => report.unchanged += 1,
-                Err(error) => report
-                    .failed
-                    .push(format!("{}: {}", job.url, Error::from(error))),
-            }
-        }
-        online.save_fetch_index(&http.id, &index)?;
     }
-    for upstream in upstreams {
-        add_upstream(
-            &mut report,
-            upstream,
-            apt.remove(upstream),
-            cargo.remove(upstream),
-        );
+    for upstream in live.into_iter().flatten() {
+        upstream.finish(&mut report);
     }
     Ok(report)
 }
 
-/// Add what the phases did for `upstream` to the sync's report: its line,
-/// then one per view.
-fn add_upstream(
-    report: &mut SyncReport,
-    upstream: &str,
-    apt: Option<crate::apt::Pending>,
-    cargo: Option<crate::cargo::Pending>,
-) {
-    if let Some(pending) = apt {
-        let apt_report = pending.finish();
-        report.fetched += apt_report.fetched + apt_report.pool_fetched;
-        report.unchanged += apt_report.unchanged;
-        report
-            .notes
-            .push(format!("upstream {upstream}: {}", apt_report.summary()));
-        for view in &apt_report.views {
-            report
-                .notes
-                .push(format!("{}: {}", view.id, view.summary()));
-        }
-        report.failed.extend(apt_report.failed);
-    }
-    let Some(pending) = cargo else {
-        return;
-    };
-    let cargo_report = pending.finish();
-    report.fetched += cargo_report.index_files + cargo_report.crates;
-    report.unchanged += cargo_report.unchanged;
-    report
-        .notes
-        .push(format!("upstream {upstream}: {}", cargo_report.summary()));
-    report.failed.extend(cargo_report.failed);
-    report.notes.extend(cargo_report.notes);
-}
-
-/// The space check between the phases (B23): `needed` bytes of data files
-/// whose size the metadata gives, and `unknown` more whose size it does not
-/// (a cargo index gives none), against the free space of the store, which
-/// `free` reads only when `needed` is not zero.
+/// The space check between the phases (B23): `missing.bytes` of data files
+/// whose size the metadata gives, and `missing.unknown` more whose size it
+/// does not (a cargo index gives none), against the free space of the
+/// store, which `free` reads only when the bytes are not zero.
 ///
 /// # Errors
-/// Returns the refusal, naming both, when `needed` does not fit, or the
+/// Returns the refusal, naming both, when the bytes do not fit, or the
 /// error of `free`.
 fn check_space(
-    needed: u64,
-    unknown: u64,
+    missing: Missing,
     free: impl FnOnce() -> Result<u64, Error>,
     report: &mut SyncReport,
 ) -> Result<(), Error> {
+    let Missing { bytes, unknown } = missing;
     if unknown > 0 {
         report.notes.push(format!(
             "data phase: {unknown} files whose size the metadata does not give"
         ));
     }
-    if needed == 0 {
+    if bytes == 0 {
         return Ok(());
     }
     let free = free()?;
-    if needed > free {
-        return Err(Error::NoSpace { needed, free });
+    if bytes > free {
+        return Err(Error::NoSpace {
+            needed: bytes,
+            free,
+        });
     }
     Ok(())
 }
 
-/// Fetch one URL into the store: `None` when it is unchanged.
-///
-/// An interrupted download leaves its bytes in `tmp/partial/`, and the next
-/// sync continues it with `Range` and `If-Range` (DESIGN §3.5). When the
-/// server will not continue it, because the object changed or the server
-/// ignores ranges, the download starts over at once.
-///
-/// # Errors
-/// Returns [`Error::Fetch`] when the fetch fails or the store cannot keep
-/// the file.
-pub(crate) fn sync_url(
+/// Run `work` with a [`Fetch`] over `engine` for `online`: on the engine's
+/// runtime, one `block_on` for all of it, with the store writer thread the
+/// downloads hand their finished files to (decision 39).
+pub(crate) fn session<F: Fetcher, T>(
     online: &Online,
-    engine: &Engine<impl Fetcher>,
-    previous: Option<&IndexEntry>,
-    url: &str,
-) -> Result<Option<IndexEntry>, Error> {
-    Ok(sync_url_status(online, engine, previous, url)?)
-}
-
-/// [`sync_url`], with the HTTP status of a failure that had one, so a
-/// caller can tell a `404` from other failures (the apt sync tries the
-/// next listed compression on a `404`, `docs/refs/apt.md` §4.3).
-///
-/// # Errors
-/// As [`sync_url`], with the status in the [`FetchFailure`].
-pub(crate) fn sync_url_status(
-    online: &Online,
-    engine: &Engine<impl Fetcher>,
-    previous: Option<&IndexEntry>,
-    url: &str,
-) -> UrlResult {
-    let job = UrlJob {
-        url: url.to_string(),
-        previous: previous.cloned(),
-        expected: None,
-    };
-    sync_urls(online, engine, std::slice::from_ref(&job))
-        .pop()
-        .unwrap_or_else(|| Err(not_fetched(url, "not fetched")))
-}
-
-/// [`sync_url_status`] for each of `jobs`, at most `[sync]
-/// fetch_concurrency` at once per host (B25, DESIGN §3.5), through the
-/// engine (decision 39): the results in the order of `jobs`, whose URLs
-/// are distinct (two downloads of one URL would share its partial file). Which
-/// request finishes first changes nothing: each result is for its own
-/// URL, and the store is by content.
-///
-/// The body of each is hashed as it streams into its partial file; putting
-/// a finished file in the store blocks (redb, a rename), so a batch of more
-/// than one does it on a writer thread of its own, one file at a time,
-/// while the other requests go on.
-pub(crate) fn sync_urls(
-    online: &Online,
-    engine: &Engine<impl Fetcher>,
-    jobs: &[UrlJob],
-) -> Vec<UrlResult> {
-    if jobs.len() <= 1 {
-        // One request: nothing else would wait on its store write.
-        return batch(online, engine, jobs, &Writer::Inline);
-    }
+    engine: &Engine<F>,
+    work: impl AsyncFnOnce(&Fetch<'_>) -> T,
+) -> T {
     std::thread::scope(|scope| {
         let (sender, receiver) = std::sync::mpsc::channel::<Write<'_>>();
         scope.spawn(move || {
@@ -300,64 +164,159 @@ pub(crate) fn sync_urls(
                 write();
             }
         });
-        let writer = Writer::Thread(sender);
-        let results = batch(online, engine, jobs, &writer);
-        // The writer thread ends with its channel.
-        drop(writer);
-        results
+        let session = Session {
+            online,
+            engine,
+            writer: Writer(sender),
+        };
+        // The writer thread ends with the session, which holds its channel.
+        engine.block_on(work(&Fetch { via: &session }))
     })
 }
 
-/// Run `jobs` on `engine`, putting what they fetch in the store through
-/// `writer`.
-fn batch<'w>(
-    online: &'w Online,
+/// Fetch one URL into the store outside a sync, as [`Fetch::url`]: `agm
+/// verify --online` re-fetching a damaged blob.
+///
+/// # Errors
+/// As [`Fetch::url`].
+pub(crate) fn sync_url(
+    online: &Online,
     engine: &Engine<impl Fetcher>,
-    jobs: &[UrlJob],
-    writer: &Writer<'w>,
-) -> Vec<UrlResult> {
-    engine.block_on(engine.batch(
-        jobs,
-        online.config.fetch_concurrency,
-        |job| agm_fetch::host_of(&job.url),
-        |job| fetch_url(online, engine.fetcher(), writer, job),
-    ))
+    previous: Option<&IndexEntry>,
+    url: &str,
+) -> Result<Option<IndexEntry>, Error> {
+    session(online, engine, async |fetch| fetch.url(previous, url).await)
 }
 
-/// One store write, for a batch's writer thread.
-type Write<'a> = Box<dyn FnOnce() + Send + 'a>;
-
-/// Where a finished download is put in the store.
-pub(crate) enum Writer<'a> {
-    /// Here, at once: nothing else is in flight.
-    Inline,
-    /// On the batch's writer thread, while the other requests go on.
-    Thread(std::sync::mpsc::Sender<Write<'a>>),
+/// What the kinds fetch through (R59): one sync's engine and store writer,
+/// behind an object, so that no kind names a fetcher type.
+pub(crate) struct Fetch<'a> {
+    via: &'a (dyn Fetching + 'a),
 }
 
-impl<'a> Writer<'a> {
-    /// Run `work` and give its result: `None` when the writer thread has
-    /// stopped.
-    async fn run<T: Send + 'a>(&self, work: impl FnOnce() -> T + Send + 'a) -> Option<T> {
-        match self {
-            Writer::Inline => Some(work()),
-            Writer::Thread(sender) => {
-                let (done, result) = tokio::sync::oneshot::channel();
-                sender
-                    .send(Box::new(move || {
-                        let _ = done.send(work());
-                    }))
-                    .ok()?;
-                result.await.ok()
-            }
-        }
+impl Fetch<'_> {
+    /// Each of `jobs` into the store, at most `[sync] fetch_concurrency` at
+    /// once per host (B25, DESIGN §3.5) and the engine's cap over all
+    /// (decision 39): the results in the order of `jobs`, whose URLs are
+    /// distinct (two downloads of one URL would share its partial file).
+    /// Which request finishes first changes nothing: each result is for
+    /// its own URL, and the store is by content.
+    ///
+    /// The body of each is hashed as it streams into its partial file;
+    /// putting a finished file in the store blocks (redb, a rename), so it
+    /// is done on the writer thread, one file at a time, while the other
+    /// requests go on.
+    pub(crate) async fn urls(&self, jobs: &[UrlJob]) -> Vec<UrlResult> {
+        self.via.urls(jobs).await
+    }
+
+    /// One URL into the store: `None` when it is unchanged, and on a
+    /// failure the HTTP status when a response had one, so a caller can
+    /// tell a `404` from other failures (the apt sync tries the next listed
+    /// compression on a `404`, `docs/refs/apt.md` §4.3).
+    ///
+    /// An interrupted download leaves its bytes in `tmp/partial/`, and the
+    /// next sync continues it with `Range` and `If-Range` (DESIGN §3.5).
+    /// When the server will not continue it, because the object changed or
+    /// the server ignores ranges, the download starts over at once.
+    pub(crate) async fn url_status(&self, previous: Option<&IndexEntry>, url: &str) -> UrlResult {
+        let job = UrlJob {
+            url: url.to_string(),
+            previous: previous.cloned(),
+            expected: None,
+        };
+        self.urls(std::slice::from_ref(&job))
+            .await
+            .pop()
+            .unwrap_or_else(|| Err(not_fetched(url, "not fetched")))
+    }
+
+    /// [`Self::url_status`], the failure an [`Error::Fetch`].
+    ///
+    /// # Errors
+    /// Returns [`Error::Fetch`] when the fetch fails or the store cannot
+    /// keep the file.
+    pub(crate) async fn url(
+        &self,
+        previous: Option<&IndexEntry>,
+        url: &str,
+    ) -> Result<Option<IndexEntry>, Error> {
+        Ok(self.url_status(previous, url).await?)
+    }
+
+    /// One request outside the fetch path, its body read by the caller:
+    /// the crates.io dump, which is streamed and never stored.
+    ///
+    /// # Errors
+    /// Returns the error of the fetcher.
+    pub(crate) async fn get<'s>(
+        &'s self,
+        spec: &'s FetchSpec,
+    ) -> Result<(Headers, BoxBody<'s>), FetchError> {
+        self.via.get(spec).await
     }
 }
 
-/// What [`sync_url_status`] gives for one URL.
+/// What [`Fetch`] calls, without the fetcher's type.
+trait Fetching {
+    /// [`Fetch::urls`].
+    fn urls<'s>(&'s self, jobs: &'s [UrlJob]) -> Local<'s, Vec<UrlResult>>;
+    /// [`Fetch::get`].
+    fn get<'s>(
+        &'s self,
+        spec: &'s FetchSpec,
+    ) -> Local<'s, Result<(Headers, BoxBody<'s>), FetchError>>;
+}
+
+/// One sync's engine and store writer.
+struct Session<'w, F> {
+    online: &'w Online,
+    engine: &'w Engine<F>,
+    writer: Writer<'w>,
+}
+
+impl<F: Fetcher> Fetching for Session<'_, F> {
+    fn urls<'s>(&'s self, jobs: &'s [UrlJob]) -> Local<'s, Vec<UrlResult>> {
+        Box::pin(self.engine.batch(
+            jobs,
+            self.online.config.fetch_concurrency,
+            |job| agm_fetch::host_of(&job.url),
+            |job| fetch_url(self.online, self.engine.fetcher(), &self.writer, job),
+        ))
+    }
+
+    fn get<'s>(
+        &'s self,
+        spec: &'s FetchSpec,
+    ) -> Local<'s, Result<(Headers, BoxBody<'s>), FetchError>> {
+        Box::pin(self.engine.fetcher().get(spec))
+    }
+}
+
+/// One store write, for the writer thread.
+type Write<'a> = Box<dyn FnOnce() + Send + 'a>;
+
+/// The channel to the store writer thread of a [`session`].
+struct Writer<'a>(std::sync::mpsc::Sender<Write<'a>>);
+
+impl<'a> Writer<'a> {
+    /// Run `work` on the writer thread and give its result: `None` when
+    /// the thread has stopped.
+    async fn run<T: Send + 'a>(&self, work: impl FnOnce() -> T + Send + 'a) -> Option<T> {
+        let (done, result) = tokio::sync::oneshot::channel();
+        self.0
+            .send(Box::new(move || {
+                let _ = done.send(work());
+            }))
+            .ok()?;
+        result.await.ok()
+    }
+}
+
+/// What [`Fetch::url_status`] gives for one URL.
 pub(crate) type UrlResult = Result<Option<IndexEntry>, FetchFailure>;
 
-/// One URL for [`sync_urls`].
+/// One URL for [`Fetch::urls`].
 pub(crate) struct UrlJob {
     /// The URL.
     pub url: String,
@@ -635,6 +594,7 @@ impl Partial {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::collections::BTreeMap;
     use std::io::{self, Read};
 
     use agm_src_http::{BoxBody, ReadBody};
@@ -1086,8 +1046,26 @@ mod tests {
     #[test]
     fn data_that_does_not_fit_is_refused() {
         let mut report = SyncReport::default();
-        assert!(check_space(10, 0, || Ok(10), &mut report).is_ok());
-        let refused = check_space(11, 0, || Ok(10), &mut report).unwrap_err();
+        assert!(
+            check_space(
+                Missing {
+                    bytes: 10,
+                    unknown: 0
+                },
+                || Ok(10),
+                &mut report
+            )
+            .is_ok()
+        );
+        let refused = check_space(
+            Missing {
+                bytes: 11,
+                unknown: 0,
+            },
+            || Ok(10),
+            &mut report,
+        )
+        .unwrap_err();
         assert!(matches!(
             refused,
             Error::NoSpace {
@@ -1104,20 +1082,52 @@ mod tests {
         // error reading it stops the sync.
         let mut report = SyncReport::default();
         let unread = || -> Result<u64, Error> { panic!("read with nothing needed") };
-        assert!(check_space(0, 3, unread, &mut report).is_ok());
+        assert!(
+            check_space(
+                Missing {
+                    bytes: 0,
+                    unknown: 3
+                },
+                unread,
+                &mut report
+            )
+            .is_ok()
+        );
         assert_eq!(
             report.notes,
             ["data phase: 3 files whose size the metadata does not give"]
         );
-        assert!(check_space(5, 0, || Ok(5), &mut report).is_ok());
+        assert!(
+            check_space(
+                Missing {
+                    bytes: 5,
+                    unknown: 0
+                },
+                || Ok(5),
+                &mut report
+            )
+            .is_ok()
+        );
         let unreadable = check_space(
-            5,
-            0,
+            Missing {
+                bytes: 5,
+                unknown: 0,
+            },
             || Err(Error::Export("no statvfs".to_string())),
             &mut report,
         );
         assert_eq!(unreadable.unwrap_err().to_string(), "no statvfs");
-        assert!(check_space(6, 0, || Ok(5), &mut report).is_err());
+        assert!(
+            check_space(
+                Missing {
+                    bytes: 6,
+                    unknown: 0
+                },
+                || Ok(5),
+                &mut report
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1230,6 +1240,241 @@ mod tests {
         assert_eq!(report.fetched, 1, "{:?}", report.failed);
         assert_eq!(fetcher.calls.borrow()[1].range_from, 0);
         assert_eq!(online.store.get(&Hash::of(&whole)).unwrap(), Some(whole));
+        let _ = fs::remove_dir_all(&online.dir);
+    }
+
+    /// A kind no configuration has (R59), with its fake upstream: the
+    /// upstream publishes `list`, one `<name> <sha256>` per line, and the
+    /// files it names; a view wants some of the names. Its metadata reads
+    /// the list, and its data phase fetches a view's files the store lacks.
+    /// It is this adapter and the arm that makes it, [`listed`], and nothing
+    /// else: the sync loop and the plan take it as they take the others.
+    struct Listed<'a> {
+        base: &'a str,
+        /// Each view: its id and the names it wants.
+        views: Vec<(&'a str, Vec<&'a str>)>,
+        /// The list, once the metadata phase read it.
+        list: BTreeMap<String, Hash>,
+        fetched: u64,
+        log: &'a RefCell<Vec<String>>,
+    }
+
+    impl Listed<'_> {
+        /// The hash and size of `name`, from the list and the store.
+        fn file(&self, online: &Online, name: &str) -> Result<(Hash, Option<u64>), Error> {
+            let hash = *self
+                .list
+                .get(name)
+                .ok_or_else(|| Error::upstream(name, "not listed"))?;
+            Ok((hash, online.store.size(&hash)?))
+        }
+    }
+
+    impl crate::kind::UpstreamSync for Listed<'_> {
+        fn metadata<'a>(
+            &'a mut self,
+            online: &'a Online,
+            fetch: &'a Fetch<'a>,
+            _: jiff::Timestamp,
+        ) -> Local<'a, Result<(), Error>> {
+            Box::pin(async move {
+                self.log.borrow_mut().push("metadata".to_string());
+                let entry = fetch
+                    .url(None, &format!("{}/list", self.base))
+                    .await?
+                    .ok_or_else(|| Error::upstream("list", "unchanged"))?;
+                self.fetched += 1;
+                let text = online.store.get(&entry.sha256)?.unwrap_or_default();
+                for line in String::from_utf8_lossy(&text).lines() {
+                    let (name, hash) = line
+                        .split_once(' ')
+                        .ok_or_else(|| Error::upstream("list", line))?;
+                    let hash =
+                        Hash::from_hex(hash).map_err(|error| Error::upstream("list", error))?;
+                    self.list.insert(name.to_string(), hash);
+                }
+                Ok(())
+            })
+        }
+
+        fn missing(&self, online: &Online) -> Result<Missing, Error> {
+            let mut names: Vec<&str> = self
+                .views
+                .iter()
+                .flat_map(|(_, names)| names.clone())
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            let mut unknown = 0;
+            for name in names {
+                if self.file(online, name)?.1.is_none() {
+                    unknown += 1;
+                }
+            }
+            Ok(Missing { bytes: 0, unknown })
+        }
+
+        fn data<'a>(
+            &'a mut self,
+            online: &'a Online,
+            fetch: &'a Fetch<'a>,
+            view: &'a str,
+        ) -> Local<'a, Result<(), Error>> {
+            Box::pin(async move {
+                self.log.borrow_mut().push(format!("data {view}"));
+                let names = self
+                    .views
+                    .iter()
+                    .find(|(id, _)| *id == view)
+                    .map_or_else(Vec::new, |(_, names)| names.clone());
+                let mut jobs = Vec::new();
+                for name in names {
+                    let (hash, size) = self.file(online, name)?;
+                    if size.is_none() {
+                        jobs.push(UrlJob {
+                            url: format!("{}/{name}", self.base),
+                            previous: None,
+                            expected: Some(hash),
+                        });
+                    }
+                }
+                for result in fetch.urls(&jobs).await {
+                    result?;
+                    self.fetched += 1;
+                }
+                Ok(())
+            })
+        }
+
+        fn finish(self: Box<Self>, report: &mut SyncReport) {
+            report.fetched += self.fetched;
+            report
+                .notes
+                .push(format!("listed: {} names", self.list.len()));
+        }
+
+        fn plan(&self, online: &Online, view: &str) -> Result<crate::release::Built, Error> {
+            let (_, names) = self
+                .views
+                .iter()
+                .find(|(id, _)| *id == view)
+                .ok_or_else(|| Error::Config(view.to_string()))?;
+            let mut files = Vec::new();
+            for name in names {
+                let hash = Hash::of(name.as_bytes());
+                let size = online
+                    .store
+                    .size(&hash)?
+                    .ok_or_else(|| Error::upstream(*name, "not synced"))?;
+                files.push(agm_core::build::SnapshotFile {
+                    path: (*name).to_string(),
+                    hash,
+                    size,
+                });
+            }
+            Ok(crate::release::Built::Go(crate::release::Planned {
+                files,
+                upstream_point: "listed".to_string(),
+                note: String::new(),
+                kind: agm_core::root::Kind::Http,
+                view: None,
+            }))
+        }
+    }
+
+    /// The configuration arm of the fake kind: `online`'s upstreams, and
+    /// the fake one after them, a full view `all` and a subset `few`.
+    fn listed<'a>(online: &'a Online, log: &'a RefCell<Vec<String>>) -> Upstreams<'a> {
+        let mut upstreams = Upstreams::of(&online.config);
+        let at = upstreams.upstreams.len();
+        upstreams.upstreams.push(Box::new(Listed {
+            base: "https://listed.example",
+            views: vec![("all", vec!["a", "b"]), ("few", vec!["a"])],
+            list: BTreeMap::new(),
+            fetched: 0,
+            log,
+        }));
+        for (id, subset) in [("all", false), ("few", true)] {
+            upstreams.views.push(crate::kind::ViewOf {
+                upstream: at,
+                id: id.to_string(),
+                subset,
+            });
+        }
+        upstreams
+    }
+
+    #[test]
+    fn a_new_kind_is_one_adapter_and_one_arm() {
+        let online = online("listed");
+        // The file names are their own content, so the plan knows them.
+        let mut files: BTreeMap<String, Vec<u8>> = ["a", "b"]
+            .into_iter()
+            .map(|name| {
+                (
+                    format!("https://listed.example/{name}"),
+                    name.as_bytes().to_vec(),
+                )
+            })
+            .collect();
+        let list = format!(
+            "a {}\nb {}\n",
+            Hash::of(b"a").to_hex(),
+            Hash::of(b"b").to_hex()
+        );
+        files.insert("https://listed.example/list".to_string(), list.into_bytes());
+        files.insert(URL.to_string(), body());
+        let fetcher = ByUrl {
+            files,
+            online: online.dir.clone(),
+            calls: RefCell::new(Vec::new()),
+        };
+        let log = RefCell::new(Vec::new());
+        let engine = Engine::new(&fetcher).unwrap();
+        let report = session(&online, &engine, async |fetch| {
+            super::run(&online, fetch, now(), listed(&online, &log), |_| {
+                Ok(u64::MAX)
+            })
+            .await
+        })
+        .unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        // The list, `a`, `b`, and the http repository's URL.
+        assert_eq!(report.fetched, 4);
+        assert_eq!(
+            report.notes,
+            [
+                "data phase: 2 files whose size the metadata does not give",
+                "listed: 2 names"
+            ]
+        );
+        // The metadata first, then the subset view's data, then the full
+        // one's, which finds `a` in the store.
+        assert_eq!(*log.borrow(), ["metadata", "data few", "data all"]);
+        let asked: Vec<String> = fetcher
+            .calls
+            .borrow()
+            .iter()
+            .map(|(url, _)| url.clone())
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                "https://listed.example/list",
+                "https://listed.example/a",
+                URL,
+                "https://listed.example/b"
+            ]
+        );
+        // The plan takes it as it takes the http repository.
+        let lines =
+            crate::release::plan_upstreams(&online, "2026-12-07T00:00:00Z", &listed(&online, &log))
+                .unwrap();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for id in ["all", "few", "tools"] {
+            let history = online.store.snapshots(id).unwrap().expect(id);
+            assert_eq!(history.latest().unwrap().seq, 1, "{id}");
+        }
         let _ = fs::remove_dir_all(&online.dir);
     }
 }

@@ -14,6 +14,8 @@ pub mod dir;
 mod error;
 pub mod gc;
 mod glob;
+mod http;
+mod kind;
 pub mod release;
 pub mod statements;
 pub mod sync;

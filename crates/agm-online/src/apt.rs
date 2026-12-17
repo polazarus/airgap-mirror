@@ -42,7 +42,8 @@ use agm_src_http::{FetchIndex, Fetcher, IndexEntry};
 use crate::config::{AptMode, AptRepository};
 use crate::dir::Online;
 use crate::error::{Error, FetchFailure};
-use crate::sync::{UrlJob, UrlResult, sync_url_status, sync_urls};
+use crate::kind::{Local, Missing, UpstreamSync};
+use crate::sync::{Fetch, SyncReport, UrlJob, UrlResult, session};
 use crate::upstream::{DistSet, Languages};
 
 /// The format tag of an apt selection document.
@@ -224,9 +225,9 @@ struct Verified {
 
 /// The state of one upstream's sync, shared by its views: every URL is
 /// asked once, and every `InRelease` verified once.
-struct Run<'a, F: Fetcher> {
+struct Run<'a> {
     online: &'a Online,
-    engine: &'a Engine<F>,
+    fetch: &'a Fetch<'a>,
     keyring: Vec<u8>,
     index: FetchIndex,
     /// What each URL asked gave: its hash and size, `None` for a `404`, or
@@ -252,11 +253,13 @@ pub fn sync(
     views: &[&AptRepository],
     engine: &Engine<impl Fetcher>,
 ) -> Result<Report, Error> {
-    let mut pending = metadata(online, upstream, views, engine)?;
-    for view in views {
-        pending.data(online, &view.id, engine)?;
-    }
-    Ok(pending.finish())
+    session(online, engine, async |fetch| {
+        let mut pending = read_metadata(online, upstream, views, fetch).await?;
+        for view in views {
+            pending.data(online, &view.id, fetch).await?;
+        }
+        Ok(pending.finish())
+    })
 }
 
 /// The metadata phase of the apt upstream of `views` (B23): every suite
@@ -274,6 +277,21 @@ pub fn metadata(
     views: &[&AptRepository],
     engine: &Engine<impl Fetcher>,
 ) -> Result<Pending, Error> {
+    session(online, engine, async |fetch| {
+        read_metadata(online, upstream, views, fetch).await
+    })
+}
+
+/// [`metadata`], through the sync's [`Fetch`].
+///
+/// # Errors
+/// As [`metadata`].
+async fn read_metadata(
+    online: &Online,
+    upstream: &str,
+    views: &[&AptRepository],
+    fetch: &Fetch<'_>,
+) -> Result<Pending, Error> {
     let Some(first) = views.first() else {
         return Ok(Pending::default());
     };
@@ -287,7 +305,7 @@ pub fn metadata(
     };
     let mut run = Run {
         online,
-        engine,
+        fetch,
         keyring,
         index: online.fetch_index(upstream)?,
         asked: BTreeMap::new(),
@@ -295,10 +313,10 @@ pub fn metadata(
         carried: BTreeMap::new(),
         report: Report::default(),
     };
-    run.prefetch(views);
+    run.prefetch(views).await;
     let mut synced = Vec::with_capacity(views.len());
     for view in views {
-        synced.push(run.view(view));
+        synced.push(run.view(view).await);
     }
     online.save_fetch_index(upstream, &run.index)?;
     let mut report = run.report;
@@ -395,11 +413,11 @@ impl Pending {
     /// # Errors
     /// Returns an error when the store cannot be read or the
     /// selection written. A view that fails is in the report instead.
-    pub fn data(
+    pub(crate) async fn data(
         &mut self,
         online: &Online,
         id: &str,
-        engine: &Engine<impl Fetcher>,
+        fetch: &Fetch<'_>,
     ) -> Result<(), Error> {
         let Some((view, suites)) = self.views.remove(id) else {
             return Ok(());
@@ -428,7 +446,7 @@ impl Pending {
             }
         }
         let (jobs, sizes): (Vec<UrlJob>, Vec<u64>) = jobs.into_iter().unzip();
-        let results = sync_urls(online, engine, &jobs);
+        let results = fetch.urls(&jobs).await;
         let mut failed = Vec::new();
         for ((job, size), result) in jobs.iter().zip(sizes).zip(results) {
             match result {
@@ -465,6 +483,79 @@ impl Pending {
     #[must_use]
     pub fn finish(self) -> Report {
         self.report
+    }
+}
+
+/// The [`UpstreamSync`] of an apt upstream and its views (R59).
+pub(crate) struct Adapter<'a> {
+    /// The upstream id.
+    upstream: &'a str,
+    /// Its views, in configuration order.
+    views: Vec<&'a AptRepository>,
+    /// What the metadata phase left for the data phase.
+    pending: Pending,
+}
+
+impl<'a> Adapter<'a> {
+    /// The adapter of the upstream `upstream`, whose views are `views`.
+    pub(crate) fn new(upstream: &'a str, views: Vec<&'a AptRepository>) -> Self {
+        Self {
+            upstream,
+            views,
+            pending: Pending::default(),
+        }
+    }
+}
+
+impl UpstreamSync for Adapter<'_> {
+    fn metadata<'a>(
+        &'a mut self,
+        online: &'a Online,
+        fetch: &'a Fetch<'a>,
+        _: jiff::Timestamp,
+    ) -> Local<'a, Result<(), Error>> {
+        Box::pin(async move {
+            self.pending = read_metadata(online, self.upstream, &self.views, fetch).await?;
+            Ok(())
+        })
+    }
+
+    fn missing(&self, online: &Online) -> Result<Missing, Error> {
+        let (bytes, _) = self.pending.missing(online)?;
+        Ok(Missing { bytes, unknown: 0 })
+    }
+
+    fn data<'a>(
+        &'a mut self,
+        online: &'a Online,
+        fetch: &'a Fetch<'a>,
+        view: &'a str,
+    ) -> Local<'a, Result<(), Error>> {
+        Box::pin(self.pending.data(online, view, fetch))
+    }
+
+    fn finish(self: Box<Self>, report: &mut SyncReport) {
+        let apt = self.pending.finish();
+        report.fetched += apt.fetched + apt.pool_fetched;
+        report.unchanged += apt.unchanged;
+        report
+            .notes
+            .push(format!("upstream {}: {}", self.upstream, apt.summary()));
+        for view in &apt.views {
+            report
+                .notes
+                .push(format!("{}: {}", view.id, view.summary()));
+        }
+        report.failed.extend(apt.failed);
+    }
+
+    fn plan(&self, online: &Online, view: &str) -> Result<crate::release::Built, Error> {
+        let repository = self
+            .views
+            .iter()
+            .find(|repository| repository.id == view)
+            .ok_or_else(|| Error::Config(format!("{view}: not a view of {}", self.upstream)))?;
+        plan(online, repository)
     }
 }
 
@@ -580,9 +671,9 @@ fn packages(
         .map_err(|error| Error::upstream(where_, error))
 }
 
-impl<F: Fetcher> Run<'_, F> {
+impl Run<'_> {
     /// The suites of `view`, from the run's state; `None` when one failed.
-    fn view(&mut self, view: &AptRepository) -> (ViewReport, Option<Vec<Suite>>) {
+    async fn view(&mut self, view: &AptRepository) -> (ViewReport, Option<Vec<Suite>>) {
         let mut report = ViewReport {
             id: view.id.clone(),
             subset: view.mode == AptMode::Subset,
@@ -593,7 +684,7 @@ impl<F: Fetcher> Run<'_, F> {
         for (set, dist_set) in view.dist_sets.iter().enumerate() {
             for archive in &dist_set.archives {
                 for suite in &archive.suites {
-                    match self.suite(dist_set, &archive.url, suite) {
+                    match self.suite(dist_set, &archive.url, suite).await {
                         Ok((files, indexes)) => {
                             report.suites += 1;
                             report.indexes += indexes;
@@ -616,14 +707,14 @@ impl<F: Fetcher> Run<'_, F> {
     /// The files of one suite as `dist_set` carries it, and how many are
     /// indexes; `Err` when the suite or one of them failed, which the
     /// report says.
-    fn suite(
+    async fn suite(
         &mut self,
         dist_set: &DistSet,
         archive: &str,
         suite: &str,
     ) -> Result<(Vec<File>, u64), ()> {
         let dists = format!("{archive}/dists/{suite}");
-        let verified = match self.verify(&dists) {
+        let verified = match self.verify(&dists).await {
             Ok(verified) => verified,
             Err(error) => {
                 self.report.fail(format!("{archive} {suite}: {error}"));
@@ -646,7 +737,7 @@ impl<F: Fetcher> Run<'_, F> {
             let carried = if let Some(carried) = self.carried.get(&key) {
                 carried.clone()
             } else {
-                let carried = self.index_file(&dists, &choice);
+                let carried = self.index_file(&dists, &choice).await;
                 self.carried.insert(key.clone(), carried.clone());
                 carried
             };
@@ -672,19 +763,20 @@ impl<F: Fetcher> Run<'_, F> {
 
     /// `InRelease` of `dists`, verified against the keyring, and `Release`
     /// and `Release.gpg` when served: once per run.
-    fn verify(&mut self, dists: &str) -> Result<Verified, Error> {
+    async fn verify(&mut self, dists: &str) -> Result<Verified, Error> {
         if let Some(verified) = self.verified.get(dists) {
             return verified.clone();
         }
-        let verified = self.verify_now(dists);
+        let verified = self.verify_now(dists).await;
         self.verified.insert(dists.to_string(), verified.clone());
         verified
     }
 
-    fn verify_now(&mut self, dists: &str) -> Result<Verified, Error> {
+    async fn verify_now(&mut self, dists: &str) -> Result<Verified, Error> {
         let mut files = Vec::new();
         let in_release = self
-            .fetch(&format!("{dists}/InRelease"))?
+            .fetch(&format!("{dists}/InRelease"))
+            .await?
             .ok_or_else(|| Error::upstream(format!("{dists}/InRelease"), "not served"))?;
         let signed = blob(self.online, &in_release.0)?;
         let (text, _signers) = agm_sign::upstream::verify_cleartext(&signed, &self.keyring)
@@ -694,7 +786,7 @@ impl<F: Fetcher> Run<'_, F> {
 
         // `Release` and `Release.gpg`, for clients that ask for them: the
         // same publication as `InRelease`, or the sync is retried.
-        if let Some(plain) = self.fetch(&format!("{dists}/Release"))? {
+        if let Some(plain) = self.fetch(&format!("{dists}/Release")).await? {
             if blob(self.online, &plain.0)? != text.as_bytes() {
                 return Err(Error::upstream(
                     "Release",
@@ -703,7 +795,7 @@ impl<F: Fetcher> Run<'_, F> {
                 ));
             }
             files.push(file("Release", &plain));
-            if let Some(signature) = self.fetch(&format!("{dists}/Release.gpg"))? {
+            if let Some(signature) = self.fetch(&format!("{dists}/Release.gpg")).await? {
                 agm_sign::upstream::verify_detached_upstream(
                     &blob(self.online, &signature.0)?,
                     text.as_bytes(),
@@ -718,7 +810,7 @@ impl<F: Fetcher> Run<'_, F> {
 
     /// The first variant of `choice` that is in the store or that upstream
     /// serves, checked against `Release`.
-    fn index_file(&mut self, dists: &str, choice: &IndexChoice) -> Result<File, Error> {
+    async fn index_file(&mut self, dists: &str, choice: &IndexChoice) -> Result<File, Error> {
         for variant in &choice.variants {
             let listed = File {
                 path: variant.path.clone(),
@@ -737,7 +829,7 @@ impl<F: Fetcher> Run<'_, F> {
                 self.report.known += 1;
                 return Ok(listed);
             }
-            let Some((hash, size)) = self.fetch(&url)? else {
+            let Some((hash, size)) = self.fetch(&url).await? else {
                 continue;
             };
             if hash.to_hex() != variant.sha256 || size != variant.size {
@@ -759,18 +851,18 @@ impl<F: Fetcher> Run<'_, F> {
 
     /// Fetch `url` into the store, once per run: its hash and size, or
     /// `None` on a `404`.
-    fn fetch(&mut self, url: &str) -> Result<Option<(Hash, u64)>, Error> {
+    async fn fetch(&mut self, url: &str) -> Result<Option<(Hash, u64)>, Error> {
         if let Some(asked) = self.asked.get(url) {
             return asked.clone();
         }
-        let asked = self.fetch_now(url);
+        let asked = self.fetch_now(url).await;
         self.asked.insert(url.to_string(), asked.clone());
         asked
     }
 
-    fn fetch_now(&mut self, url: &str) -> Result<Option<(Hash, u64)>, Error> {
+    async fn fetch_now(&mut self, url: &str) -> Result<Option<(Hash, u64)>, Error> {
         let previous = self.index.get(url).cloned();
-        let result = sync_url_status(self.online, self.engine, previous.as_ref(), url);
+        let result = self.fetch.url_status(previous.as_ref(), url).await;
         self.record(url, previous, result)
     }
 
@@ -781,7 +873,7 @@ impl<F: Fetcher> Run<'_, F> {
     /// not in the store. A variant that is `404` is followed by the next
     /// one later, one at a time, as before; nothing is asked that the
     /// views would not ask.
-    fn prefetch(&mut self, views: &[&AptRepository]) {
+    async fn prefetch(&mut self, views: &[&AptRepository]) {
         let mut suites: Vec<(&DistSet, String)> = Vec::new();
         for view in views {
             for dist_set in &view.dist_sets {
@@ -800,7 +892,8 @@ impl<F: Fetcher> Run<'_, F> {
                 .iter()
                 .flat_map(|dists| [format!("{dists}/InRelease"), format!("{dists}/Release")])
                 .collect(),
-        );
+        )
+        .await;
         self.fetch_batch(
             dists
                 .iter()
@@ -812,13 +905,14 @@ impl<F: Fetcher> Run<'_, F> {
                 })
                 .map(|dists| format!("{dists}/Release.gpg"))
                 .collect(),
-        );
+        )
+        .await;
         // One URL per published hash: the same index under another archive
         // is then found in the store, as without the batch (B19).
         let mut urls = Vec::new();
         let mut hashes = BTreeSet::new();
         for (dist_set, dists) in &suites {
-            let Ok(verified) = self.verify(dists) else {
+            let Ok(verified) = self.verify(dists).await else {
                 continue;
             };
             for choice in select_indexes(
@@ -843,11 +937,11 @@ impl<F: Fetcher> Run<'_, F> {
                 }
             }
         }
-        self.fetch_batch(urls);
+        self.fetch_batch(urls).await;
     }
 
     /// Fetch each of `urls` not asked yet, at once, into the run's cache.
-    fn fetch_batch(&mut self, mut urls: Vec<String>) {
+    async fn fetch_batch(&mut self, mut urls: Vec<String>) {
         urls.sort_unstable();
         urls.dedup();
         urls.retain(|url| !self.asked.contains_key(url));
@@ -859,7 +953,7 @@ impl<F: Fetcher> Run<'_, F> {
                 expected: None,
             })
             .collect();
-        let results = sync_urls(self.online, self.engine, &jobs);
+        let results = self.fetch.urls(&jobs).await;
         for (job, result) in jobs.into_iter().zip(results) {
             let asked = self.record(&job.url, job.previous, result);
             self.asked.insert(job.url, asked);

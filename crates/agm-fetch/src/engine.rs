@@ -16,7 +16,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 
-use agm_src_http::{BoxBody, FetchError, FetchSpec, Fetcher, Headers};
+use agm_src_http::Fetcher;
 use tokio::sync::Semaphore;
 
 /// The most requests in flight at once over all hosts, by default.
@@ -159,23 +159,6 @@ impl<F: Fetcher> Engine<F> {
         results.into_iter().flatten().collect()
     }
 
-    /// Send one request outside any batch and read its body as a blocking
-    /// reader: for a consumer that is itself blocking, such as the parser
-    /// of the crates.io dump, which streams it and never stores it.
-    ///
-    /// # Errors
-    /// Returns the error of the fetcher.
-    pub fn stream(&self, spec: &FetchSpec) -> Result<(Headers, Stream<'_>), FetchError> {
-        let (headers, body) = self.runtime.block_on(self.fetcher.get(spec))?;
-        Ok((
-            headers,
-            Stream {
-                runtime: &self.runtime,
-                body,
-            },
-        ))
-    }
-
     /// The semaphore of `host`, made with `per_host` permits the first
     /// time the host is asked.
     fn host(&self, host: &str, per_host: usize) -> Arc<Semaphore> {
@@ -191,21 +174,6 @@ impl<F: Fetcher> Engine<F> {
 /// A job of a batch, started: it waits for its permits, then runs.
 type Started<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
-/// A response body read as a blocking reader ([`Engine::stream`]).
-pub struct Stream<'a> {
-    /// The runtime the connection runs on.
-    runtime: &'a tokio::runtime::Runtime,
-    /// The body.
-    body: BoxBody<'a>,
-}
-
-impl io::Read for Stream<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.runtime
-            .block_on(agm_src_http::read_body(&mut self.body, buf))
-    }
-}
-
 /// The host of `url`, with its port: what the per-host limit counts.
 #[must_use]
 pub fn host_of(url: &str) -> &str {
@@ -219,7 +187,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use agm_src_http::ReadBody;
+    use agm_src_http::{BoxBody, FetchError, FetchSpec, Headers, ReadBody};
 
     use super::*;
 

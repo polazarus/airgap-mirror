@@ -13,4 +13,4 @@ pub mod engine;
 
 #[cfg(feature = "http")]
 pub use client::HttpFetcher;
-pub use engine::{Engine, MAX_IN_FLIGHT, Stream, host_of};
+pub use engine::{Engine, MAX_IN_FLIGHT, host_of};

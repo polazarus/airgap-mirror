@@ -31,6 +31,81 @@ const MAX_ROWS: usize = 2_000_000;
 /// The archive member the names come from.
 const CRATES_CSV: &str = "crates.csv";
 
+/// How much of the body one chunk to the parser holds.
+const CHUNK: usize = 64 * 1024;
+
+/// How many chunks wait for the parser at most.
+const CHUNKS_AHEAD: usize = 16;
+
+/// Read the dump's response `body` for its names: the body is read on the
+/// sync's runtime and handed, a chunk at a time, to [`read`] on a thread
+/// of its own, which the parser blocks (R59). Returns the names, in file
+/// order, and how many rows there were.
+///
+/// # Errors
+/// As [`read`], and a body that breaks off.
+pub(crate) async fn read_body(
+    mut body: agm_src_http::BoxBody<'_>,
+) -> Result<(Vec<String>, usize), String> {
+    let (sender, receiver) = tokio::sync::mpsc::channel(CHUNKS_AHEAD);
+    let (done, parsed) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("agm-db-dump".to_string())
+        .spawn(move || {
+            let reader = Chunks {
+                receiver,
+                chunk: Vec::new(),
+                at: 0,
+            };
+            let mut names = Vec::new();
+            let rows = read(reader, &mut |name| names.push(name.to_string()));
+            let _ = done.send(rows.map(|rows| (names, rows)));
+        })
+        .map_err(|error| format!("starting the dump reader: {error}"))?;
+    let mut buf = vec![0; CHUNK];
+    loop {
+        let chunk = match agm_src_http::read_body(&mut body, &mut buf).await {
+            Ok(0) => break,
+            Ok(read) => Ok(buf[..read].to_vec()),
+            Err(error) => Err(error),
+        };
+        let broke = chunk.is_err();
+        // A parser that stopped has its answer already.
+        if sender.send(chunk).await.is_err() || broke {
+            break;
+        }
+    }
+    drop(sender);
+    parsed
+        .await
+        .map_err(|_| "the dump reader stopped".to_string())?
+}
+
+/// The chunks of a body, as a blocking reader.
+struct Chunks {
+    receiver: tokio::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    chunk: Vec<u8>,
+    at: usize,
+}
+
+impl Read for Chunks {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while self.at == self.chunk.len() {
+            match self.receiver.blocking_recv() {
+                Some(chunk) => {
+                    self.chunk = chunk?;
+                    self.at = 0;
+                }
+                None => return Ok(0),
+            }
+        }
+        let read = buf.len().min(self.chunk.len() - self.at);
+        buf[..read].copy_from_slice(&self.chunk[self.at..self.at + read]);
+        self.at += read;
+        Ok(read)
+    }
+}
+
 /// Read `reader` (a gzipped tar) and visit every row of `crates.csv`.
 ///
 /// The visitor gets one name per row, in file order, as it streams; nothing
@@ -202,6 +277,58 @@ mod tests {
             .expect("the fixture dump reads");
         assert_eq!(names, ["serde", "tokio", "syn", "cc", "unicode-ident"]);
         assert_eq!(visited, 5);
+    }
+
+    /// A body that gives at most 100 bytes a read, then `end` once the
+    /// bytes run out.
+    struct Trickle {
+        bytes: Vec<u8>,
+        at: usize,
+        end: Option<std::io::ErrorKind>,
+    }
+
+    impl Read for Trickle {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.at == self.bytes.len()
+                && let Some(kind) = self.end
+            {
+                return Err(kind.into());
+            }
+            let read = buf.len().min(100).min(self.bytes.len() - self.at);
+            buf[..read].copy_from_slice(&self.bytes[self.at..self.at + read]);
+            self.at += read;
+            Ok(read)
+        }
+    }
+
+    /// [`read_body`] over `body`, on a runtime of its own.
+    fn read_trickle(body: Trickle) -> Result<(Vec<String>, usize), String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(read_body(Box::pin(agm_src_http::ReadBody(body))))
+    }
+
+    #[test]
+    fn a_body_in_pieces_gives_the_same_names() {
+        let body = Trickle {
+            bytes: fixture(),
+            at: 0,
+            end: None,
+        };
+        let (names, rows) = read_trickle(body).expect("the fixture dump reads");
+        assert_eq!(names, ["serde", "tokio", "syn", "cc", "unicode-ident"]);
+        assert_eq!(rows, 5);
+        // A body that breaks off is a failure, not a short list.
+        let mut half = fixture();
+        half.truncate(half.len() / 2);
+        let body = Trickle {
+            bytes: half,
+            at: 0,
+            end: Some(std::io::ErrorKind::ConnectionReset),
+        };
+        let error = read_trickle(body).expect_err("broken off");
+        assert!(error.contains("connection reset"), "{error}");
     }
 
     #[test]

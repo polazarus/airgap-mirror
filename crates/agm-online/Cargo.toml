@@ -34,8 +34,9 @@ tokio = { version = "1", features = ["sync"] }
 # The apt plan test serves its snapshot (B7).
 agm-serve = { path = "../agm-serve" }
 agm-testutil = { path = "../agm-testutil" }
-# The slow fake upstream of the concurrency test waits on the runtime.
-tokio = { version = "1", features = ["time"] }
+# The slow fake upstream of the concurrency test waits on the runtime;
+# the dump reader's test runs on one of its own.
+tokio = { version = "1", features = ["rt", "time"] }
 # Already a dependency of agm-src-apt; its encoder writes the apt test
 # archives' `Packages.xz` (B6).
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "encoder"] }

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use agm_core::build::{SnapshotFile, SnapshotSpec, build_snapshot};
+use agm_core::build::{SnapshotSpec, build_snapshot};
 use agm_core::history::{History, RecordRef, Snapshot};
 use agm_core::root::{Kind, Root};
 use agm_core::store::Hash;
@@ -17,8 +17,8 @@ use agm_export::{
 };
 
 use crate::Error;
-use crate::config::Repository;
 use crate::dir::{Online, Release, ReleaseSnapshot};
+use crate::kind::Upstreams;
 
 /// Build the snapshot of each repository's fetch index and record it when
 /// its tree changed (DESIGN §11.3). Returns one line per repository.
@@ -27,13 +27,26 @@ use crate::dir::{Online, Release, ReleaseSnapshot};
 /// Returns an error when a fetch index, a history or the
 /// store cannot be read or written, or a snapshot cannot be built.
 pub fn plan(online: &Online, reference_time: &str) -> Result<Vec<String>, Error> {
+    plan_upstreams(online, reference_time, &Upstreams::of(&online.config))
+}
+
+/// [`plan`] for the views of `upstreams`, in id order, each through its
+/// kind's [`crate::kind::UpstreamSync::plan`]: nothing here names a kind
+/// (R59).
+///
+/// # Errors
+/// As [`plan`].
+pub(crate) fn plan_upstreams(
+    online: &Online,
+    reference_time: &str,
+    upstreams: &Upstreams<'_>,
+) -> Result<Vec<String>, Error> {
     let mut lines = Vec::new();
-    for repository in online.config.repositories.values() {
-        let built = match repository {
-            Repository::Http(http) => plan_http(online, http)?,
-            Repository::Cargo(cargo) => crate::cargo::plan(online, cargo)?,
-            Repository::Apt(apt) => crate::apt::plan(online, apt)?,
-        };
+    let mut views: Vec<_> = upstreams.views.iter().collect();
+    views.sort_by(|left, right| left.id.cmp(&right.id));
+    for view in views {
+        let id = view.id.as_str();
+        let built = upstreams.upstreams[view.upstream].plan(online, id)?;
         let planned = match built {
             Built::Skip(line) => {
                 lines.push(line);
@@ -41,7 +54,7 @@ pub fn plan(online: &Online, reference_time: &str) -> Result<Vec<String>, Error>
             }
             Built::Go(planned) => planned,
         };
-        lines.push(record(online, reference_time, repository.id(), planned)?);
+        lines.push(record(online, reference_time, id, planned)?);
     }
     Ok(lines)
 }
@@ -67,42 +80,6 @@ pub struct Planned {
     /// The upstream, when the repository is a view of another (decision
     /// 38, protocol §3.1); apt always names it, with its suites (B7).
     pub view: Option<agm_core::root::View>,
-}
-
-/// Plan an `http` repository from its fetch index.
-fn plan_http(online: &Online, http: &crate::config::HttpRepository) -> Result<Built, Error> {
-    let index = online.fetch_index(&http.id)?;
-    let mut files = Vec::new();
-    let mut absent = 0;
-    for url in &http.urls {
-        match index.get(url) {
-            Some(entry) => files.push(SnapshotFile {
-                path: agm_core::url::served_path(url)
-                    .map_err(|error| Error::Config(format!("{}: {error}", http.id)))?
-                    .to_string(),
-                hash: entry.sha256,
-                size: entry.size,
-            }),
-            None => absent += 1,
-        }
-    }
-    if files.is_empty() {
-        return Ok(Built::Skip(format!(
-            "{}: nothing fetched yet; run `agm sync`",
-            http.id
-        )));
-    }
-    Ok(Built::Go(Planned {
-        files,
-        upstream_point: Hash::of(index.to_cjson().as_bytes()).to_hex(),
-        note: if absent > 0 {
-            format!(" ({absent} URLs not fetched yet)")
-        } else {
-            String::new()
-        },
-        kind: Kind::Http,
-        view: None,
-    }))
 }
 
 /// Record the planned snapshot of `id`, or say that nothing changed.

@@ -47,7 +47,8 @@ use agm_src_http::{FetchIndex, FetchSpec, Fetcher};
 use crate::config::CargoRepository;
 use crate::dir::Online;
 use crate::error::{Error, FetchFailure};
-use crate::sync::{UrlJob, sync_url, sync_url_status, sync_urls};
+use crate::kind::{Local, Missing, UpstreamSync};
+use crate::sync::{Fetch, SyncReport, UrlJob, session};
 
 // The sparse index's host, where the index files and `config.json` live,
 // and the configuration file every crates.io snapshot carries (protocol
@@ -113,11 +114,13 @@ pub fn sync(
     now: jiff::Timestamp,
     engine: &Engine<impl Fetcher>,
 ) -> Result<Report, Error> {
-    let mut pending = metadata(online, views, now, engine)?;
-    for view in views {
-        pending.data(online, &view.id, engine)?;
-    }
-    Ok(pending.finish())
+    session(online, engine, async |fetch| {
+        let mut pending = metadata(online, views, now, fetch).await?;
+        for view in views {
+            pending.data(online, &view.id, fetch).await?;
+        }
+        Ok(pending.finish())
+    })
 }
 
 /// The metadata phase of a `cargo` upstream (B23, DESIGN §3.5): the name
@@ -131,17 +134,17 @@ pub fn sync(
 /// # Errors
 /// Returns an error when the fetch index or the store cannot
 /// be read or written, or the names document cannot be.
-pub fn metadata(
+async fn metadata(
     online: &Online,
     views: &[&CargoRepository],
     now: jiff::Timestamp,
-    engine: &Engine<impl Fetcher>,
+    fetch: &Fetch<'_>,
 ) -> Result<Pending, Error> {
     let mut report = Report::default();
     let Some(first) = views.first() else {
         return Err(Error::Config("a cargo upstream with no view".to_string()));
     };
-    refresh_names(online, first, now, engine, &mut report)?;
+    refresh_names(online, first, now, fetch, &mut report).await?;
     // The fetch index and the name list are the upstream's (decision 38).
     let mut run = Run {
         index: online.fetch_index(&first.upstream)?,
@@ -151,23 +154,23 @@ pub fn metadata(
     };
     let mut closed = BTreeMap::new();
     // config.json first: it is part of every snapshot and cheap.
-    let synced = fetch(
-        online,
-        engine,
+    let synced = fetch_metadata(
+        fetch,
         &mut run,
         &format!("https://{CARGO_INDEX_HOST}/{CONFIG_FILE}"),
         &mut report,
     )
-    .map(|()| {
+    .await;
+    if synced.is_ok() {
         for view in views {
-            match sync_view(online, view, engine, &mut run, &mut report) {
+            match sync_view(online, view, fetch, &mut run, &mut report).await {
                 Ok(wants) => {
                     closed.insert(view.id.clone(), wants);
                 }
                 Err(error) => report.failed.push(error.to_string()),
             }
         }
-    });
+    }
     online.save_fetch_index(&first.upstream, &run.index)?;
     synced.map(|()| Pending {
         upstream: first.upstream.clone(),
@@ -179,7 +182,7 @@ pub fn metadata(
 
 /// A `cargo` upstream between the phases (B23): its run, and the `.crate`
 /// files of each view whose closure is complete.
-pub struct Pending {
+struct Pending {
     /// The upstream id.
     upstream: String,
     /// What the views share.
@@ -219,17 +222,13 @@ impl Pending {
     /// # Errors
     /// Returns an error when the fetch index cannot be
     /// written. A view that fails is in the report instead.
-    pub fn data(
-        &mut self,
-        online: &Online,
-        id: &str,
-        engine: &Engine<impl Fetcher>,
-    ) -> Result<(), Error> {
+    async fn data(&mut self, online: &Online, id: &str, fetch: &Fetch<'_>) -> Result<(), Error> {
         let Some(wants) = self.closed.remove(id) else {
             return Ok(());
         };
         let before = self.report.selected;
-        let outcome = fetch_crates(online, &wants, engine, &mut self.run, &mut self.report)
+        let outcome = fetch_crates(online, &wants, fetch, &mut self.run, &mut self.report)
+            .await
             .and_then(|mut selected| save_selection(online, id, &mut selected));
         match outcome {
             Ok(()) => self.report.notes.push(format!(
@@ -248,6 +247,85 @@ impl Pending {
     #[must_use]
     pub fn finish(self) -> Report {
         self.report
+    }
+}
+
+/// The [`UpstreamSync`] of a `cargo` upstream and its views (R59).
+pub(crate) struct Adapter<'a> {
+    /// Its views, in configuration order.
+    views: Vec<&'a CargoRepository>,
+    /// What the metadata phase left for the data phase.
+    pending: Option<Pending>,
+}
+
+impl<'a> Adapter<'a> {
+    /// The adapter of the upstream whose views are `views`.
+    pub(crate) fn new(views: Vec<&'a CargoRepository>) -> Self {
+        Self {
+            views,
+            pending: None,
+        }
+    }
+}
+
+impl UpstreamSync for Adapter<'_> {
+    fn metadata<'a>(
+        &'a mut self,
+        online: &'a Online,
+        fetch: &'a Fetch<'a>,
+        now: jiff::Timestamp,
+    ) -> Local<'a, Result<(), Error>> {
+        Box::pin(async move {
+            self.pending = Some(metadata(online, &self.views, now, fetch).await?);
+            Ok(())
+        })
+    }
+
+    fn missing(&self, online: &Online) -> Result<Missing, Error> {
+        Ok(Missing {
+            bytes: 0,
+            unknown: match &self.pending {
+                Some(pending) => pending.missing(online)?,
+                None => 0,
+            },
+        })
+    }
+
+    fn data<'a>(
+        &'a mut self,
+        online: &'a Online,
+        fetch: &'a Fetch<'a>,
+        view: &'a str,
+    ) -> Local<'a, Result<(), Error>> {
+        Box::pin(async move {
+            match &mut self.pending {
+                Some(pending) => pending.data(online, view, fetch).await,
+                None => Ok(()),
+            }
+        })
+    }
+
+    fn finish(self: Box<Self>, report: &mut SyncReport) {
+        let (Some(pending), Some(first)) = (self.pending, self.views.first()) else {
+            return;
+        };
+        let cargo = pending.finish();
+        report.fetched += cargo.index_files + cargo.crates;
+        report.unchanged += cargo.unchanged;
+        report
+            .notes
+            .push(format!("upstream {}: {}", first.upstream, cargo.summary()));
+        report.failed.extend(cargo.failed);
+        report.notes.extend(cargo.notes);
+    }
+
+    fn plan(&self, online: &Online, view: &str) -> Result<crate::release::Built, Error> {
+        let repository = self
+            .views
+            .iter()
+            .find(|repository| repository.id == view)
+            .ok_or_else(|| Error::Config(format!("{view}: not a cargo view")))?;
+        plan(online, repository)
     }
 }
 
@@ -278,10 +356,10 @@ struct Run {
 
 /// The closure of one view of the upstream, and the `.crate` files it
 /// needs.
-fn sync_view(
+async fn sync_view(
     online: &Online,
     repository: &CargoRepository,
-    engine: &Engine<impl Fetcher>,
+    fetch: &Fetch<'_>,
     run: &mut Run,
     report: &mut Report,
 ) -> Result<Vec<Want>, Error> {
@@ -311,18 +389,19 @@ fn sync_view(
     // A round at a time: the index files the round names are asked at once
     // (B25), then the round is followed, which names the next.
     while !wanted.is_empty() {
-        prefetch(online, engine, run, &wanted, report);
+        prefetch(fetch, run, &wanted, report).await;
         let round = std::mem::take(&mut wanted);
         for (name, req, follow) in round.into_iter().rev() {
             follow_one(
                 repository,
                 online,
-                engine,
+                fetch,
                 run,
                 report,
                 (&mut entries, &mut followed, &mut wanted),
                 (name, req, follow),
-            )?;
+            )
+            .await?;
         }
     }
     select(repository, &requested, &entries, report)
@@ -338,9 +417,8 @@ type Closure<'a> = (
 
 /// Ask the index files of the crates `wanted` names that the run has not
 /// read, at once (B25).
-fn prefetch(
-    online: &Online,
-    engine: &Engine<impl Fetcher>,
+async fn prefetch(
+    fetch: &Fetch<'_>,
     run: &mut Run,
     wanted: &[(String, String, bool)],
     report: &mut Report,
@@ -362,7 +440,7 @@ fn prefetch(
             expected: None,
         })
         .collect();
-    let results = sync_urls(online, engine, &jobs);
+    let results = fetch.urls(&jobs).await;
     for (UrlJob { url, .. }, result) in jobs.into_iter().zip(results) {
         run.asked.insert(url.clone());
         match result {
@@ -381,10 +459,10 @@ fn prefetch(
 /// Visit one requirement of the closure: read its crate's index file, and
 /// when it is followed, want the dependencies of the version it resolves
 /// to.
-fn follow_one(
+async fn follow_one(
     repository: &CargoRepository,
     online: &Online,
-    engine: &Engine<impl Fetcher>,
+    fetch: &Fetch<'_>,
     run: &mut Run,
     report: &mut Report,
     (entries, followed, wanted): Closure<'_>,
@@ -402,7 +480,7 @@ fn follow_one(
             let layout =
                 index_path(&name).map_err(|error| Error::selection(&repository.id, error))?;
             let url = format!("https://{CARGO_INDEX_HOST}/{layout}");
-            fetch(online, engine, run, &url, report)?;
+            fetch_metadata(fetch, run, &url, report).await?;
             let text = stored(online, &run.index, &url)?;
             let parsed = parse_index_file(&text).map_err(|error| Error::upstream(&url, error))?;
             run.entries.insert(name.clone(), parsed);
@@ -558,10 +636,10 @@ fn select(
 }
 
 /// One `.crate` file per selected version, checked against its cksum.
-fn fetch_crates(
+async fn fetch_crates(
     online: &Online,
     wants: &[Want],
-    engine: &Engine<impl Fetcher>,
+    fetch: &Fetch<'_>,
     run: &mut Run,
     report: &mut Report,
 ) -> Result<Vec<Selected>, Error> {
@@ -575,7 +653,7 @@ fn fetch_crates(
     {
         report.selected += 1;
         if !in_store(online, &mut run.index, url, cksum)? {
-            fetch_data(online, engine, run, url, report)?;
+            fetch_data(fetch, run, url, report).await?;
         } else if run.asked.insert(url.clone()) {
             report.known += 1;
         }
@@ -864,9 +942,8 @@ fn in_store(
 
 /// Fetch `url` through the fetch path, once per sync, and count it in the
 /// report.
-fn fetch(
-    online: &Online,
-    engine: &Engine<impl Fetcher>,
+async fn fetch_metadata(
+    fetch: &Fetch<'_>,
     run: &mut Run,
     url: &str,
     report: &mut Report,
@@ -878,7 +955,7 @@ fn fetch(
         };
     }
     let previous = run.index.get(url).cloned();
-    let changed = sync_url(online, engine, previous.as_ref(), url)?;
+    let changed = fetch.url(previous.as_ref(), url).await?;
     match changed {
         Some(entry) => {
             run.index.insert(entry);
@@ -896,9 +973,8 @@ fn fetch(
 /// Fetch the data file `url` (B23): as [`fetch`], but a `404` says that
 /// upstream moved since the metadata phase read the index file that lists
 /// it.
-fn fetch_data(
-    online: &Online,
-    engine: &Engine<impl Fetcher>,
+async fn fetch_data(
+    fetch: &Fetch<'_>,
     run: &mut Run,
     url: &str,
     report: &mut Report,
@@ -907,7 +983,7 @@ fn fetch_data(
         return Ok(());
     }
     let previous = run.index.get(url).cloned();
-    match sync_url_status(online, engine, previous.as_ref(), url) {
+    match fetch.url_status(previous.as_ref(), url).await {
         Ok(Some(entry)) => {
             run.index.insert(entry);
             report.crates += 1;
@@ -1114,11 +1190,11 @@ struct NamesState {
 /// disk. A dump that cannot be fetched is a note, not a failure — the plan
 /// then names the crates the index files do (A7). A dump that fetches but
 /// does not parse is a failure: the upstream is broken.
-fn refresh_names(
+async fn refresh_names(
     online: &Online,
     repository: &CargoRepository,
     now: jiff::Timestamp,
-    engine: &Engine<impl Fetcher>,
+    fetch: &Fetch<'_>,
     report: &mut Report,
 ) -> Result<(), Error> {
     if let Some(state) = names_state(online, &repository.upstream)? {
@@ -1139,7 +1215,7 @@ fn refresh_names(
         range_from: 0,
         if_range: None,
     };
-    let (headers, body) = match engine.stream(&spec) {
+    let (headers, body) = match fetch.get(&spec).await {
         Ok(response) => response,
         Err(error) => {
             report.notes.push(format!(
@@ -1157,8 +1233,8 @@ fn refresh_names(
         ));
         return Ok(());
     }
-    let mut names = Vec::new();
-    let crates = crate::db_dump::read(body, &mut |name| names.push(name.to_string()))
+    let (names, crates) = crate::db_dump::read_body(body)
+        .await
         .map_err(|error| Error::upstream(crate::db_dump::DUMP_URL, error))?;
     let bytes = agm_src_cargo::names_bytes(&names);
     let hash = Hash::of(&bytes);
