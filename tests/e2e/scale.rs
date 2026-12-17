@@ -155,7 +155,9 @@ fn size_mib(path: &Path) -> u64 {
     walk(path) / (1024 * 1024)
 }
 
-/// Times each step, with its own memory peak and what stays after it.
+/// Times each step, with its own memory peak and what stays after it; for
+/// a step that runs in a process of its own (E11), the peak above what the
+/// process held when the step began too.
 struct Clock(Instant);
 
 impl Clock {
@@ -168,6 +170,18 @@ impl Clock {
         );
         reset_peak();
         self.0 = Instant::now();
+    }
+
+    /// [`Self::lap`], with the peak above `start` MiB.
+    fn lap_above(&mut self, step: &str, start: u64, detail: &str) {
+        let peak = status_mib("VmHWM:");
+        self.lap(
+            step,
+            &format!(
+                "{} MiB above its start; {detail}",
+                peak.saturating_sub(start)
+            ),
+        );
     }
 }
 
@@ -796,36 +810,16 @@ fn sampled_dump(
     builder.into_inner().unwrap().finish().unwrap()
 }
 
-/// E8: a full cargo mirror (`mode = "full"`, decision 36) at scale, without
-/// its data, as B11 did for apt (decision 28): one crate in
-/// `AGM_CARGO_SAMPLE` (20 by default) of the popularity list
-/// `AGM_POPULARITY` (a `cargo-popularity/1` blob of a real dump), each with
-/// its real index file from the clone of the index `AGM_CRATES_INDEX`,
-/// every `.crate` a minimal one and every `cksum` rewritten to it, and a
-/// dump of the sampled crates; synced, planned, exported and imported, each
-/// step timed with its memory peak, and the space each copy takes.
-///
-/// ```text
-/// AGM_CRATES_INDEX=<clone> AGM_POPULARITY=<blob> \
-///   cargo test --release --test e2e cargo_full_pipeline -- --ignored --nocapture
-/// ```
-#[test]
-#[ignore = "a scale check: run it with --release --ignored --nocapture"]
-#[allow(clippy::too_many_lines, reason = "one pipeline, timed step by step")]
-fn cargo_full_pipeline() {
-    let (Some(index_dir), Some(blob)) = (
-        std::env::var_os("AGM_CRATES_INDEX"),
-        std::env::var_os("AGM_POPULARITY"),
-    ) else {
-        eprintln!("skipped: AGM_CRATES_INDEX and AGM_POPULARITY name the index and the list");
-        return;
-    };
-    let index_dir = std::path::PathBuf::from(index_dir);
-    let sample = setting("AGM_CARGO_SAMPLE", 20).max(1);
-    let dir = agm_testutil::TestDir::new("scale-cargo");
-    let mut clock = Clock(Instant::now());
-    reset_peak();
-
+/// The sample of E8: one crate in `sample` of the popularity list `blob`,
+/// each with its real index file from the clone `index_dir`, every
+/// `.crate` a minimal one and every `cksum` rewritten to it, and a dump of
+/// the sampled crates; the upstream's files, and a line saying what they
+/// are.
+fn cargo_sample(
+    index_dir: &Path,
+    blob: &Path,
+    sample: usize,
+) -> (std::collections::BTreeMap<String, Vec<u8>>, String) {
     let list = agm_src_cargo::popularity::Popularity::parse(&fs::read(blob).unwrap()).unwrap();
     let sampled: Vec<_> = list.crates.iter().step_by(sample).collect();
     let mut files = std::collections::BTreeMap::new();
@@ -878,50 +872,74 @@ fn cargo_full_pipeline() {
         sampled_dump(&list, &sampled),
     );
     let upstream: usize = files.values().map(Vec::len).sum();
-    clock.lap(
-        "sample",
-        &format!(
-            "1 in {sample}: {} crates ({absent} without an index file), {versions} versions \
-             ({yanked} yanked, {no_url} without a URL), index {} MiB, upstream {} MiB",
-            sampled.len(),
-            index_bytes / (1024 * 1024),
-            upstream / (1024 * 1024)
-        ),
+    let line = format!(
+        "1 in {sample}: {} crates ({absent} without an index file), {versions} versions \
+         ({yanked} yanked, {no_url} without a URL), index {} MiB, upstream {} MiB",
+        sampled.len(),
+        index_bytes / (1024 * 1024),
+        upstream / (1024 * 1024)
     );
+    (files, line)
+}
 
-    let online_dir = dir.join("online");
-    fs::create_dir_all(&online_dir).unwrap();
-    fs::write(
-        online_dir.join(CONFIG_FILE),
-        "[repository.crates]\nkind = \"cargo\"\nmode = \"full\"\n\n\
-         [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n",
-    )
-    .unwrap();
-    let online = Online::open(&online_dir).unwrap();
-    let time = "2026-12-17T04:00:00Z";
-    let engine = agm_fetch::Engine::new(Files {
-        files,
-        asked: std::sync::Mutex::default(),
-    })
-    .unwrap();
-    // The space check counts the real `.crate` sizes from the dump: refused
-    // on this machine before any `.crate` is asked, then let through, as
-    // the stand-ins are small.
-    let refused =
-        agm_online::sync::sync_within(&online, time.parse().unwrap(), &engine, |_| Ok(1 << 30))
-            .expect_err("the sample's real sizes do not fit in 1 GiB");
-    clock.lap("sync refused (1 GiB free)", &refused.to_string());
-    let report =
-        agm_online::sync::sync_within(&online, time.parse().unwrap(), &engine, |_| Ok(u64::MAX))
+/// The reference time of every step of [`cargo_full_pipeline`].
+const CARGO_TIME: &str = "2026-12-17T04:00:00Z";
+
+/// E8: a full cargo mirror (`mode = "full"`, decision 36) at scale, without
+/// its data, as B11 did for apt (decision 28): one crate in
+/// `AGM_CARGO_SAMPLE` (20 by default) of the popularity list
+/// `AGM_POPULARITY` (a `cargo-popularity/1` blob of a real dump), each with
+/// its real index file from the clone of the index `AGM_CRATES_INDEX`
+/// ([`cargo_sample`]); synced, planned, exported and imported, each step
+/// timed with its memory peak, and the space each copy takes.
+///
+/// Each step runs in a process of its own (E11), [`cargo_full_step`] run
+/// again from this test binary, so its peak is its own and not what an
+/// earlier step left: the sync refused for space, the sync, the plan, the
+/// export and the import. The two syncs build the sample first, and give
+/// their peak above it.
+///
+/// ```text
+/// AGM_CRATES_INDEX=<clone> AGM_POPULARITY=<blob> \
+///   cargo test --release --test e2e cargo_full_pipeline -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a scale check: run it with --release --ignored --nocapture"]
+fn cargo_full_pipeline() {
+    if std::env::var_os("AGM_CRATES_INDEX").is_none()
+        || std::env::var_os("AGM_POPULARITY").is_none()
+    {
+        eprintln!("skipped: AGM_CRATES_INDEX and AGM_POPULARITY name the index and the list");
+        return;
+    }
+    let dir = agm_testutil::TestDir::new("scale-cargo");
+    for step in ["refused", "sync", "plan", "export", "import"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "scale::cargo_full_step",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("AGM_CARGO_STEP", step)
+            .env("AGM_CARGO_DIR", dir.path())
+            .output()
             .unwrap();
-    assert_eq!(report.failed, Vec::<String>::new());
-    clock.lap(
-        "sync (metadata and data)",
-        &format!("{} fetched; {:?}", report.fetched, report.notes),
-    );
-    let lines = plan(&online, time).unwrap();
-    assert!(lines[0].starts_with("crates: #1 "), "{lines:?}");
-    clock.lap("plan", &lines[0]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "step {step}:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        // The step's own lines, without the test harness's.
+        for line in stdout.lines() {
+            if !(line.is_empty() || line.starts_with("running ") || line.starts_with("test ")) {
+                println!("{line}");
+            }
+        }
+    }
+    let online = Online::open(&dir.join("online")).unwrap();
     let root = online
         .store
         .snapshots("crates")
@@ -931,35 +949,123 @@ fn cargo_full_pipeline() {
         .unwrap()
         .root;
     let (nodes, node_bytes, largest) = tree_size(&online.store, root);
-    let online_mib = size_mib(&online_dir);
-    let volume = release(&online, &dir, 1, time);
-    clock.lap(
-        "export, full release",
-        &format!("volume {} MiB", size_mib(&volume)),
-    );
-
-    let site = dir.join("site");
-    agm_site::site::init(&site, "site").unwrap();
-    agm_site::testing::trust(&site);
-    ImportStore::open(&site)
-        .unwrap()
-        .set_structural_missing("crates", &[])
-        .unwrap();
-    let imported = agm_site::import::run(&volume, &site, true).unwrap();
-    assert!(imported.ok(), "{:?}", imported.notes);
-    end_import(&site);
-    clock.lap(
-        "import, full release",
-        &format!("site {} MiB", size_mib(&site)),
-    );
     println!(
         "tree: {nodes} nodes, {} MiB, largest {largest} bytes",
         node_bytes / (1024 * 1024)
     );
+    let volume = fs::read_to_string(dir.join("volume")).unwrap();
     println!(
-        "space: upstream {} MiB, online {online_mib} MiB, volume {} MiB, site {} MiB",
-        upstream / (1024 * 1024),
-        size_mib(&volume),
-        size_mib(&site),
+        "space: online {} MiB, volume {} MiB, site {} MiB",
+        size_mib(&dir.join("online")),
+        size_mib(Path::new(&volume)),
+        size_mib(&dir.join("site")),
     );
+}
+
+/// One step of [`cargo_full_pipeline`], named by `AGM_CARGO_STEP`, over
+/// the directory `AGM_CARGO_DIR`; nothing without them.
+#[test]
+#[ignore = "one step of cargo_full_pipeline, which runs it"]
+fn cargo_full_step() {
+    let (Ok(step), Some(dir)) = (
+        std::env::var("AGM_CARGO_STEP"),
+        std::env::var_os("AGM_CARGO_DIR"),
+    ) else {
+        return;
+    };
+    // Ends the harness's `test … ` line, which the step's first line would
+    // otherwise continue.
+    println!();
+    let dir = std::path::PathBuf::from(dir);
+    let online_dir = dir.join("online");
+    let mut clock = Clock(Instant::now());
+    reset_peak();
+    match step.as_str() {
+        "refused" | "sync" => {
+            let index_dir = std::path::PathBuf::from(std::env::var_os("AGM_CRATES_INDEX").unwrap());
+            let blob = std::path::PathBuf::from(std::env::var_os("AGM_POPULARITY").unwrap());
+            let sample = setting("AGM_CARGO_SAMPLE", 20).max(1);
+            let (files, line) = cargo_sample(&index_dir, &blob, sample);
+            clock.lap("sample", &line);
+            let start = status_mib("VmRSS:");
+            fs::create_dir_all(&online_dir).unwrap();
+            fs::write(
+                online_dir.join(CONFIG_FILE),
+                "[repository.crates]\nkind = \"cargo\"\nmode = \"full\"\n\n\
+                 [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n",
+            )
+            .unwrap();
+            let online = Online::open(&online_dir).unwrap();
+            let engine = agm_fetch::Engine::new(Files {
+                files,
+                asked: std::sync::Mutex::default(),
+            })
+            .unwrap();
+            let time = CARGO_TIME.parse().unwrap();
+            if step == "refused" {
+                // The space check counts the real `.crate` sizes from the
+                // dump: refused on this machine before any `.crate` is
+                // asked.
+                let refused =
+                    agm_online::sync::sync_within(&online, time, &engine, |_| Ok(1 << 30))
+                        .expect_err("the sample's real sizes do not fit in 1 GiB");
+                clock.lap_above("sync refused (1 GiB free)", start, &refused.to_string());
+            } else {
+                // Let through, as the stand-ins are small.
+                let report =
+                    agm_online::sync::sync_within(&online, time, &engine, |_| Ok(u64::MAX))
+                        .unwrap();
+                assert_eq!(report.failed, Vec::<String>::new());
+                clock.lap_above(
+                    "sync (metadata and data)",
+                    start,
+                    &format!("{} fetched; {:?}", report.fetched, report.notes),
+                );
+            }
+        }
+        "plan" => {
+            let online = Online::open(&online_dir).unwrap();
+            let lines = plan(&online, CARGO_TIME).unwrap();
+            assert!(lines[0].starts_with("crates: #1 "), "{lines:?}");
+            clock.lap("plan", &lines[0]);
+        }
+        "export" => {
+            let online = Online::open(&online_dir).unwrap();
+            let built = export(
+                &online,
+                &ExportKind::Channel("weekly".to_string()),
+                &dir.join("media-1"),
+                CARGO_TIME,
+                0,
+            )
+            .unwrap();
+            assert_eq!(built.len(), 1);
+            let volume = &built[0].path;
+            fs::write(dir.join("volume"), volume.to_str().unwrap()).unwrap();
+            clock.lap(
+                "export, full release",
+                &format!("volume {} MiB", size_mib(volume)),
+            );
+        }
+        "import" => {
+            let volume = std::path::PathBuf::from(fs::read_to_string(dir.join("volume")).unwrap());
+            let site = dir.join("site");
+            // Signed here: the test key is made once per process.
+            agm_site::testing::sign(&volume);
+            agm_site::site::init(&site, "site").unwrap();
+            agm_site::testing::trust(&site);
+            ImportStore::open(&site)
+                .unwrap()
+                .set_structural_missing("crates", &[])
+                .unwrap();
+            let imported = agm_site::import::run(&volume, &site, true).unwrap();
+            assert!(imported.ok(), "{:?}", imported.notes);
+            end_import(&site);
+            clock.lap(
+                "import, full release",
+                &format!("site {} MiB", size_mib(&site)),
+            );
+        }
+        other => panic!("no step {other}"),
+    }
 }

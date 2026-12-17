@@ -83,7 +83,7 @@ impl Online {
     /// Returns an error when the file cannot be written.
     pub fn save_fetch_index(&self, repository: &str, index: &FetchIndex) -> Result<(), Error> {
         let path = self.fetch_index_path(repository);
-        agm_core::fsio::write_atomic(&path, index.to_cjson().as_bytes())
+        agm_core::fsio::write_atomic_with(&path, |out| index.write_cjson(out))
             .map_err(|error| Error::io(format!("writing {}", path.display()), error))
     }
 

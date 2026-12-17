@@ -199,9 +199,18 @@ struct Pending {
     run: Run,
     /// The report so far.
     report: Report,
-    /// The `.crate` files of each view, by id, with the crates whose index
-    /// files its closure read.
-    closed: BTreeMap<String, (Vec<Want>, Vec<String>)>,
+    /// The `.crate` files of each view, by id.
+    closed: BTreeMap<String, Closed>,
+}
+
+/// What the metadata phase of a view leaves for its data phase.
+pub(crate) struct Closed {
+    /// The `.crate` files it needs.
+    wants: Vec<Want>,
+    /// The crates whose index files its closure read.
+    index: Vec<String>,
+    /// The view's base URL, where the `.crate` files are.
+    base_url: String,
 }
 
 impl Pending {
@@ -211,15 +220,12 @@ impl Pending {
     /// none.
     ///
     /// # Errors
-    /// Returns [`Error::Upstream`] when a checksum is not a SHA-256, or
-    /// [`Error::Store`] when the store cannot be read.
+    /// Returns [`Error::Store`] when the store cannot be read.
     pub(crate) fn missing(&self, online: &Online) -> Result<Missing, Error> {
         let mut missing: BTreeMap<Hash, Option<u64>> = BTreeMap::new();
-        for want in self.closed.values().flat_map(|(wants, _)| wants) {
-            let hash = Hash::from_hex(&want.cksum)
-                .map_err(|error| Error::upstream(&want.url, format!("cksum: {error}")))?;
-            if !missing.contains_key(&hash) && online.store.size(&hash)?.is_none() {
-                missing.insert(hash, want.size);
+        for want in self.closed.values().flat_map(|closed| &closed.wants) {
+            if !missing.contains_key(&want.cksum) && online.store.size(&want.cksum)?.is_none() {
+                missing.insert(want.cksum, want.size);
             }
         }
         let mut total = Missing::default();
@@ -242,13 +248,16 @@ impl Pending {
     /// Returns an error when the fetch index cannot be
     /// written. A view that fails is in the report instead.
     async fn data(&mut self, online: &Online, id: &str, fetch: &Fetch<'_>) -> Result<(), Error> {
-        let Some((wants, index)) = self.closed.remove(id) else {
+        let Some(closed) = self.closed.remove(id) else {
             return Ok(());
         };
         let before = self.report.selected;
-        let outcome = fetch_crates(online, &wants, fetch, &mut self.run, &mut self.report)
+        let outcome = fetch_crates(online, &closed, fetch, &mut self.run, &mut self.report)
             .await
-            .and_then(|mut selected| save_selection(online, id, &mut selected, &index));
+            .and_then(|mut selected| {
+                drop(closed.wants);
+                save_selection(online, id, &mut selected, &closed.index)
+            });
         match outcome {
             Ok(()) => self.report.notes.push(format!(
                 "{id}: {} versions selected",
@@ -449,7 +458,9 @@ fn explain(
     Ok(format!("{line}{text}"))
 }
 
-/// A `.crate` file a view needs: its version and where it is.
+/// A `.crate` file a view needs: its version, whose URL comes from the
+/// view's base URL. A full view holds one per version upstream, so it is
+/// kept small (E11): no URL, the `cksum` as a hash.
 #[derive(Clone)]
 pub(crate) struct Want {
     /// The crate name.
@@ -457,14 +468,26 @@ pub(crate) struct Want {
     /// The exact version.
     version: String,
     /// The index `cksum`.
-    cksum: String,
-    /// The download URL.
-    url: String,
+    cksum: Hash,
     /// Its ages in the two plans (decision 40).
     ages: Ages,
     /// Its size, when the popularity list gives it (E7): the index does
     /// not.
     size: Option<u64>,
+}
+
+impl Want {
+    /// Its download URL under `base_url`, checked when the want was made.
+    fn url(&self, base_url: &str) -> Result<String, Error> {
+        crate_url(&self.name, &self.version, base_url)
+            .map_err(|error| Error::state(format!("{} {}", self.name, self.version), error))
+    }
+}
+
+/// The index `cksum` of `name` `version` as a hash.
+fn cksum_hash(name: &str, version: &str, cksum: &str) -> Result<Hash, Error> {
+    Hash::from_hex(cksum)
+        .map_err(|error| Error::upstream(format!("{name} {version}"), format!("cksum: {error}")))
 }
 
 /// The age of a selected version in each of the two plans of decision 40:
@@ -500,7 +523,7 @@ async fn sync_view(
     fetch: &Fetch<'_>,
     run: &mut Run,
     report: &mut Report,
-) -> Result<(Vec<Want>, Vec<String>), Error> {
+) -> Result<Closed, Error> {
     if repository.full {
         return full_view(online, repository, fetch, run, report).await;
     }
@@ -589,7 +612,11 @@ async fn sync_view(
         &entries,
         report,
     )?;
-    Ok((wants, index))
+    Ok(Closed {
+        wants,
+        index,
+        base_url: repository.base_url.clone(),
+    })
 }
 
 /// Every version of every crate upstream lists, yanked ones included, less
@@ -605,7 +632,7 @@ async fn full_view(
     fetch: &Fetch<'_>,
     run: &mut Run,
     report: &mut Report,
-) -> Result<(Vec<Want>, Vec<String>), Error> {
+) -> Result<Closed, Error> {
     let list = popularity_list(online, repository)?;
     let names: Vec<(String, String, bool)> = list
         .crates
@@ -642,15 +669,14 @@ async fn full_view(
                 .map(|at| krate.versions[at].size);
             // The base URL was checked above: a version no `.crate` URL can
             // carry is left out, as the popularity list leaves it out.
-            let Ok(url) = crate_url(&entry.name, &entry.version, &repository.base_url) else {
+            if crate_url(&entry.name, &entry.version, &repository.base_url).is_err() {
                 no_url += 1;
                 continue;
-            };
+            }
             wants.push(Want {
-                url,
+                cksum: cksum_hash(&entry.name, &entry.version, &entry.checksum)?,
                 name: entry.name.clone(),
                 version: entry.version.clone(),
-                cksum: entry.checksum.clone(),
                 ages: Ages {
                     now: Some(0),
                     new: Some(0),
@@ -676,7 +702,11 @@ async fn full_view(
             repository.id
         ));
     }
-    Ok((wants, index))
+    Ok(Closed {
+        wants,
+        index,
+        base_url: repository.base_url.clone(),
+    })
 }
 
 /// The versions each popularity root keeps under the view's policy (DESIGN
@@ -1119,11 +1149,15 @@ fn select(
                 .get(&ver.name, &ver.version)
                 .map(|info| info.size),
         );
+        crate_url(&ver.name, &version, &repository.base_url)
+            .map_err(|error| Error::Config(format!("{}: {error}", repository.id)))?;
         wants.push(Want {
             size,
-            cksum: checksum(entries, &ver.name, &version)?,
-            url: crate_url(&ver.name, &version, &repository.base_url)
-                .map_err(|error| Error::Config(format!("{}: {error}", repository.id)))?,
+            cksum: cksum_hash(
+                &ver.name,
+                &version,
+                &checksum(entries, &ver.name, &version)?,
+            )?,
             name: ver.name,
             version,
             ages,
@@ -1178,46 +1212,51 @@ fn ages_of(
 }
 
 /// One `.crate` file per selected version, checked against its cksum:
-/// those the store lacks asked at once, as one batch (R66), each once per
-/// sync.
+/// those the store lacks asked together (R66), a batch of thousands at a
+/// time (E11), each once per sync.
 async fn fetch_crates(
     online: &Online,
-    wants: &[Want],
+    closed: &Closed,
     fetch: &Fetch<'_>,
     run: &mut Run,
     report: &mut Report,
 ) -> Result<Vec<Selected>, Error> {
-    let mut jobs = Vec::new();
-    for Want { url, cksum, .. } in wants {
-        let known = in_store(online, &mut run.index, url, cksum)?;
-        if !run.asked.insert(url.clone()) {
-            continue;
-        }
-        if known {
-            report.known += 1;
-        } else {
-            // Checked on arrival (R68): a body that is not the `cksum` is
-            // never stored, and fails the view as a `404` does.
-            let expected = Hash::from_hex(cksum)
-                .map_err(|error| Error::upstream(url, format!("cksum: {error}")))?;
-            jobs.push(UrlJob {
-                url: url.clone(),
-                previous: run.index.get(url).cloned(),
-                expected: Some(expected),
-            });
-        }
-    }
+    // In batches of `FETCH_BATCH`, so the jobs and their results stay
+    // bounded whatever the view's size (E11); each batch is larger than
+    // the engine's concurrency by far, so few requests wait on a batch's
+    // last ones.
     let mut failed = None;
-    for (job, result) in jobs.iter().zip(fetch.urls(&jobs).await) {
-        match result {
-            Ok(Some(entry)) => {
-                run.index.insert(entry);
-                report.crates += 1;
+    let mut jobs = Vec::new();
+    for (at, want) in closed.wants.iter().enumerate() {
+        let url = want.url(&closed.base_url)?;
+        let known = in_store(online, &mut run.index, &url, want.cksum)?;
+        if run.asked.insert(url.clone()) {
+            if known {
+                report.known += 1;
+            } else {
+                // Checked on arrival (R68): a body that is not the `cksum`
+                // is never stored, and fails the view as a `404` does.
+                jobs.push(UrlJob {
+                    previous: run.index.get(&url).cloned(),
+                    url,
+                    expected: Some(want.cksum),
+                });
             }
-            Ok(None) => report.unchanged += 1,
-            Err(failure) => {
-                failed.get_or_insert_with(|| data_failure(&job.url, failure));
+        }
+        if jobs.len() >= FETCH_BATCH || (at + 1 == closed.wants.len() && !jobs.is_empty()) {
+            for (job, result) in jobs.iter().zip(fetch.urls(&jobs).await) {
+                match result {
+                    Ok(Some(entry)) => {
+                        run.index.insert(entry);
+                        report.crates += 1;
+                    }
+                    Ok(None) => report.unchanged += 1,
+                    Err(failure) => {
+                        failed.get_or_insert_with(|| data_failure(&job.url, failure));
+                    }
+                }
             }
+            jobs.clear();
         }
     }
     // A file that fails fails the view: the first, in the order of the
@@ -1225,36 +1264,33 @@ async fn fetch_crates(
     if let Some(error) = failed {
         return Err(error);
     }
-    let mut selected = Vec::new();
-    for Want {
-        name,
-        version,
-        cksum,
-        url,
-        ages,
-        ..
-    } in wants
-    {
+    let mut selected = Vec::with_capacity(closed.wants.len());
+    for want in &closed.wants {
         report.selected += 1;
+        let url = want.url(&closed.base_url)?;
         let entry = run
             .index
-            .get(url)
+            .get(&url)
             .ok_or_else(|| Error::state(url.as_str(), "not in the fetch index after its fetch"))?;
-        if entry.sha256.to_hex() != *cksum {
-            report
-                .failed
-                .push(format!("{url}: its SHA-256 is not the index cksum {cksum}"));
+        if entry.sha256 != want.cksum {
+            report.failed.push(format!(
+                "{url}: its SHA-256 is not the index cksum {}",
+                want.cksum.to_hex()
+            ));
             continue;
         }
         selected.push(Selected {
-            name: name.clone(),
-            version: version.clone(),
-            cksum: cksum.clone(),
-            ages: *ages,
+            name: want.name.clone(),
+            version: want.version.clone(),
+            cksum: want.cksum.to_hex(),
+            ages: want.ages,
         });
     }
     Ok(selected)
 }
+
+/// How many `.crate` files the data phase asks at a time (E11).
+const FETCH_BATCH: usize = 4096;
 
 /// The first 20 lines of `lines`, one per line, and how many more.
 fn first_few(lines: &[String]) -> String {
@@ -1582,14 +1618,7 @@ fn selected_entry(entry: &serde_json::Value, second: bool) -> Result<Selected, S
 /// Whether the `.crate` file at `url` is in the store under its index
 /// `cksum` (B19): then it is not asked, and the fetch index gets an entry
 /// for it if it had none, for `agm plan`.
-fn in_store(
-    online: &Online,
-    index: &mut FetchIndex,
-    url: &str,
-    cksum: &str,
-) -> Result<bool, Error> {
-    let hash =
-        Hash::from_hex(cksum).map_err(|error| Error::upstream(url, format!("cksum: {error}")))?;
+fn in_store(online: &Online, index: &mut FetchIndex, url: &str, hash: Hash) -> Result<bool, Error> {
     let Some(size) = online.store.size(&hash)? else {
         return Ok(false);
     };
@@ -2299,55 +2328,116 @@ fn save_selection(
             .cmp(&right.name)
             .then_with(|| left.version.cmp(&right.version))
     });
-    let mut object = serde_json::Map::new();
-    object.insert(
-        "agm".to_string(),
-        serde_json::Value::String(SELECTION_FORMAT.to_string()),
-    );
-    object.insert(
-        "repository".to_string(),
-        serde_json::Value::String(repository.to_string()),
-    );
-    object.insert(
-        "crates".to_string(),
-        serde_json::Value::Array(
-            selected
-                .iter()
-                .map(|selected| {
-                    let mut object = serde_json::Map::new();
-                    object.insert(
-                        "name".to_string(),
-                        serde_json::Value::String(selected.name.clone()),
-                    );
-                    object.insert(
-                        "version".to_string(),
-                        serde_json::Value::String(selected.version.clone()),
-                    );
-                    object.insert(
-                        "cksum".to_string(),
-                        serde_json::Value::String(selected.cksum.clone()),
-                    );
-                    if let Some(age) = selected.ages.now {
-                        object.insert("age".to_string(), age.into());
-                    }
-                    if let Some(age) = selected.ages.new {
-                        object.insert("new_age".to_string(), age.into());
-                    }
-                    if selected.ages.locked {
-                        object.insert("locked".to_string(), true.into());
-                    }
-                    serde_json::Value::Object(object)
-                })
-                .collect(),
-        ),
-    );
-    object.insert(
-        "index".to_string(),
-        serde_json::Value::Array(index.iter().cloned().map(Into::into).collect()),
-    );
-    let text = cjson::to_cjson(&serde_json::Value::Object(object))
-        .map_err(|error| Error::state(repository, error))?;
     let path = online.selection_path(repository);
-    agm_core::fsio::write_atomic(&path, text.as_bytes())
-        .map_err(|error| Error::io(format!("writing {}", path.display()), error))
+    agm_core::fsio::write_atomic_with(&path, |out| {
+        write_selection(out, repository, selected, index)
+    })
+    .map_err(|error| Error::io(format!("writing {}", path.display()), error))
+}
+
+/// A selection document into `out`, as it goes, in CJSON's key order: not
+/// built as a tree, as a full view selects millions of versions (E11).
+fn write_selection(
+    out: &mut dyn std::io::Write,
+    repository: &str,
+    selected: &[Selected],
+    index: &[String],
+) -> std::io::Result<()> {
+    let mut text = String::new();
+    text.push_str("{\"agm\":");
+    cjson::write_string(SELECTION_FORMAT, &mut text);
+    text.push_str(",\"crates\":[");
+    for (at, selected) in selected.iter().enumerate() {
+        if at > 0 {
+            text.push(',');
+        }
+        selected_text(selected, &mut text);
+        out.write_all(text.as_bytes())?;
+        text.clear();
+    }
+    text.push_str("],\"index\":[");
+    for (at, name) in index.iter().enumerate() {
+        if at > 0 {
+            text.push(',');
+        }
+        cjson::write_string(name, &mut text);
+    }
+    text.push_str("],\"repository\":");
+    cjson::write_string(repository, &mut text);
+    text.push('}');
+    out.write_all(text.as_bytes())
+}
+
+/// One entry of a selection document, in CJSON: its keys in order.
+fn selected_text(selected: &Selected, text: &mut String) {
+    text.push('{');
+    if let Some(age) = selected.ages.now {
+        // Writing to a `String` cannot fail.
+        let _ = write!(text, "\"age\":{age},");
+    }
+    text.push_str("\"cksum\":");
+    cjson::write_string(&selected.cksum, text);
+    if selected.ages.locked {
+        text.push_str(",\"locked\":true");
+    }
+    text.push_str(",\"name\":");
+    cjson::write_string(&selected.name, text);
+    if let Some(age) = selected.ages.new {
+        let _ = write!(text, ",\"new_age\":{age}");
+    }
+    text.push_str(",\"version\":");
+    cjson::write_string(&selected.version, text);
+    text.push('}');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The streamed selection document is the CJSON of its tree (E11), and
+    /// reads back as written: every optional field, and a name to escape.
+    #[test]
+    fn a_selection_is_written_as_its_cjson() {
+        let entry = |name: &str, version: &str, now, new, locked| Selected {
+            name: name.to_string(),
+            version: version.to_string(),
+            cksum: Hash::of(name.as_bytes()).to_hex(),
+            ages: Ages { now, new, locked },
+        };
+        let selected = vec![
+            entry("a\"b", "1.0.0", Some(0), Some(1), false),
+            entry("c", "0.1.0+x", None, Some(0), true),
+            entry("d", "2.0.0", Some(3), None, false),
+        ];
+        let index = vec!["a\"b".to_string(), "c".to_string()];
+        let mut out = Vec::new();
+        write_selection(&mut out, "crates", &selected, &index).unwrap();
+        let text = String::from_utf8(out).unwrap();
+
+        let tree = serde_json::json!({
+            "agm": SELECTION_FORMAT,
+            "repository": "crates",
+            "index": index,
+            "crates": selected.iter().map(|s| {
+                let mut object = serde_json::Map::new();
+                object.insert("name".into(), s.name.clone().into());
+                object.insert("version".into(), s.version.clone().into());
+                object.insert("cksum".into(), s.cksum.clone().into());
+                if let Some(age) = s.ages.now {
+                    object.insert("age".into(), age.into());
+                }
+                if let Some(age) = s.ages.new {
+                    object.insert("new_age".into(), age.into());
+                }
+                if s.ages.locked {
+                    object.insert("locked".into(), true.into());
+                }
+                serde_json::Value::Object(object)
+            }).collect::<Vec<_>>(),
+        });
+        assert_eq!(text, cjson::to_cjson(&tree).unwrap());
+        let read = parse_selection(&text, "crates").unwrap();
+        assert_eq!(read.selected, selected);
+        assert_eq!(read.index, index);
+    }
 }

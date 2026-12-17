@@ -5,8 +5,10 @@
 //! duplicate URLs and malformed hashes are errors, and the format tag
 //! must be exactly [`FORMAT`].
 
-use std::collections::BTreeMap;
+use std::borrow::Borrow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io;
 
 use agm_core::cjson;
 use agm_core::store::Hash;
@@ -32,7 +34,40 @@ pub struct IndexEntry {
 /// A fetch index: its entries keyed by URL, in URL order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FetchIndex {
-    entries: BTreeMap<String, IndexEntry>,
+    /// Each entry once, found by its own URL: a full cargo mirror's index
+    /// has millions, so the URL is not kept twice (E11).
+    entries: BTreeSet<ByUrl>,
+}
+
+/// An entry ordered and compared by its URL alone, so the set finds it by
+/// the URL.
+#[derive(Clone, Debug)]
+struct ByUrl(IndexEntry);
+
+impl Borrow<str> for ByUrl {
+    fn borrow(&self) -> &str {
+        &self.0.url
+    }
+}
+
+impl PartialEq for ByUrl {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.url == other.0.url
+    }
+}
+
+impl Eq for ByUrl {}
+
+impl PartialOrd for ByUrl {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ByUrl {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.url.cmp(&other.0.url)
+    }
 }
 
 impl FetchIndex {
@@ -40,20 +75,19 @@ impl FetchIndex {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            entries: BTreeMap::new(),
+            entries: BTreeSet::new(),
         }
     }
 
     /// Insert `entry`, replacing any entry that had the same URL.
     pub fn insert(&mut self, entry: IndexEntry) {
-        let url = entry.url.clone();
-        self.entries.insert(url, entry);
+        self.entries.replace(ByUrl(entry));
     }
 
     /// The entry for `url`, if the index has one.
     #[must_use]
     pub fn get(&self, url: &str) -> Option<&IndexEntry> {
-        self.entries.get(url)
+        self.entries.get(url).map(|entry| &entry.0)
     }
 
     /// The number of entries.
@@ -71,18 +105,32 @@ impl FetchIndex {
     /// Serialise the index as CJSON, with entries sorted by URL.
     #[must_use]
     pub fn to_cjson(&self) -> String {
-        let mut out = String::new();
-        out.push_str("{\"agm\":");
-        write_string(&mut out, FORMAT);
-        out.push_str(",\"entries\":[");
-        for (position, entry) in self.entries.values().enumerate() {
+        let mut out = Vec::new();
+        // Writing to a `Vec` cannot fail, and CJSON is UTF-8.
+        let _ = self.write_cjson(&mut out);
+        String::from_utf8(out).unwrap_or_default()
+    }
+
+    /// [`Self::to_cjson`] into `out`, an entry at a time, so the text of a
+    /// large index is never whole in memory (E11).
+    ///
+    /// # Errors
+    /// Returns the error of `out`.
+    pub fn write_cjson(&self, out: &mut dyn io::Write) -> io::Result<()> {
+        let mut text = String::new();
+        text.push_str("{\"agm\":");
+        write_string(&mut text, FORMAT);
+        text.push_str(",\"entries\":[");
+        for (position, entry) in self.entries.iter().enumerate() {
             if position > 0 {
-                out.push(',');
+                text.push(',');
             }
-            write_entry(&mut out, entry);
+            write_entry(&mut text, &entry.0);
+            out.write_all(text.as_bytes())?;
+            text.clear();
         }
-        out.push_str("]}");
-        out
+        text.push_str("]}");
+        out.write_all(text.as_bytes())
     }
 
     /// Parse a fetch index from CJSON.
@@ -341,6 +389,7 @@ pub fn diff(index: &FetchIndex, seen: &[(String, Option<String>, Option<String>)
     index
         .entries
         .iter()
+        .map(|entry| (&entry.0.url, &entry.0))
         .filter_map(|(url, entry)| {
             let current = (entry.etag.as_deref(), entry.last_modified.as_deref());
             match known.get(url.as_str()) {

@@ -549,8 +549,9 @@ fn write_number(number: &serde_json::Number, out: &mut String) -> Result<(), Err
     Ok(())
 }
 
-/// Write a string with the JCS escapes (RFC 8785 §3.2.2.2).
-fn write_string(text: &str, out: &mut String) {
+/// Write a string with the JCS escapes (RFC 8785 §3.2.2.2): for a writer
+/// of a large document that streams it rather than build its tree (E11).
+pub fn write_string(text: &str, out: &mut String) {
     out.push('"');
     for c in text.chars() {
         match c {
