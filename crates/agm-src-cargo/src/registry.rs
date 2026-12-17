@@ -69,7 +69,12 @@ pub fn registry(entries: &[CrateEntry], dev_deps: bool) -> Result<Registry<Cargo
                     dep.req
                 )));
             };
-            deps.push(Dep::new(name, req));
+            let planned = Dep::new(name, req);
+            deps.push(if dep.optional {
+                planned.optional()
+            } else {
+                planned
+            });
         }
         registry.insert(PkgVersionInfo {
             ver: PkgVer::new(entry.name.clone(), version),

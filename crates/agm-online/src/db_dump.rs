@@ -841,7 +841,8 @@ mod tests {
 
     /// E1: a real dump, named by `AGM_DB_DUMP`, read for its popularity in
     /// bounded memory: `cargo test --release -p agm-online
-    /// real_dump_popularity -- --ignored --nocapture`.
+    /// real_dump_popularity -- --ignored --nocapture`. With
+    /// `AGM_POPULARITY_OUT`, the blob is written there too.
     #[test]
     #[ignore = "needs a real dump: AGM_DB_DUMP=<db-dump.tar.gz>"]
     fn real_dump_popularity() {
@@ -880,5 +881,9 @@ mod tests {
             agm_src_cargo::popularity::Popularity::parse(&bytes).unwrap(),
             popularity
         );
+        // For E3's measurement (`agm-src-cargo`'s `top_n`).
+        if let Ok(out) = std::env::var("AGM_POPULARITY_OUT") {
+            std::fs::write(out, &bytes).unwrap();
+        }
     }
 }

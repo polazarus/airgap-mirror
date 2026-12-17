@@ -178,6 +178,12 @@ pub struct Dep<E: Ecosystem = Cargo> {
     pub name: Name,
     /// The parsed requirement.
     pub req: E::Req,
+    /// Whether the dependency is optional (behind a feature). An optional
+    /// dependency that resolves is followed like any other; one that does
+    /// not is left out and reported, and does not cut its dependent (DESIGN
+    /// §7.3, E3): a client that enables the feature gets the ecosystem's
+    /// own "no matching package" error.
+    pub optional: bool,
 }
 
 impl<E: Ecosystem> Dep<E> {
@@ -187,7 +193,15 @@ impl<E: Ecosystem> Dep<E> {
         Self {
             name: name.into(),
             req,
+            optional: false,
         }
+    }
+
+    /// The same dependency, optional.
+    #[must_use]
+    pub fn optional(mut self) -> Self {
+        self.optional = true;
+        self
     }
 
     /// Parse a dependency from its metadata text.
@@ -641,6 +655,23 @@ pub fn plan<E: Ecosystem>(input: &PlanInput<E>) -> PlanOutcome<E> {
     // 5. Cut roots.
     let cut = cut_roots(input, &selected, &mut unresolved, &mut closures);
 
+    // Every optional dependency of the selection left out (E3).
+    for ver in &selected {
+        let Some(info) = input.registry.get(&ver.name, &ver.version) else {
+            continue;
+        };
+        for dep in info.deps.iter().filter(|dep| dep.optional) {
+            let resolved = input.registry.resolve_skipping(dep, &input.drop);
+            if resolved.is_none_or(|next| !selected.contains(&next.ver)) {
+                unresolved.insert(format!(
+                    "optional dependency {} of {}, left out",
+                    dep.name,
+                    dep.req_text()
+                ));
+            }
+        }
+    }
+
     // 6. The age of every selected version (DESIGN §6.3). A version only
     //    the closure of a sticky one brings in, and not in the previous
     //    snapshot, starts at 0.
@@ -1011,28 +1042,82 @@ fn total_size<E: Ecosystem>(input: &PlanInput<E>, selected: &BTreeSet<PkgVer<E>>
 /// The closure of one seed version: the seed plus everything reachable
 /// through resolved dependencies.
 ///
-/// Returns `None` when any dependency of any version in the closure is
-/// unresolvable (no matching version, or only dropped ones), because such
-/// a closure would break the dependency rule of DESIGN §7.1.
+/// Returns `None` when a required dependency of a version the seed needs
+/// is unresolvable (no matching version, or only dropped ones), because
+/// such a closure would break the dependency rule of DESIGN §7.1. An
+/// optional dependency is followed only when its own closure is complete;
+/// otherwise it is left out with everything only it brought in (E3). So
+/// the closure is settled: every version reachable through all resolved
+/// edges, less those whose required dependencies fail, transitively, and
+/// what the seed still reaches through the rest.
 fn closure_set<E: Ecosystem>(
     input: &PlanInput<E>,
     seed: &PkgVer<E>,
 ) -> Option<BTreeSet<PkgVer<E>>> {
+    // 1. Every version reachable, optional edges included, with its
+    //    resolved dependencies; a version without metadata has one
+    //    unresolvable required edge.
+    type Edges<E> = Vec<(Option<PkgVer<E>>, bool)>;
+    let mut reach: BTreeMap<PkgVer<E>, Edges<E>> = BTreeMap::new();
+    let mut work: Vec<PkgVer<E>> = vec![seed.clone()];
+    while let Some(ver) = work.pop() {
+        if reach.contains_key(&ver) {
+            continue;
+        }
+        let edges: Edges<E> = match input.registry.get(&ver.name, &ver.version) {
+            Some(info) => info
+                .deps
+                .iter()
+                .map(|dep| {
+                    let next = input
+                        .registry
+                        .resolve_skipping(dep, &input.drop)
+                        .map(|info| info.ver.clone());
+                    (next, dep.optional)
+                })
+                .collect(),
+            None => vec![(None, false)],
+        };
+        for next in edges.iter().filter_map(|(next, _)| next.as_ref()) {
+            if !reach.contains_key(next) {
+                work.push(next.clone());
+            }
+        }
+        reach.insert(ver, edges);
+    }
+    // 2. Remove every version a required edge fails, until it settles.
+    let mut removed: BTreeSet<PkgVer<E>> = BTreeSet::new();
+    loop {
+        let mut changed = false;
+        for (ver, edges) in &reach {
+            if removed.contains(ver) {
+                continue;
+            }
+            let incomplete = edges.iter().any(|(next, optional)| {
+                !optional && next.as_ref().is_none_or(|next| removed.contains(next))
+            });
+            if incomplete {
+                removed.insert(ver.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if removed.contains(seed) {
+        return None;
+    }
+    // 3. What the seed reaches through what is left.
     let mut set: BTreeSet<PkgVer<E>> = BTreeSet::new();
     let mut work: Vec<PkgVer<E>> = vec![seed.clone()];
     while let Some(ver) = work.pop() {
         if !set.insert(ver.clone()) {
             continue;
         }
-        let info = input.registry.get(&ver.name, &ver.version)?;
-        for dep in &info.deps {
-            let next = input
-                .registry
-                .resolve_skipping(dep, &input.drop)?
-                .ver
-                .clone();
-            if !set.contains(&next) {
-                work.push(next);
+        for next in reach[&ver].iter().filter_map(|(next, _)| next.as_ref()) {
+            if !removed.contains(next) && !set.contains(next) {
+                work.push(next.clone());
             }
         }
     }
@@ -1054,6 +1139,8 @@ fn settle_closure<E: Ecosystem>(
     unresolved: &mut BTreeSet<String>,
 ) {
     let mut skip: Vec<PkgVer<E>> = input.drop.clone();
+    // Whether an optional dependency's target has a complete closure.
+    let mut complete_closure: BTreeMap<PkgVer<E>, bool> = BTreeMap::new();
     loop {
         let mut changed = false;
         let mut work: Vec<PkgVer<E>> = selected.iter().cloned().collect();
@@ -1069,11 +1156,19 @@ fn settle_closure<E: Ecosystem>(
             };
             let mut complete = true;
             for dep in &info.deps {
-                if let Some(next) = input.registry.resolve_skipping(dep, &skip) {
+                let resolved = input.registry.resolve_skipping(dep, &skip).filter(|next| {
+                    !dep.optional
+                        || *complete_closure
+                            .entry(next.ver.clone())
+                            .or_insert_with(|| closure_set(input, &next.ver).is_some())
+                });
+                if let Some(next) = resolved {
                     if selected.insert(next.ver.clone()) {
                         work.push(next.ver.clone());
                         changed = true;
                     }
+                } else if dep.optional {
+                    // Left out; noted once the selection is final.
                 } else {
                     unresolved.insert(format!("dependency {} of {}", dep.name, dep.req_text()));
                     complete = false;
@@ -1701,6 +1796,83 @@ mod tests {
         assert!(outcome.unresolved.contains("dependency missing of ^1"));
         assert!(outcome.unresolved.contains("dependency b of ^1.1"));
         assert_closure_complete(&input, &outcome);
+    }
+
+    #[test]
+    fn an_unresolvable_optional_dependency_does_not_cut_its_root() {
+        // `a` has an optional dependency whose only versions are yanked,
+        // as `core2` is today, and a required one that resolves.
+        let mut registry = Registry::new();
+        registry.insert(info(
+            pv("a", "1.0.0"),
+            vec![dep("gone", "^1").optional(), dep("b", "^1")],
+            1,
+        ));
+        registry.insert(yanked(pv("gone", "1.0.0"), 1));
+        registry.insert(info(pv("b", "1.0.0"), vec![], 1));
+        let input = PlanInput {
+            registry,
+            roots: vec![Root::new(dep("a", "*"), 10)],
+            mandatory: vec![],
+            previous: vec![],
+            drop: vec![],
+            config: PlanConfig {
+                stick: DEFAULT_STICK,
+                budget: Some(100),
+            },
+            new_snapshot: false,
+        };
+        let outcome = plan(&input);
+        let selected: Vec<_> = outcome.selected.keys().cloned().collect();
+        assert_eq!(selected, [pv("a", "1.0.0"), pv("b", "1.0.0")]);
+        assert!(outcome.cut.is_empty(), "{:?}", outcome.cut);
+        assert!(
+            outcome
+                .unresolved
+                .contains("optional dependency gone of ^1, left out"),
+            "{:?}",
+            outcome.unresolved
+        );
+        // Nor does one that resolves to a version whose own required
+        // dependency does not: it is left out, with what only it needs.
+        let mut registry = Registry::new();
+        registry.insert(info(pv("a", "1.0.0"), vec![dep("opt", "^1").optional()], 1));
+        registry.insert(info(
+            pv("opt", "1.0.0"),
+            vec![dep("leaf", "^1"), dep("gone", "^1")],
+            1,
+        ));
+        registry.insert(info(pv("leaf", "1.0.0"), vec![], 1));
+        registry.insert(yanked(pv("gone", "1.0.0"), 1));
+        let outcome = plan(&PlanInput {
+            registry,
+            roots: vec![Root::new(dep("a", "*"), 10)],
+            mandatory: vec![],
+            previous: vec![],
+            drop: vec![],
+            config: PlanConfig {
+                stick: DEFAULT_STICK,
+                budget: Some(100),
+            },
+            new_snapshot: false,
+        });
+        let selected: Vec<_> = outcome.selected.keys().cloned().collect();
+        assert_eq!(selected, [pv("a", "1.0.0")], "neither opt nor leaf");
+        assert!(outcome.cut.is_empty(), "{:?}", outcome.cut);
+        assert!(
+            outcome
+                .unresolved
+                .contains("optional dependency opt of ^1, left out"),
+            "{:?}",
+            outcome.unresolved
+        );
+        // A required one that does not resolve still cuts the root.
+        let mut registry = Registry::new();
+        registry.insert(info(pv("a", "1.0.0"), vec![dep("gone", "^1")], 1));
+        registry.insert(yanked(pv("gone", "1.0.0"), 1));
+        let outcome = plan(&PlanInput { registry, ..input });
+        assert!(outcome.selected.is_empty());
+        assert_eq!(outcome.cut.len(), 1);
     }
 
     #[test]

@@ -375,6 +375,7 @@ Limit: if two pinned roots genuinely conflict (pip allows one version per packag
   - Dependencies followed: normal and build dependencies, plus **all optional dependencies** (enabled features are unknown).
   - Dev dependencies only if `dev_deps = true`.
   - For each requirement: the newest matching version that isn't yanked, plus any version that a pin requires.
+  - **An optional dependency is never what cuts a selection** (E3): one that does not resolve (all versions yanked, as `core2`; only pre-releases), or that resolves to a version whose own closure is incomplete, is left out with what only it brings in, and the plan reports it (`optional dependency <name> of <req>, left out`). A client that enables the feature gets Cargo's "no matching package" error, as for any crate not mirrored. A required dependency that does not resolve still removes its dependent, or cuts a root whose closure needs it.
   - **Closures are large:** every optional dependency is followed, because the enabled features are unknown, and every target is followed, so the Windows and wasm subtrees come in. A pin on `tokio` 1.54 alone closes to about a hundred crates and 11 MB of index files against the real index (A4); `syn` closes to four. That is the price of the conservative rule, and why lockfiles no longer pay it: a real lockfile of 5 crates (anyhow, itoa, cfg-if, memchr) closed to 2,262 crate versions and 428 MB that way, through `memchr`'s optional `log` (R43). The size budget (phase 2c) and the phase 2b study are where the rule for pins is revisited.
 - **Lockfiles:** formats 3 and 4 are read. A package whose `source` is crates.io (`registry+https://github.com/rust-lang/crates.io-index`, or `sparse+https://index.crates.io/`) is an exact `(name, version)` entry; a package from git (phase 5), from another registry or from the workspace itself is reported, not followed, and the lockfile is still accepted (A3). A lockfile entry is selected exactly as it is named, a yanked version included, and its dependencies are not followed: the lockfile names them. A pin's closure still takes the newest version for each of its requirements, so two versions of one crate can be selected side by side — the same thing a real build can do.
 - Cargo allows several semver-incompatible versions side by side, so the rule is close to a full guarantee. The exceptions are `links` conflicts and exact `=` pins.
@@ -1060,6 +1061,22 @@ Whichever phase first brings content a site wants (2a or 2b). These were done fo
 | top 20,000 | 4.35 GB | 37,237 versions of 22,336 crates, 7.97 GB | 27,282 versions of 20,395 crates, 5.79 GB |
 
 *With optional dependencies the figures are the closure with unresolvable dependencies skipped. `plan` itself does not skip them: a root whose closure holds one dependency with no matching version is cut whole (`closure_set` returns `None`), and 24 such dependencies (all versions yanked, as `core2` or `syn ^0.10`; only pre-releases, as `ort`) cut 3,316 of the top 5,000 roots, leaving 1,875 versions and 0.23 GB. An unresolvable **optional** dependency must not cut its root: the closure rule's revision has to settle that, with the size of each rule above. Popularity at these sizes is cheap; a full mirror is 910 GB (decision 36).*
+
+*Measured again (2026-12-17, E3), the dump and the index of that day (index commit `3536881` of 2026-12-17T09:50Z, a shallow clone, `docs/refs/cargo.md` §9), roots ranked by 90-day downloads, `agm-plan`'s own `plan` with no budget, optional dependencies left out when they fail (E3); sizes are the `.crate` files'. Required dependencies only:*
+
+| Roots | Policy | Roots alone | Selected | Roots cut |
+|---|---|---|---|---|
+| top 1,000 | `latest` | 0.13 GB | 1,136 versions of 1,030 crates, 0.15 GB | 0 |
+| top 1,000 | `latest-per-major`, `max = 2` | 0.26 GB | 2,215 versions of 1,116 crates, 0.31 GB | 2 |
+| top 1,000 | `latest-per-major`, `max = 3` | 0.36 GB | 3,058 versions of 1,181 crates, 0.43 GB | 8 |
+| top 5,000 | `latest` | 0.85 GB | 6,367 versions of 5,227 crates, 1.10 GB | 33 |
+| top 5,000 | `latest-per-major`, `max = 2` | 1.58 GB | 11,132 versions of 5,321 crates, 1.96 GB | 44 |
+| top 5,000 | `latest-per-major`, `max = 3` | 2.19 GB | 15,069 versions of 5,434 crates, 2.63 GB | 65 |
+| top 20,000 | `latest` | 4.33 GB | 26,192 versions of 19,967 crates, 5.61 GB | 523 |
+| top 20,000 | `latest-per-major`, `max = 2` | 7.67 GB | 43,509 versions of 20,113 crates, 9.29 GB | 580 |
+| top 20,000 | `latest-per-major`, `max = 3` | 10.48 GB | 57,608 versions of 20,212 crates, 12.28 GB | 639 |
+
+*With optional dependencies followed, measured so far: top 1,000 `latest` 2,853 versions of 1,924 crates, 0.45 GB, none cut; `max = 2` 3,894 versions, 0.58 GB; `max = 3` 4,623 versions, 0.69 GB; top 5,000 `latest` 11,367 versions of 6,920 crates, 2.05 GB, 33 cut (as many as with required ones only: optional dependencies no longer cut anything), in 170 s. The top 5,000 with `latest-per-major` and the top 20,000 were killed for memory on this machine (7.7 GB, no swap): the planner keeps a full closure per root, every version cloned into it, and closures through optional edges run to thousands of versions. Required ones only, the top 20,000 peaked at 2.3 GB. Making the closures compact comes before the rest of the table and the proposal (E10). The roots cut with required dependencies only are cut by a required dependency with no usable version (only pre-releases, or all yanked).*
 
 The cargo part of this phase is in the MVP (decision 36); what it needs for PyPI comes with phase 4.
 
