@@ -619,6 +619,7 @@ async fn full_view(
     let mut wants = Vec::new();
     let mut index = Vec::new();
     let mut unread = 0_usize;
+    let mut no_url = 0_usize;
     for krate in &list.crates {
         if repository.drop.contains(&krate.name) {
             continue;
@@ -639,9 +640,14 @@ async fn full_view(
                 .binary_search_by(|version| version.num.as_bytes().cmp(entry.version.as_bytes()))
                 .ok()
                 .map(|at| krate.versions[at].size);
+            // The base URL was checked above: a version no `.crate` URL can
+            // carry is left out, as the popularity list leaves it out.
+            let Ok(url) = crate_url(&entry.name, &entry.version, &repository.base_url) else {
+                no_url += 1;
+                continue;
+            };
             wants.push(Want {
-                url: crate_url(&entry.name, &entry.version, &repository.base_url)
-                    .map_err(|error| Error::Config(format!("{}: {error}", repository.id)))?,
+                url,
                 name: entry.name.clone(),
                 version: entry.version.clone(),
                 cksum: entry.checksum.clone(),
@@ -653,12 +659,20 @@ async fn full_view(
                 size,
             });
         }
-        run.entries.insert(krate.name.clone(), entries);
+        // Not kept in `run.entries`: at the registry's scale the parsed
+        // files are tens of gigabytes (E8), and a subset view of the same
+        // upstream reads the few it needs from the store again.
         index.push(krate.name.clone());
     }
     if unread > 0 {
         report.notes.push(format!(
             "{}: {unread} crates of the dump have no index file now; left out",
+            repository.id
+        ));
+    }
+    if no_url > 0 {
+        report.notes.push(format!(
+            "{}: {no_url} versions have a text no `.crate` URL can carry; left out",
             repository.id
         ));
     }

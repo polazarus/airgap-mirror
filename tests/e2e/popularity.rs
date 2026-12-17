@@ -287,9 +287,15 @@ fn a_full_cargo_view_mirrors_every_version_and_is_checked_for_space() {
     )
     .unwrap();
     let crates = [
+        // The third version's text is longer than a `.crate` URL carries
+        // (64 bytes): left out, by the dump's reader and by the sync.
         Fake {
             name: "alpha",
-            versions: &["1.0.0", "1.1.0"],
+            versions: &[
+                "1.0.0",
+                "1.1.0",
+                "1.2.0-pre.20250413.c0fdcea-pre.20250414.9684eb9-pre.20250414.9684eb9",
+            ],
             size: 100,
             downloads: 5,
             yanked: &["1.1.0"],
@@ -339,6 +345,13 @@ fn a_full_cargo_view_mirrors_every_version_and_is_checked_for_space() {
     let report =
         agm_online::sync::sync_within(&online, now, &upstream.fetcher(), |_| Ok(500)).unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(
+        report.notes.contains(
+            &"crates-all: 1 versions have a text no `.crate` URL can carry; left out".to_string()
+        ),
+        "{:?}",
+        report.notes
+    );
     let selection = fs::read_to_string(online.selection_path("crates-all")).unwrap();
     assert_eq!(
         super::cargo::selected_in(&selection),

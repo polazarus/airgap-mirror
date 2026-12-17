@@ -723,3 +723,243 @@ fn end_import(site: &Path) {
     assert_eq!(store.staged_volumes().unwrap(), Vec::new());
     assert_eq!(store.staged_count().unwrap(), 0, "staging holds no blob");
 }
+
+/// A stand-in `.crate`: a gzipped tar of one `Cargo.toml` naming the
+/// version, about 150 bytes (E8).
+fn minimal_crate(name: &str, version: &str) -> Vec<u8> {
+    let manifest = format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n");
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut builder = tar::Builder::new(encoder);
+    let mut header = tar::Header::new_gnu();
+    header.set_size(manifest.len() as u64);
+    header.set_mode(0o644);
+    header.set_cksum();
+    builder
+        .append_data(
+            &mut header,
+            format!("{name}-{version}/Cargo.toml"),
+            manifest.as_bytes(),
+        )
+        .unwrap();
+    builder.into_inner().unwrap().finish().unwrap()
+}
+
+/// A crates.io dump of `crates`, in the dump's layout, with the tables the
+/// popularity list reads: each version's size, and its recent downloads
+/// counted on the window's last day (E8).
+fn sampled_dump(
+    list: &agm_src_cargo::popularity::Popularity,
+    crates: &[&agm_src_cargo::popularity::CratePopularity],
+) -> Vec<u8> {
+    let mut crates_csv = "id,name\n".to_string();
+    let mut versions_csv = "crate_id,crate_size,id,num\n".to_string();
+    let mut daily_csv = "date,downloads,version_id\n".to_string();
+    let mut version_id = 0;
+    for (at, krate) in crates.iter().enumerate() {
+        let id = at + 1;
+        writeln!(crates_csv, "{id},{}", krate.name).unwrap();
+        for version in &krate.versions {
+            version_id += 1;
+            writeln!(
+                versions_csv,
+                "{id},{},{version_id},{}",
+                version.size, version.num
+            )
+            .unwrap();
+            if version.recent > 0 {
+                writeln!(
+                    daily_csv,
+                    "{},{},{version_id}",
+                    list.last_day, version.recent
+                )
+                .unwrap();
+            }
+        }
+    }
+    let metadata = format!("{{\"timestamp\": \"{}\"}}", list.dump);
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut builder = tar::Builder::new(encoder);
+    for (name, text) in [
+        ("metadata.json", metadata),
+        ("data/crates.csv", crates_csv),
+        ("data/versions.csv", versions_csv),
+        ("data/version_downloads.csv", daily_csv),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(text.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, format!("dump/{name}"), text.as_bytes())
+            .unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap()
+}
+
+/// E8: a full cargo mirror (`mode = "full"`, decision 36) at scale, without
+/// its data, as B11 did for apt (decision 28): one crate in
+/// `AGM_CARGO_SAMPLE` (20 by default) of the popularity list
+/// `AGM_POPULARITY` (a `cargo-popularity/1` blob of a real dump), each with
+/// its real index file from the clone of the index `AGM_CRATES_INDEX`,
+/// every `.crate` a minimal one and every `cksum` rewritten to it, and a
+/// dump of the sampled crates; synced, planned, exported and imported, each
+/// step timed with its memory peak, and the space each copy takes.
+///
+/// ```text
+/// AGM_CRATES_INDEX=<clone> AGM_POPULARITY=<blob> \
+///   cargo test --release --test e2e cargo_full_pipeline -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a scale check: run it with --release --ignored --nocapture"]
+#[allow(clippy::too_many_lines, reason = "one pipeline, timed step by step")]
+fn cargo_full_pipeline() {
+    let (Some(index_dir), Some(blob)) = (
+        std::env::var_os("AGM_CRATES_INDEX"),
+        std::env::var_os("AGM_POPULARITY"),
+    ) else {
+        eprintln!("skipped: AGM_CRATES_INDEX and AGM_POPULARITY name the index and the list");
+        return;
+    };
+    let index_dir = std::path::PathBuf::from(index_dir);
+    let sample = setting("AGM_CARGO_SAMPLE", 20).max(1);
+    let dir = agm_testutil::TestDir::new("scale-cargo");
+    let mut clock = Clock(Instant::now());
+    reset_peak();
+
+    let list = agm_src_cargo::popularity::Popularity::parse(&fs::read(blob).unwrap()).unwrap();
+    let sampled: Vec<_> = list.crates.iter().step_by(sample).collect();
+    let mut files = std::collections::BTreeMap::new();
+    let (mut index_bytes, mut versions, mut absent, mut yanked, mut no_url) = (0, 0, 0, 0, 0);
+    for krate in &sampled {
+        let path = agm_src_cargo::index_path(&krate.name).unwrap();
+        let Ok(text) = fs::read_to_string(index_dir.join(&path)) else {
+            absent += 1;
+            continue;
+        };
+        let entries = agm_src_cargo::parse_index_file(&text).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        assert_eq!(lines.len(), entries.len(), "{path}");
+        let mut rewritten = String::with_capacity(text.len());
+        for (line, entry) in lines.iter().zip(&entries) {
+            let Ok(url) =
+                agm_src_cargo::crate_url(&entry.name, &entry.version, "https://static.crates.io")
+            else {
+                // No `.crate` URL carries it: the sync leaves it out.
+                no_url += 1;
+                rewritten.push_str(line);
+                rewritten.push('\n');
+                continue;
+            };
+            let bytes = minimal_crate(&entry.name, &entry.version);
+            let cksum = Hash::of(&bytes).to_hex();
+            let old = format!("\"cksum\":\"{}\"", entry.checksum);
+            assert_eq!(line.matches(&old).count(), 1, "{path}: {line}");
+            rewritten.push_str(&line.replace(&old, &format!("\"cksum\":\"{cksum}\"")));
+            rewritten.push('\n');
+            yanked += usize::from(entry.yanked);
+            files.insert(url, bytes);
+        }
+        versions += entries.len();
+        index_bytes += rewritten.len();
+        files.insert(
+            format!("https://index.crates.io/{path}"),
+            rewritten.into_bytes(),
+        );
+    }
+    files.insert(
+        "https://index.crates.io/config.json".to_string(),
+        crate::cargo::cargo_fixture("config.json"),
+    );
+    files.insert(
+        "https://static.crates.io/db-dump.tar.gz".to_string(),
+        sampled_dump(&list, &sampled),
+    );
+    let upstream: usize = files.values().map(Vec::len).sum();
+    clock.lap(
+        "sample",
+        &format!(
+            "1 in {sample}: {} crates ({absent} without an index file), {versions} versions \
+             ({yanked} yanked, {no_url} without a URL), index {} MiB, upstream {} MiB",
+            sampled.len(),
+            index_bytes / (1024 * 1024),
+            upstream / (1024 * 1024)
+        ),
+    );
+
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.crates]\nkind = \"cargo\"\nmode = \"full\"\n\n\
+         [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n",
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let time = "2026-12-17T04:00:00Z";
+    let engine = agm_fetch::Engine::new(Files {
+        files,
+        asked: std::sync::Mutex::default(),
+    })
+    .unwrap();
+    // The space check counts the real `.crate` sizes from the dump: refused
+    // on this machine before any `.crate` is asked, then let through, as
+    // the stand-ins are small.
+    let refused =
+        agm_online::sync::sync_within(&online, time.parse().unwrap(), &engine, |_| Ok(1 << 30))
+            .expect_err("the sample's real sizes do not fit in 1 GiB");
+    clock.lap("sync refused (1 GiB free)", &refused.to_string());
+    let report =
+        agm_online::sync::sync_within(&online, time.parse().unwrap(), &engine, |_| Ok(u64::MAX))
+            .unwrap();
+    assert_eq!(report.failed, Vec::<String>::new());
+    clock.lap(
+        "sync (metadata and data)",
+        &format!("{} fetched; {:?}", report.fetched, report.notes),
+    );
+    let lines = plan(&online, time).unwrap();
+    assert!(lines[0].starts_with("crates: #1 "), "{lines:?}");
+    clock.lap("plan", &lines[0]);
+    let root = online
+        .store
+        .snapshots("crates")
+        .unwrap()
+        .unwrap()
+        .latest()
+        .unwrap()
+        .root;
+    let (nodes, node_bytes, largest) = tree_size(&online.store, root);
+    let online_mib = size_mib(&online_dir);
+    let volume = release(&online, &dir, 1, time);
+    clock.lap(
+        "export, full release",
+        &format!("volume {} MiB", size_mib(&volume)),
+    );
+
+    let site = dir.join("site");
+    agm_site::site::init(&site, "site").unwrap();
+    agm_site::testing::trust(&site);
+    ImportStore::open(&site)
+        .unwrap()
+        .set_structural_missing("crates", &[])
+        .unwrap();
+    let imported = agm_site::import::run(&volume, &site, true).unwrap();
+    assert!(imported.ok(), "{:?}", imported.notes);
+    end_import(&site);
+    clock.lap(
+        "import, full release",
+        &format!("site {} MiB", size_mib(&site)),
+    );
+    println!(
+        "tree: {nodes} nodes, {} MiB, largest {largest} bytes",
+        node_bytes / (1024 * 1024)
+    );
+    println!(
+        "space: upstream {} MiB, online {online_mib} MiB, volume {} MiB, site {} MiB",
+        upstream / (1024 * 1024),
+        size_mib(&volume),
+        size_mib(&site),
+    );
+}
