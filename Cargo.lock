@@ -82,6 +82,7 @@ version = "0.1.0"
 dependencies = [
  "agm-archive",
  "agm-core",
+ "agm-testutil",
  "serde_json",
 ]
 
@@ -176,6 +177,7 @@ name = "agm-sign"
 version = "0.1.0"
 dependencies = [
  "agm-core",
+ "agm-testutil",
  "base64 0.22.1",
  "jiff",
  "pgp",

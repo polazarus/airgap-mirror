@@ -177,8 +177,7 @@ fn import(volume: &Path, site: &Path) {
 
 #[test]
 fn weekly_releases_reach_two_sites_and_a_seeded_one() {
-    let dir = std::env::temp_dir().join(format!("agm-e2e-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = agm_testutil::TestDir::new("e2e");
     let online_dir = dir.join("online");
     fs::create_dir_all(&online_dir).unwrap();
     fs::write(
@@ -284,8 +283,6 @@ fn weekly_releases_reach_two_sites_and_a_seeded_one() {
     assert_eq!(seq(&site_c), 3);
 
     serve_and_fetch(&site_b);
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Site C: the volumes of two releases in one `agm import`, backwards;
@@ -324,8 +321,7 @@ fn import_backwards(dir: &Path, week1: &[PathBuf], week2: &[PathBuf]) -> PathBuf
 
 #[test]
 fn a_release_split_across_volumes_applies_in_any_order() {
-    let dir = std::env::temp_dir().join(format!("agm-e2e-split-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = agm_testutil::TestDir::new("e2e-split");
     let online_dir = dir.join("online");
     fs::create_dir_all(&online_dir).unwrap();
     fs::write(
@@ -437,7 +433,6 @@ fn a_release_split_across_volumes_applies_in_any_order() {
         // Every staged manifest is spent and forgotten.
         assert_eq!(store.staged_volumes().unwrap(), Vec::new());
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Serve what `site` imported over HTTPS, fetch both files back, and check
@@ -617,8 +612,7 @@ fn missing(site: &Path) -> usize {
 
 #[test]
 fn holes_late_copies_replays_and_a_resumed_export() {
-    let dir = std::env::temp_dir().join(format!("agm-e2e-holes-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = agm_testutil::TestDir::new("e2e-holes");
     let online_dir = dir.join("online");
     fs::create_dir_all(&online_dir).unwrap();
     fs::write(
@@ -711,8 +705,6 @@ fn holes_late_copies_replays_and_a_resumed_export() {
     );
     assert_eq!(seq(&site_a), 2);
     assert_eq!(get(&site_a, "a.txt").unwrap(), b"two");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Export the next weekly release and return the volume, unsigned.
@@ -740,8 +732,7 @@ fn new_upstream(online: &Online, dir: &Path, generation: u64, body: &[u8], time:
 fn a_key_rotation_travels_in_volumes() {
     use agm_sign::{Action, Policy, Statement};
 
-    let dir = std::env::temp_dir().join(format!("agm-e2e-rotation-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = agm_testutil::TestDir::new("e2e-rotation");
     let online_dir = dir.join("online");
     fs::create_dir_all(&online_dir).unwrap();
     fs::write(
@@ -851,8 +842,6 @@ fn a_key_rotation_travels_in_volumes() {
     let (epoch_now, _) = crate::trust_chain::accept_policy(&site_a).unwrap();
     assert_eq!(epoch_now, 5);
     assert_eq!(crate::read_policy(&site_a).unwrap().1, policy(1));
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Copy the files of `from` that `pick` selects into `to`, keeping their
@@ -872,8 +861,7 @@ fn deliver(from: &Path, to: &Path, pick: impl Fn(&str) -> bool) {
 fn a_watched_landing_directory_settles_and_takes_late_files() {
     use crate::watch::{Event, pass};
 
-    let dir = std::env::temp_dir().join(format!("agm-e2e-watch-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = agm_testutil::TestDir::new("e2e-watch");
     let online_dir = dir.join("online");
     fs::create_dir_all(&online_dir).unwrap();
     fs::write(
@@ -960,16 +948,13 @@ fn a_watched_landing_directory_settles_and_takes_late_files() {
     assert!(matches!(event, Event::Repaired(_)), "{event:?}");
     assert_eq!((seq(&site), missing(&site)), (2, 0));
     assert_eq!(get(&site, "a.txt").unwrap(), b"two");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn an_export_for_a_medium_is_sized_and_checked_for_it() {
     use agm_export::media::Media;
 
-    let dir = std::env::temp_dir().join(format!("agm-e2e-media-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = agm_testutil::TestDir::new("e2e-media");
     let online_dir = dir.join("online");
     fs::create_dir_all(&online_dir).unwrap();
     fs::write(
@@ -1035,7 +1020,6 @@ fn an_export_for_a_medium_is_sized_and_checked_for_it() {
     assert_eq!(on_exfat.len(), 1);
 
     iso_round_trip(&dir, &on_cd[0].path);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `agm iso` of the volume in `volume_dir`, with a bootstrap directory
@@ -1154,8 +1138,7 @@ fn check_bootstrap_dir(boot: &Path, written: &crate::bootstrap::Written, binary:
 fn a_fresh_site_bootstraps_from_the_first_medium_and_updates_agm() {
     use crate::bootstrap::{self, Updated};
 
-    let dir = std::env::temp_dir().join(format!("agm-e2e-bootstrap-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = agm_testutil::TestDir::new("e2e-bootstrap");
     let key = crate::test_signing::key();
     let platform = bootstrap::platform();
     let binary = bootstrap::binary_name(&platform);
@@ -1231,15 +1214,13 @@ fn a_fresh_site_bootstraps_from_the_first_medium_and_updates_agm() {
     assert!(error.contains("no file named agm-riscv64-plan9"), "{error}");
     let error = bootstrap::self_update(&site, "nothing", None, &platform, &installed).unwrap_err();
     assert!(error.contains("no live snapshot"), "{error}");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_bundle_landing_shuffled_and_duplicated_settles_whole() {
     use crate::watch::{Event, pass};
 
-    let dir = std::env::temp_dir().join(format!("agm-e2e-shuffled-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = agm_testutil::TestDir::new("e2e-shuffled");
     let online_dir = dir.join("online");
     fs::create_dir_all(&online_dir).unwrap();
     fs::write(
@@ -1330,7 +1311,6 @@ fn a_bundle_landing_shuffled_and_duplicated_settles_whole() {
         deliver(&volume.path, &into(volume), |_| true);
     }
     assert_eq!(next_pass(&landing), Vec::new());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A file of `tests/fixtures/cargo`, as bytes.
@@ -1592,8 +1572,7 @@ fn cargo_views_share_one_download(dir: &Path, upstream: &Upstream, alone: u64) {
 fn a_cargo_sync_fetches_the_closure_then_only_asks() {
     // A5 end to end: the A1 index files and the four real `.crate` files of
     // `syn`'s closure, served over HTTPS, with the real client.
-    let dir = std::env::temp_dir().join(format!("agm-e2e-cargo-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = agm_testutil::TestDir::new("e2e-cargo");
     let online_dir = dir.join("online");
     fs::create_dir_all(&online_dir).unwrap();
     fs::write(
@@ -1687,7 +1666,6 @@ fn a_cargo_sync_fetches_the_closure_then_only_asks() {
     let report = agm_online::cargo::sync(&online, &[&repository], later, &fetcher).unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert!(report.names, "the dump is read again after eight days");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A15: a seed of the A6 snapshot carries the index host's leaves as
@@ -2632,8 +2610,7 @@ fn leaf(store: &Store, root: Hash, path: &str) -> Hash {
 fn without_a_dump_the_names_come_from_the_index_files() {
     // A7: a missing db dump is not fatal; the plan names the crates the
     // index files know and says so.
-    let dir = std::env::temp_dir().join(format!("agm-e2e-cargo-nodump-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = agm_testutil::TestDir::new("e2e-cargo-nodump");
     let online_dir = dir.join("online");
     fs::create_dir_all(&online_dir).unwrap();
     fs::write(
@@ -2679,7 +2656,6 @@ fn without_a_dump_the_names_come_from_the_index_files() {
         std::str::from_utf8(&names).unwrap(),
         "proc-macro2\nquote\nsyn\nunicode-ident\n"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The bytes of the file at snapshot path `path` in the snapshot `root`.

@@ -1874,9 +1874,7 @@ mod tests {
         // The SLH-DSA signature alone is enough for sqv: it checks the
         // subkey's signature itself.
         let binary = sqv_binary().unwrap();
-        let dir = std::env::temp_dir().join(format!("agm-sign-sqv-slh-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = agm_testutil::TestDir::new("sign-sqv-slh");
         let file = hedged.sign_detached(VOLUME).unwrap();
         let subkey_only = parse_signatures(&file).unwrap()[1].to_bytes().unwrap();
         std::fs::write(
@@ -1897,7 +1895,6 @@ mod tests {
             .arg("volume.json")
             .output()
             .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(
             output.status.success(),
             "{}",
@@ -1950,9 +1947,7 @@ mod tests {
     fn sqv_check(keys: &[&SigningKey], required: usize, tag: &str) -> Option<std::process::Output> {
         let binary = sqv_binary()?;
         let data = b"{\"agm\":\"volume/1\"}";
-        let dir = std::env::temp_dir().join(format!("agm-sign-sqv-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = agm_testutil::TestDir::new(&format!("sign-sqv-{tag}"));
         std::fs::write(dir.join("volume.json"), data).unwrap();
         let mut signatures = Vec::new();
         let mut command = std::process::Command::new(binary);
@@ -1969,7 +1964,6 @@ mod tests {
             .args(["--signature-file", "volume.json.sig", "volume.json"])
             .output()
             .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         Some(output)
     }
 

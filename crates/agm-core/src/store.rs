@@ -371,6 +371,10 @@ pub struct Store {
     backend: Box<dyn Backend>,
     objects_root: PathBuf,
     inline_max: usize,
+    /// The directory an in-memory store's files would go to, removed
+    /// with the store.
+    #[cfg(test)]
+    _objects: Option<agm_testutil::TestDir>,
 }
 
 impl Store {
@@ -399,6 +403,8 @@ impl Store {
             backend,
             objects_root: root.join(OBJECTS_DIR),
             inline_max: options.inline_max,
+            #[cfg(test)]
+            _objects: None,
         })
     }
 
@@ -408,10 +414,12 @@ impl Store {
     pub(crate) fn open_in_memory() -> Result<Self, Error> {
         let backend = crate::backend::open_in_memory()?;
         check_format(backend.as_ref())?;
+        let objects = agm_testutil::TestDir::new(&format!("mem-{}", tmp_counter()));
         Ok(Self {
             backend,
-            objects_root: std::env::temp_dir().join(format!("agm-mem-{}", tmp_counter())),
+            objects_root: objects.to_path_buf(),
             inline_max: usize::MAX,
+            _objects: Some(objects),
         })
     }
 

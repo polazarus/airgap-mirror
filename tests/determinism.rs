@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use agm_archive::reader::{self, Limits};
 use agm_core::build::{SnapshotFile, SnapshotSpec, build_snapshot};
@@ -29,11 +29,9 @@ const REFERENCE_TIME: &str = "2026-12-08T19:47:50Z";
 
 const REPOSITORY: &str = "crates-top5000";
 
-/// A fresh, empty directory for one test.
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("agm-it-{tag}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    dir
+/// A fresh, empty directory for one test, not made yet, removed with the guard.
+fn temp_dir(tag: &str) -> agm_testutil::TestDir {
+    agm_testutil::TestDir::unmade(&format!("it-{tag}"))
 }
 
 /// The fixed input set of the snapshot tests: three served files under
@@ -284,9 +282,6 @@ fn snapshot_root_is_byte_identical_across_runs() {
         document.parent, None,
         "the first snapshot has no parent (protocol §3.1)"
     );
-
-    let _ = fs::remove_dir_all(&first_dir);
-    let _ = fs::remove_dir_all(&second_dir);
 }
 
 #[test]
@@ -369,10 +364,6 @@ fn volume_is_byte_identical_across_runs() {
             );
         }
     }
-
-    let _ = fs::remove_dir_all(&store_dir);
-    let _ = fs::remove_dir_all(&first_dir);
-    let _ = fs::remove_dir_all(&second_dir);
 }
 
 #[test]
@@ -423,8 +414,6 @@ fn bundle_id_and_tid_are_identical_across_runs() {
         volume::bundle_id(REFERENCE_TIME, &transitions).expect("the bundle id"),
         "the bundle id must be stable across runs"
     );
-
-    let _ = fs::remove_dir_all(&store_dir);
 }
 
 #[test]
@@ -516,10 +505,6 @@ fn volume_json_is_identical_whatever_the_order_of_the_transitions() {
         relative_files(&second.path),
         "the archives of the two volumes must match"
     );
-
-    let _ = fs::remove_dir_all(&store_dir);
-    let _ = fs::remove_dir_all(&first_dir);
-    let _ = fs::remove_dir_all(&second_dir);
 }
 
 /// The planner input of [`planner_output_is_identical_across_runs`]: a
@@ -716,7 +701,6 @@ fn a_cargo_snapshot_is_byte_identical_across_runs() {
             "static.crates.io/crates/unicode-ident/1.0.27/download",
         ]
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The apt snapshot of two suites, planned from what the sync recorded
@@ -824,5 +808,4 @@ fn an_apt_snapshot_is_byte_identical_across_runs() {
         let path = format!("{host}/debian/.agm-keyring");
         assert!(paths.iter().any(|(served, _, _)| *served == path), "{path}");
     }
-    let _ = fs::remove_dir_all(&dir);
 }

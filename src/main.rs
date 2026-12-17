@@ -2169,11 +2169,10 @@ mod tests {
     const FIXTURE_CREATED: &str = "2026-12-08T19:47:50Z";
     const FIXTURE_REPOSITORY: &str = "crates-top5000";
 
-    /// A temporary store or volume directory of the test, cleaned first.
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("agm-cli-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+    /// A temporary store or volume directory of the test, cleaned first
+    /// and not made, removed with the guard.
+    fn temp_dir(name: &str) -> agm_testutil::TestDir {
+        agm_testutil::TestDir::unmade(&format!("cli-{name}"))
     }
 
     #[test]
@@ -2793,7 +2792,6 @@ mod tests {
         assert_eq!(run_holes(Some("cargo"), false, &root), ExitCode::FAILURE);
         // `--affected` of a repository with no live snapshot fails.
         assert_eq!(run_holes(Some("pypi"), true, &root), ExitCode::FAILURE);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2820,7 +2818,6 @@ mod tests {
         }
         // Unsubscribing twice is refused: the state is gone.
         assert_eq!(run_unsubscribe("pypi", &root), ExitCode::FAILURE);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2870,7 +2867,6 @@ mod tests {
             ExitCode::FAILURE
         );
         assert_eq!(read_trust(&root).expect("read").fingerprints().len(), 1);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2949,7 +2945,6 @@ mod tests {
             run_trust_revoke(&"0".repeat(64), REVOKED_AT, &root),
             ExitCode::FAILURE
         );
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2959,7 +2954,6 @@ mod tests {
         fs::write(root.join(TRUST_FILE), r#"{"agm":"trust/1"}"#).expect("write the document");
         assert!(read_trust(&root).is_err());
         assert_eq!(run_trust_list(&root), ExitCode::FAILURE);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -3036,7 +3030,6 @@ mod tests {
         );
         assert_eq!(fs::read(&secret).expect("read"), before);
         assert!(!root.join("new.cert").exists());
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -3134,7 +3127,6 @@ mod tests {
             run_sign(std::slice::from_ref(&volume), &other_path, ADDED_AT, true),
             ExitCode::FAILURE
         );
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// An in-memory blob source for a volume built by a test.
@@ -3275,10 +3267,6 @@ mod tests {
             fs::read(to.join(STATE_DIR).join(&state)).expect("read the copied state")
         );
         assert!(to.join("store/store.redb").is_file());
-
-        let _ = fs::remove_dir_all(&store);
-        let _ = fs::remove_dir_all(&to);
-        let _ = fs::remove_dir_all(&volume);
     }
 
     #[test]
@@ -3304,9 +3292,6 @@ mod tests {
         let mut temporary = to.file_name().expect("a destination name").to_os_string();
         temporary.push(".tmp");
         assert!(!to.with_file_name(temporary).exists());
-
-        let _ = fs::remove_dir_all(&store);
-        let _ = fs::remove_dir_all(&to);
     }
 
     #[test]
@@ -3333,9 +3318,6 @@ mod tests {
             report.summary(),
             format!("copied 5 files, {} bytes; verified 4 entries", report.bytes)
         );
-
-        let _ = fs::remove_dir_all(&volume);
-        let _ = fs::remove_dir_all(&medium);
     }
 
     #[test]
@@ -3361,8 +3343,5 @@ mod tests {
             errors.iter().any(|line| line.contains(&fixture.payload)),
             "{errors:?}"
         );
-
-        let _ = fs::remove_dir_all(&volume);
-        let _ = fs::remove_dir_all(&medium);
     }
 }

@@ -1,7 +1,7 @@
 //! Tests of the volume writer against protocol §5.2, §5.3 and §5.5.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use agm_archive::options::{ArchiveFormat, Layout};
 use agm_archive::reader::{self, Limits};
@@ -11,6 +11,7 @@ use agm_core::root::{Kind, Root};
 use agm_core::store::{Hash, Store};
 use agm_core::tree::{Entry, Node};
 use agm_core::volume::{Base, File, FileKind, Transition, Volume};
+use agm_testutil::TestDir;
 
 use crate::{
     BlobSource, Error, VolumePlan, WriteOptions, carried_files, present_in_bases, read_back,
@@ -176,11 +177,10 @@ fn payload_file(name: &str, hash: Hash, size: u64) -> File {
     }
 }
 
-/// A fresh temporary directory for one test.
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("agm-export-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+/// A temporary directory for one test, cleaned first and not made,
+/// removed with the guard.
+fn temp_dir(tag: &str) -> TestDir {
+    TestDir::unmade(&format!("export-{tag}"))
 }
 
 /// The entries of one archive, as logical path and bytes, sorted by path.
@@ -295,9 +295,6 @@ fn writes_the_volume_layout_of_protocol_5_2() {
             "{file} is not deterministic"
         );
     }
-
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&again);
 }
 
 #[test]
@@ -317,7 +314,6 @@ fn a_missing_payload_blob_is_an_error() {
         matches!(err, Error::MissingBlob(missing) if missing == hash),
         "{err}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -337,7 +333,6 @@ fn a_missing_structural_blob_is_an_error() {
         matches!(err, Error::MissingBlob(missing) if missing == root),
         "{err}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -399,10 +394,6 @@ fn payload_archives_are_split_by_max_archive_bytes() {
     let read = read_back(&built).unwrap();
     assert_eq!(read.checked, 2);
     assert!(read.missing.is_empty() && read.bad.is_empty());
-
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&one);
-    let _ = std::fs::remove_dir_all(&tar);
 }
 
 #[test]
@@ -437,8 +428,6 @@ fn read_back_reports_files_that_are_missing_or_altered() {
     assert_eq!(read.checked, 0);
     assert_eq!(read.missing, Vec::<String>::new());
     assert_eq!(read.bad, vec![case.payload[0].clone()]);
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -547,9 +536,6 @@ fn a_payload_blob_a_base_supplies_is_not_structural() {
     let read = read_back(&built).unwrap();
     assert_eq!(read.checked, 1);
     assert!(read.missing.is_empty() && read.bad.is_empty());
-
-    let _ = std::fs::remove_dir_all(&a_dir);
-    let _ = std::fs::remove_dir_all(&b_dir);
 }
 
 #[test]
@@ -601,8 +587,6 @@ fn a_second_run_resumes_and_skips_complete_archives() {
     assert_eq!(read.checked, 1);
     assert!(read.missing.is_empty(), "{:?}", read.missing);
     assert!(read.bad.is_empty(), "{:?}", read.bad);
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -639,8 +623,6 @@ fn tree_layout_writes_plain_files_at_their_logical_paths() {
     assert_eq!(read.checked, 1);
     assert!(read.missing.is_empty(), "{:?}", read.missing);
     assert!(read.bad.is_empty(), "{:?}", read.bad);
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -666,8 +648,6 @@ fn payload_paths_are_checked() {
     let err = write_volume(plan.clone(), &case.source, &dir, &options).unwrap_err();
     assert!(matches!(err, Error::PathMismatch { .. }), "{err}");
     assert!(!dir.exists(), "an invalid path reached the file system");
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -739,8 +719,6 @@ fn invalid_plans_are_rejected() {
     };
     let err = write_volume(case.plan.clone(), &case.source, &dir, &options).unwrap_err();
     assert!(matches!(err, Error::VolumeTooBig { .. }), "{err}");
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -751,7 +729,6 @@ fn a_store_is_a_blob_source() {
     assert_eq!(store.blob(&hash).unwrap(), Some(b"blob".to_vec()));
     assert!(store.blob(&Hash::of(b"other")).unwrap().is_none());
     assert_eq!(store.blobs().unwrap(), vec![hash]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A directory node over `entries`, stored in `source`.
@@ -863,7 +840,6 @@ fn an_unchanged_subtree_is_not_carried() {
             .any(|(path, _)| path.contains(&stable_hex[2..14])),
         "{meta:?}"
     );
-    let _ = std::fs::remove_dir_all(&out);
 }
 
 #[test]
@@ -942,8 +918,7 @@ fn declared_structural_leaves_are_not_payload() {
 fn scale_of_the_base_subtraction() {
     use agm_core::build::{SnapshotFile, SnapshotSpec, build_snapshot};
     use agm_core::root::Kind;
-    let dir = std::env::temp_dir().join(format!("agm-export-scale-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = temp_dir("scale");
     let store = Store::open(&dir).unwrap();
     let files = |change: u32| -> Vec<SnapshotFile> {
         (0..150_000_u32)
@@ -984,7 +959,6 @@ fn scale_of_the_base_subtraction() {
         present.len(),
         carried.len()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A source that serves payload files only through
@@ -1059,7 +1033,6 @@ fn payload_files_stream_from_the_source() {
         let read = read_back(&built).unwrap();
         assert_eq!(read.checked, payload.len(), "{layout:?}");
         assert!(read.missing.is_empty() && read.bad.is_empty(), "{read:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -1082,7 +1055,6 @@ fn a_source_serving_other_bytes_fails_the_export() {
                 if expected == file.sha256 && actual == Hash::of(&other)),
             "{layout:?}: {error}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -1099,7 +1071,6 @@ fn a_source_holding_another_size_fails_the_export() {
             if hash == file.sha256 && listed == file.size),
         "{error}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1172,7 +1143,6 @@ fn a_transition_bigger_than_a_volume_becomes_carries() {
         let read = read_back(&built).unwrap();
         assert!(read.missing.is_empty() && read.bad.is_empty(), "{read:?}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1237,7 +1207,6 @@ fn large_payload_files_travel_beside_the_archives() {
     write_volume(case.plan.clone(), &case.source, &dir, &options).unwrap();
     assert_eq!(std::fs::read(built.path.join(big)).unwrap(), [2u8; 5000]);
     assert_eq!(read_back(&built).unwrap().checked, 2);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1276,7 +1245,6 @@ fn on_iso_a_large_file_is_cut_into_parts_and_read_back_whole() {
     // A missing last part makes it bad too: the joined file is short.
     std::fs::remove_file(part(3)).unwrap();
     assert_eq!(read_back(&built).unwrap().bad, std::slice::from_ref(big));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1304,5 +1272,4 @@ fn an_iso_volume_whose_archives_could_reach_4_gib_is_refused() {
     };
     Media::Exfat.apply(&mut options);
     write_volume(case.plan.clone(), &case.source, &dir, &options).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 }

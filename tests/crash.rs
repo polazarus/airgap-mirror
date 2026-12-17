@@ -8,7 +8,6 @@
 //! did arrive must be recoverable by re-running the import.
 
 use std::fs;
-use std::path::PathBuf;
 
 use agm_core::store::Hash;
 use agm_core::volume::{Base, File, FileKind, Totals, Transition, Volume};
@@ -21,11 +20,9 @@ const BUNDLE: &str = "20261208T1947Z-3f2a9c1e";
 
 const REPOSITORY: &str = "crates-top5000";
 
-/// A fresh, empty site root for one test.
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("agm-it-{tag}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    dir
+/// A fresh, empty site root for one test, not made yet, removed with the guard.
+fn temp_dir(tag: &str) -> agm_testutil::TestDir {
+    agm_testutil::TestDir::unmade(&format!("it-{tag}"))
 }
 
 /// A blob hash with a fixed pattern, for roots that are never stored.
@@ -123,7 +120,6 @@ fn a_staged_blob_is_not_in_the_main_store_until_it_is_committed() {
         reopened.staged(&hash),
         "the staged copy survives in staging; only the main store is untouched"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -219,7 +215,6 @@ fn an_unstaged_payload_is_a_hole_and_moves_nothing_else() {
             .expect("inspect the store"),
         "a hole never enters the main store"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -311,5 +306,4 @@ fn a_truncated_state_document_is_rejected_and_the_previous_state_stays_readable(
         previous_state,
         "the previous state must survive a rejected document"
     );
-    let _ = fs::remove_dir_all(&root);
 }

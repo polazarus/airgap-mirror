@@ -205,9 +205,7 @@ mod tests {
 
     #[test]
     fn a_cut_file_joins_back() {
-        let dir = std::env::temp_dir().join(format!("agm-parts-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = agm_testutil::TestDir::new("parts");
         let path = dir.join("big.bin");
         let bytes: Vec<u8> = (0..10_000u32).map(|n| (n % 251) as u8).collect();
         // A longer, earlier cut left a fourth part behind.
@@ -234,6 +232,5 @@ mod tests {
         // A gap ends the run.
         fs::remove_file(PathBuf::from(part_path(&path.to_string_lossy(), 2))).unwrap();
         assert_eq!(find(&path).unwrap().len(), 1);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

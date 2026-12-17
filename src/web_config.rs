@@ -400,8 +400,7 @@ server {
     /// certificates exist, so no CA is needed.
     #[test]
     fn the_nginx_configuration_of_a_generation() {
-        let dir = std::env::temp_dir().join(format!("agm-web-config-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = agm_testutil::TestDir::new("web-config");
         let to = dir.join("tree");
         let meta = to.join("g000007/.agm");
         std::fs::create_dir_all(&meta).unwrap();

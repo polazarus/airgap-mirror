@@ -25,3 +25,7 @@ serde_json = "1"
 # verifier lacks ML-DSA (apt's `sqv`, B10). Enabled by the binary's tests
 # only; agm never signs with such a key.
 interop-keys = []
+
+[dev-dependencies]
+# Test directories that go with the test (R37).
+agm-testutil = { path = "../agm-testutil" }

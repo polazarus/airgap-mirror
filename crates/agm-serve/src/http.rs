@@ -515,7 +515,7 @@ mod tests {
     use crate::TreeView;
 
     use std::cell::RefCell;
-    use std::path::PathBuf;
+
     use std::sync::Arc;
 
     use agm_core::root::{Kind, Root};
@@ -541,7 +541,7 @@ mod tests {
     ///     .agm-names                  never served
     /// ```
     struct Fixture {
-        dir: PathBuf,
+        _dir: agm_testutil::TestDir,
         store: Arc<Store>,
         root: Hash,
         page: Hash,
@@ -552,8 +552,7 @@ mod tests {
 
     impl Fixture {
         fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("agm-http-{tag}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = agm_testutil::TestDir::new(&format!("http-{tag}"));
             let store = Arc::new(Store::open(&dir).unwrap());
 
             let (page, page_size) = blob(&store, b"<html>page</html>");
@@ -593,7 +592,7 @@ mod tests {
             );
             let root = root(&store, Kind::Http, "http-test", top);
             Self {
-                dir,
+                _dir: dir,
                 store,
                 root,
                 page,
@@ -612,12 +611,6 @@ mod tests {
             TreeView::open(Arc::clone(&self.store), self.root)
                 .unwrap()
                 .with_holes(&std::collections::BTreeSet::from([self.hole]))
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 

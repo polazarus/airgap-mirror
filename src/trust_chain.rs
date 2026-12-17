@@ -217,8 +217,7 @@ mod tests {
 
     #[test]
     fn an_interrupted_change_is_finished_by_the_next_read() {
-        let store = std::env::temp_dir().join(format!("agm-trust-journal-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&store);
+        let store = agm_testutil::TestDir::new("trust-journal");
         crate::test_signing::trust(&store);
         let mut state = read_state(&store).unwrap();
         assert_eq!(state.trust.epoch(), 0);
@@ -248,6 +247,5 @@ mod tests {
         assert!(!dir.join(JOURNAL_FILE).exists());
         assert_eq!(crate::read_trust(&store).unwrap().epoch(), 3);
         assert_eq!(crate::read_policy(&store).unwrap().1, state.policy);
-        let _ = fs::remove_dir_all(&store);
     }
 }

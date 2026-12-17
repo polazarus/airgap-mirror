@@ -18,9 +18,18 @@ impl TestDir {
     /// When the directory cannot be created.
     #[must_use]
     pub fn new(tag: &str) -> Self {
+        let dir = Self::unmade(tag);
+        std::fs::create_dir_all(&dir.0).expect("create the test directory");
+        dir
+    }
+
+    /// The path for `tag`, as [`Self::new`], emptied but not made: for a
+    /// directory the code under test makes itself, such as a store or an
+    /// export's output. It is removed when dropped all the same.
+    #[must_use]
+    pub fn unmade(tag: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("agm-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create the test directory");
         Self(dir)
     }
 
@@ -61,6 +70,16 @@ mod tests {
         std::fs::write(dir.join("file"), b"x").unwrap();
         let path = dir.to_path_buf();
         assert!(path.join("file").is_file());
+        drop(dir);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_unmade_directory_is_not_there_until_made_and_goes_all_the_same() {
+        let dir = TestDir::unmade("testutil-unmade");
+        let path = dir.to_path_buf();
+        assert!(!path.exists());
+        std::fs::create_dir_all(path.join("sub")).unwrap();
         drop(dir);
         assert!(!path.exists());
     }

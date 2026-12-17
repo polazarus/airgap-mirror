@@ -611,7 +611,6 @@ mod tests {
 
     use std::collections::BTreeSet;
     use std::net::SocketAddr;
-    use std::path::PathBuf;
 
     use agm_core::root::{Kind, Root};
     use agm_core::store::{Hash, Store};
@@ -657,8 +656,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_large_leaf_range_streams_from_its_file() {
-        let dir = std::env::temp_dir().join(format!("agm-serve-large-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = agm_testutil::TestDir::new("serve-large");
         let store = Arc::new(Store::open(&dir).unwrap());
         let bytes: Vec<u8> = (0..1_000_000_u32)
             .map(|index| (index % 253) as u8)
@@ -675,7 +673,6 @@ mod tests {
         assert_eq!(streamed, bytes[123_456..623_456]);
         // A range past the end is a missing blob, answered `500`.
         assert!(view.open_range(hash, 900_000, 200_000).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The first served host: its root page, a page under `docs/`, and a leaf
@@ -706,7 +703,7 @@ mod tests {
     ///     .                   BODY_B
     /// ```
     struct Fixture {
-        dir: PathBuf,
+        _dir: agm_testutil::TestDir,
         store: Arc<Store>,
         root: Hash,
         hole: Hash,
@@ -714,9 +711,7 @@ mod tests {
 
     impl Fixture {
         fn new(tag: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("agm-serve-tls-{tag}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = agm_testutil::TestDir::new(&format!("serve-tls-{tag}"));
             let store = Arc::new(Store::open(&dir).unwrap());
 
             let (home, home_size) = blob(&store, BODY_A);
@@ -743,7 +738,7 @@ mod tests {
             );
             let root = root(&store, Kind::Http, "http-test", top);
             Self {
-                dir,
+                _dir: dir,
                 store,
                 root,
                 hole: crate_hash,
@@ -757,12 +752,6 @@ mod tests {
         /// The view of a site whose only hole is the `CRATE` leaf.
         fn holed(&self) -> TreeView {
             self.view().with_holes(&BTreeSet::from([self.hole]))
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 

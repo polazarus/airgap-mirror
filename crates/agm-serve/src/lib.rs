@@ -872,7 +872,6 @@ impl Lookup for SiteView {
 mod tests {
     use super::*;
     use agm_core::tree::{Entry, Node};
-    use std::path::PathBuf;
 
     const CARGO_REPOSITORY: &str = "crates-top5000";
     const PYPI_REPOSITORY: &str = "pypi-top1000";
@@ -900,7 +899,7 @@ mod tests {
     /// `raw()` is the same tree under a source type that filters nothing, so
     /// a test can tell the walk and the hiding rules apart from the filter.
     struct Fixture {
-        dir: PathBuf,
+        _dir: agm_testutil::TestDir,
         store: Arc<Store>,
         cargo_root: Hash,
         pypi_root: Hash,
@@ -915,8 +914,7 @@ mod tests {
 
     impl Fixture {
         fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("agm-serve-{tag}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = agm_testutil::TestDir::new(&format!("serve-{tag}"));
             let store = Arc::new(Store::open(&dir).unwrap());
 
             let (index_dot, index_dot_size) = blob(&store, b"<html>index</html>");
@@ -979,7 +977,7 @@ mod tests {
             let pypi_root = root(&store, Kind::Pypi, PYPI_REPOSITORY, top);
             let raw_root = root(&store, Kind::Http, "http-test", top);
             Self {
-                dir,
+                _dir: dir,
                 store,
                 cargo_root,
                 pypi_root,
@@ -1010,12 +1008,6 @@ mod tests {
             TreeView::open(Arc::clone(&self.store), self.cargo_root)
                 .unwrap()
                 .with_holes(missing)
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 
@@ -1604,8 +1596,7 @@ mod tests {
     fn a_bucket_node_is_walked() {
         // A directory over the bucket threshold is stored as a bucket node
         // (protocol §3.2); the walk follows the hash prefix to the child.
-        let dir = std::env::temp_dir().join(format!("agm-serve-bucket-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = agm_testutil::TestDir::new("serve-bucket");
         let store = Arc::new(Store::open(&dir).unwrap());
         let names: Vec<String> = (0..=agm_core::tree::BUCKET_THRESHOLD)
             .map(|i| format!("entry{i:04}"))
@@ -1627,7 +1618,6 @@ mod tests {
             Response::NotFound
         );
         drop(view);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1696,8 +1686,7 @@ mod tests {
     fn a_bucket_deeper_than_a_hash_is_rejected() {
         // `name_prefix` indexes the hash, so a node claiming a deeper bucket
         // must be an error, never a panic.
-        let dir = std::env::temp_dir().join(format!("agm-serve-depth-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = agm_testutil::TestDir::new("serve-depth");
         let store = Arc::new(Store::open(&dir).unwrap());
         let deep = Node::Bucket {
             depth: 200,
@@ -1713,7 +1702,6 @@ mod tests {
             Err(Error::BucketDepth(200))
         ));
         drop(view);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1740,8 +1728,7 @@ mod tests {
 
     #[test]
     fn a_root_that_is_not_a_root_document_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("agm-serve-root-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = agm_testutil::TestDir::new("serve-root");
         let store = Arc::new(Store::open(&dir).unwrap());
         let id = store.insert(&Hash::of(b"not cjson"), b"not cjson").unwrap();
         assert!(matches!(
@@ -1754,6 +1741,5 @@ mod tests {
             TreeView::open(Arc::clone(&store), id),
             Err(Error::RootNotUtf8)
         ));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

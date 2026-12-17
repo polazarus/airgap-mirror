@@ -598,6 +598,7 @@ mod tests {
     use std::io::{self, Read};
 
     use agm_src_http::{BoxBody, ReadBody};
+    use agm_testutil::TestDir;
 
     use super::*;
 
@@ -670,16 +671,17 @@ mod tests {
         (headers, body.to_vec(), None)
     }
 
-    fn online(tag: &str) -> Online {
-        let dir = std::env::temp_dir().join(format!("agm-sync-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+    /// An online directory with one `http` repository, and the guard that
+    /// removes it.
+    fn online(tag: &str) -> (TestDir, Online) {
+        let dir = TestDir::new(&format!("sync-{tag}"));
         fs::write(
             dir.join(crate::config::CONFIG_FILE),
             format!("[repository.tools]\nkind = \"http\"\nurls = [\"{URL}\"]\n"),
         )
         .unwrap();
-        Online::open(&dir).unwrap()
+        let online = Online::open(&dir).unwrap();
+        (dir, online)
     }
 
     fn body() -> Vec<u8> {
@@ -742,11 +744,7 @@ mod tests {
     /// two cargo views whose ids sort the other way, and an upstream that
     /// serves `aa` 1.0.0 and the `bb` versions given, the last of which
     /// is not served when `bb_gone`.
-    fn two_phases(tag: &str, bb: &[&str], bb_gone: bool) -> (Online, ByUrl) {
-        let dir = std::env::temp_dir().join(format!("agm-sync-{tag}-{}", std::process::id()));
-        if !dir.exists() {
-            fs::create_dir_all(&dir).unwrap();
-        }
+    fn two_phases(dir: &Path, bb: &[&str], bb_gone: bool) -> (Online, ByUrl) {
         fs::write(
             dir.join(crate::config::CONFIG_FILE),
             format!(
@@ -756,7 +754,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let online = Online::open(&dir).unwrap();
+        let online = Online::open(dir).unwrap();
         let mut files = BTreeMap::new();
         files.insert(
             "https://index.crates.io/config.json".to_string(),
@@ -784,7 +782,7 @@ mod tests {
         );
         let fetcher = ByUrl {
             files,
-            online: dir,
+            online: dir.to_path_buf(),
             calls: RefCell::new(Vec::new()),
         };
         (online, fetcher)
@@ -792,10 +790,8 @@ mod tests {
 
     #[test]
     fn a_sync_reads_all_metadata_then_fetches_subset_views_first_in_file_order() {
-        let _ = fs::remove_dir_all(
-            std::env::temp_dir().join(format!("agm-sync-phases-{}", std::process::id())),
-        );
-        let (online, fetcher) = two_phases("phases", &["1.0.0"], false);
+        let dir = TestDir::new("sync-phases");
+        let (online, fetcher) = two_phases(&dir, &["1.0.0"], false);
         assert_eq!(online.config.order, ["tools", "zz", "ab"]);
         let report = run(&online, &fetcher).unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -825,21 +821,18 @@ mod tests {
             "{:?}",
             report.notes
         );
-        let _ = fs::remove_dir_all(&online.dir);
     }
 
     #[test]
     fn a_listed_file_gone_in_the_data_phase_fails_its_view_only() {
-        let _ = fs::remove_dir_all(
-            std::env::temp_dir().join(format!("agm-sync-moved-{}", std::process::id())),
-        );
-        let (online, fetcher) = two_phases("moved", &["1.0.0"], false);
+        let dir = TestDir::new("sync-moved");
+        let (online, fetcher) = two_phases(&dir, &["1.0.0"], false);
         run(&online, &fetcher).unwrap();
         let before = fs::read(online.selection_path("ab")).unwrap();
         drop(online);
         // Upstream publishes bb 1.0.1 in its index, then drops the file
         // before the data phase asks for it.
-        let (online, fetcher) = two_phases("moved", &["1.0.0", "1.0.1"], true);
+        let (online, fetcher) = two_phases(&dir, &["1.0.0", "1.0.1"], true);
         let report = run(&online, &fetcher).unwrap();
         assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
         let (gone, _, _) = crate_file("bb", "1.0.1");
@@ -863,7 +856,6 @@ mod tests {
             fetcher.calls.borrow().iter().any(|(url, _)| url == URL),
             "tools synced"
         );
-        let _ = fs::remove_dir_all(&online.dir);
     }
 
     /// What a [`Slow`] upstream saw: requests in flight per host, the most
@@ -920,10 +912,7 @@ mod tests {
     /// `limit` requests at once per host: what the slow upstream saw, and
     /// the fetch index, the selection and the snapshot root written.
     fn sync_with_limit(limit: usize) -> (Seen, Vec<u8>, Vec<u8>, Hash) {
-        let dir =
-            std::env::temp_dir().join(format!("agm-sync-limit-{limit}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new(&format!("sync-limit-{limit}"));
         fs::write(
             dir.join(crate::config::CONFIG_FILE),
             format!(
@@ -975,7 +964,6 @@ mod tests {
         let index = fs::read(dir.join("fetch-index/zz.json")).unwrap();
         let selection = fs::read(online.selection_path("zz")).unwrap();
         drop(online);
-        let _ = fs::remove_dir_all(&dir);
         let seen = std::mem::take(&mut *seen.lock().unwrap());
         (seen, index, selection, root)
     }
@@ -1136,9 +1124,7 @@ mod tests {
         // and no lockfiles there is nothing to fetch, and the selection is
         // saved empty rather than the repository being skipped. The db
         // dump is asked for first; its absence is only a note (A7).
-        let dir = std::env::temp_dir().join(format!("agm-sync-cargo-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("sync-cargo");
         fs::write(
             dir.join(crate::config::CONFIG_FILE),
             "[repository.crates-io]\nkind = \"cargo\"\n",
@@ -1168,12 +1154,11 @@ mod tests {
         );
         let selection = fs::read_to_string(online.selection_path("crates-io")).unwrap();
         assert!(selection.contains("\"crates\":[]"), "{selection}");
-        let _ = fs::remove_dir_all(&online.dir);
     }
 
     #[test]
     fn an_interrupted_download_resumes_where_it_stopped() {
-        let online = online("resume");
+        let (_dir, online) = online("resume");
         let whole = body();
         let mut first = answer(200, Some("\"v1\""), None, &whole);
         first.2 = Some(1000);
@@ -1196,12 +1181,11 @@ mod tests {
         assert_eq!(resumed.if_range.as_deref(), Some("\"v1\""));
         assert_eq!(online.store.get(&Hash::of(&whole)).unwrap(), Some(whole));
         assert_eq!(partial_files(&online), 0);
-        let _ = fs::remove_dir_all(&online.dir);
     }
 
     #[test]
     fn a_changed_object_starts_over() {
-        let online = online("changed");
+        let (_dir, online) = online("changed");
         let old = body();
         let new: Vec<u8> = old.iter().map(|byte| byte ^ 0x5a).collect();
         let mut first = answer(200, Some("\"v1\""), None, &old);
@@ -1224,12 +1208,11 @@ mod tests {
         assert_eq!(offsets, [0, 1000, 0]);
         assert_eq!(online.store.get(&Hash::of(&new)).unwrap(), Some(new));
         assert!(!online.store.contains(&Hash::of(&old)).unwrap());
-        let _ = fs::remove_dir_all(&online.dir);
     }
 
     #[test]
     fn a_download_without_a_validator_is_not_resumed() {
-        let online = online("no-validator");
+        let (_dir, online) = online("no-validator");
         let whole = body();
         // A weak `ETag` promises nothing about bytes.
         let mut first = answer(200, Some("W/\"v1\""), None, &whole);
@@ -1240,7 +1223,6 @@ mod tests {
         assert_eq!(report.fetched, 1, "{:?}", report.failed);
         assert_eq!(fetcher.calls.borrow()[1].range_from, 0);
         assert_eq!(online.store.get(&Hash::of(&whole)).unwrap(), Some(whole));
-        let _ = fs::remove_dir_all(&online.dir);
     }
 
     /// A kind no configuration has (R59), with its fake upstream: the
@@ -1406,7 +1388,7 @@ mod tests {
 
     #[test]
     fn a_new_kind_is_one_adapter_and_one_arm() {
-        let online = online("listed");
+        let (_dir, online) = online("listed");
         // The file names are their own content, so the plan knows them.
         let mut files: BTreeMap<String, Vec<u8>> = ["a", "b"]
             .into_iter()
@@ -1475,6 +1457,5 @@ mod tests {
             let history = online.store.snapshots(id).unwrap().expect(id);
             assert_eq!(history.latest().unwrap().seq, 1, "{id}");
         }
-        let _ = fs::remove_dir_all(&online.dir);
     }
 }

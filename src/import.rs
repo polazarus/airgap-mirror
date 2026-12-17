@@ -1017,12 +1017,10 @@ mod tests {
     const PAYLOAD: &[u8] = b"crate bytes";
     const INDEX: &[u8] = b"Package: serde\nVersion: 1.0.210\n";
 
-    /// A temporary directory of the test, cleaned first.
-    fn temp_dir(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("agm-cli-import-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+    /// A temporary directory of the test, cleaned first and not made,
+    /// removed with the guard.
+    fn temp_dir(name: &str) -> agm_testutil::TestDir {
+        agm_testutil::TestDir::unmade(&format!("cli-import-{name}"))
     }
 
     /// A byte length as a `u64`.
@@ -1166,7 +1164,6 @@ mod tests {
         let incoming = site.join(super::STAGING_DIR).join("incoming");
         let left = fs::read_dir(&incoming).map_or(0, Iterator::count);
         assert_eq!(left, 0, "temporary files left in {}", incoming.display());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1199,7 +1196,6 @@ mod tests {
         assert!(report.ignored > 0, "the altered entry is ignored");
         let incoming = staging.join("incoming");
         assert_eq!(fs::read_dir(&incoming).map_or(0, Iterator::count), 0);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Import `volume` into a fresh site and check that its one transition
@@ -1232,7 +1228,6 @@ mod tests {
         assert_eq!(built.manifest.archives, Vec::<String>::new());
         assert_eq!(built.manifest.meta[0].file, "meta");
         imports_whole(&built.path, &dir.join("site"), payload);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1261,7 +1256,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(state.missing, vec![payload]);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1313,7 +1307,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(state.missing, vec![payload]);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1342,7 +1335,6 @@ mod tests {
         let meta = built.path.join(&built.manifest.meta[0].file);
         fs::rename(&meta, built.path.join("meta").join("renamed.bin")).unwrap();
         imports_whole(&built.path, &dir.join("site"), payload);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1448,8 +1440,6 @@ mod tests {
         );
         let verification = without.verify().expect("verify the store");
         assert!(verification.ok(), "{:?}", verification.problems);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// One volume with a seed of each of two cargo views of the upstream
@@ -1587,7 +1577,6 @@ mod tests {
             "{:?}",
             report.notes
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1605,7 +1594,6 @@ mod tests {
             .expect("read the state")
             .expect("the repository has a state");
         assert_eq!(state.live, Some(root));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1623,7 +1611,6 @@ mod tests {
         let error = run(&volume, &site, true).expect_err("refused");
         assert!(error.contains("volume.json"), "{error}");
         assert!(!error.starts_with("bad-signature"), "{error}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Assert that importing `volume` into `site` is refused with `code`,
@@ -1651,7 +1638,6 @@ mod tests {
         let site = dir.join("site");
         crate::test_signing::trust(&site);
         assert_refused(&built.path, &site, "bad-signature");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1693,7 +1679,6 @@ mod tests {
             signers.contains(&crate::test_signing::key().fingerprint()),
             "{signers}"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1705,7 +1690,6 @@ mod tests {
         let site = dir.join("site");
         crate::test_signing::trust_only(&site, &other);
         assert_refused(&built.path, &site, "untrusted-signer");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1724,7 +1708,6 @@ mod tests {
             error.starts_with("bad-signature: ") || error.starts_with("untrusted-signer: "),
             "{error}"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1739,7 +1722,6 @@ mod tests {
         fs::write(site.join(NEWEST_SIGNATURE_FILE), format!("{newest}\n"))
             .expect("record a newer signature");
         assert_refused(&built.path, &site, "signature-too-old");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1762,7 +1744,6 @@ mod tests {
         fs::write(site.join(NEWEST_SIGNATURE_FILE), format!("{later}\n")).expect("write");
         run(&built.path, &site, true).expect("import again");
         assert_eq!(read(&site), later);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1770,6 +1751,5 @@ mod tests {
         let dir = temp_dir("no-trust");
         let (built, _root, _payload) = exported(&dir);
         assert_refused(&built.path, &dir.join("site"), "untrusted-signer");
-        let _ = fs::remove_dir_all(&dir);
     }
 }
