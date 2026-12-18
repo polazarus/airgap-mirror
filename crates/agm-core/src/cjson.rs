@@ -22,6 +22,9 @@
 //! to an [`ItemSink`] as they are parsed, so such a list never exists as a
 //! tree (check C5).
 
+mod typed;
+pub use typed::{Formatter, Int53, to_string, to_vec, to_writer, unique_map};
+
 use std::fmt;
 
 /// The JSON tree this module reads and writes.
@@ -52,6 +55,10 @@ pub enum Error {
     TooDeep,
     /// An [`ItemSink`] refused an item; the sink holds the reason.
     Rejected,
+    /// A serde type could not be written as CJSON ([`to_writer`]): a
+    /// float, a negative or too large integer, keys out of order, or the
+    /// writer failed.
+    Serialize(String),
 }
 
 /// One step into a document: an object key or an array index.
@@ -91,6 +98,7 @@ impl fmt::Display for Error {
             Error::Syntax { at, message } => write!(f, "invalid JSON at byte {at}: {message}"),
             Error::TooDeep => write!(f, "JSON nests deeper than {MAX_DEPTH} levels"),
             Error::Rejected => write!(f, "an item was rejected"),
+            Error::Serialize(what) => write!(f, "not written as CJSON: {what}"),
         }
     }
 }

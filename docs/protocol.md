@@ -55,12 +55,15 @@ There are several offline sites, and **the protocol carries no site identity**, 
   - In text: 64 lowercase hex characters.
 - **Integers in binary formats:** unsigned, big-endian (`u8`, `u16`, `u32`, `u64`).
 - **Timestamps:** RFC 3339 UTC with second precision in the `Z` form, e.g. `2026-12-08T19:47:50Z`. Offsets such as `+00:00` are not used, so a timestamp is always exactly 20 characters.
-- **Canonical JSON (CJSON):** used wherever bytes are hashed. It is the subset of RFC 8785 (JCS) below:
+- **Canonical JSON (CJSON):** used wherever bytes are hashed, and by every JSON document of this protocol:
   - UTF-8;
-  - object keys sorted by their UTF-16 code units (JCS); all keys are ASCII here, so this is plain byte order;
+  - **an object's fields in the order its format lists them**: each format below gives its fields in order, in its example and its table, and an optional field that is absent leaves the others in that order. A format lists its small fields first and its long lists last, so a reader knows what a list belongs to before the list begins (decision 43);
+  - **a map's keys sorted by their UTF-8 bytes**: a map is an object whose keys are data, not fields (a repository id in `report.json`'s `repositories`, a group name in `trust/groups.json`); each format says which of its objects are maps;
   - no insignificant whitespace;
   - no floating-point numbers; integers only, in `[0, 2^53)`;
-  - strings escaped as JCS specifies.
+  - strings escaped as RFC 8785 (JCS) specifies: `\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`, other control characters as `\u00xx` in lower case, nothing else escaped.
+
+  CJSON is therefore not JCS: the field order comes from the format, not from sorting, and only the agm writer of a format makes its canonical form. Nothing needs another: every hash and signature is over the bytes as written, and a reader accepts the fields in any order (still strictly, below). The `tid` (§4.2.2) is the hash of the transition object's own bytes, as `volume.json` holds them.
 - **Format tags:**
   - Every JSON document has a top-level field `"agm": "<kind>/<major>"`.
   - Every binary format starts with a 4-byte magic and a `u8` major version.
@@ -125,7 +128,9 @@ A root is a CJSON blob:
 | `tree` | the top tree node |
 | `files`, `bytes` | totals over all leaves; checked at activation |
 
-A repository that is a **view** of an upstream (decision 38) names it, in `snapshot/2`: the same document with two more fields.
+The fields come in the example's order (§1).
+
+A repository that is a **view** of an upstream (decision 38) names it, in `snapshot/2`: the same document with two more fields, after `kind`.
 
 | Field | Meaning |
 |---|---|
@@ -332,6 +337,8 @@ It leaves the air gap only on outbound media, preferably write-once, as the only
 }
 ```
 
+The fields come in the example's order (§1), and so do those of each entry: an import's `bundle`, `volume`, `result`, `errors`; a pending volume's `bundle`, `volume`, `reason`; a held repository's `repository`, `reason`; a wish's `url`, `hits`. `repositories` is a map, by repository id, of `seq`, `root`; `formats`, `repair` and `scan` are objects whose fields are as shown.
+
 | Field | Rules |
 |---|---|
 | `created` | offline clock. Informative only. |
@@ -475,6 +482,10 @@ Every path in a volume, including an extraction directory prefix of up to 40 cha
   "volume": 1,
   "volumes": 3,
   "created": "2026-12-08T19:47:50Z",
+  "meta": [ { "file": "meta/0001.zip", "blobs": 4211, "bytes": 31457280, "max_blob": 52428800 } ],
+  "archives": [ "payload/0001.zip", "payload/0002.zip" ],
+  "trust": [],
+  "totals": { "blobs": 51234, "bytes": 987654321 },
   "transitions": [
     {
       "repository": "crates-top5000",
@@ -504,13 +515,17 @@ Every path in a volume, including an extraction directory prefix of up to 40 cha
         }
       ]
     }
-  ],
-  "meta": [ { "file": "meta/0001.zip", "blobs": 4211, "bytes": 31457280, "max_blob": 52428800 } ],
-  "archives": [ "payload/0001.zip", "payload/0002.zip" ],
-  "trust": [],
-  "totals": { "blobs": 51234, "bytes": 987654321 }
+  ]
 }
 ```
+
+The fields come in the example's order (§1): `transitions` last, and in each transition `files` last. In order:
+- the document: `agm`, `bundle`, `volume`, `volumes`, `created`, `meta`, `archives`, `trust`, `totals`, `transitions`;
+- a transition: `repository`, `bases`, `result`, `keep`, `needs`, `files`;
+- a base or a result: `seq`, `root`; an entry of `needs`: `bundle`, `volume`;
+- a file: `kind`, `path`, `sha256`, `size`, then for `git` `repo`, `prerequisites`, `tips`;
+- an entry of `meta`: `file`, `blobs`, `bytes`, `max_blob`; `totals`: `blobs`, `bytes`;
+- a statement of `trust`: as §9.3.
 
 | Field | Rules |
 |---|---|
@@ -823,6 +838,8 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
   { "agm": "trust-groups/1", "groups": { "build": ["<fp>", "<fp>"], "security": ["<fp>"] } }
   ```
 
+  `groups` is a map by group name (§1).
+
 - **Policy file:** `trust/policy.json`:
 
   ```json
@@ -835,6 +852,7 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
   }
   ```
 
+  - The fields come in the example's order (§1); a clause's are `group`, `signers`, `algorithms`.
   - A **clause** `{ group?, signers, algorithms }` is satisfied when at least `signers` **distinct** trusted signers (from `group`, if given) each have a valid signature over `volume.json` **for every algorithm** in `algorithms`. "Distinct" means distinct primary-key fingerprints.
   - An **`accept` entry** is satisfied when all of its clauses are. The volume is accepted if **any** `accept` entry is satisfied.
   - **A signer counts once per clause.** The same signer can satisfy two clauses only if it belongs to both groups. A deployment wanting strictly separate people uses disjoint groups.
@@ -853,6 +871,7 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
                 "revoked_at": null } ] }
   ```
 
+  - The fields come in the example's order (§1): `agm`, `epoch`, `keys`, and in a key `fingerprint`, `certificate`, `label`, `added_at`, `revoked_at`.
   - `epoch` is the current trust epoch of §9.3, a non-negative integer, `0` at bootstrap (§9.4). `keys` holds one entry per trusted signer, sorted by `fingerprint`, revoked ones included with `revoked_at` set; each entry's `fingerprint` must be the fingerprint of its `certificate`.
   - The certificates may live in this index, in `trust/signers/<fingerprint>.pgp`, or in both; where both exist they must agree, and the index is what names the signers.
   - Groups and the policy stay in their own documents, `trust/groups.json` and `trust/policy.json`; the index carries neither.
@@ -880,7 +899,7 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
   }
   ```
 
-- `sigs` holds signatures over CJSON `{"agm":"trust-statement/1","epoch":…,"action":…,"fingerprint":…,"groups":…,"policy":…}`, with only the fields the action uses.
+- `sigs` holds signatures over CJSON `{"agm":"trust-statement/1","epoch":…,"action":…,"fingerprint":…,"groups":…,"policy":…}`, with only the fields the action uses, in that order. A statement's own fields come in the example's order: `epoch`, `action`, `cert`, `groups`, `policy`, `sigs` (§1).
 - **Epochs prevent replay.** The offline trust store has an epoch, `0` at bootstrap (§9.4). A statement applies only if its `epoch` is exactly the current epoch + 1, which then becomes current.
   - Statements with an epoch at or below the current one are already applied, and are skipped. Replaying an old statement, e.g. a `set-groups` that still listed a since-removed signer, therefore does nothing.
   - Every volume carries **every** statement since epoch 1. They are small, and a site that missed volumes catches up from any later one.

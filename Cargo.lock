@@ -72,6 +72,7 @@ dependencies = [
  "agm-testutil",
  "jiff",
  "redb",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
 ]

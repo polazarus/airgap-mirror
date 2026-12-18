@@ -1,0 +1,8 @@
+# Iteration order must not depend on a hash seed: online outputs are
+# deterministic (AGENTS.md), and a document's maps come out in key order
+# (protocol §1, decision 43). A cache that is never iterated into an
+# output allows the lint where it is declared, with a reason.
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "random iteration order: use a BTreeMap (decision 43)" },
+    { path = "std::collections::HashSet", reason = "random iteration order: use a BTreeSet (decision 43)" },
+]

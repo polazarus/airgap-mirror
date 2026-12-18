@@ -10,6 +10,10 @@
 //! becomes the cold one and the previous cold generation is dropped. A hit
 //! in the cold generation moves the node back to the hot one, so a node in
 //! steady use is never evicted.
+#![allow(
+    clippy::disallowed_types,
+    reason = "a lookup cache, never iterated into an output: its order is never seen"
+)]
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
