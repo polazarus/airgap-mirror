@@ -1,12 +1,8 @@
 //! Snapshot roots (protocol §3.1).
 //!
 //! A root is a CJSON blob that names one snapshot of one repository. Its
-//! hash is the snapshot id, so the encoding is fixed: field set, key
-//! order (CJSON sorts them), and value ranges.
-
-use std::collections::BTreeSet;
-
-use serde_json::{Map, Value};
+//! hash is the snapshot id, so the encoding is fixed: field set, field
+//! order (protocol §3.1's), and value ranges.
 
 use crate::cjson;
 use crate::store::Hash;
@@ -127,6 +123,9 @@ pub enum Error {
     Cjson(cjson::Error),
     /// The top level is not an object.
     NotAnObject,
+    /// The document does not read as a root: its syntax, a field of the
+    /// wrong type or unknown, with `serde_json`'s line and column.
+    Parse(String),
     /// A required field is missing.
     Missing(&'static str),
     /// A field that the protocol does not define.
@@ -159,6 +158,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Cjson(e) => write!(f, "invalid CJSON: {e}"),
             Error::NotAnObject => write!(f, "a root must be a JSON object"),
+            Error::Parse(message) => write!(f, "{message}"),
             Error::Missing(field) => write!(f, "missing field {field:?}"),
             Error::UnknownField(field) => write!(f, "unknown field {field:?}"),
             Error::WrongType(field) => write!(f, "field {field:?} has the wrong type"),
@@ -187,20 +187,72 @@ impl From<cjson::Error> for Error {
     }
 }
 
-const VIEW_FIELDS: [&str; 2] = ["suites", "upstream"];
+/// A root as read: every field optional, so a missing one is
+/// [`Error::Missing`], and checked as it is converted (decision 43).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RootIn {
+    #[serde(default, deserialize_with = "cjson::some")]
+    agm: Option<String>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    repository: Option<String>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    kind: Option<String>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    upstream: Option<String>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    suites: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    seq: Option<cjson::Int53>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    created: Option<String>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    upstream_point: Option<String>,
+    /// Present, `null` or a hash.
+    #[serde(default, deserialize_with = "cjson::nullable")]
+    #[allow(
+        clippy::option_option,
+        reason = "absent (refused), null (the first snapshot) and a hash are three cases"
+    )]
+    parent: Option<Option<Hash>>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    tree: Option<Hash>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    files: Option<cjson::Int53>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    bytes: Option<cjson::Int53>,
+}
 
-const FIELDS: [&str; 10] = [
-    "agm",
-    "repository",
-    "kind",
-    "seq",
-    "created",
-    "upstream_point",
-    "parent",
-    "tree",
-    "files",
-    "bytes",
-];
+impl serde::Serialize for Root {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let mut out = serializer.serialize_struct("Root", 12)?;
+        out.serialize_field(
+            "agm",
+            if self.view.is_some() {
+                FORMAT_VIEW
+            } else {
+                FORMAT
+            },
+        )?;
+        out.serialize_field("repository", &self.repository)?;
+        out.serialize_field("kind", self.kind.as_str())?;
+        if let Some(view) = &self.view {
+            out.serialize_field("upstream", &view.upstream)?;
+            if self.kind == Kind::Apt {
+                out.serialize_field("suites", &view.suites)?;
+            }
+        }
+        out.serialize_field("seq", &self.seq)?;
+        out.serialize_field("created", &self.created)?;
+        out.serialize_field("upstream_point", &self.upstream_point)?;
+        out.serialize_field("parent", &self.parent)?;
+        out.serialize_field("tree", &self.tree)?;
+        out.serialize_field("files", &self.files)?;
+        out.serialize_field("bytes", &self.bytes)?;
+        out.end()
+    }
+}
 
 impl Root {
     /// Serialise the root as CJSON (protocol §3.1).
@@ -210,47 +262,7 @@ impl Root {
     /// the value.
     pub fn to_cjson(&self) -> Result<String, Error> {
         self.validate()?;
-        let mut object = Map::new();
-        let format = if self.view.is_some() {
-            FORMAT_VIEW
-        } else {
-            FORMAT
-        };
-        object.insert("agm".to_string(), Value::String(format.to_string()));
-        if let Some(view) = &self.view {
-            object.insert("upstream".to_string(), Value::String(view.upstream.clone()));
-            if self.kind == Kind::Apt {
-                object.insert(
-                    "suites".to_string(),
-                    Value::Array(view.suites.iter().cloned().map(Value::String).collect()),
-                );
-            }
-        }
-        object.insert(
-            "repository".to_string(),
-            Value::String(self.repository.clone()),
-        );
-        object.insert(
-            "kind".to_string(),
-            Value::String(self.kind.as_str().to_string()),
-        );
-        object.insert("seq".to_string(), Value::from(self.seq));
-        object.insert("created".to_string(), Value::String(self.created.clone()));
-        object.insert(
-            "upstream_point".to_string(),
-            Value::String(self.upstream_point.clone()),
-        );
-        object.insert(
-            "parent".to_string(),
-            match &self.parent {
-                Some(hash) => Value::String(hash.to_hex()),
-                None => Value::Null,
-            },
-        );
-        object.insert("tree".to_string(), Value::String(self.tree.to_hex()));
-        object.insert("files".to_string(), Value::from(self.files));
-        object.insert("bytes".to_string(), Value::from(self.bytes));
-        Ok(cjson::to_cjson(&Value::Object(object))?)
+        Ok(cjson::to_string(self)?)
     }
 
     /// The snapshot id: the hash of the canonical bytes.
@@ -268,54 +280,63 @@ impl Root {
     /// Returns an error for unknown or missing fields, wrong types, an
     /// unknown format tag or kind, invalid ranges, and CJSON violations.
     pub fn from_cjson(text: &str) -> Result<Self, Error> {
-        let value = cjson::from_cjson(text)?;
-        let Value::Object(object) = value else {
-            return Err(Error::NotAnObject);
-        };
-        let format = string(&object, "agm")?;
+        let input: RootIn =
+            cjson::from_reader(text.as_bytes()).map_err(|error| Error::Parse(error.to_string()))?;
+        let format = input.agm.ok_or(Error::Missing("agm"))?;
         let has_view = match format.as_str() {
             FORMAT => false,
             FORMAT_VIEW => true,
             _ => return Err(Error::BadFormat(format)),
         };
-        let mut known: BTreeSet<&str> = FIELDS.into_iter().collect();
-        if has_view {
-            known.extend(VIEW_FIELDS);
+        if !has_view {
+            if input.upstream.is_some() {
+                return Err(Error::UnknownField("upstream".to_string()));
+            }
+            if input.suites.is_some() {
+                return Err(Error::UnknownField("suites".to_string()));
+            }
         }
-        if let Some(field) = object.keys().find(|key| !known.contains(key.as_str())) {
-            return Err(Error::UnknownField(field.clone()));
-        }
-        let repository = string(&object, "repository")?;
+        let repository = input.repository.ok_or(Error::Missing("repository"))?;
         if !is_repository_id(&repository) {
             return Err(Error::BadRepository(repository));
         }
-        let kind_text = string(&object, "kind")?;
+        let kind_text = input.kind.ok_or(Error::Missing("kind"))?;
         let kind = Kind::parse(&kind_text).ok_or(Error::UnknownKind(kind_text))?;
-        let seq = integer(&object, "seq")?;
+        let seq = input.seq.ok_or(Error::Missing("seq"))?.get();
         if seq == 0 {
             return Err(Error::BadSeq);
         }
-        let created = string(&object, "created")?;
+        let created = input.created.ok_or(Error::Missing("created"))?;
         if !is_rfc3339_utc(&created) {
             return Err(Error::BadTimestamp(created));
         }
-        let upstream_point = string(&object, "upstream_point")?;
+        let upstream_point = input
+            .upstream_point
+            .ok_or(Error::Missing("upstream_point"))?;
         if !is_upstream_point(&upstream_point) {
             return Err(Error::BadUpstreamPoint(upstream_point));
         }
-        let parent = match object.get("parent") {
-            Some(Value::Null) => None,
-            Some(Value::String(text)) => {
-                Some(Hash::from_hex(text).map_err(|_| Error::BadHash("parent", text.clone()))?)
-            }
-            Some(_) => return Err(Error::WrongType("parent")),
-            None => return Err(Error::Missing("parent")),
-        };
+        let parent = input.parent.ok_or(Error::Missing("parent"))?;
         if parent.is_some() != (seq > 1) {
             return Err(Error::BadParent);
         }
-        let tree_text = string(&object, "tree")?;
-        let tree = Hash::from_hex(&tree_text).map_err(|_| Error::BadHash("tree", tree_text))?;
+        let view = if has_view {
+            let upstream = input.upstream.ok_or(Error::Missing("upstream"))?;
+            let suites = match input.suites {
+                None if kind == Kind::Apt => return Err(Error::Missing("suites")),
+                None => Vec::new(),
+                Some(_) if kind != Kind::Apt => {
+                    return Err(Error::BadView(format!(
+                        "suites in a {} root",
+                        kind.as_str()
+                    )));
+                }
+                Some(suites) => suites,
+            };
+            Some(View { upstream, suites })
+        } else {
+            None
+        };
         let root = Self {
             repository,
             kind,
@@ -323,14 +344,10 @@ impl Root {
             created,
             upstream_point,
             parent,
-            tree,
-            files: integer(&object, "files")?,
-            bytes: integer(&object, "bytes")?,
-            view: if has_view {
-                Some(view(&object, kind)?)
-            } else {
-                None
-            },
+            tree: input.tree.ok_or(Error::Missing("tree"))?,
+            files: input.files.ok_or(Error::Missing("files"))?.get(),
+            bytes: input.bytes.ok_or(Error::Missing("bytes"))?.get(),
+            view,
         };
         root.validate()?;
         Ok(root)
@@ -402,30 +419,6 @@ impl Root {
     }
 }
 
-/// The `upstream` and `suites` fields of a `snapshot/2` root.
-fn view(object: &Map<String, Value>, kind: Kind) -> Result<View, Error> {
-    let upstream = string(object, "upstream")?;
-    let suites = match object.get("suites") {
-        None if kind == Kind::Apt => return Err(Error::Missing("suites")),
-        None => Vec::new(),
-        Some(_) if kind != Kind::Apt => {
-            return Err(Error::BadView(format!(
-                "suites in a {} root",
-                kind.as_str()
-            )));
-        }
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| match item {
-                Value::String(text) => Ok(text.clone()),
-                _ => Err(Error::WrongType("suites")),
-            })
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err(Error::WrongType("suites")),
-    };
-    Ok(View { upstream, suites })
-}
-
 /// Whether `view` is valid for a root of `kind`: an upstream id, and for
 /// apt one to [`MAX_SUITES`] suites, sorted and distinct, each 1 to
 /// [`MAX_SUITE`] printable ASCII characters without a space.
@@ -461,22 +454,6 @@ fn check_view(view: &View, kind: Kind) -> Result<(), Error> {
         return Err(Error::BadView("suites not sorted and distinct".to_string()));
     }
     Ok(())
-}
-
-fn string(object: &Map<String, Value>, field: &'static str) -> Result<String, Error> {
-    match object.get(field) {
-        Some(Value::String(text)) => Ok(text.clone()),
-        Some(_) => Err(Error::WrongType(field)),
-        None => Err(Error::Missing(field)),
-    }
-}
-
-fn integer(object: &Map<String, Value>, field: &'static str) -> Result<u64, Error> {
-    match object.get(field) {
-        Some(Value::Number(number)) => number.as_u64().ok_or(Error::WrongType(field)),
-        Some(_) => Err(Error::WrongType(field)),
-        None => Err(Error::Missing(field)),
-    }
 }
 
 /// Whether `text` is a valid repository id (protocol §1):
@@ -552,10 +529,17 @@ mod tests {
         let text = root.to_cjson().unwrap();
         assert_eq!(Root::from_cjson(&text).unwrap(), root);
         assert_eq!(root.id().unwrap(), Hash::of(text.as_bytes()));
-        // The document is CJSON: keys sorted, no whitespace.
-        assert!(text.starts_with(r#"{"agm":"snapshot/1","bytes":"#));
-        assert!(!text.contains(", "));
-        assert!(!text.contains('\n'));
+        // The bytes, in the order protocol §3.1 declares.
+        assert_eq!(
+            text,
+            concat!(
+                r#"{"agm":"snapshot/1","repository":"crates-top5000","kind":"cargo","seq":42,"#,
+                r#""created":"2026-12-08T19:47:50Z","upstream_point":"db-dump 2026-12-08","#,
+                r#""parent":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","#,
+                r#""tree":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","#,
+                r#""files":1834211,"bytes":212345678901}"#
+            )
+        );
     }
 
     fn apt_view(repository: &str, suites: &[&str]) -> Root {
@@ -579,16 +563,11 @@ mod tests {
         // Sorted bytewise: `debian-security` before `debian/`.
         let root = apt_view("debian-13", &[SECURITY, TRIXIE]);
         let text = root.to_cjson().unwrap();
+        // `upstream` and `suites` come after `kind` (protocol §3.1).
         assert!(
-            text.starts_with(r#"{"agm":"snapshot/2","bytes":"#),
-            "{text}"
-        );
-        assert!(
-            text.contains(&format!(r#""suites":["{SECURITY}","{TRIXIE}"],"tree":"#)),
-            "{text}"
-        );
-        assert!(
-            text.contains(r#","upstream":"debian","upstream_point":"#),
+            text.starts_with(&format!(
+                r#"{{"agm":"snapshot/2","repository":"debian-13","kind":"apt","upstream":"debian","suites":["{SECURITY}","{TRIXIE}"],"seq":42,"#
+            )),
             "{text}"
         );
         assert_eq!(Root::from_cjson(&text).unwrap(), root);
@@ -700,7 +679,7 @@ mod tests {
         let with_extra = text.replace(r#""seq":42,"#, r#""seq":42,"extra":1,"#);
         assert!(matches!(
             Root::from_cjson(&with_extra),
-            Err(Error::UnknownField(field)) if field == "extra"
+            Err(Error::Parse(message)) if message.contains("unknown field `extra`")
         ));
         let without_files = text.replace(r#","files":1834211"#, "");
         assert!(matches!(
@@ -735,11 +714,11 @@ mod tests {
         let broken = text.replace(&hash(0xbb).to_hex(), &"Z".repeat(64));
         assert!(matches!(
             Root::from_cjson(&broken),
-            Err(Error::BadHash(_, _))
+            Err(Error::Parse(message)) if message.contains("is not a hash")
         ));
         // A float, which CJSON forbids.
         let broken = text.replace(r#""bytes":212345678901"#, r#""bytes":1.5"#);
-        assert!(matches!(Root::from_cjson(&broken), Err(Error::Cjson(_))));
+        assert!(matches!(Root::from_cjson(&broken), Err(Error::Parse(_))));
         // An unknown format tag.
         let broken = text.replace("snapshot/1", "snapshot/3");
         assert!(matches!(

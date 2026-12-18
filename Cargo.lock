@@ -109,6 +109,7 @@ dependencies = [
  "agm-src-cargo",
  "agm-testutil",
  "jiff",
+ "serde",
  "serde_json",
 ]
 

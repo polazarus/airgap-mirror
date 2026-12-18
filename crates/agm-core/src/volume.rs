@@ -11,7 +11,6 @@
 
 use serde::ser::SerializeStruct as _;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
 use crate::cjson;
 use crate::root::is_rfc3339_utc;
@@ -45,7 +44,7 @@ pub struct Volume {
     /// The transport archives as written, for information.
     pub archives: Vec<String>,
     /// Key-transition statements (protocol §9.3), usually empty.
-    pub trust: Vec<Value>,
+    pub trust: Vec<crate::trust::StatementDoc>,
     /// Figures for this volume.
     pub totals: Totals,
 }
@@ -75,7 +74,7 @@ pub struct Transition {
 #[serde(deny_unknown_fields)]
 pub struct Base {
     /// The snapshot's sequence number.
-    #[serde(deserialize_with = "int53")]
+    #[serde(deserialize_with = "cjson::int53")]
     pub seq: u64,
     /// Its root id.
     pub root: Hash,
@@ -140,13 +139,13 @@ pub struct MetaArchive {
     /// Its path, e.g. `meta/0001.zip`.
     pub file: String,
     /// How many structural blobs it holds.
-    #[serde(deserialize_with = "int53")]
+    #[serde(deserialize_with = "cjson::int53")]
     pub blobs: u64,
     /// The total uncompressed size.
-    #[serde(deserialize_with = "int53")]
+    #[serde(deserialize_with = "cjson::int53")]
     pub bytes: u64,
     /// The largest structural blob in it.
-    #[serde(deserialize_with = "int53")]
+    #[serde(deserialize_with = "cjson::int53")]
     pub max_blob: u64,
 }
 
@@ -155,16 +154,11 @@ pub struct MetaArchive {
 #[serde(deny_unknown_fields)]
 pub struct Totals {
     /// The number of blobs.
-    #[serde(deserialize_with = "int53")]
+    #[serde(deserialize_with = "cjson::int53")]
     pub blobs: u64,
     /// Their total size.
-    #[serde(deserialize_with = "int53")]
+    #[serde(deserialize_with = "cjson::int53")]
     pub bytes: u64,
-}
-
-/// An integer field of a document: in `[0, 2^53)` (protocol §1).
-fn int53<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    cjson::Int53::deserialize(deserializer).map(cjson::Int53::get)
 }
 
 /// `volume.json` as read, before [`Volume::validate`].
@@ -178,7 +172,7 @@ struct VolumeIn {
     created: String,
     meta: Vec<MetaArchive>,
     archives: Vec<String>,
-    trust: Vec<Value>,
+    trust: Vec<crate::trust::StatementDoc>,
     totals: Totals,
     transitions: Vec<Transition>,
 }
@@ -231,7 +225,7 @@ struct FileIn {
     kind: FileKind,
     path: String,
     sha256: Hash,
-    #[serde(deserialize_with = "int53")]
+    #[serde(deserialize_with = "cjson::int53")]
     size: u64,
     #[serde(default, deserialize_with = "cjson::some")]
     repo: Option<String>,
@@ -357,16 +351,6 @@ impl From<cjson::Error> for Error {
     }
 }
 
-const FILE_FIELDS: [&str; 7] = [
-    "kind",
-    "path",
-    "sha256",
-    "size",
-    "repo",
-    "prerequisites",
-    "tips",
-];
-
 pub(crate) fn field(path: &str, what: &'static str) -> Error {
     Error::Field {
         path: path.to_string(),
@@ -452,65 +436,6 @@ impl Volume {
             }
         }
         Ok(())
-    }
-}
-
-/// Write `files` as a CJSON array, one file at a time.
-pub(crate) fn write_files(files: &[File], out: &mut String) -> Result<(), cjson::Error> {
-    out.push('[');
-    for (j, file) in files.iter().enumerate() {
-        if j > 0 {
-            out.push(',');
-        }
-        out.push_str(&cjson::to_cjson(&file.to_value())?);
-    }
-    out.push(']');
-    Ok(())
-}
-
-/// Takes the files of `transitions[i].files` as they are parsed, in a
-/// volume or a history.
-#[derive(Default)]
-pub(crate) struct FileSink {
-    /// The files of each transition, by its index.
-    pub(crate) files: std::collections::BTreeMap<usize, Vec<File>>,
-    /// Why a file was refused.
-    pub(crate) error: Option<Error>,
-}
-
-impl cjson::ItemSink for FileSink {
-    fn takes(&self, path: &[cjson::Step]) -> bool {
-        match path {
-            [
-                cjson::Step::Key(transitions),
-                cjson::Step::Index(_),
-                cjson::Step::Key(files),
-            ] => transitions == "transitions" && files == "files",
-            // A record stored on its own (protocol §4.0) has its `files`
-            // at the top level.
-            [cjson::Step::Key(files)] => files == "files",
-            _ => false,
-        }
-    }
-
-    fn item(&mut self, path: &[cjson::Step], value: Value) -> bool {
-        let (index, where_) = match path {
-            [_, cjson::Step::Index(i), _, cjson::Step::Index(j)] => {
-                (*i, format!("transitions[{i}].files[{j}]"))
-            }
-            [_, cjson::Step::Index(j)] => (0, format!("files[{j}]")),
-            _ => return true,
-        };
-        match File::from_value(&value, &where_) {
-            Ok(file) => {
-                self.files.entry(index).or_default().push(file);
-                true
-            }
-            Err(error) => {
-                self.error = Some(error);
-                false
-            }
-        }
     }
 }
 
@@ -713,117 +638,7 @@ pub fn compact_timestamp(rfc3339: &str) -> Option<String> {
     ))
 }
 
-impl Base {
-    /// The base as a JSON value (also used by the history document).
-    #[must_use]
-    pub(crate) fn to_value(self) -> Value {
-        let mut object = Map::new();
-        object.insert("seq".to_string(), Value::from(self.seq));
-        object.insert("root".to_string(), Value::String(self.root.to_hex()));
-        Value::Object(object)
-    }
-
-    pub(crate) fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
-        let Value::Object(object) = value else {
-            return Err(field(path, "expected an object"));
-        };
-        check_fields(object, &["seq", "root"], path)?;
-        let seq = integer(object, "seq", path)?;
-        let root_text = string(object, "root", path)?;
-        let root =
-            Hash::from_hex(&root_text).map_err(|_| invalid(&format!("{path}.root"), &root_text))?;
-        Ok(Self { seq, root })
-    }
-}
-
 impl File {
-    pub(crate) fn to_value(&self) -> Value {
-        let mut object = Map::new();
-        object.insert(
-            "kind".to_string(),
-            Value::String(self.kind.as_str().to_string()),
-        );
-        object.insert("path".to_string(), Value::String(self.path.clone()));
-        object.insert("sha256".to_string(), Value::String(self.sha256.to_hex()));
-        object.insert("size".to_string(), Value::from(self.size));
-        if self.kind == FileKind::Git {
-            object.insert(
-                "repo".to_string(),
-                Value::String(self.repo.clone().unwrap_or_default()),
-            );
-            object.insert(
-                "prerequisites".to_string(),
-                Value::Array(
-                    self.prerequisites
-                        .iter()
-                        .map(|id| Value::String(id.clone()))
-                        .collect(),
-                ),
-            );
-            object.insert(
-                "tips".to_string(),
-                Value::Array(
-                    self.tips
-                        .iter()
-                        .map(|id| Value::String(id.clone()))
-                        .collect(),
-                ),
-            );
-        }
-        Value::Object(object)
-    }
-
-    pub(crate) fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
-        let Value::Object(object) = value else {
-            return Err(field(path, "expected an object"));
-        };
-        check_fields(object, &FILE_FIELDS, path)?;
-        let kind = match string(object, "kind", path)?.as_str() {
-            "blob" => FileKind::Blob,
-            "git" => FileKind::Git,
-            other => return Err(invalid(&format!("{path}.kind"), other)),
-        };
-        let file_path = string(object, "path", path)?;
-        if !is_logical_path(&file_path) {
-            return Err(invalid(&format!("{path}.path"), file_path));
-        }
-        let sha256_text = string(object, "sha256", path)?;
-        let sha256 = Hash::from_hex(&sha256_text)
-            .map_err(|_| invalid(&format!("{path}.sha256"), &sha256_text))?;
-        let size = integer(object, "size", path)?;
-        let (repo, prerequisites, tips) = match kind {
-            FileKind::Blob => {
-                for extra in ["repo", "prerequisites", "tips"] {
-                    if object.contains_key(extra) {
-                        return Err(field(
-                            &format!("{path}.{extra}"),
-                            "only a git file has this field",
-                        ));
-                    }
-                }
-                (None, Vec::new(), Vec::new())
-            }
-            FileKind::Git => {
-                let repo = string(object, "repo", path)?;
-                if !is_printable(&repo, 200) {
-                    return Err(invalid(&format!("{path}.repo"), repo));
-                }
-                let prerequisites = object_ids(object, "prerequisites", path)?;
-                let tips = object_ids(object, "tips", path)?;
-                (Some(repo), prerequisites, tips)
-            }
-        };
-        Ok(Self {
-            kind,
-            path: file_path,
-            sha256,
-            size,
-            repo,
-            prerequisites,
-            tips,
-        })
-    }
-
     pub(crate) fn validate(&self, path: &str) -> Result<(), Error> {
         if !is_logical_path(&self.path) {
             return Err(invalid(&format!("{path}.path"), &self.path));
@@ -891,97 +706,6 @@ impl MetaArchive {
     }
 }
 
-pub(crate) fn check_fields(
-    object: &Map<String, Value>,
-    known: &[&str],
-    path: &str,
-) -> Result<(), Error> {
-    for key in object.keys() {
-        if !known.contains(&key.as_str()) {
-            let field_path = if path.is_empty() {
-                key.clone()
-            } else {
-                format!("{path}.{key}")
-            };
-            return Err(field(&field_path, "unknown field"));
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn string(
-    object: &Map<String, Value>,
-    field_name: &str,
-    path: &str,
-) -> Result<String, Error> {
-    let full = if path.is_empty() {
-        field_name.to_string()
-    } else {
-        format!("{path}.{field_name}")
-    };
-    match object.get(field_name) {
-        Some(Value::String(text)) => Ok(text.clone()),
-        Some(_) => Err(field(&full, "expected a string")),
-        None => Err(field(&full, "missing")),
-    }
-}
-
-pub(crate) fn integer(
-    object: &Map<String, Value>,
-    field_name: &str,
-    path: &str,
-) -> Result<u64, Error> {
-    let full = if path.is_empty() {
-        field_name.to_string()
-    } else {
-        format!("{path}.{field_name}")
-    };
-    match object.get(field_name) {
-        Some(Value::Number(number)) => number
-            .as_u64()
-            .ok_or_else(|| field(&full, "expected a non-negative integer")),
-        Some(_) => Err(field(&full, "expected an integer")),
-        None => Err(field(&full, "missing")),
-    }
-}
-
-pub(crate) fn array<'a>(
-    object: &'a Map<String, Value>,
-    field_name: &str,
-    path: &str,
-) -> Result<&'a Vec<Value>, Error> {
-    let full = if path.is_empty() {
-        field_name.to_string()
-    } else {
-        format!("{path}.{field_name}")
-    };
-    match object.get(field_name) {
-        Some(Value::Array(items)) => Ok(items),
-        Some(_) => Err(field(&full, "expected an array")),
-        None => Err(field(&full, "missing")),
-    }
-}
-
-fn object_ids(
-    object: &Map<String, Value>,
-    field_name: &str,
-    path: &str,
-) -> Result<Vec<String>, Error> {
-    let full = format!("{path}.{field_name}");
-    let items = array(object, field_name, path)?;
-    let mut ids = Vec::with_capacity(items.len());
-    for (i, item) in items.iter().enumerate() {
-        let text = item
-            .as_str()
-            .ok_or_else(|| field(&format!("{full}[{i}]"), "expected a string"))?;
-        if !is_object_id(text) {
-            return Err(invalid(&format!("{full}[{i}]"), text));
-        }
-        ids.push(text.to_string());
-    }
-    Ok(ids)
-}
-
 /// Whether `text` is a lowercase 40 or 64 character git object id.
 #[must_use]
 pub fn is_object_id(text: &str) -> bool {
@@ -1033,14 +757,6 @@ pub fn is_logical_path(text: &str) -> bool {
 
 fn is_printable(text: &str, max: usize) -> bool {
     text.len() <= max && text.bytes().all(|b| (0x20..=0x7e).contains(&b))
-}
-
-/// Parse a [`Base`] from a JSON value (used by the history document).
-///
-/// # Errors
-/// Returns an error for a missing or malformed field.
-pub(crate) fn from_value_base(value: &Value, path: &str) -> Result<Base, Error> {
-    Base::from_value(value, path)
 }
 
 #[cfg(test)]

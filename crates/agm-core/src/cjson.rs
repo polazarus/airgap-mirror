@@ -24,7 +24,8 @@
 
 mod typed;
 pub use typed::{
-    Formatter, Int53, Seq, from_reader, some, to_string, to_vec, to_writer, unique_map,
+    Formatter, Int53, Seq, from_reader, int53, nullable, some, to_string, to_vec, to_writer,
+    unique_map,
 };
 
 use std::fmt;
@@ -106,25 +107,6 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
-
-/// Serialise `value` as CJSON (protocol §1).
-///
-/// # Errors
-/// Returns an error for floats, negative integers and integers that are
-/// not below `2^53`.
-pub fn to_cjson(value: &serde_json::Value) -> Result<String, Error> {
-    let mut out = String::new();
-    write_value(value, &mut out)?;
-    Ok(out)
-}
-
-/// Serialise `value` as CJSON bytes.
-///
-/// # Errors
-/// See [`to_cjson`].
-pub fn to_cjson_vec(value: &serde_json::Value) -> Result<Vec<u8>, Error> {
-    to_cjson(value).map(String::into_bytes)
-}
 
 /// Parse a JSON text strictly (protocol §1).
 ///
@@ -446,150 +428,6 @@ impl Parser<'_> {
     }
 }
 
-/// Writes the value at a path itself ([`to_cjson_with`]).
-pub type Replace<'a> = dyn FnMut(&[Step], &mut String) -> Result<bool, Error> + 'a;
-
-/// [`to_cjson`], letting `replace` write the value at any path itself:
-/// it is called with each value's path and returns `true` when it wrote
-/// that value, in CJSON, in place of the one in the tree.
-///
-/// # Errors
-/// As [`to_cjson`], and any error `replace` returns.
-pub fn to_cjson_with(
-    value: &serde_json::Value,
-    replace: &mut Replace<'_>,
-) -> Result<String, Error> {
-    let mut out = String::new();
-    let mut path = Vec::new();
-    write_value_with(value, &mut out, &mut path, replace)?;
-    Ok(out)
-}
-
-fn write_value_with(
-    value: &serde_json::Value,
-    out: &mut String,
-    path: &mut Vec<Step>,
-    replace: &mut Replace<'_>,
-) -> Result<(), Error> {
-    if replace(path, out)? {
-        return Ok(());
-    }
-    match value {
-        serde_json::Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                path.push(Step::Index(i));
-                write_value_with(item, out, path, replace)?;
-                path.pop();
-            }
-            out.push(']');
-        }
-        serde_json::Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort_by(|a, b| cmp_utf16(a, b));
-            out.push('{');
-            for (i, key) in keys.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_string(key, out);
-                out.push(':');
-                path.push(Step::Key((*key).clone()));
-                write_value_with(&map[*key], out, path, replace)?;
-                path.pop();
-            }
-            out.push('}');
-        }
-        other => write_value(other, out)?,
-    }
-    Ok(())
-}
-
-fn write_value(value: &serde_json::Value, out: &mut String) -> Result<(), Error> {
-    match value {
-        serde_json::Value::Null => out.push_str("null"),
-        serde_json::Value::Bool(true) => out.push_str("true"),
-        serde_json::Value::Bool(false) => out.push_str("false"),
-        serde_json::Value::Number(number) => write_number(number, out)?,
-        serde_json::Value::String(text) => write_string(text, out),
-        serde_json::Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_value(item, out)?;
-            }
-            out.push(']');
-        }
-        serde_json::Value::Object(map) => {
-            // JCS sorts keys by their UTF-16 code units, which is plain
-            // byte order for the ASCII keys used here (protocol §1).
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort_by(|a, b| cmp_utf16(a, b));
-            out.push('{');
-            for (i, key) in keys.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_string(key, out);
-                out.push(':');
-                write_value(&map[*key], out)?;
-            }
-            out.push('}');
-        }
-    }
-    Ok(())
-}
-
-fn write_number(number: &serde_json::Number, out: &mut String) -> Result<(), Error> {
-    if let Some(value) = number.as_u64() {
-        if value > MAX_INT {
-            return Err(Error::IntegerOutOfRange(value));
-        }
-        out.push_str(&value.to_string());
-    } else if let Some(value) = number.as_i64() {
-        return Err(Error::NegativeInteger(value));
-    } else {
-        return Err(Error::Float);
-    }
-    Ok(())
-}
-
-/// Write a string with the JCS escapes (RFC 8785 §3.2.2.2): for a writer
-/// of a large document that streams it rather than build its tree (E11).
-pub fn write_string(text: &str, out: &mut String) {
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            // Other control characters are escaped; everything else,
-            // including non-ASCII, is written as UTF-8.
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write as _;
-                // Writing to a `String` cannot fail.
-                let _ = write!(out, "\\u{:04x}", u32::from(c));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-/// Compare two strings by their UTF-16 code units, as JCS requires.
-fn cmp_utf16(a: &str, b: &str) -> std::cmp::Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -599,7 +437,7 @@ mod tests {
     fn no_insignificant_whitespace() {
         let value = json!({"b": [1, 2, {"c": true}], "a": null});
         assert_eq!(
-            to_cjson(&value).unwrap(),
+            to_string(&value).unwrap(),
             r#"{"a":null,"b":[1,2,{"c":true}]}"#
         );
     }
@@ -608,19 +446,19 @@ mod tests {
     fn object_keys_are_sorted() {
         let value = json!({"z": 1, "a": 2, "m": 3, "A": 4, "_": 5, "0": 6});
         assert_eq!(
-            to_cjson(&value).unwrap(),
+            to_string(&value).unwrap(),
             r#"{"0":6,"A":4,"_":5,"a":2,"m":3,"z":1}"#
         );
     }
 
     #[test]
-    fn keys_sort_by_utf16_code_units() {
-        // U+1F600 is D83D DE00 in UTF-16, U+E000 is E000, so the emoji
-        // sorts first, although its UTF-8 bytes are larger.
-        let value = json!({"\u{e000}": 1, "\u{1f600}": 2});
-        let text = to_cjson(&value).unwrap();
-        assert_eq!(text, "{\"\u{1f600}\":2,\"\u{e000}\":1}");
-        assert!(text.find('\u{1f600}') < text.find('\u{e000}'));
+    fn map_keys_sort_by_utf8_bytes() {
+        // U+1F600 is F0 9F 98 80 in UTF-8, U+FF61 is EF BD A1: the
+        // halfwidth stop sorts first, although its UTF-16 code unit is
+        // larger (protocol §1 sorts a map's keys by their UTF-8 bytes).
+        let value = json!({"\u{1f600}": 2, "\u{ff61}": 1});
+        let text = to_string(&value).unwrap();
+        assert_eq!(text, "{\"\u{ff61}\":1,\"\u{1f600}\":2}");
     }
 
     #[test]
@@ -633,7 +471,7 @@ mod tests {
         second.insert("b".to_string(), json!(2));
         let first = serde_json::Value::Object(first);
         let second = serde_json::Value::Object(second);
-        assert_eq!(to_cjson(&first).unwrap(), to_cjson(&second).unwrap());
+        assert_eq!(to_string(&first).unwrap(), to_string(&second).unwrap());
     }
 
     #[test]
@@ -641,7 +479,7 @@ mod tests {
         let value =
             json!({"s": "quote \" backslash \\ nl \n tab \t cr \r bs \u{8} ff \u{c} null \u{0}"});
         assert_eq!(
-            to_cjson(&value).unwrap(),
+            to_string(&value).unwrap(),
             r#"{"s":"quote \" backslash \\ nl \n tab \t cr \r bs \b ff \f null \u0000"}"#
         );
     }
@@ -649,7 +487,7 @@ mod tests {
     #[test]
     fn non_ascii_is_written_as_utf8_and_del_is_not_escaped() {
         let value = json!({"s": "café ☕ \u{7f}"});
-        let text = to_cjson(&value).unwrap();
+        let text = to_string(&value).unwrap();
         assert_eq!(text, "{\"s\":\"café ☕ \u{7f}\"}");
         assert!(text.contains("café ☕"));
         assert!(!text.contains("\\u007f"));
@@ -658,25 +496,21 @@ mod tests {
     #[test]
     fn integers_within_range_are_accepted() {
         for value in [0u64, 1, 42, MAX_INT] {
-            let text = to_cjson(&json!(value)).unwrap();
+            let text = to_string(&json!(value)).unwrap();
             assert_eq!(text, value.to_string());
         }
     }
 
     #[test]
     fn integers_out_of_range_are_rejected() {
-        let too_large = json!(MAX_INT + 1);
-        assert!(matches!(
-            to_cjson(&too_large),
-            Err(Error::IntegerOutOfRange(_))
-        ));
-        let negative = json!(-1);
-        assert!(matches!(
-            to_cjson(&negative),
-            Err(Error::NegativeInteger(-1))
-        ));
-        let float = json!(1.5);
-        assert!(matches!(to_cjson(&float), Err(Error::Float)));
+        // The writer refuses them (protocol §1); the typed writer's own
+        // test names each refusal.
+        for value in [json!(MAX_INT + 1), json!(-1), json!(1.5)] {
+            assert!(
+                matches!(to_string(&value), Err(Error::Serialize(_))),
+                "{value}"
+            );
+        }
     }
 
     #[test]
@@ -687,10 +521,10 @@ mod tests {
             "entries": [1, 2, 3],
             "nested": {"a": null, "b": true, "c": "text"}
         });
-        let text = to_cjson(&value).unwrap();
+        let text = to_string(&value).unwrap();
         let parsed = from_cjson(&text).unwrap();
         assert_eq!(parsed, value);
-        assert_eq!(to_cjson(&parsed).unwrap(), text);
+        assert_eq!(to_string(&parsed).unwrap(), text);
     }
 
     #[test]
@@ -718,7 +552,7 @@ mod tests {
     #[test]
     fn parsing_accepts_whitespace_and_reformats_canonically() {
         let parsed = from_cjson(" { \"b\" : 2 , \"a\" : [ 1 ] } ").unwrap();
-        assert_eq!(to_cjson(&parsed).unwrap(), r#"{"a":[1],"b":2}"#);
+        assert_eq!(to_string(&parsed).unwrap(), r#"{"a":[1],"b":2}"#);
     }
 
     #[test]
@@ -748,9 +582,9 @@ mod tests {
     fn escaped_strings_roundtrip_through_canonical_form() {
         let original = "tab\t nl\n quote\" backslash\\ null\u{0} emoji😀";
         let json = serde_json::Value::String(original.to_string());
-        let text = to_cjson(&json).unwrap();
+        let text = to_string(&json).unwrap();
         assert_eq!(from_cjson(&text).unwrap(), json);
-        assert_eq!(to_cjson(&from_cjson(&text).unwrap()).unwrap(), text);
+        assert_eq!(to_string(&from_cjson(&text).unwrap()).unwrap(), text);
     }
 
     #[test]
@@ -781,14 +615,14 @@ mod tests {
         // The reason CJSON exists: the same value hashes identically.
         let first = serde_json::json!({"b": 2, "a": [1, {"d": null, "c": true}]});
         let second = serde_json::json!({"a": [1, {"c": true, "d": null}], "b": 2});
-        let first = crate::store::Hash::of(&to_cjson_vec(&first).unwrap());
-        let second = crate::store::Hash::of(&to_cjson_vec(&second).unwrap());
+        let first = crate::store::Hash::of(&to_vec(&first).unwrap());
+        let second = crate::store::Hash::of(&to_vec(&second).unwrap());
         assert_eq!(first, second);
     }
 
     #[test]
-    fn streamed_items_and_replaced_values_match_the_tree() {
-        use super::{ItemSink, Step, from_cjson_with, to_cjson_with};
+    fn streamed_items_are_taken_out_of_the_tree() {
+        use super::{ItemSink, Step, from_cjson_with};
         struct Take(Vec<(Vec<Step>, serde_json::Value)>);
         impl ItemSink for Take {
             fn takes(&self, path: &[Step]) -> bool {
@@ -813,7 +647,7 @@ mod tests {
         let tree = from_cjson_with(text, &mut take).expect("parse");
         // The taken array is empty in the tree; the other "a" is not taken.
         assert_eq!(
-            to_cjson(&tree).expect("write"),
+            to_string(&tree).expect("write"),
             r#"{"a":[],"b":{"a":[3,4]}}"#
         );
         assert_eq!(
@@ -829,23 +663,6 @@ mod tests {
                 ),
             ]
         );
-        // Writing the items back in place gives the original text.
-        let written = to_cjson_with(&tree, &mut |path, out| {
-            if path != [Step::Key("a".to_string())] {
-                return Ok(false);
-            }
-            out.push('[');
-            for (i, (_, value)) in take.0.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&to_cjson(value)?);
-            }
-            out.push(']');
-            Ok(true)
-        })
-        .expect("write with");
-        assert_eq!(written, text);
         // A sink that refuses stops the parse.
         assert_eq!(from_cjson_with("[1]", &mut Refuse), Err(Error::Rejected));
     }

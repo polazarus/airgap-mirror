@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use agm_core::cjson;
 use agm_core::store::{Hash, Store};
 use agm_src_http::FetchIndex;
 use serde::{Deserialize, Serialize};
@@ -151,7 +152,7 @@ impl Online {
         let path = self.releases_path(channel);
         match fs::read_to_string(&path) {
             Ok(text) => {
-                let list: ReleaseList = serde_json::from_str(&text)
+                let list: ReleaseList = cjson::from_reader(text.as_bytes())
                     .map_err(|error| Error::state(path.display().to_string(), error))?;
                 if list.agm != RELEASES_FORMAT || list.channel != channel {
                     return Err(Error::state(
@@ -176,9 +177,8 @@ impl Online {
     /// Returns an error when the file cannot be written.
     pub fn save_releases(&self, list: &ReleaseList) -> Result<(), Error> {
         let path = self.releases_path(&list.channel);
-        let mut text = serde_json::to_string_pretty(list)
+        let text = cjson::to_string(list)
             .map_err(|error| Error::state(path.display().to_string(), error))?;
-        text.push('\n');
         agm_core::fsio::write_atomic(&path, text.as_bytes())
             .map_err(|error| Error::io(format!("writing {}", path.display()), error))
     }
@@ -192,7 +192,7 @@ impl Online {
         let path = self.dir.join(RETIRED_FILE);
         match fs::read_to_string(&path) {
             Ok(text) => {
-                let retired: Retired = serde_json::from_str(&text)
+                let retired: Retired = cjson::from_reader(text.as_bytes())
                     .map_err(|error| Error::state(path.display().to_string(), error))?;
                 if retired.agm != RETIRED_FORMAT {
                     return Err(Error::state(
@@ -216,9 +216,8 @@ impl Online {
     /// Returns an error when the file cannot be written.
     pub fn save_retired(&self, retired: &Retired) -> Result<(), Error> {
         let path = self.dir.join(RETIRED_FILE);
-        let mut text = serde_json::to_string_pretty(retired)
+        let text = cjson::to_string(retired)
             .map_err(|error| Error::state(path.display().to_string(), error))?;
-        text.push('\n');
         agm_core::fsio::write_atomic(&path, text.as_bytes())
             .map_err(|error| Error::io(format!("writing {}", path.display()), error))
     }
@@ -251,9 +250,9 @@ pub struct RetiredSnapshot {
     /// Its repository.
     pub repository: String,
     /// Its sequence number.
+    #[serde(deserialize_with = "cjson::int53")]
     pub seq: u64,
     /// Its root id, as hex.
-    #[serde(with = "hash_hex")]
     pub root: Hash,
     /// Its creation time, RFC 3339 UTC.
     pub created: String,
@@ -279,12 +278,14 @@ pub struct ReleaseList {
 #[serde(deny_unknown_fields)]
 pub struct Release {
     /// The release number.
+    #[serde(deserialize_with = "cjson::int53")]
     pub n: u64,
     /// The reference time of the export, RFC 3339 UTC.
     pub created: String,
     /// The bundle id of the volume that carried it.
     pub bundle: String,
-    /// The snapshot of each repository, by id.
+    /// The snapshot of each repository, by id: a map.
+    #[serde(deserialize_with = "cjson::unique_map")]
     pub snapshots: BTreeMap<String, ReleaseSnapshot>,
 }
 
@@ -293,27 +294,10 @@ pub struct Release {
 #[serde(deny_unknown_fields)]
 pub struct ReleaseSnapshot {
     /// The snapshot's sequence number.
+    #[serde(deserialize_with = "cjson::int53")]
     pub seq: u64,
     /// Its root id, as hex.
-    #[serde(with = "hash_hex")]
     pub root: Hash,
-}
-
-/// A [`Hash`] as 64 lowercase hex characters.
-mod hash_hex {
-    use agm_core::store::Hash;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub(super) fn serialize<S: Serializer>(hash: &Hash, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&hash.to_hex())
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Hash, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Hash::from_hex(&text).map_err(serde::de::Error::custom)
-    }
 }
 
 #[cfg(test)]
@@ -375,8 +359,40 @@ mod tests {
                 )]),
             }],
         };
-        let text = serde_json::to_string(&list).unwrap();
-        assert_eq!(serde_json::from_str::<ReleaseList>(&text).unwrap(), list);
-        assert!(serde_json::from_str::<ReleaseList>(&text.replace("\"n\"", "\"m\"")).is_err());
+        let text = cjson::to_string(&list).unwrap();
+        // The bytes, in the order DESIGN §3.3 declares.
+        assert_eq!(
+            text,
+            format!(
+                concat!(
+                    r#"{{"agm":"releases/1","channel":"weekly","releases":[{{"n":1,"#,
+                    r#""created":"2026-12-08T19:47:50Z","bundle":"20261208T1947Z-3f2a9c1e","#,
+                    r#""snapshots":{{"misc":{{"seq":1,"root":"{root}"}}}}}}]}}"#
+                ),
+                root = Hash::of(b"root")
+            )
+        );
+        let parse = |text: &str| cjson::from_reader::<_, ReleaseList>(text.as_bytes());
+        assert_eq!(parse(&text).unwrap(), list);
+        assert!(parse(&text.replace("\"n\"", "\"m\"")).is_err());
+        let retired = Retired {
+            agm: RETIRED_FORMAT.to_string(),
+            snapshots: vec![RetiredSnapshot {
+                repository: "misc".to_string(),
+                seq: 1,
+                root: Hash::of(b"root"),
+                created: "2026-12-08T19:47:50Z".to_string(),
+            }],
+        };
+        assert_eq!(
+            cjson::to_string(&retired).unwrap(),
+            format!(
+                concat!(
+                    r#"{{"agm":"retired/1","snapshots":[{{"repository":"misc","seq":1,"#,
+                    r#""root":"{root}","created":"2026-12-08T19:47:50Z"}}]}}"#
+                ),
+                root = Hash::of(b"root")
+            )
+        );
     }
 }

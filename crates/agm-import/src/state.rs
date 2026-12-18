@@ -20,8 +20,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map, Value};
-
 use agm_core::cjson;
 use agm_core::root::is_repository_id;
 use agm_core::store::Hash;
@@ -31,20 +29,6 @@ use crate::fsutil;
 
 /// The format tag of a repository state document (protocol §4.1).
 pub const FORMAT: &str = "state/1";
-
-/// The fields of a state document. The order only keeps the emitted text
-/// readable: CJSON sorts the keys of the document anyway.
-const FIELDS: [&str; 9] = [
-    "agm",
-    "keep",
-    "live",
-    "missing",
-    "overlay",
-    "repository",
-    "root",
-    "seq",
-    "structural_missing",
-];
 
 /// The state of one repository (protocol §4.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,15 +143,12 @@ impl Document {
     }
 
     fn parse(text: &str, expected: Option<&str>) -> Result<Self, Error> {
-        let value = cjson::from_cjson(text).map_err(Error::Cjson)?;
-        let object = value
-            .as_object()
-            .ok_or_else(|| invalid(expected, "a state document must be a JSON object"))?;
-        check_fields(object, expected)?;
-        if string(object, "agm", expected)? != FORMAT {
+        let input: DocumentIn = cjson::from_reader(text.as_bytes())
+            .map_err(|error| invalid(expected, error.to_string()))?;
+        if input.agm != FORMAT {
             return Err(invalid(expected, "unknown state format"));
         }
-        let repository = string(object, "repository", expected)?;
+        let repository = input.repository;
         if !is_repository_id(&repository) {
             return Err(invalid(
                 expected,
@@ -182,41 +163,31 @@ impl Document {
                 format!("the document is for {repository:?}"),
             ));
         }
-        let seq = integer(object, "seq", expected)?;
-        let root = optional_hash(object, "root", expected)?;
+        let seq = input.seq.get();
+        let root = input
+            .root
+            .ok_or_else(|| invalid(expected, "missing field \"root\""))?;
         if root.is_some() != (seq > 0) {
             return Err(invalid(
                 expected,
                 "root must be set exactly when seq is not zero",
             ));
         }
-        let keep = hash_array(object.get("keep"), "keep", expected)?;
-        let live = optional_hash(object, "live", expected)?;
-        let missing = hash_array(object.get("missing"), "missing", expected)?;
-        let overlay =
-            match object.get("overlay") {
-                None => None,
-                Some(Value::String(text)) => Some(Hash::from_hex(text).map_err(|_| {
-                    invalid(expected, "field \"overlay\" is not a lowercase hex hash")
-                })?),
-                Some(_) => return Err(invalid(expected, "field \"overlay\" must be a hash")),
-            };
-        if overlay.is_some() && live.is_none() {
+        let live = input
+            .live
+            .ok_or_else(|| invalid(expected, "missing field \"live\""))?;
+        if input.overlay.is_some() && live.is_none() {
             return Err(invalid(expected, "an overlay needs a live root"));
         }
-        let structural_missing = match object.get("structural_missing") {
-            Some(value) => hash_array(Some(value), "structural_missing", expected)?,
-            None => Vec::new(),
-        };
         Ok(Self {
             repository,
             seq,
             root,
-            keep,
+            keep: sorted_unique(input.keep),
             live,
-            missing,
-            overlay,
-            structural_missing,
+            missing: sorted_unique(input.missing),
+            overlay: input.overlay,
+            structural_missing: sorted_unique(input.structural_missing.unwrap_or_default()),
         })
     }
 
@@ -332,141 +303,59 @@ fn render(document: &Document) -> Result<String, Error> {
     if overlay.is_some() && live.is_none() {
         return Err(invalid(Some(repository), "an overlay needs a live root"));
     }
-    let keep = sorted_unique(keep.iter().copied());
-    let missing = sorted_unique(missing.iter().copied());
-    let mut object = Map::new();
-    object.insert("agm".to_string(), Value::String(FORMAT.to_string()));
-    object.insert("keep".to_string(), hashes(&keep));
-    object.insert(
-        "live".to_string(),
-        match live {
-            Some(hash) => Value::String(hash.to_hex()),
-            None => Value::Null,
-        },
-    );
-    object.insert("missing".to_string(), hashes(&missing));
-    if let Some(overlay) = overlay {
-        object.insert("overlay".to_string(), Value::String(overlay.to_hex()));
-    }
-    object.insert("repository".to_string(), Value::String(repository.clone()));
-    object.insert(
-        "root".to_string(),
-        match root {
-            Some(hash) => Value::String(hash.to_hex()),
-            None => Value::Null,
-        },
-    );
-    object.insert("seq".to_string(), Value::from(seq));
-    if !structural_missing.is_empty() {
-        object.insert(
-            "structural_missing".to_string(),
-            hashes(&sorted_unique(structural_missing.iter().copied())),
-        );
-    }
-    cjson::to_cjson(&Value::Object(object)).map_err(Error::Cjson)
-}
-
-fn check_fields(object: &Map<String, Value>, expected: Option<&str>) -> Result<(), Error> {
-    for key in object.keys() {
-        if !FIELDS.contains(&key.as_str()) {
-            return Err(invalid(expected, format!("unknown field {key:?}")));
-        }
-    }
-    Ok(())
-}
-
-fn string(
-    object: &Map<String, Value>,
-    field: &str,
-    expected: Option<&str>,
-) -> Result<String, Error> {
-    match object.get(field) {
-        Some(Value::String(text)) => Ok(text.clone()),
-        Some(_) => Err(invalid(
-            expected,
-            format!("field {field:?} must be a string"),
-        )),
-        None => Err(invalid(expected, format!("missing field {field:?}"))),
-    }
-}
-
-fn integer(object: &Map<String, Value>, field: &str, expected: Option<&str>) -> Result<u64, Error> {
-    match object.get(field) {
-        Some(Value::Number(number)) => number.as_u64().ok_or_else(|| {
-            invalid(
-                expected,
-                format!("field {field:?} must be a non-negative integer"),
-            )
-        }),
-        Some(_) => Err(invalid(
-            expected,
-            format!("field {field:?} must be an integer"),
-        )),
-        None => Err(invalid(expected, format!("missing field {field:?}"))),
-    }
-}
-
-fn optional_hash(
-    object: &Map<String, Value>,
-    field: &str,
-    expected: Option<&str>,
-) -> Result<Option<Hash>, Error> {
-    match object.get(field) {
-        None => Err(invalid(expected, format!("missing field {field:?}"))),
-        Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => Hash::from_hex(text).map(Some).map_err(|_| {
-            invalid(
-                expected,
-                format!("field {field:?} is not a lowercase hex hash"),
-            )
-        }),
-        Some(_) => Err(invalid(
-            expected,
-            format!("field {field:?} must be a hash or null"),
-        )),
-    }
-}
-
-fn hash_array(
-    value: Option<&Value>,
-    field: &str,
-    expected: Option<&str>,
-) -> Result<Vec<Hash>, Error> {
-    let Some(value) = value else {
-        return Err(invalid(expected, format!("missing field {field:?}")));
+    let structural_missing = sorted_unique(structural_missing.iter().copied());
+    let out = DocumentOut {
+        agm: FORMAT,
+        repository,
+        seq,
+        root,
+        live,
+        overlay,
+        keep: &sorted_unique(keep.iter().copied()),
+        missing: &sorted_unique(missing.iter().copied()),
+        structural_missing: (!structural_missing.is_empty()).then_some(&structural_missing),
     };
-    let Value::Array(items) = value else {
-        return Err(invalid(
-            expected,
-            format!("field {field:?} must be an array"),
-        ));
-    };
-    let mut hashes = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        let text = item.as_str().ok_or_else(|| {
-            invalid(
-                expected,
-                format!("field {field:?}[{index}] must be a string"),
-            )
-        })?;
-        let hash = Hash::from_hex(text).map_err(|_| {
-            invalid(
-                expected,
-                format!("field {field:?}[{index}] is not a lowercase hex hash"),
-            )
-        })?;
-        hashes.push(hash);
-    }
-    Ok(sorted_unique(hashes))
+    cjson::to_string(&out).map_err(Error::Cjson)
 }
 
-fn hashes(hashes: &[Hash]) -> Value {
-    Value::Array(
-        hashes
-            .iter()
-            .map(|hash| Value::String(hash.to_hex()))
-            .collect(),
-    )
+/// A state document in its declared order (DESIGN §3.3): the short fields,
+/// then the lists; `overlay` and `structural_missing` only when set.
+#[derive(serde::Serialize)]
+struct DocumentOut<'a> {
+    agm: &'static str,
+    repository: &'a str,
+    seq: u64,
+    root: Option<Hash>,
+    live: Option<Hash>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overlay: Option<Hash>,
+    keep: &'a [Hash],
+    missing: &'a [Hash],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    structural_missing: Option<&'a Vec<Hash>>,
+}
+
+/// A state document as read, its fields in any order.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(
+    clippy::option_option,
+    reason = "root and live are absent (refused), null (nothing yet) or a hash"
+)]
+struct DocumentIn {
+    agm: String,
+    repository: String,
+    seq: cjson::Int53,
+    #[serde(default, deserialize_with = "cjson::nullable")]
+    root: Option<Option<Hash>>,
+    #[serde(default, deserialize_with = "cjson::nullable")]
+    live: Option<Option<Hash>>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    overlay: Option<Hash>,
+    keep: Vec<Hash>,
+    missing: Vec<Hash>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    structural_missing: Option<Vec<Hash>>,
 }
 
 /// The hashes, sorted and without duplicates.
@@ -654,7 +543,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "{{\"agm\":\"{FORMAT}\",\"keep\":[\"{r}\"],\"live\":\"{r}\",\"missing\":[],\"overlay\":\"{o}\",\"repository\":\"crates-io\",\"root\":\"{r}\",\"seq\":1}}"
+                "{{\"agm\":\"{FORMAT}\",\"repository\":\"crates-io\",\"seq\":1,\"root\":\"{r}\",\"live\":\"{r}\",\"overlay\":\"{o}\",\"keep\":[\"{r}\"],\"missing\":[]}}"
             )
         );
         assert_eq!(RepoState::from_cjson(&text).expect("parse"), state);

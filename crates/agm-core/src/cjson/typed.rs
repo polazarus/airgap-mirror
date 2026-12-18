@@ -288,6 +288,31 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+/// For an integer field held as a `u64`, `#[serde(deserialize_with =
+/// "cjson::int53")]`: refuses one of `2^53` or more (protocol §1), as
+/// [`Int53`] does.
+///
+/// # Errors
+/// Returns the deserializer's error, or one naming the integer.
+pub fn int53<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    Int53::deserialize(deserializer).map(Int53::get)
+}
+
+/// For a field that must be present and may be `null`,
+/// `#[serde(default, deserialize_with = "cjson::nullable")]` on an
+/// `Option<Option<T>>`: absent is `None`, which the caller refuses;
+/// `null` is `Some(None)`.
+///
+/// # Errors
+/// Returns the error of `T`'s.
+pub fn nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    <Option<T> as Deserialize>::deserialize(deserializer).map(Some)
+}
+
 /// A list written from an iterator, an item at a time, so a document's
 /// long list is never built (decision 43): `Seq(items.iter().map(...))`.
 /// The iterator is cloned to be walked, so a document can be written more
@@ -325,86 +350,6 @@ mod tests {
     use super::*;
     use serde::Deserialize;
     use serde_json::{Value, json};
-
-    /// A small deterministic generator for the comparison below.
-    struct Rng(u64);
-
-    impl Rng {
-        fn next(&mut self) -> u64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            self.0
-        }
-
-        fn below(&mut self, n: u64) -> u64 {
-            self.next() % n
-        }
-
-        /// A string of every kind of character: controls, the two JSON
-        /// escapes, DEL, the BMP and the astral planes. Keys stay below
-        /// U+D800, where byte order and UTF-16 order agree, since a
-        /// `serde_json::Map` sorts by bytes.
-        fn text(&mut self, key: bool) -> String {
-            let pool: &[(u32, u32)] = if key {
-                &[(0, 0x20), (0x20, 0x7f), (0x7f, 0x800), (0x800, 0xd800)]
-            } else {
-                &[
-                    (0, 0x20),
-                    (0x20, 0x7f),
-                    (0x7f, 0x800),
-                    (0xe000, 0x1_0000),
-                    (0x1_0000, 0x11_0000),
-                ]
-            };
-            let mut text = String::new();
-            for _ in 0..self.below(6) {
-                let (low, high) = pool[usize::try_from(self.below(pool.len() as u64)).unwrap()];
-                let code = low + u32::try_from(self.below(u64::from(high - low))).unwrap();
-                text.push(char::from_u32(code).unwrap_or('"'));
-            }
-            if self.below(4) == 0 {
-                text.push('\\');
-            }
-            text
-        }
-
-        fn value(&mut self, depth: u32) -> Value {
-            match self.below(if depth == 0 { 4 } else { 6 }) {
-                0 => Value::Null,
-                1 => Value::Bool(self.below(2) == 0),
-                2 => json!(self.below(MAX_INT + 1)),
-                3 => Value::String(self.text(false)),
-                4 => Value::Array((0..self.below(4)).map(|_| self.value(depth - 1)).collect()),
-                _ => Value::Object(
-                    (0..self.below(4))
-                        .map(|_| (self.text(true), self.value(depth - 1)))
-                        .collect(),
-                ),
-            }
-        }
-    }
-
-    /// The formatter writes the bytes `to_cjson` writes, on 5,000
-    /// generated values (R70).
-    #[test]
-    fn the_formatter_writes_what_to_cjson_writes() {
-        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-        for _ in 0..5_000 {
-            let value = rng.value(4);
-            assert_eq!(
-                to_string(&value).unwrap(),
-                super::super::to_cjson(&value).unwrap(),
-                "{value:?}"
-            );
-        }
-        let every_control: String = (0..0x20_u8).map(char::from).collect();
-        let value = json!({ every_control.clone(): every_control, "\u{7f}/\"\\": "\u{10ffff}" });
-        assert_eq!(
-            to_string(&value).unwrap(),
-            super::super::to_cjson(&value).unwrap()
-        );
-    }
 
     /// What CJSON cannot hold is refused, never written otherwise.
     #[test]

@@ -7,8 +7,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use agm_core::trust::StatementDoc;
 use agm_sign::{SigningKey, Statement};
-use serde_json::{Map, Value};
 
 use crate::Error;
 
@@ -33,19 +33,15 @@ pub fn statements(online_dir: &Path) -> Result<Vec<Statement>, Error> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(Error::io(format!("reading {}", path.display()), error)),
     };
-    let value: Value = serde_json::from_str(&text)
+    let document: StatementList = agm_core::cjson::from_reader(text.as_bytes())
         .map_err(|error| Error::state(path.display().to_string(), error))?;
-    let (Some(STATEMENTS_FORMAT), Some(Value::Array(items)), 2) = (
-        value.get("agm").and_then(Value::as_str),
-        value.get("statements"),
-        value.as_object().map_or(0, Map::len),
-    ) else {
+    if document.agm != STATEMENTS_FORMAT {
         return Err(Error::state(
             path.display().to_string(),
             format!("not a {STATEMENTS_FORMAT} list"),
         ));
-    };
-    let list = agm_sign::parse_statements(items)
+    }
+    let list = agm_sign::parse_statements(&document.statements)
         .map_err(|error| Error::state(path.display().to_string(), error))?;
     for (index, statement) in list.iter().enumerate() {
         if statement.epoch != index as u64 + 1 {
@@ -58,18 +54,26 @@ pub fn statements(online_dir: &Path) -> Result<Vec<Statement>, Error> {
     Ok(list)
 }
 
+/// `trust-statements/1`: `agm`, then the statements by epoch (DESIGN
+/// §3.3).
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatementList {
+    agm: String,
+    statements: Vec<StatementDoc>,
+}
+
 fn save_statements(online_dir: &Path, list: &[Statement]) -> Result<(), Error> {
-    let items = list
+    let statements = list
         .iter()
-        .map(Statement::to_value)
+        .map(Statement::to_doc)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| Error::Statement(error.to_string()))?;
-    let mut object = Map::new();
-    object.insert("agm".to_string(), Value::from(STATEMENTS_FORMAT));
-    object.insert("statements".to_string(), Value::Array(items));
-    let mut text = serde_json::to_string_pretty(&Value::Object(object))
-        .map_err(|error| Error::Statement(error.to_string()))?;
-    text.push('\n');
+    let text = agm_core::cjson::to_string(&StatementList {
+        agm: STATEMENTS_FORMAT.to_string(),
+        statements,
+    })
+    .map_err(|error| Error::Statement(error.to_string()))?;
     let path = statements_path(online_dir);
     agm_core::fsio::write_atomic(&path, text.as_bytes())
         .map_err(|error| Error::io(format!("writing {}", path.display()), error))
@@ -140,17 +144,17 @@ pub fn sign(online_dir: &Path, epoch: u64, key: &SigningKey) -> Result<(), Error
 }
 
 /// What a volume carries: the statements up to the first unsigned one, as
-/// `volume.json` values.
+/// `volume.json` holds them.
 ///
 /// # Errors
 /// Returns an error when the list cannot be read.
-pub fn carried(online_dir: &Path) -> Result<Vec<Value>, Error> {
+pub fn carried(online_dir: &Path) -> Result<Vec<StatementDoc>, Error> {
     statements(online_dir)?
         .iter()
         .take_while(|statement| !statement.sigs.is_empty())
         .map(|statement| {
             statement
-                .to_value()
+                .to_doc()
                 .map_err(|error| Error::Statement(error.to_string()))
         })
         .collect()

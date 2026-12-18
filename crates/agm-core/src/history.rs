@@ -9,19 +9,20 @@
 //! The history is a CJSON document so that it can be stored as one blob
 //! and compared byte for byte (protocol §1).
 
-use serde_json::{Map, Value};
-
 use crate::cjson;
 use crate::store::Hash;
-use crate::volume::{Base, File, Transition, check_fields, from_value_base, integer, string};
+use crate::volume::{Base, File, Transition};
 
 /// The format tag of a history document.
 pub const FORMAT: &str = "history/1";
 
-/// One snapshot of a repository.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One snapshot of a repository: `seq`, `root`, `created`, in that
+/// order.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Snapshot {
     /// The sequence number, starting at 1.
+    #[serde(deserialize_with = "cjson::int53")]
     pub seq: u64,
     /// The snapshot root.
     pub root: Hash,
@@ -72,49 +73,80 @@ pub struct RecordRef<'a> {
 }
 
 impl RecordRef<'_> {
-    /// The record as a tree, with an empty `files` list: the serialiser
-    /// writes the files one at a time (check C5).
-    pub(crate) fn value(&self) -> Value {
-        let mut object = Map::new();
-        object.insert(
-            "bases".to_string(),
-            Value::Array(
-                self.bases
-                    .iter()
-                    .map(|base| match base {
-                        Some(base) => base.to_value(),
-                        None => Value::Null,
-                    })
-                    .collect(),
-            ),
-        );
-        object.insert("result".to_string(), self.result.to_value());
-        object.insert(
-            "keep".to_string(),
-            Value::Array(
-                self.keep
-                    .iter()
-                    .map(|hash| Value::String(hash.to_hex()))
-                    .collect(),
-            ),
-        );
-        object.insert("tid".to_string(), Value::String(self.tid.to_string()));
-        object.insert("files".to_string(), Value::Array(Vec::new()));
-        Value::Object(object)
-    }
-
     /// The record as CJSON, files included.
     ///
     /// # Errors
     /// Returns an error if it cannot be encoded.
     pub fn to_cjson(&self) -> Result<String, Error> {
-        Ok(cjson::to_cjson_with(&self.value(), &mut |path, out| {
-            if !matches!(path, [cjson::Step::Key(key)] if key == "files") {
-                return Ok(false);
-            }
-            crate::volume::write_files(self.files, out)?;
-            Ok(true)
-        })?)
+        Ok(cjson::to_string(self)?)
+    }
+}
+
+/// A record in the order DESIGN §3.3 declares: `tid`, `bases`, `result`,
+/// `keep`, then `files`, written a file at a time.
+impl serde::Serialize for RecordRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let mut out = serializer.serialize_struct("TransitionRecord", 5)?;
+        out.serialize_field("tid", self.tid)?;
+        out.serialize_field("bases", self.bases)?;
+        out.serialize_field("result", &self.result)?;
+        out.serialize_field("keep", self.keep)?;
+        out.serialize_field("files", self.files)?;
+        out.end()
+    }
+}
+
+impl serde::Serialize for TransitionRecord {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.as_ref().serialize(serializer)
+    }
+}
+
+/// A record as read, in any order of its fields.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordIn {
+    tid: String,
+    bases: Vec<Option<Base>>,
+    result: Base,
+    keep: Vec<Hash>,
+    files: Vec<File>,
+}
+
+/// A history document as read.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryIn {
+    agm: String,
+    repository: String,
+    snapshots: Vec<Snapshot>,
+    transitions: Vec<RecordIn>,
+}
+
+impl From<RecordIn> for TransitionRecord {
+    fn from(input: RecordIn) -> Self {
+        Self {
+            bases: input.bases,
+            result: input.result,
+            keep: input.keep,
+            tid: input.tid,
+            files: input.files,
+        }
+    }
+}
+
+/// A history in the order DESIGN §3.3 declares: `agm`, `repository`,
+/// `snapshots`, then `transitions`.
+impl serde::Serialize for History {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let mut out = serializer.serialize_struct("History", 4)?;
+        out.serialize_field("agm", FORMAT)?;
+        out.serialize_field("repository", &self.repository)?;
+        out.serialize_field("snapshots", &self.snapshots)?;
+        out.serialize_field("transitions", &self.transitions)?;
+        out.end()
     }
 }
 
@@ -177,14 +209,6 @@ impl From<crate::volume::Error> for Error {
     }
 }
 
-/// A field error, as the history reports it.
-fn field(path: &str, what: &'static str) -> Error {
-    Error::Field {
-        path: path.to_string(),
-        what,
-    }
-}
-
 /// A value error, as the history reports it.
 fn invalid(path: &str, value: impl std::fmt::Display) -> Error {
     Error::Value {
@@ -192,10 +216,6 @@ fn invalid(path: &str, value: impl std::fmt::Display) -> Error {
         value: value.to_string(),
     }
 }
-
-const HISTORY_FIELDS: [&str; 4] = ["agm", "repository", "snapshots", "transitions"];
-const SNAPSHOT_FIELDS: [&str; 3] = ["seq", "root", "created"];
-const TRANSITION_FIELDS: [&str; 5] = ["bases", "result", "keep", "tid", "files"];
 
 impl History {
     /// A history with no snapshots yet.
@@ -214,57 +234,7 @@ impl History {
     /// Returns an error if the history is invalid.
     pub fn to_cjson(&self) -> Result<String, Error> {
         self.validate()?;
-        let mut object = Map::new();
-        object.insert("agm".to_string(), Value::String(FORMAT.to_string()));
-        object.insert(
-            "repository".to_string(),
-            Value::String(self.repository.clone()),
-        );
-        object.insert(
-            "snapshots".to_string(),
-            Value::Array(
-                self.snapshots
-                    .iter()
-                    .map(|snapshot| {
-                        let mut object = Map::new();
-                        object.insert("seq".to_string(), Value::from(snapshot.seq));
-                        object.insert("root".to_string(), Value::String(snapshot.root.to_hex()));
-                        object.insert(
-                            "created".to_string(),
-                            Value::String(snapshot.created.clone()),
-                        );
-                        Value::Object(object)
-                    })
-                    .collect(),
-            ),
-        );
-        object.insert(
-            "transitions".to_string(),
-            Value::Array(
-                self.transitions
-                    .iter()
-                    .map(|record: &TransitionRecord| record.as_ref().value())
-                    .collect(),
-            ),
-        );
-        Ok(cjson::to_cjson_with(
-            &Value::Object(object),
-            &mut |path, out| {
-                let [
-                    cjson::Step::Key(transitions),
-                    cjson::Step::Index(i),
-                    cjson::Step::Key(files),
-                ] = path
-                else {
-                    return Ok(false);
-                };
-                if transitions != "transitions" || files != "files" {
-                    return Ok(false);
-                }
-                crate::volume::write_files(&self.transitions[*i].files, out)?;
-                Ok(true)
-            },
-        )?)
+        Ok(cjson::to_string(self)?)
     }
 
     /// Parse a history strictly.
@@ -273,44 +243,16 @@ impl History {
     /// Returns an error for unknown or missing fields, wrong types and
     /// values the protocol does not allow.
     pub fn from_cjson(text: &str) -> Result<Self, Error> {
-        // The files are converted as they are parsed, not kept as a tree
-        // (check C5).
-        let mut sink = crate::volume::FileSink::default();
-        let value = match cjson::from_cjson_with(text, &mut sink) {
-            Ok(value) => value,
-            Err(cjson::Error::Rejected) => {
-                return Err(match sink.error {
-                    Some(error) => error.into(),
-                    None => field("transitions", "a file was rejected"),
-                });
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let Value::Object(object) = value else {
-            return Err(Error::NotAnObject);
-        };
-        check_fields(&object, &HISTORY_FIELDS, "")?;
-        if string(&object, "agm", "")? != FORMAT {
-            return Err(invalid("agm", string(&object, "agm", "")?));
-        }
-        let repository = string(&object, "repository", "")?;
-        let snapshots = array(&object, "snapshots", "")?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| Snapshot::from_value(value, &format!("snapshots[{i}]")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut transitions = array(&object, "transitions", "")?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| TransitionRecord::from_value(value, &format!("transitions[{i}]")))
-            .collect::<Result<Vec<_>, _>>()?;
-        for (i, transition) in transitions.iter_mut().enumerate() {
-            transition.files = sink.files.remove(&i).unwrap_or_default();
+        // Each file is converted as it is read, never kept as a tree.
+        let input: HistoryIn =
+            cjson::from_reader(text.as_bytes()).map_err(|error| Error::Parse(error.to_string()))?;
+        if input.agm != FORMAT {
+            return Err(invalid("agm", input.agm));
         }
         let history = Self {
-            repository,
-            snapshots,
-            transitions,
+            repository: input.repository,
+            snapshots: input.snapshots,
+            transitions: input.transitions.into_iter().map(Into::into).collect(),
         };
         history.validate()?;
         Ok(history)
@@ -440,24 +382,6 @@ impl History {
     }
 }
 
-impl Snapshot {
-    fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
-        let Value::Object(object) = value else {
-            return Err(field(path, "expected an object"));
-        };
-        check_fields(object, &SNAPSHOT_FIELDS, path)?;
-        let seq = integer(object, "seq", path)?;
-        let root_text = string(object, "root", path)?;
-        let root =
-            Hash::from_hex(&root_text).map_err(|_| invalid(&format!("{path}.root"), &root_text))?;
-        let created = string(object, "created", path)?;
-        if !crate::root::is_rfc3339_utc(&created) {
-            return Err(invalid(&format!("{path}.created"), created));
-        }
-        Ok(Self { seq, root, created })
-    }
-}
-
 impl TransitionRecord {
     /// The record as CJSON, files included: the object a history's
     /// `transitions` array holds, the way the store writes one entry per
@@ -487,20 +411,9 @@ impl TransitionRecord {
     /// Returns an error for unknown or missing fields, wrong types and
     /// values the protocol does not allow.
     pub fn from_cjson(text: &str) -> Result<Self, Error> {
-        let mut sink = crate::volume::FileSink::default();
-        let value = match cjson::from_cjson_with(text, &mut sink) {
-            Ok(value) => value,
-            Err(cjson::Error::Rejected) => {
-                return Err(match sink.error {
-                    Some(error) => error.into(),
-                    None => field("files", "a file was rejected"),
-                });
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let mut record = Self::from_value(&value, "transition")?;
-        record.files = sink.files.remove(&0).unwrap_or_default();
-        Ok(record)
+        cjson::from_reader::<_, RecordIn>(text.as_bytes())
+            .map(Into::into)
+            .map_err(|error| Error::Parse(error.to_string()))
     }
 
     /// The result of the matching transition in `volume`'s form.
@@ -514,70 +427,6 @@ impl TransitionRecord {
             needs: Vec::new(),
             files: self.files.clone(),
         }
-    }
-
-    fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
-        let Value::Object(object) = value else {
-            return Err(field(path, "expected an object"));
-        };
-        check_fields(object, &TRANSITION_FIELDS, path)?;
-        let bases = array(object, "bases", path)?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| {
-                if value.is_null() {
-                    Ok(None)
-                } else {
-                    from_value_base(value, &format!("{path}.bases[{i}]")).map(Some)
-                }
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let result = from_value_base(
-            object
-                .get("result")
-                .ok_or_else(|| field(&format!("{path}.result"), "missing"))?,
-            &format!("{path}.result"),
-        )?;
-        let keep = array(object, "keep", path)?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| {
-                let text = value
-                    .as_str()
-                    .ok_or_else(|| field(&format!("{path}.keep[{i}]"), "expected a string"))?;
-                Hash::from_hex(text).map_err(|_| invalid(&format!("{path}.keep[{i}]"), text))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let tid = string(object, "tid", path)?;
-        let files = array(object, "files", path)?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| File::from_value(value, &format!("{path}.files[{i}]")))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
-            bases,
-            result,
-            keep,
-            tid,
-            files,
-        })
-    }
-}
-
-fn array<'a>(
-    object: &'a Map<String, Value>,
-    field_name: &str,
-    path: &str,
-) -> Result<&'a Vec<Value>, Error> {
-    let full = if path.is_empty() {
-        field_name.to_string()
-    } else {
-        format!("{path}.{field_name}")
-    };
-    match object.get(field_name) {
-        Some(Value::Array(items)) => Ok(items),
-        Some(_) => Err(field(&full, "expected an array")),
-        None => Err(field(&full, "missing")),
     }
 }
 
@@ -650,7 +499,27 @@ mod tests {
     fn roundtrips_as_cjson() {
         let history = sample();
         let text = history.to_cjson().unwrap();
-        assert!(text.starts_with(r#"{"agm":"history/1","repository":"crates-top5000","#));
+        // The bytes, in the order DESIGN §3.3 declares: the snapshots
+        // before the records, a record's `tid` first and `files` last.
+        let h = |byte: &str| byte.repeat(32);
+        assert_eq!(
+            text,
+            format!(
+                concat!(
+                    r#"{{"agm":"history/1","repository":"crates-top5000","snapshots":["#,
+                    r#"{{"seq":1,"root":"{one}","created":"2026-12-08T19:47:50Z"}},"#,
+                    r#"{{"seq":2,"root":"{two}","created":"2026-12-08T19:47:50Z"}}],"#,
+                    r#""transitions":[{{"tid":"{tid}","bases":[{{"seq":1,"root":"{one}"}}],"#,
+                    r#""result":{{"seq":2,"root":"{two}"}},"keep":["{one}","{two}"],"#,
+                    r#""files":[{{"kind":"blob","path":"files/aa/bb-serde-1.0.210.crate","#,
+                    r#""sha256":"{nine}","size":78000}}]}}]}}"#
+                ),
+                one = h("01"),
+                two = h("02"),
+                nine = h("09"),
+                tid = history.transitions[0].tid,
+            )
+        );
         assert_eq!(History::from_cjson(&text).unwrap(), history);
         assert_eq!(history.to_cjson().unwrap(), text);
     }

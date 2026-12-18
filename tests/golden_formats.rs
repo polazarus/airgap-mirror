@@ -85,28 +85,37 @@ fn spec_check(text: &str) -> String {
 
 #[test]
 fn cjson_protocol_1_canonical_text() {
-    // A nested value with non-ASCII keys and with every JCS escape. The
-    // input nests and orders its keys freely; protocol §1 fixes the
-    // output: keys sorted by UTF-16 code units, no whitespace, JCS
-    // escapes. `é` is U+00E9, so it sorts before the emoji, whose UTF-16
-    // code units start at U+D83D, although its UTF-8 bytes are larger.
-    let input = r#"{ "b" : [ 1 , 2 , { "z" : null } ] , "a" : "quote \" backslash \\ tab \t nl \n bs \b ff \f nul \u0000" , "é" : "café ☕" , "😀" : true , "A" : "Ä" }"#;
-    let expected = r#"{"A":"Ä","a":"quote \" backslash \\ tab \t nl \n bs \b ff \f nul \u0000","b":[1,2,{"z":null}],"é":"café ☕","😀":true}"#;
-
-    let value = cjson::from_cjson(input).expect("the sample is valid JSON");
-    let text = cjson::to_cjson(&value).expect("the sample holds no floats or huge integers");
+    // Protocol §1: an object's fields in the order its format lists them,
+    // a map's keys sorted by their UTF-8 bytes, no whitespace, JCS escapes.
+    // `b` is declared before `a`; the map's U+FF61 (EF BD A1) sorts before
+    // the emoji (F0 9F ...), though its UTF-16 code unit is the larger.
+    #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    struct Sample {
+        b: Vec<Option<u64>>,
+        a: String,
+        map: std::collections::BTreeMap<String, bool>,
+    }
+    let sample = Sample {
+        b: vec![Some(1), None],
+        a: "quote \" backslash \\ tab \t nl \n cr \r bs \u{8} ff \u{c} nul \u{0} del \u{7f} café ☕"
+            .to_string(),
+        map: [("\u{1f600}".to_string(), true), ("\u{ff61}".to_string(), false)]
+            .into_iter()
+            .collect(),
+    };
+    let expected = "{\"b\":[1,null],\"a\":\"quote \\\" backslash \\\\ tab \\t nl \\n cr \\r bs \\b ff \\f nul \\u0000 del \u{7f} café ☕\",\"map\":{\"\u{ff61}\":false,\"\u{1f600}\":true}}";
+    let text = cjson::to_string(&sample).expect("the sample is CJSON");
     assert_eq!(
         text, expected,
         "CJSON of protocol §1 does not match the golden text"
     );
-    // Canonical text is a fixed point: parsing it and emitting it again
-    // gives the same bytes, which is what makes H(CJSON) usable as an id.
-    let reparsed = cjson::from_cjson(expected).expect("the golden text is valid JSON");
-    assert_eq!(
-        cjson::to_cjson(&reparsed).expect("canonical"),
-        expected,
-        "canonical text must be a fixed point"
-    );
+    // A reader accepts the fields in any order and whitespace, strictly.
+    let reordered = "{ \"map\" : {\"\u{1f600}\":true,\"\u{ff61}\":false}, \"a\" : \"quote \\\" backslash \\\\ tab \\t nl \\n cr \\r bs \\b ff \\f nul \\u0000 del \u{7f} café ☕\", \"b\":[1,null] }";
+    let read: Sample = cjson::from_reader(reordered.as_bytes()).expect("read");
+    assert_eq!(read, sample);
+    // Written again, it is the same bytes: H(CJSON) can be an id.
+    assert_eq!(cjson::to_string(&read).expect("canonical"), expected);
 }
 
 /// The directory node of protocol §3.2, as bytes:
@@ -197,16 +206,15 @@ fn tree_node_protocol_3_2_bucket_bytes() {
 /// The CJSON root and snapshot id of protocol §3.1, over the example's own
 /// fields.
 const ROOT_CJSON: &str = concat!(
-    r#"{"agm":"snapshot/1","bytes":212345678901,"created":"2026-12-08T19:47:50Z","#,
-    r#""files":1834211,"kind":"cargo","#,
+    r#"{"agm":"snapshot/1","repository":"crates-top5000","kind":"cargo","seq":42,"#,
+    r#""created":"2026-12-08T19:47:50Z","upstream_point":"db-dump 2026-12-08","#,
     r#""parent":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","#,
-    r#""repository":"crates-top5000","seq":42,"#,
     r#""tree":"202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f","#,
-    r#""upstream_point":"db-dump 2026-12-08"}"#,
+    r#""files":1834211,"bytes":212345678901}"#,
 );
 
 /// `H(ROOT_CJSON)`, the snapshot id.
-const ROOT_SHA256: &str = "6f31ee0cef90545d6fb3976d23210b18d4ace82e6b3f0d159e3cda5b9ba99b37";
+const ROOT_SHA256: &str = "2f3121c4571dcf236b9c632bd358d8ed0dbcc377ea879259c2e046bc226575db";
 
 #[test]
 fn snapshot_root_protocol_3_1_cjson_and_id() {
@@ -242,20 +250,19 @@ fn snapshot_root_protocol_3_1_cjson_and_id() {
 /// The CJSON root of a view (protocol §3.1, `snapshot/2`): an apt view of
 /// upstream `debian` with its three suites, sorted bytewise.
 const ROOT_VIEW_CJSON: &str = concat!(
-    r#"{"agm":"snapshot/2","bytes":64096536,"created":"2026-12-08T19:47:50Z","#,
-    r#""files":1834,"kind":"apt","#,
-    r#""parent":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","#,
-    r#""repository":"debian-13","seq":3,"#,
+    r#"{"agm":"snapshot/2","repository":"debian-13","kind":"apt","upstream":"debian","#,
     r#""suites":["https://deb.debian.org/debian-security/dists/trixie-security","#,
     r#""https://deb.debian.org/debian/dists/trixie","#,
     r#""https://deb.debian.org/debian/dists/trixie-updates"],"#,
+    r#""seq":3,"created":"2026-12-08T19:47:50Z","upstream_point":"InRelease 2026-12-08","#,
+    r#""parent":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","#,
     r#""tree":"202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f","#,
-    r#""upstream":"debian","upstream_point":"InRelease 2026-12-08"}"#,
+    r#""files":1834,"bytes":64096536}"#,
 );
 
-/// `H(ROOT_VIEW_CJSON)`, computed apart (Python's `json.dumps` with sorted
-/// keys and no spaces, then SHA-256).
-const ROOT_VIEW_SHA256: &str = "ef76a8a92772a5182f897e607e6487be33d5e7337b51fd889d5396ffa0c67ed3";
+/// `H(ROOT_VIEW_CJSON)`, computed apart (Python's `hashlib.sha256` over
+/// the text above).
+const ROOT_VIEW_SHA256: &str = "348105be6a9853f11e57653ff0002e42ea31a23e9e550d9bb208949b0c533553";
 
 #[test]
 fn snapshot_root_of_a_view_protocol_3_1_cjson_and_id() {
@@ -503,21 +510,21 @@ fn report_protocol_4_3_roundtrips() {
             python: vec!["3.12".to_string()],
         },
     };
-    // Protocol §4.3's own example, as CJSON: keys sorted, every list in
-    // the order the document gives.
+    // Protocol §4.3's own example, as CJSON: the fields in the example's
+    // order, the map `repositories` by key.
     let expected = format!(
         concat!(
-            r#"{{"agm":"report/1","agm_version":"0.1.0","created":"2026-12-09T08:00:00Z","#,
-            r#""formats":{{"archive":["zip","tar"],"snapshot":[1],"tree":[1],"volume":[1]}},"#,
-            r#""held":[{{"reason":"payload-missing","repository":"git-rust"}}],"#,
-            r#""imports":[{{"bundle":"20261205T1010Z-3f2a9c1e","errors":[],"result":"applied","volume":1}}],"#,
-            r#""pending":[{{"bundle":"20261208T1947Z-3f2a9c1e","reason":"waiting-for-base","volume":3}}],"#,
+            r#"{{"agm":"report/1","created":"2026-12-09T08:00:00Z","agm_version":"0.1.0","#,
+            r#""formats":{{"volume":[1],"archive":["zip","tar"],"tree":[1],"snapshot":[1]}},"#,
+            r#""repositories":{{"crates-top5000":{{"seq":41,"root":"{c}"}}}},"#,
+            r#""imports":[{{"bundle":"20261205T1010Z-3f2a9c1e","volume":1,"result":"applied","errors":[]}}],"#,
+            r#""pending":[{{"bundle":"20261208T1947Z-3f2a9c1e","volume":3,"reason":"waiting-for-base"}}],"#,
+            r#""held":[{{"repository":"git-rust","reason":"payload-missing"}}],"#,
             r#""repair":{{"alternatives":["{d}"],"retry":["{e}"]}},"#,
-            r#""repositories":{{"crates-top5000":{{"root":"{c}","seq":41}}}},"#,
+            r#""wishlist":[{{"url":"https://static.crates.io/crates/foo/foo-1.2.3.crate","hits":3}}],"#,
             r#""scan":{{"cargo":[["serde","1.0.210"]],"#,
             r#""cargo-git":[["https://github.com/o/r","{commit}"]],"#,
-            r#""pypi":[["numpy","1.26.4"]],"python":["3.12"],"rust-toolchain":["1.83.0"]}},"#,
-            r#""wishlist":[{{"hits":3,"url":"https://static.crates.io/crates/foo/foo-1.2.3.crate"}}]}}"#
+            r#""pypi":[["numpy","1.26.4"]],"rust-toolchain":["1.83.0"],"python":["3.12"]}}}}"#
         ),
         c = HASH_C,
         d = HASH_D,

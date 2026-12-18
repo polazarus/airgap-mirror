@@ -1429,7 +1429,7 @@ fn put_record_rows(
     .map_err(|e| history_err(&e))?;
     batch.put_record(repository, record.result.seq, record.tid, head.as_bytes())?;
     for (index, file) in record.files.iter().enumerate() {
-        let text = crate::cjson::to_cjson(&file.to_value()).map_err(|e| history_err(&e.into()))?;
+        let text = crate::cjson::to_string(file).map_err(|e| history_err(&e.into()))?;
         batch.put_record_file(
             repository,
             record.result.seq,
@@ -1460,8 +1460,11 @@ fn head_of(bytes: &[u8]) -> Result<crate::history::TransitionRecord, Error> {
 
 /// One file of a record, as stored.
 fn file_of(bytes: &[u8]) -> Result<crate::volume::File, Error> {
-    let value = crate::cjson::from_cjson(text_of(bytes)?).map_err(|e| history_err(&e.into()))?;
-    crate::volume::File::from_value(&value, "transition file").map_err(|e| history_err(&e.into()))
+    crate::cjson::from_reader(bytes).map_err(|e| {
+        history_err(&crate::history::Error::Parse(format!(
+            "transition file: {e}"
+        )))
+    })
 }
 
 /// Format 2 stores each transition record as a value of its own, keyed by

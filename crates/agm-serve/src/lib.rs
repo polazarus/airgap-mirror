@@ -1733,7 +1733,7 @@ mod tests {
         let id = store.insert(&Hash::of(b"not cjson"), b"not cjson").unwrap();
         assert!(matches!(
             TreeView::open(Arc::clone(&store), id),
-            Err(Error::Root(agm_core::root::Error::Cjson(_)))
+            Err(Error::Root(agm_core::root::Error::Parse(_)))
         ));
         let not_utf8 = [0xffu8];
         let id = store.insert(&Hash::of(&not_utf8), &not_utf8).unwrap();

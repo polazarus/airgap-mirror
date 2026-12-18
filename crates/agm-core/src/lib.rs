@@ -24,5 +24,6 @@ pub mod root;
 pub mod served;
 pub mod store;
 pub mod tree;
+pub mod trust;
 pub mod url;
 pub mod volume;

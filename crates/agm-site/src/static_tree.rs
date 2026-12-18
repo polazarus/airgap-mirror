@@ -413,6 +413,44 @@ pub(crate) fn walk(
     Ok(())
 }
 
+/// `.agm/generation.json`: the generation, and the live root and overlay
+/// of each repository.
+fn generation_json(
+    generation: u64,
+    live: &BTreeMap<String, (Hash, Option<Hash>)>,
+) -> Result<String, String> {
+    /// One repository of `generation.json`: `root`, then `overlay`.
+    #[derive(serde::Serialize)]
+    struct Live {
+        root: Hash,
+        overlay: Option<Hash>,
+    }
+    /// `static-tree/1` in its declared order (DESIGN §3.3).
+    #[derive(serde::Serialize)]
+    struct Document {
+        agm: &'static str,
+        generation: u64,
+        repositories: BTreeMap<String, Live>,
+    }
+    let document = Document {
+        agm: FORMAT,
+        generation,
+        repositories: live
+            .iter()
+            .map(|(repository, (root, overlay))| {
+                (
+                    repository.clone(),
+                    Live {
+                        root: *root,
+                        overlay: *overlay,
+                    },
+                )
+            })
+            .collect(),
+    };
+    cjson::to_string(&document).map_err(|error| error.to_string())
+}
+
 /// Write the `.agm/` lists of a generation.
 fn write_lists(
     dir: &Path,
@@ -423,21 +461,7 @@ fn write_lists(
 ) -> Result<(), String> {
     let meta = dir.join(".agm");
     fs::create_dir_all(&meta).map_err(|error| io(&meta, &error))?;
-    let mut repositories = serde_json::Map::new();
-    for (repository, (root, overlay)) in live {
-        let mut entry = serde_json::Map::new();
-        entry.insert("root".to_string(), root.to_hex().into());
-        entry.insert(
-            "overlay".to_string(),
-            overlay.map_or(serde_json::Value::Null, |hash| hash.to_hex().into()),
-        );
-        repositories.insert(repository.clone(), entry.into());
-    }
-    let mut document = serde_json::Map::new();
-    document.insert("agm".to_string(), FORMAT.into());
-    document.insert("generation".to_string(), generation.into());
-    document.insert("repositories".to_string(), repositories.into());
-    let text = cjson::to_cjson(&document.into()).map_err(|error| error.to_string())?;
+    let text = generation_json(generation, live)?;
     write_atomic(&meta.join("generation.json"), text.as_bytes())?;
 
     let hosts: BTreeSet<&str> = answers
@@ -597,6 +621,33 @@ mod tests {
     /// unless it is filtered or `agm`'s own; a filtered one only from the
     /// overlay; the files the overlay derives from travel structural; and
     /// cargo's overlay serves its index file filtered.
+    /// `static-tree/1`, in its declared order (DESIGN §3.3): a map of the
+    /// repositories by id, each `root` then `overlay`.
+    #[test]
+    fn a_generation_document_is_written_in_its_declared_order() {
+        let live = std::collections::BTreeMap::from([
+            (
+                "crates-io".to_string(),
+                (Hash::from_bytes([1; 32]), Some(Hash::from_bytes([2; 32]))),
+            ),
+            ("apt".to_string(), (Hash::from_bytes([3; 32]), None)),
+        ]);
+        let (one, two, three) = ("01".repeat(32), "02".repeat(32), "03".repeat(32));
+        assert_eq!(
+            super::generation_json(7, &live).unwrap(),
+            format!(
+                concat!(
+                    r#"{{"agm":"static-tree/1","generation":7,"repositories":{{"#,
+                    r#""apt":{{"root":"{three}","overlay":null}},"#,
+                    r#""crates-io":{{"root":"{one}","overlay":"{two}"}}}}}}"#
+                ),
+                one = one,
+                two = two,
+                three = three
+            )
+        );
+    }
+
     #[test]
     fn serving_the_static_tree_export_and_the_overlay_agree_for_every_kind() {
         let dir = agm_testutil::TestDir::new("served-rules");

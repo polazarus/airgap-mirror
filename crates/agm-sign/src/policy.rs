@@ -16,8 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use agm_core::cjson;
-use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde::{Deserialize, Serialize};
 
 use crate::{Error, FINGERPRINT_LEN};
 
@@ -41,10 +40,19 @@ pub struct Groups {
     pub groups: BTreeMap<String, BTreeSet<String>>,
 }
 
+/// Groups as written: `agm`, then the map `groups` by name (protocol
+/// §9.2).
+#[derive(Serialize)]
+struct GroupsOut<'a> {
+    agm: &'static str,
+    groups: &'a BTreeMap<String, BTreeSet<String>>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GroupsWire {
     agm: String,
+    #[serde(deserialize_with = "cjson::unique_map")]
     groups: BTreeMap<String, Vec<String>>,
 }
 
@@ -56,16 +64,26 @@ impl Groups {
     /// group name that is not lowercase letters, digits and hyphens, or a
     /// member that is not a v6 fingerprint.
     pub fn from_json(text: &str) -> Result<Self, Error> {
-        let wire: GroupsWire =
-            serde_json::from_str(text).map_err(|error| Error::Trust(format!("groups: {error}")))?;
+        let wire: GroupsWire = cjson::from_reader(text.as_bytes())
+            .map_err(|error| Error::Trust(format!("groups: {error}")))?;
         if wire.agm != GROUPS_FORMAT {
             return Err(Error::Trust(format!(
                 "groups: the format {:?} is not {GROUPS_FORMAT:?}",
                 wire.agm
             )));
         }
+        Self::from_members(wire.groups)
+    }
+
+    /// Groups from their members by name, each name and fingerprint
+    /// checked (protocol §9.2).
+    ///
+    /// # Errors
+    /// Returns [`Error::Trust`] for an invalid group name or a member that
+    /// is not a v6 fingerprint.
+    pub fn from_members(members_by_name: BTreeMap<String, Vec<String>>) -> Result<Self, Error> {
         let mut groups = BTreeMap::new();
-        for (name, members) in wire.groups {
+        for (name, members) in members_by_name {
             check_group_name(&name)?;
             let mut set = BTreeSet::new();
             for member in members {
@@ -86,17 +104,10 @@ impl Groups {
     /// # Errors
     /// Returns [`Error::Cjson`] if the value cannot be encoded.
     pub fn to_cjson(&self) -> Result<String, Error> {
-        let mut groups = Map::new();
-        for (name, members) in &self.groups {
-            groups.insert(
-                name.clone(),
-                Value::Array(members.iter().cloned().map(Value::String).collect()),
-            );
-        }
-        let mut object = Map::new();
-        object.insert("agm".to_string(), Value::String(GROUPS_FORMAT.to_string()));
-        object.insert("groups".to_string(), Value::Object(groups));
-        Ok(cjson::to_cjson(&Value::Object(object))?)
+        Ok(cjson::to_string(&GroupsOut {
+            agm: GROUPS_FORMAT,
+            groups: &self.groups,
+        })?)
     }
 
     /// Whether `fingerprint` belongs to `group`.
@@ -108,33 +119,20 @@ impl Groups {
     }
 }
 
-/// One clause: `signers` distinct signers, from `group` if given, each with
-/// a valid signature for every algorithm in `algorithms`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Clause {
-    /// The group the signers must belong to; any trusted signer when absent.
-    #[serde(default)]
-    pub group: Option<String>,
-    /// How many distinct signers, at least 1.
-    pub signers: u32,
-    /// The algorithms each of them must have signed with.
-    pub algorithms: BTreeSet<u8>,
-}
-
-/// One `accept` entry: every clause must hold.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Accept {
-    /// The clauses.
-    pub all: Vec<Clause>,
-}
+pub use agm_core::trust::{Accept, Clause};
 
 /// The verification policy: `trust/policy.json` (protocol §9.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
     /// The entries; a volume is accepted when any of them holds.
     pub accept: Vec<Accept>,
+}
+
+/// A policy as written: `agm`, `accept` (protocol §9.2).
+#[derive(Serialize)]
+struct PolicyOut<'a> {
+    agm: &'static str,
+    accept: &'a [Accept],
 }
 
 #[derive(Deserialize)]
@@ -167,8 +165,8 @@ impl Policy {
     /// Returns [`Error::Trust`] for an unknown field, another format, or a
     /// policy that [`Policy::validate`] refuses.
     pub fn from_json(text: &str) -> Result<Self, Error> {
-        let wire: PolicyWire =
-            serde_json::from_str(text).map_err(|error| Error::Trust(format!("policy: {error}")))?;
+        let wire: PolicyWire = cjson::from_reader(text.as_bytes())
+            .map_err(|error| Error::Trust(format!("policy: {error}")))?;
         if wire.agm != POLICY_FORMAT {
             return Err(Error::Trust(format!(
                 "policy: the format {:?} is not {POLICY_FORMAT:?}",
@@ -226,43 +224,10 @@ impl Policy {
     /// # Errors
     /// Returns [`Error::Cjson`] if the value cannot be encoded.
     pub fn to_cjson(&self) -> Result<String, Error> {
-        Ok(cjson::to_cjson(&self.to_value())?)
-    }
-
-    /// The policy as a JSON value, `agm` included.
-    #[must_use]
-    pub fn to_value(&self) -> Value {
-        let accept = self
-            .accept
-            .iter()
-            .map(|entry| {
-                let all = entry
-                    .all
-                    .iter()
-                    .map(|clause| {
-                        let mut object = Map::new();
-                        if let Some(group) = &clause.group {
-                            object.insert("group".to_string(), Value::String(group.clone()));
-                        }
-                        object.insert("signers".to_string(), Value::from(clause.signers));
-                        object.insert(
-                            "algorithms".to_string(),
-                            Value::Array(
-                                clause.algorithms.iter().map(|&a| Value::from(a)).collect(),
-                            ),
-                        );
-                        Value::Object(object)
-                    })
-                    .collect();
-                let mut object = Map::new();
-                object.insert("all".to_string(), Value::Array(all));
-                Value::Object(object)
-            })
-            .collect();
-        let mut object = Map::new();
-        object.insert("agm".to_string(), Value::String(POLICY_FORMAT.to_string()));
-        object.insert("accept".to_string(), Value::Array(accept));
-        Value::Object(object)
+        Ok(cjson::to_string(&PolicyOut {
+            agm: POLICY_FORMAT,
+            accept: &self.accept,
+        })?)
     }
 
     /// The signers that satisfy the first entry that holds, sorted, or
@@ -368,7 +333,7 @@ mod tests {
         let canonical = policy.to_cjson().unwrap();
         assert_eq!(
             canonical,
-            r#"{"accept":[{"all":[{"algorithms":[30],"group":"build","signers":1},{"algorithms":[30],"group":"security","signers":1}]}],"agm":"trust-policy/1"}"#
+            r#"{"agm":"trust-policy/1","accept":[{"all":[{"group":"build","signers":1,"algorithms":[30]},{"group":"security","signers":1,"algorithms":[30]}]}]}"#
         );
         assert_eq!(Policy::from_json(&canonical).unwrap(), policy);
         let groups = groups();

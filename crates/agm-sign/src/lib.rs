@@ -81,7 +81,6 @@ use pgp::composed::{
 };
 use pgp::ser::Serialize;
 use pgp::types::{KeyDetails, KeyVersion, Password};
-use serde_json::{Map, Value};
 
 /// The largest signature file [`verify_detached`] and
 /// [`verify_volume_signature`] accept, in bytes.
@@ -1114,65 +1113,54 @@ impl TrustedKey {
         Ok(())
     }
 
-    /// The JSON object of this entry.
-    fn to_value(&self) -> Value {
-        let mut object = Map::new();
-        object.insert("added_at".to_string(), Value::String(self.added_at.clone()));
-        object.insert(
-            "certificate".to_string(),
-            Value::String(self.certificate_armored.clone()),
-        );
-        object.insert(
-            "fingerprint".to_string(),
-            Value::String(self.fingerprint.clone()),
-        );
-        object.insert("label".to_string(), Value::String(self.label.clone()));
-        let revoked_at = self
-            .revoked_at
-            .as_ref()
-            .map_or(Value::Null, |text| Value::String(text.clone()));
-        object.insert("revoked_at".to_string(), revoked_at);
-        Value::Object(object)
+    /// The entry as written and read: `fingerprint`, `certificate`,
+    /// `label`, `added_at`, `revoked_at` (protocol §9.2).
+    fn wire(&self) -> KeyWire {
+        KeyWire {
+            fingerprint: self.fingerprint.clone(),
+            certificate: self.certificate_armored.clone(),
+            label: self.label.clone(),
+            added_at: self.added_at.clone(),
+            revoked_at: self.revoked_at.clone(),
+        }
     }
 
-    /// Parse one entry of the `keys` array.
-    fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
-        let Value::Object(object) = value else {
-            return Err(Error::Trust(format!("{path} must be an object")));
-        };
-        check_fields(object, &TRUSTED_KEY_FIELDS, path)?;
-        let revoked_at = match object.get("revoked_at") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(text)) => Some(text.clone()),
-            Some(_) => {
-                return Err(Error::Trust(format!(
-                    "{path}.revoked_at must be a string or null"
-                )));
-            }
-        };
+    /// An entry of the `keys` array, checked.
+    fn from_wire(wire: KeyWire) -> Result<Self, Error> {
         let key = Self {
-            fingerprint: string_field(object, "fingerprint", path)?,
-            certificate_armored: string_field(object, "certificate", path)?,
-            label: string_field(object, "label", path)?,
-            added_at: string_field(object, "added_at", path)?,
-            revoked_at,
+            fingerprint: wire.fingerprint,
+            certificate_armored: wire.certificate,
+            label: wire.label,
+            added_at: wire.added_at,
+            revoked_at: wire.revoked_at,
         };
         key.validate()?;
         Ok(key)
     }
 }
 
-/// The fields of one entry of the trust store document.
-const TRUSTED_KEY_FIELDS: [&str; 5] = [
-    "fingerprint",
-    "certificate",
-    "label",
-    "added_at",
-    "revoked_at",
-];
+/// One entry of the trust store document.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyWire {
+    fingerprint: String,
+    certificate: String,
+    label: String,
+    added_at: String,
+    /// `null` while the key is trusted.
+    #[serde(default)]
+    revoked_at: Option<String>,
+}
 
-/// The fields of the trust store document.
-const TRUST_FIELDS: [&str; 3] = ["agm", "epoch", "keys"];
+/// The trust store document, `trust/1`: `agm`, `epoch`, `keys`.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrustWire {
+    agm: String,
+    #[serde(deserialize_with = "cjson::int53")]
+    epoch: u64,
+    keys: Vec<KeyWire>,
+}
 
 /// The offline trust store (protocol §9.2), the `trust/1` index over
 /// `trust/signers/`, `trust/groups.json` and `trust/policy.json`.
@@ -1289,53 +1277,40 @@ impl TrustStore {
         let mut keys = Vec::with_capacity(self.entries.len());
         for entry in self.entries.values() {
             entry.validate()?;
-            keys.push(entry.to_value());
+            keys.push(entry.wire());
         }
-        let mut object = Map::new();
-        object.insert("agm".to_string(), Value::String(TRUST_FORMAT.to_string()));
-        object.insert("epoch".to_string(), Value::from(self.epoch));
-        object.insert("keys".to_string(), Value::Array(keys));
-        Ok(cjson::to_cjson(&Value::Object(object))?)
+        Ok(cjson::to_string(&TrustWire {
+            agm: TRUST_FORMAT.to_string(),
+            epoch: self.epoch,
+            keys,
+        })?)
     }
 
     /// Parse a `trust/1` CJSON document strictly.
     ///
     /// # Errors
-    /// Returns [`Error::Cjson`] when the text is not CJSON, [`Error::Trust`]
-    /// for a wrong format tag, a missing or unknown field, an `epoch` that is
-    /// not a non-negative integer, a wrong type, a duplicate fingerprint or an
-    /// entry whose certificate is not its fingerprint, [`Error::Certificate`]
-    /// for an unusable certificate, [`Error::TooLarge`] for a certificate above
+    /// Returns [`Error::Trust`] when the text does not parse, for a wrong
+    /// format tag, a missing or unknown field, an `epoch` that is not a
+    /// non-negative integer, a wrong type or an entry whose certificate is
+    /// not its fingerprint, [`Error::Certificate`] for an unusable
+    /// certificate, [`Error::TooLarge`] for a certificate above
     /// [`MAX_CERTIFICATE`], and [`Error::AlreadyTrusted`] for a duplicate
     /// fingerprint.
     pub fn from_cjson(text: &str) -> Result<Self, Error> {
-        let value = cjson::from_cjson(text)?;
-        let Value::Object(object) = value else {
-            return Err(Error::Trust(
-                "the trust store must be a JSON object".to_string(),
-            ));
-        };
-        check_fields(&object, &TRUST_FIELDS, "")?;
-        let format = string_field(&object, "agm", "")?;
-        if format != TRUST_FORMAT {
+        let wire: TrustWire = cjson::from_reader(text.as_bytes())
+            .map_err(|error| Error::Trust(format!("the trust store: {error}")))?;
+        if wire.agm != TRUST_FORMAT {
             return Err(Error::Trust(format!(
-                "the format {format:?} is not {TRUST_FORMAT:?}"
+                "the format {:?} is not {TRUST_FORMAT:?}",
+                wire.agm
             )));
         }
-        let epoch = integer_field(&object, "epoch", "")?;
-        let items = match object.get("keys") {
-            Some(Value::Array(items)) => items,
-            Some(_) => {
-                return Err(Error::Trust("keys must be an array".to_string()));
-            }
-            None => return Err(Error::Trust("keys is missing".to_string())),
-        };
         let mut store = Self {
-            epoch,
+            epoch: wire.epoch,
             entries: BTreeMap::new(),
         };
-        for (index, item) in items.iter().enumerate() {
-            store.add(TrustedKey::from_value(item, &format!("keys[{index}]"))?)?;
+        for key in wire.keys {
+            store.add(TrustedKey::from_wire(key)?)?;
         }
         Ok(store)
     }
@@ -1355,63 +1330,6 @@ fn is_fingerprint(text: &str) -> bool {
         && text
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// Reject unknown object fields.
-fn check_fields(object: &Map<String, Value>, known: &[&str], path: &str) -> Result<(), Error> {
-    for name in object.keys() {
-        if !known.contains(&name.as_str()) {
-            return Err(Error::Trust(format!(
-                "{} is an unknown field",
-                full_path(path, name)
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Read a string field.
-fn string_field(object: &Map<String, Value>, name: &str, path: &str) -> Result<String, Error> {
-    match object.get(name) {
-        Some(Value::String(text)) => Ok(text.clone()),
-        Some(_) => Err(Error::Trust(format!(
-            "{} must be a string",
-            full_path(path, name)
-        ))),
-        None => Err(Error::Trust(format!(
-            "{} is missing",
-            full_path(path, name)
-        ))),
-    }
-}
-
-/// Read a non-negative integer field.
-fn integer_field(object: &Map<String, Value>, name: &str, path: &str) -> Result<u64, Error> {
-    match object.get(name) {
-        Some(Value::Number(number)) => number.as_u64().ok_or_else(|| {
-            Error::Trust(format!(
-                "{} must be a non-negative integer",
-                full_path(path, name)
-            ))
-        }),
-        Some(_) => Err(Error::Trust(format!(
-            "{} must be an integer",
-            full_path(path, name)
-        ))),
-        None => Err(Error::Trust(format!(
-            "{} is missing",
-            full_path(path, name)
-        ))),
-    }
-}
-
-/// The dotted path of a field, for error messages.
-fn full_path(path: &str, name: &str) -> String {
-    if path.is_empty() {
-        name.to_string()
-    } else {
-        format!("{path}.{name}")
-    }
 }
 
 #[cfg(test)]
@@ -1595,8 +1513,36 @@ mod tests {
         store.add(trusted(&second, "second")).unwrap();
         store.add(trusted(&first, "first")).unwrap();
         let text = store.to_cjson().unwrap();
-        assert!(text.contains(r#""agm":"trust/1""#));
-        assert!(text.contains(r#""epoch":0"#));
+        // The order of protocol §9.2: `agm`, `epoch`, `keys`, and in a key
+        // `fingerprint`, `certificate`, `label`, `added_at`, `revoked_at`;
+        // the keys sorted by fingerprint.
+        let (low, high) = {
+            let mut both = [&first, &second];
+            both.sort_by_key(|key| key.fingerprint());
+            (both[0], both[1])
+        };
+        let entry = |key: &SigningKey, label: &str| {
+            format!(
+                r#"{{"fingerprint":"{}","certificate":{},"label":"{label}","added_at":"{ADDED_AT}","revoked_at":null}}"#,
+                key.fingerprint(),
+                cjson::to_string(&key.certificate_armored().unwrap()).unwrap(),
+            )
+        };
+        let label = |key: &SigningKey| {
+            if key.fingerprint() == first.fingerprint() {
+                "first"
+            } else {
+                "second"
+            }
+        };
+        assert_eq!(
+            text,
+            format!(
+                r#"{{"agm":"trust/1","epoch":0,"keys":[{},{}]}}"#,
+                entry(low, label(low)),
+                entry(high, label(high))
+            )
+        );
         let parsed = TrustStore::from_cjson(&text).unwrap();
         assert_eq!(parsed, store);
         assert_eq!(parsed.to_cjson().unwrap(), text);
@@ -1753,7 +1699,10 @@ mod tests {
             .unwrap()
             .replace(r#""epoch":0"#, r#""epoch":-1"#);
         let error = TrustStore::from_cjson(&text).unwrap_err();
-        assert!(matches!(error, Error::Cjson(_)), "{error}");
+        assert!(
+            matches!(&error, Error::Trust(message) if message.contains("integer `-1`")),
+            "{error}"
+        );
     }
 
     #[test]

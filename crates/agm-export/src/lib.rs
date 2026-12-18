@@ -61,7 +61,7 @@ pub struct VolumePlan {
     pub structural: BTreeSet<agm_core::store::Hash>,
     /// The trust statements every volume carries, as `volume.json`'s
     /// `trust` array (protocol §9.3).
-    pub trust: Vec<serde_json::Value>,
+    pub trust: Vec<agm_core::trust::StatementDoc>,
 }
 
 /// A volume that was written.

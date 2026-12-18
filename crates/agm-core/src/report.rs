@@ -19,12 +19,12 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Value};
+use serde::{Deserialize, Serialize};
 
 use crate::cjson;
 use crate::root::{is_repository_id, is_rfc3339_utc};
 use crate::store::Hash;
-use crate::volume::{Base, array, check_fields, integer, is_bundle_id, string};
+use crate::volume::{Base, is_bundle_id};
 
 /// The format tag of a report document (protocol §4.3).
 pub const FORMAT: &str = "report/1";
@@ -104,27 +104,6 @@ pub fn is_version_text(text: &str) -> bool {
 /// The longest scan, in entries in total (protocol §4.3).
 pub const MAX_SCAN_ENTRIES: usize = 50_000;
 
-const REPORT_FIELDS: [&str; 11] = [
-    "agm",
-    "created",
-    "agm_version",
-    "formats",
-    "repositories",
-    "imports",
-    "pending",
-    "held",
-    "repair",
-    "wishlist",
-    "scan",
-];
-const FORMATS_FIELDS: [&str; 4] = ["volume", "archive", "tree", "snapshot"];
-const IMPORT_FIELDS: [&str; 4] = ["bundle", "volume", "result", "errors"];
-const PENDING_FIELDS: [&str; 3] = ["bundle", "volume", "reason"];
-const HELD_FIELDS: [&str; 2] = ["repository", "reason"];
-const REPAIR_FIELDS: [&str; 2] = ["alternatives", "retry"];
-const WISH_FIELDS: [&str; 2] = ["url", "hits"];
-const SCAN_FIELDS: [&str; 5] = ["cargo", "cargo-git", "pypi", "rust-toolchain", "python"];
-
 /// A report error.
 #[derive(Debug)]
 pub enum Error {
@@ -196,14 +175,6 @@ impl From<crate::volume::Error> for Error {
     }
 }
 
-/// A field error, as the report reports it.
-fn field(path: &str, what: &'static str) -> Error {
-    Error::Field {
-        path: path.to_string(),
-        what,
-    }
-}
-
 /// A value error, as the report reports it.
 fn invalid(path: &str, value: impl std::fmt::Display) -> Error {
     Error::Value {
@@ -221,7 +192,8 @@ fn too_many(path: &str, limit: usize) -> Error {
 }
 
 /// The result of importing one volume (protocol §4.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ImportResult {
     /// The volume was applied.
     Applied,
@@ -255,7 +227,8 @@ impl ImportResult {
 }
 
 /// One archive format the offline `agm` can read (protocol §4.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ArchiveName {
     /// A ZIP transport archive.
     Zip,
@@ -285,7 +258,8 @@ impl ArchiveName {
 }
 
 /// The formats the offline `agm` can read (protocol §4.3).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Formats {
     /// The volume formats, e.g. `[1]`.
     pub volume: Vec<u16>,
@@ -298,7 +272,8 @@ pub struct Formats {
 }
 
 /// One imported volume (protocol §4.3).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Import {
     /// The bundle the volume belongs to.
     pub bundle: String,
@@ -311,7 +286,8 @@ pub struct Import {
 }
 
 /// A verified volume waiting in staging (protocol §4.3).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Pending {
     /// The bundle the volume belongs to.
     pub bundle: String,
@@ -322,7 +298,8 @@ pub struct Pending {
 }
 
 /// A repository whose new root could not go live (protocol §4.3).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Held {
     /// The repository id.
     pub repository: String,
@@ -331,7 +308,8 @@ pub struct Held {
 }
 
 /// The holes the offline side wants handled (protocol §4.3).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Repair {
     /// Blobs to find alternatives for.
     pub alternatives: Vec<Hash>,
@@ -340,12 +318,14 @@ pub struct Repair {
 }
 
 /// A URL the offline side wants (protocol §4.3).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Wish {
     /// The wished-for URL: `https`, on a mirrored host, printable ASCII,
     /// at most [`MAX_WISH_URL`] characters, with no `?` or `#`.
     pub url: String,
     /// How many times it was requested.
+    #[serde(deserialize_with = "cjson::int53")]
     pub hits: u64,
 }
 
@@ -356,15 +336,18 @@ pub struct Wish {
 /// `rust-toolchain` and `python`. Only the total number of entries is
 /// checked here; the name and version syntax is the scanner's business
 /// (protocol §11.2).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Scan {
     /// Cargo dependencies: `[name, version]` pairs.
     pub cargo: Vec<[String; 2]>,
     /// Git dependencies: `[url, commit]` pairs.
+    #[serde(rename = "cargo-git")]
     pub cargo_git: Vec<[String; 2]>,
     /// `PyPI` projects: `[name, version]` pairs.
     pub pypi: Vec<[String; 2]>,
     /// rust-toolchain versions.
+    #[serde(rename = "rust-toolchain")]
     pub rust_toolchain: Vec<String>,
     /// Python versions.
     pub python: Vec<String>,
@@ -395,284 +378,41 @@ pub struct Report {
     pub scan: Scan,
 }
 
-impl Formats {
-    /// The formats as a JSON value.
-    fn to_value(&self) -> Value {
-        let mut object = Map::new();
-        object.insert(
-            "volume".to_string(),
-            Value::Array(
-                self.volume
-                    .iter()
-                    .map(|version| Value::from(*version))
-                    .collect(),
-            ),
-        );
-        object.insert(
-            "archive".to_string(),
-            Value::Array(
-                self.archive
-                    .iter()
-                    .map(|name| Value::String(name.as_str().to_string()))
-                    .collect(),
-            ),
-        );
-        object.insert(
-            "tree".to_string(),
-            Value::Array(
-                self.tree
-                    .iter()
-                    .map(|version| Value::from(*version))
-                    .collect(),
-            ),
-        );
-        object.insert(
-            "snapshot".to_string(),
-            Value::Array(
-                self.snapshot
-                    .iter()
-                    .map(|version| Value::from(*version))
-                    .collect(),
-            ),
-        );
-        Value::Object(object)
-    }
-
-    /// Parse the formats from a JSON value.
-    ///
-    /// # Errors
-    /// Returns an error for a missing or unknown field, a wrong type, or an
-    /// archive name other than `zip` or `tar`.
-    fn from_value(object: &Map<String, Value>, path: &str) -> Result<Self, Error> {
-        check_fields(object, &FORMATS_FIELDS, path)?;
-        Ok(Self {
-            volume: unsigned_list(object, "volume", path)?,
-            archive: archive_list(object, path)?,
-            tree: unsigned_list(object, "tree", path)?,
-            snapshot: unsigned_list(object, "snapshot", path)?,
-        })
-    }
+/// A report as read, before [`Report::validate`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReportIn {
+    agm: String,
+    created: String,
+    agm_version: String,
+    formats: Formats,
+    #[serde(deserialize_with = "cjson::unique_map")]
+    repositories: BTreeMap<String, Base>,
+    imports: Vec<Import>,
+    pending: Vec<Pending>,
+    held: Vec<Held>,
+    repair: Repair,
+    wishlist: Vec<Wish>,
+    scan: Scan,
 }
 
-impl Import {
-    /// The import as a JSON value.
-    fn to_value(&self) -> Value {
-        let mut object = Map::new();
-        object.insert("bundle".to_string(), Value::String(self.bundle.clone()));
-        object.insert("volume".to_string(), Value::from(self.volume));
-        object.insert(
-            "result".to_string(),
-            Value::String(self.result.as_str().to_string()),
-        );
-        object.insert(
-            "errors".to_string(),
-            Value::Array(self.errors.iter().cloned().map(Value::String).collect()),
-        );
-        Value::Object(object)
-    }
-
-    /// Parse an import from a JSON value.
-    ///
-    /// # Errors
-    /// Returns an error for a missing or unknown field, a wrong type, an
-    /// invalid bundle id, or an unknown result word.
-    fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
-        let Value::Object(object) = value else {
-            return Err(field(path, "expected an object"));
-        };
-        check_fields(object, &IMPORT_FIELDS, path)?;
-        let bundle = string(object, "bundle", path)?;
-        if !is_bundle_id(&bundle) {
-            return Err(invalid(&format!("{path}.bundle"), bundle));
-        }
-        let volume_number = integer(object, "volume", path)?;
-        let volume = u32::try_from(volume_number)
-            .map_err(|_| invalid(&format!("{path}.volume"), volume_number))?;
-        let result_text = string(object, "result", path)?;
-        let result = ImportResult::parse(&result_text)
-            .ok_or_else(|| invalid(&format!("{path}.result"), result_text))?;
-        let errors = array(object, "errors", path)?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| {
-                let code = string_at(value, &format!("{path}.errors[{i}]"))?;
-                if !is_error_code(&code) {
-                    return Err(invalid(&format!("{path}.errors[{i}]"), code));
-                }
-                Ok(code)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
-            bundle,
-            volume,
-            result,
-            errors,
-        })
-    }
-}
-
-impl Pending {
-    /// The pending volume as a JSON value.
-    fn to_value(&self) -> Value {
-        let mut object = Map::new();
-        object.insert("bundle".to_string(), Value::String(self.bundle.clone()));
-        object.insert("volume".to_string(), Value::from(self.volume));
-        object.insert("reason".to_string(), Value::String(self.reason.clone()));
-        Value::Object(object)
-    }
-
-    /// Parse a pending volume from a JSON value.
-    ///
-    /// # Errors
-    /// Returns an error for a missing or unknown field, a wrong type, or an
-    /// invalid bundle id.
-    fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
-        let Value::Object(object) = value else {
-            return Err(field(path, "expected an object"));
-        };
-        check_fields(object, &PENDING_FIELDS, path)?;
-        let bundle = string(object, "bundle", path)?;
-        if !is_bundle_id(&bundle) {
-            return Err(invalid(&format!("{path}.bundle"), bundle));
-        }
-        let volume_number = integer(object, "volume", path)?;
-        let volume = u32::try_from(volume_number)
-            .map_err(|_| invalid(&format!("{path}.volume"), volume_number))?;
-        let reason = string(object, "reason", path)?;
-        Ok(Self {
-            bundle,
-            volume,
-            reason,
-        })
-    }
-}
-
-impl Held {
-    /// The held repository as a JSON value.
-    fn to_value(&self) -> Value {
-        let mut object = Map::new();
-        object.insert(
-            "repository".to_string(),
-            Value::String(self.repository.clone()),
-        );
-        object.insert("reason".to_string(), Value::String(self.reason.clone()));
-        Value::Object(object)
-    }
-
-    /// Parse a held repository from a JSON value.
-    ///
-    /// # Errors
-    /// Returns an error for a missing or unknown field, a wrong type, or an
-    /// invalid repository id.
-    fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
-        let Value::Object(object) = value else {
-            return Err(field(path, "expected an object"));
-        };
-        check_fields(object, &HELD_FIELDS, path)?;
-        let repository = string(object, "repository", path)?;
-        if !is_repository_id(&repository) {
-            return Err(invalid(&format!("{path}.repository"), repository));
-        }
-        let reason = string(object, "reason", path)?;
-        Ok(Self { repository, reason })
-    }
-}
-
-impl Repair {
-    /// The repair as a JSON value.
-    fn to_value(&self) -> Value {
-        let mut object = Map::new();
-        object.insert(
-            "alternatives".to_string(),
-            Value::Array(
-                self.alternatives
-                    .iter()
-                    .map(Hash::to_hex)
-                    .map(Value::String)
-                    .collect(),
-            ),
-        );
-        object.insert(
-            "retry".to_string(),
-            Value::Array(
-                self.retry
-                    .iter()
-                    .map(Hash::to_hex)
-                    .map(Value::String)
-                    .collect(),
-            ),
-        );
-        Value::Object(object)
-    }
-
-    /// Parse the repair from a JSON value.
-    ///
-    /// # Errors
-    /// Returns an error for a missing or unknown field, a wrong type, or a
-    /// hash that is not 64 lowercase hex characters.
-    fn from_value(object: &Map<String, Value>, path: &str) -> Result<Self, Error> {
-        check_fields(object, &REPAIR_FIELDS, path)?;
-        Ok(Self {
-            alternatives: hashes(object, "alternatives", path)?,
-            retry: hashes(object, "retry", path)?,
-        })
-    }
-}
-
-impl Wish {
-    /// The wish as a JSON value.
-    fn to_value(&self) -> Value {
-        let mut object = Map::new();
-        object.insert("url".to_string(), Value::String(self.url.clone()));
-        object.insert("hits".to_string(), Value::from(self.hits));
-        Value::Object(object)
-    }
-
-    /// Parse a wish from a JSON value.
-    ///
-    /// # Errors
-    /// Returns an error for a missing or unknown field or a wrong type.
-    /// The URL itself is checked by [`Report::validate`].
-    fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
-        let Value::Object(object) = value else {
-            return Err(field(path, "expected an object"));
-        };
-        check_fields(object, &WISH_FIELDS, path)?;
-        let url = string(object, "url", path)?;
-        let hits = integer(object, "hits", path)?;
-        Ok(Self { url, hits })
-    }
-}
-
-impl Scan {
-    /// The scan as a JSON value.
-    fn to_value(&self) -> Value {
-        let mut object = Map::new();
-        object.insert("cargo".to_string(), pairs_value(&self.cargo));
-        object.insert("cargo-git".to_string(), pairs_value(&self.cargo_git));
-        object.insert("pypi".to_string(), pairs_value(&self.pypi));
-        object.insert(
-            "rust-toolchain".to_string(),
-            strings_value(&self.rust_toolchain),
-        );
-        object.insert("python".to_string(), strings_value(&self.python));
-        Value::Object(object)
-    }
-
-    /// Parse the scan from a JSON value.
-    ///
-    /// # Errors
-    /// Returns an error for a missing or unknown field, or an entry that is
-    /// not a string or a two-element string array.
-    fn from_value(object: &Map<String, Value>, path: &str) -> Result<Self, Error> {
-        check_fields(object, &SCAN_FIELDS, path)?;
-        Ok(Self {
-            cargo: pairs_list(object, "cargo", path)?,
-            cargo_git: pairs_list(object, "cargo-git", path)?,
-            pypi: pairs_list(object, "pypi", path)?,
-            rust_toolchain: strings_list(object, "rust-toolchain", path)?,
-            python: strings_list(object, "python", path)?,
-        })
+/// A report in the order of protocol §4.3.
+impl Serialize for Report {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let mut out = serializer.serialize_struct("Report", 11)?;
+        out.serialize_field("agm", FORMAT)?;
+        out.serialize_field("created", &self.created)?;
+        out.serialize_field("agm_version", &self.agm_version)?;
+        out.serialize_field("formats", &self.formats)?;
+        out.serialize_field("repositories", &self.repositories)?;
+        out.serialize_field("imports", &self.imports)?;
+        out.serialize_field("pending", &self.pending)?;
+        out.serialize_field("held", &self.held)?;
+        out.serialize_field("repair", &self.repair)?;
+        out.serialize_field("wishlist", &self.wishlist)?;
+        out.serialize_field("scan", &self.scan)?;
+        out.end()
     }
 }
 
@@ -684,37 +424,7 @@ impl Report {
     /// wish URL is not plain `https`, or CJSON cannot encode the value.
     pub fn to_cjson(&self) -> Result<String, Error> {
         self.validate()?;
-        let mut object = Map::new();
-        object.insert("agm".to_string(), Value::String(FORMAT.to_string()));
-        object.insert("created".to_string(), Value::String(self.created.clone()));
-        object.insert(
-            "agm_version".to_string(),
-            Value::String(self.agm_version.clone()),
-        );
-        object.insert("formats".to_string(), self.formats.to_value());
-        object.insert(
-            "repositories".to_string(),
-            repositories_value(&self.repositories),
-        );
-        object.insert(
-            "imports".to_string(),
-            Value::Array(self.imports.iter().map(Import::to_value).collect()),
-        );
-        object.insert(
-            "pending".to_string(),
-            Value::Array(self.pending.iter().map(Pending::to_value).collect()),
-        );
-        object.insert(
-            "held".to_string(),
-            Value::Array(self.held.iter().map(Held::to_value).collect()),
-        );
-        object.insert("repair".to_string(), self.repair.to_value());
-        object.insert(
-            "wishlist".to_string(),
-            Value::Array(self.wishlist.iter().map(Wish::to_value).collect()),
-        );
-        object.insert("scan".to_string(), self.scan.to_value());
-        Ok(cjson::to_cjson(&Value::Object(object))?)
+        Ok(cjson::to_string(self)?)
     }
 
     /// Parse a report strictly (protocol §1 and §4.3).
@@ -725,68 +435,30 @@ impl Report {
     /// is too long, a wish URL that is not plain `https`, a repair that is
     /// too long, an invalid bundle or repository id, and CJSON violations.
     pub fn from_cjson(text: &str) -> Result<Self, Error> {
-        let value = cjson::from_cjson(text)?;
-        let report = Self::from_value(&value)?;
+        let input: ReportIn =
+            cjson::from_reader(text.as_bytes()).map_err(|error| Error::Parse(error.to_string()))?;
+        if input.agm != FORMAT {
+            return Err(invalid("agm", input.agm));
+        }
+        for repository in input.repositories.keys() {
+            if !is_repository_id(repository) {
+                return Err(invalid(&format!("repositories.{repository}"), repository));
+            }
+        }
+        let report = Self {
+            created: input.created,
+            agm_version: input.agm_version,
+            formats: input.formats,
+            repositories: input.repositories,
+            imports: input.imports,
+            pending: input.pending,
+            held: input.held,
+            repair: input.repair,
+            wishlist: input.wishlist,
+            scan: input.scan,
+        };
         report.validate()?;
         Ok(report)
-    }
-
-    /// Parse the report from a JSON value.
-    ///
-    /// # Errors
-    /// Returns an error for unknown or missing fields, wrong types, an
-    /// unknown format tag, or an invalid `created`.
-    fn from_value(value: &Value) -> Result<Self, Error> {
-        let Value::Object(object) = value else {
-            return Err(Error::NotAnObject);
-        };
-        check_fields(object, &REPORT_FIELDS, "")?;
-        let format = string(object, "agm", "")?;
-        if format != FORMAT {
-            return Err(invalid("agm", format));
-        }
-        let created = string(object, "created", "")?;
-        if !is_rfc3339_utc(&created) {
-            return Err(invalid("created", created));
-        }
-        let agm_version = string(object, "agm_version", "")?;
-        let formats = Formats::from_value(object_at(object, "formats", "")?, "formats")?;
-        let repositories =
-            repositories_from(object_at(object, "repositories", "")?, "repositories")?;
-        let imports = array(object, "imports", "")?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| Import::from_value(value, &format!("imports[{i}]")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let pending = array(object, "pending", "")?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| Pending::from_value(value, &format!("pending[{i}]")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let held = array(object, "held", "")?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| Held::from_value(value, &format!("held[{i}]")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let repair = Repair::from_value(object_at(object, "repair", "")?, "repair")?;
-        let wishlist = array(object, "wishlist", "")?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| Wish::from_value(value, &format!("wishlist[{i}]")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let scan = Scan::from_value(object_at(object, "scan", "")?, "scan")?;
-        Ok(Self {
-            created,
-            agm_version,
-            formats,
-            repositories,
-            imports,
-            pending,
-            held,
-            repair,
-            wishlist,
-            scan,
-        })
     }
 
     /// Validate the report against protocol §4.3.
@@ -858,98 +530,6 @@ impl Report {
     }
 }
 
-/// The repositories as a JSON object, sorted by repository id.
-fn repositories_value(repositories: &BTreeMap<String, Base>) -> Value {
-    let mut object = Map::new();
-    for (repository, base) in repositories {
-        object.insert(repository.clone(), base.to_value());
-    }
-    Value::Object(object)
-}
-
-/// The repositories from a JSON object.
-fn repositories_from(
-    object: &Map<String, Value>,
-    path: &str,
-) -> Result<BTreeMap<String, Base>, Error> {
-    let mut repositories = BTreeMap::new();
-    for (repository, base) in object {
-        if !is_repository_id(repository) {
-            return Err(invalid(&format!("{path}.{repository}"), repository));
-        }
-        repositories.insert(
-            repository.clone(),
-            Base::from_value(base, &format!("{path}.{repository}"))?,
-        );
-    }
-    Ok(repositories)
-}
-
-/// The object at `path.name`, or an error.
-fn object_at<'a>(
-    object: &'a Map<String, Value>,
-    name: &str,
-    path: &str,
-) -> Result<&'a Map<String, Value>, Error> {
-    let full = if path.is_empty() {
-        name.to_string()
-    } else {
-        format!("{path}.{name}")
-    };
-    match object.get(name) {
-        Some(Value::Object(object)) => Ok(object),
-        Some(_) => Err(field(&full, "expected an object")),
-        None => Err(field(&full, "missing")),
-    }
-}
-
-/// The string at `item`, or an error.
-fn string_at(item: &Value, path: &str) -> Result<String, Error> {
-    match item {
-        Value::String(text) => Ok(text.clone()),
-        _ => Err(field(path, "expected a string")),
-    }
-}
-
-/// The two strings of the array at `item`, or an error.
-fn pair_at(item: &Value, path: &str) -> Result<[String; 2], Error> {
-    let Value::Array(items) = item else {
-        return Err(field(path, "expected a two-element array"));
-    };
-    let [first, second] = items.as_slice() else {
-        return Err(field(path, "expected exactly two elements"));
-    };
-    Ok([
-        string_at(first, &format!("{path}[0]"))?,
-        string_at(second, &format!("{path}[1]"))?,
-    ])
-}
-
-/// The hash list at `path.name`, or an error.
-fn hashes(object: &Map<String, Value>, name: &str, path: &str) -> Result<Vec<Hash>, Error> {
-    let items = array(object, name, path)?;
-    let mut values = Vec::with_capacity(items.len());
-    for (i, item) in items.iter().enumerate() {
-        let text = item
-            .as_str()
-            .ok_or_else(|| field(&format!("{path}.{name}[{i}]"), "expected a string"))?;
-        let hash =
-            Hash::from_hex(text).map_err(|_| invalid(&format!("{path}.{name}[{i}]"), text))?;
-        values.push(hash);
-    }
-    Ok(values)
-}
-
-/// The string list at `path.name`, or an error.
-fn strings_list(object: &Map<String, Value>, name: &str, path: &str) -> Result<Vec<String>, Error> {
-    let items = array(object, name, path)?;
-    items
-        .iter()
-        .enumerate()
-        .map(|(i, item)| string_at(item, &format!("{path}.{name}[{i}]")))
-        .collect()
-}
-
 impl Scan {
     /// Validate the entries' syntax (protocol §4.3) and the total count.
     ///
@@ -1001,67 +581,6 @@ impl Scan {
         }
         Ok(())
     }
-}
-
-/// The two-element string arrays at `path.name`, or an error.
-fn pairs_list(
-    object: &Map<String, Value>,
-    name: &str,
-    path: &str,
-) -> Result<Vec<[String; 2]>, Error> {
-    let items = array(object, name, path)?;
-    items
-        .iter()
-        .enumerate()
-        .map(|(i, item)| pair_at(item, &format!("{path}.{name}[{i}]")))
-        .collect()
-}
-
-/// The unsigned integer list at `path.name`, or an error.
-fn unsigned_list(object: &Map<String, Value>, name: &str, path: &str) -> Result<Vec<u16>, Error> {
-    let items = array(object, name, path)?;
-    let mut values = Vec::with_capacity(items.len());
-    for (i, item) in items.iter().enumerate() {
-        let number = item
-            .as_u64()
-            .ok_or_else(|| field(&format!("{path}.{name}[{i}]"), "expected an integer"))?;
-        values.push(
-            u16::try_from(number)
-                .map_err(|_| field(&format!("{path}.{name}[{i}]"), "too large"))?,
-        );
-    }
-    Ok(values)
-}
-
-/// The archive names at `path.archive`, or an error.
-fn archive_list(object: &Map<String, Value>, path: &str) -> Result<Vec<ArchiveName>, Error> {
-    let items = array(object, "archive", path)?;
-    let mut names = Vec::with_capacity(items.len());
-    for (i, item) in items.iter().enumerate() {
-        let text = item
-            .as_str()
-            .ok_or_else(|| field(&format!("{path}.archive[{i}]"), "expected a string"))?;
-        names.push(
-            ArchiveName::parse(text)
-                .ok_or_else(|| invalid(&format!("{path}.archive[{i}]"), text))?,
-        );
-    }
-    Ok(names)
-}
-
-/// The string list as a JSON value.
-fn strings_value(values: &[String]) -> Value {
-    Value::Array(values.iter().cloned().map(Value::String).collect())
-}
-
-/// The two-element string arrays as a JSON value.
-fn pairs_value(pairs: &[[String; 2]]) -> Value {
-    Value::Array(
-        pairs
-            .iter()
-            .map(|pair| Value::Array(pair.iter().cloned().map(Value::String).collect()))
-            .collect(),
-    )
 }
 
 /// Whether `url` is a wish URL the protocol allows (protocol §4.3).
@@ -1228,16 +747,24 @@ mod tests {
     fn roundtrips() -> Result<(), Error> {
         let report = sample();
         let text = report.to_cjson()?;
-        // The document is CJSON: canonical, keys sorted, no insignificant
-        // whitespace.
-        assert!(
-            text.starts_with(
-                r#"{"agm":"report/1","agm_version":"0.1.0","created":"2026-12-09T08:00:00Z","formats":{"archive":["zip","tar"],"snapshot":[1],"tree":[1],"volume":[1]},"#,
+        // The bytes, in the order of protocol §4.3.
+        assert_eq!(
+            text,
+            concat!(
+                r#"{"agm":"report/1","created":"2026-12-09T08:00:00Z","agm_version":"0.1.0","#,
+                r#""formats":{"volume":[1],"archive":["zip","tar"],"tree":[1],"snapshot":[1]},"#,
+                r#""repositories":{"crates-top5000":{"seq":41,"root":"abababababababababababababababababababababababababababababababab"}},"#,
+                r#""imports":[{"bundle":"20261205T1010Z-3f2a9c1e","volume":1,"result":"applied","errors":[]}],"#,
+                r#""pending":[{"bundle":"20261205T1010Z-3f2a9c1e","volume":3,"reason":"waiting-for-base"}],"#,
+                r#""held":[{"repository":"git-rust","reason":"payload-missing"}],"#,
+                r#""repair":{"alternatives":["0101010101010101010101010101010101010101010101010101010101010101"],"#,
+                r#""retry":["0202020202020202020202020202020202020202020202020202020202020202"]},"#,
+                r#""wishlist":[{"url":"https://mirror.example.com/crates/foo/foo-1.2.3.crate","hits":3}],"#,
+                r#""scan":{"cargo":[["serde","1.0.210"]],"#,
+                r#""cargo-git":[["https://github.com/o/r","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]],"#,
+                r#""pypi":[["numpy","1.26.4"]],"rust-toolchain":["1.83.0"],"python":["3.12"]}}"#
             ),
-            "{text}"
         );
-        assert!(!text.contains(", "));
-        assert!(!text.contains('\n'));
         assert_eq!(Report::from_cjson(&text)?, report);
         assert_eq!(report.to_cjson()?, text);
         Ok(())
@@ -1249,7 +776,7 @@ mod tests {
         let top = text.replace(r#""agm":"report/1","#, r#""agm":"report/1","extra":1,"#);
         assert!(matches!(
             Report::from_cjson(&top),
-            Err(Error::Field { path, .. }) if path == "extra"
+            Err(Error::Parse(message)) if message.contains("unknown field `extra`")
         ));
         let nested = text.replace(
             r#""url":"https://mirror.example.com/crates/foo/foo-1.2.3.crate""#,
@@ -1257,7 +784,7 @@ mod tests {
         );
         assert!(matches!(
             Report::from_cjson(&nested),
-            Err(Error::Field { path, .. }) if path == "wishlist[0].note"
+            Err(Error::Parse(message)) if message.contains("unknown field `note`")
         ));
         Ok(())
     }
@@ -1270,7 +797,7 @@ mod tests {
         );
         assert!(matches!(
             Report::from_cjson(&text),
-            Err(Error::Value { path, .. }) if path == "imports[0].result"
+            Err(Error::Parse(message)) if message.contains("unknown variant `maybe`")
         ));
     }
 

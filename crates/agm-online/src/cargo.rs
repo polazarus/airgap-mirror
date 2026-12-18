@@ -1936,16 +1936,41 @@ struct NamesState {
 }
 
 /// The popularity list of the dump, as the names document records it
-/// (`cargo-popularity/1`, E1, E5).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// (`cargo-popularity/1`, E1, E5): `sha256`, `size`, `left_out`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PopularityState {
     /// The SHA-256 of its blob in the online store.
     sha256: String,
     /// Its size in bytes.
+    #[serde(deserialize_with = "cjson::int53")]
     size: u64,
     /// How many versions the dump lists that the list leaves out, because
     /// their text cannot be a `.crate` URL's segment.
+    #[serde(deserialize_with = "cjson::int53")]
     left_out: u64,
+}
+
+/// `cargo-names/1`, in its declared order (DESIGN §3.3): `agm`,
+/// `repository`, `sha256`, `size`, `crates`, `read_at`, then `popularity`
+/// when there is one.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamesDocument {
+    agm: String,
+    repository: String,
+    sha256: String,
+    #[serde(deserialize_with = "cjson::int53")]
+    size: u64,
+    #[serde(deserialize_with = "cjson::int53")]
+    crates: u64,
+    read_at: String,
+    #[serde(
+        default,
+        deserialize_with = "cjson::some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    popularity: Option<PopularityState>,
 }
 
 /// Read the crates.io database dump for the name list, when it is due,
@@ -2062,94 +2087,35 @@ fn names_state(online: &Online, repository: &str) -> Result<Option<NamesState>, 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(Error::io(format!("reading {}", path.display()), error)),
     };
-    let value = cjson::from_cjson(&text)
+    let document: NamesDocument = cjson::from_reader(text.as_bytes())
         .map_err(|error| Error::state(path.display().to_string(), error))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| Error::state(path.display().to_string(), "not a names document"))?;
-    for key in object.keys() {
-        if ![
-            "agm",
-            "repository",
-            "sha256",
-            "size",
-            "crates",
-            "read_at",
-            "popularity",
-        ]
-        .contains(&key.as_str())
-        {
-            return Err(Error::state(
-                path.display().to_string(),
-                format!("unknown field {key:?}"),
-            ));
-        }
-    }
-    let string = |field: &str| -> Result<String, Error> {
-        object
-            .get(field)
-            .and_then(serde_json::Value::as_str)
-            .map(ToString::to_string)
-            .ok_or_else(|| Error::state(path.display().to_string(), format!("{field} is missing")))
-    };
-    let integer = |field: &str| -> Result<u64, Error> {
-        object
-            .get(field)
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| Error::state(path.display().to_string(), format!("{field} is missing")))
-    };
-    if string("agm")? != NAMES_FORMAT {
+    if document.agm != NAMES_FORMAT {
         return Err(Error::state(
             path.display().to_string(),
             format!("not a {NAMES_FORMAT}"),
         ));
     }
-    if string("repository")? != repository {
+    if document.repository != repository {
         return Err(Error::state(
             path.display().to_string(),
             "the names of another repository",
         ));
     }
-    let popularity = match object.get("popularity") {
-        None => None,
-        Some(value) => Some(popularity_state(value).map_err(|error| {
-            Error::state(path.display().to_string(), format!("popularity: {error}"))
-        })?),
-    };
-    Ok(Some(NamesState {
-        sha256: string("sha256")?,
-        size: integer("size")?,
-        crates: integer("crates")?,
-        read_at: string("read_at")?,
-        popularity,
-    }))
-}
-
-/// The `popularity` object of a names document, strictly.
-fn popularity_state(value: &serde_json::Value) -> Result<PopularityState, String> {
-    let object = value.as_object().ok_or("not an object")?;
-    if let Some(key) = object
-        .keys()
-        .find(|key| !["sha256", "size", "left_out"].contains(&key.as_str()))
+    if let Some(popularity) = &document.popularity
+        && Hash::from_hex(&popularity.sha256).is_err()
     {
-        return Err(format!("unknown field {key:?}"));
+        return Err(Error::state(
+            path.display().to_string(),
+            "popularity: sha256 is not a hash",
+        ));
     }
-    let integer = |field: &str| {
-        object
-            .get(field)
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| format!("{field} is missing"))
-    };
-    let sha256 = object
-        .get("sha256")
-        .and_then(serde_json::Value::as_str)
-        .ok_or("sha256 is missing")?;
-    Hash::from_hex(sha256).map_err(|_| "sha256 is not a hash".to_string())?;
-    Ok(PopularityState {
-        sha256: sha256.to_string(),
-        size: integer("size")?,
-        left_out: integer("left_out")?,
-    })
+    Ok(Some(NamesState {
+        sha256: document.sha256,
+        size: document.size,
+        crates: document.crates,
+        read_at: document.read_at,
+        popularity: document.popularity,
+    }))
 }
 
 /// The blobs the names document of `upstream` names: the name list and
@@ -2173,39 +2139,23 @@ pub(crate) fn names_blobs(online: &Online, upstream: &str) -> Result<Vec<Hash>, 
     Ok(blobs)
 }
 
+/// The names document of `repository`, as CJSON.
+fn names_text(state: &NamesState, repository: &str) -> Result<String, Error> {
+    cjson::to_string(&NamesDocument {
+        agm: NAMES_FORMAT.to_string(),
+        repository: repository.to_string(),
+        sha256: state.sha256.clone(),
+        size: state.size,
+        crates: state.crates,
+        read_at: state.read_at.clone(),
+        popularity: state.popularity.clone(),
+    })
+    .map_err(|error| Error::state(repository, error))
+}
+
 /// Write the names document of `repository`.
 fn save_names_state(online: &Online, state: &NamesState, repository: &str) -> Result<(), Error> {
-    let mut object = serde_json::Map::new();
-    object.insert(
-        "agm".to_string(),
-        serde_json::Value::String(NAMES_FORMAT.to_string()),
-    );
-    object.insert(
-        "repository".to_string(),
-        serde_json::Value::String(repository.to_string()),
-    );
-    object.insert(
-        "sha256".to_string(),
-        serde_json::Value::String(state.sha256.clone()),
-    );
-    object.insert("size".to_string(), serde_json::Value::from(state.size));
-    object.insert("crates".to_string(), serde_json::Value::from(state.crates));
-    object.insert(
-        "read_at".to_string(),
-        serde_json::Value::String(state.read_at.clone()),
-    );
-    if let Some(popularity) = &state.popularity {
-        object.insert(
-            "popularity".to_string(),
-            serde_json::json!({
-                "sha256": popularity.sha256,
-                "size": popularity.size,
-                "left_out": popularity.left_out,
-            }),
-        );
-    }
-    let text = cjson::to_cjson(&serde_json::Value::Object(object))
-        .map_err(|error| Error::state(repository, error))?;
+    let text = names_text(state, repository)?;
     let path = online.names_path(repository);
     agm_core::fsio::write_atomic(&path, text.as_bytes())
         .map_err(|error| Error::io(format!("writing {}", path.display()), error))
@@ -2525,6 +2475,42 @@ mod tests {
     /// An ages document's bytes (golden, decision 43), written as it goes:
     /// the tag, the repository, the root, then the versions sorted; read
     /// back as written.
+    /// `cargo-names/1`, in its declared order (DESIGN §3.3), with and
+    /// without its popularity list.
+    #[test]
+    fn a_names_document_is_written_in_its_declared_order() {
+        let hash = "ab".repeat(32);
+        let mut state = NamesState {
+            sha256: hash.clone(),
+            size: 10,
+            crates: 2,
+            read_at: "2026-12-18T00:00:00Z".to_string(),
+            popularity: None,
+        };
+        assert_eq!(
+            names_text(&state, "crates-io").unwrap(),
+            format!(
+                concat!(
+                    r#"{{"agm":"cargo-names/1","repository":"crates-io","sha256":"{h}","#,
+                    r#""size":10,"crates":2,"read_at":"2026-12-18T00:00:00Z"}}"#
+                ),
+                h = hash
+            )
+        );
+        state.popularity = Some(PopularityState {
+            sha256: hash.clone(),
+            size: 5,
+            left_out: 1,
+        });
+        let text = names_text(&state, "crates-io").unwrap();
+        assert!(
+            text.ends_with(&format!(
+                r#""read_at":"2026-12-18T00:00:00Z","popularity":{{"sha256":"{hash}","size":5,"left_out":1}}}}"#
+            )),
+            "{text}"
+        );
+    }
+
     #[test]
     fn an_ages_document_is_written_in_its_declared_order() {
         let aged = |name: &str, age, locked| Aged {

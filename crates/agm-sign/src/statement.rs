@@ -10,23 +10,21 @@
 //! must be exactly current + 1, and a `set-policy` that loosens the policy
 //! waits until an operator accepts it (`agm trust accept-policy`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use agm_core::cjson;
+use agm_core::trust::StatementDoc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use pgp::composed::{ArmorOptions, Deserializable, SignedPublicKey};
 use pgp::types::KeyDetails;
-use serde_json::{Map, Value};
+use serde::Serialize;
 
-use crate::policy::{Clause, Groups, Policy};
+use crate::policy::{Accept, Clause, Groups, Policy};
 use crate::{Error, TrustStore, TrustedKey, verify_volume};
 
 /// The format tag of a statement's signed body.
 pub const STATEMENT_FORMAT: &str = "trust-statement/1";
-
-/// The fields a statement may have.
-const FIELDS: [&str; 6] = ["action", "cert", "epoch", "groups", "policy", "sigs"];
 
 /// What a statement changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,91 +116,83 @@ impl Statement {
     /// Returns an error when the field the action needs is missing or
     /// invalid.
     pub fn signed_body(&self) -> Result<Vec<u8>, Error> {
-        let mut object = Map::new();
-        object.insert("agm".to_string(), Value::from(STATEMENT_FORMAT));
-        object.insert("epoch".to_string(), Value::from(self.epoch));
-        object.insert("action".to_string(), Value::from(self.action.name()));
-        match self.action {
-            Action::Add | Action::Revoke => {
-                object.insert("fingerprint".to_string(), Value::from(self.fingerprint()?));
-            }
-            Action::SetGroups => {
-                object.insert("groups".to_string(), groups_value(self.needs_groups()?));
-            }
-            Action::SetPolicy => {
-                object.insert("policy".to_string(), policy_value(self.needs_policy()?));
-            }
-        }
-        Ok(cjson::to_cjson_vec(&Value::Object(object))?)
-    }
-
-    /// The statement as it goes into `volume.json`'s `trust` array.
-    ///
-    /// # Errors
-    /// Returns an error when a certificate cannot be dearmored.
-    pub fn to_value(&self) -> Result<Value, Error> {
-        let mut object = Map::new();
-        object.insert("epoch".to_string(), Value::from(self.epoch));
-        object.insert("action".to_string(), Value::from(self.action.name()));
-        if let Some(cert) = &self.cert {
-            let (key, _) = SignedPublicKey::from_string(cert)
-                .map_err(|error| Error::Certificate(format!("parsing: {error}")))?;
-            let bytes = pgp::ser::Serialize::to_bytes(&key)
-                .map_err(|error| Error::Certificate(format!("writing: {error}")))?;
-            object.insert("cert".to_string(), Value::from(BASE64.encode(bytes)));
-        }
-        if let Some(groups) = &self.groups {
-            object.insert("groups".to_string(), groups_value(groups));
-        }
-        if let Some(policy) = &self.policy {
-            object.insert("policy".to_string(), policy_value(policy));
-        }
-        object.insert("sigs".to_string(), Value::from(BASE64.encode(&self.sigs)));
-        Ok(Value::Object(object))
-    }
-
-    /// Parse one entry of `volume.json`'s `trust` array, strictly.
-    ///
-    /// # Errors
-    /// Returns [`Error::Trust`] for an unknown or missing field, a field the
-    /// action does not use, invalid base64, or a value out of its bounds.
-    pub fn from_value(value: &Value) -> Result<Self, Error> {
-        let invalid = |message: String| Error::Trust(format!("trust statement: {message}"));
-        let Value::Object(object) = value else {
-            return Err(invalid("not an object".to_string()));
+        let mut body = Body {
+            agm: STATEMENT_FORMAT,
+            epoch: self.epoch,
+            action: self.action.name(),
+            fingerprint: None,
+            groups: None,
+            policy: None,
         };
-        if let Some(field) = object.keys().find(|key| !FIELDS.contains(&key.as_str())) {
-            return Err(invalid(format!("unknown field {field:?}")));
+        match self.action {
+            Action::Add | Action::Revoke => body.fingerprint = Some(self.fingerprint()?),
+            Action::SetGroups => body.groups = Some(&self.needs_groups()?.groups),
+            Action::SetPolicy => {
+                body.policy = Some(PolicyBody {
+                    accept: &self.needs_policy()?.accept,
+                });
+            }
         }
-        let epoch = object
-            .get("epoch")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| invalid("epoch must be a non-negative integer".to_string()))?;
-        let action = Action::parse(
-            object
-                .get("action")
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid("action is missing".to_string()))?,
-        )?;
-        let decode = |name: &str, limit: usize| -> Result<Option<Vec<u8>>, Error> {
-            let Some(value) = object.get(name) else {
-                return Ok(None);
-            };
-            let text = value
-                .as_str()
-                .ok_or_else(|| invalid(format!("{name} must be a string")))?;
+        Ok(cjson::to_vec(&body)?)
+    }
+
+    /// The statement as a volume's `trust` list holds it (protocol §9.3).
+    ///
+    /// # Errors
+    /// Returns [`Error::Certificate`] for a certificate that does not parse.
+    pub fn to_doc(&self) -> Result<StatementDoc, Error> {
+        let cert = match &self.cert {
+            Some(cert) => {
+                let (key, _) = SignedPublicKey::from_string(cert)
+                    .map_err(|error| Error::Certificate(format!("parsing: {error}")))?;
+                let bytes = pgp::ser::Serialize::to_bytes(&key)
+                    .map_err(|error| Error::Certificate(format!("writing: {error}")))?;
+                Some(BASE64.encode(bytes))
+            }
+            None => None,
+        };
+        Ok(StatementDoc {
+            epoch: self.epoch,
+            action: self.action.name().to_string(),
+            cert,
+            groups: self.groups.as_ref().map(|groups| {
+                groups
+                    .groups
+                    .iter()
+                    .map(|(name, members)| (name.clone(), members.iter().cloned().collect()))
+                    .collect()
+            }),
+            policy: self
+                .policy
+                .as_ref()
+                .map(|policy| agm_core::trust::PolicyBody {
+                    accept: policy.accept.clone(),
+                }),
+            sigs: BASE64.encode(&self.sigs),
+        })
+    }
+
+    /// A statement of a volume's `trust` list, checked.
+    ///
+    /// # Errors
+    /// Returns [`Error::Trust`] for an unknown action, a field the action
+    /// does not take, bad base64, and [`Error::Certificate`] for a
+    /// certificate that does not parse.
+    pub fn from_doc(doc: &StatementDoc) -> Result<Self, Error> {
+        let invalid = |message: String| Error::Trust(format!("trust statement: {message}"));
+        let action = Action::parse(&doc.action)?;
+        let decode = |name: &str, text: &str, limit: usize| -> Result<Vec<u8>, Error> {
             if text.len() > limit / 3 * 4 + 4 {
                 return Err(invalid(format!("{name} is larger than {limit} bytes")));
             }
             BASE64
                 .decode(text)
-                .map(Some)
                 .map_err(|error| invalid(format!("{name}: {error}")))
         };
-        let sigs = decode("sigs", crate::MAX_SIGNATURE)?
-            .ok_or_else(|| invalid("sigs is missing".to_string()))?;
-        let cert = match decode("cert", crate::MAX_CERTIFICATE)? {
-            Some(bytes) => {
+        let sigs = decode("sigs", &doc.sigs, crate::MAX_SIGNATURE)?;
+        let cert = match &doc.cert {
+            Some(text) => {
+                let bytes = decode("cert", text, crate::MAX_CERTIFICATE)?;
                 let key = SignedPublicKey::from_bytes(bytes.as_slice())
                     .map_err(|error| Error::Certificate(format!("parsing: {error}")))?;
                 Some(
@@ -212,24 +202,22 @@ impl Statement {
             }
             None => None,
         };
-        let groups = match object.get("groups") {
-            Some(value) => {
-                let mut document = Map::new();
-                document.insert("agm".to_string(), Value::from(crate::policy::GROUPS_FORMAT));
-                document.insert("groups".to_string(), value.clone());
-                Some(Groups::from_json(&Value::Object(document).to_string())?)
+        let groups = match &doc.groups {
+            Some(groups) => Some(Groups::from_members(groups.clone())?),
+            None => None,
+        };
+        let policy = match &doc.policy {
+            Some(body) => {
+                let policy = Policy {
+                    accept: body.accept.clone(),
+                };
+                policy.validate()?;
+                Some(policy)
             }
             None => None,
         };
-        let policy = match object.get("policy") {
-            Some(Value::Object(fields)) => {
-                let mut document = fields.clone();
-                document.insert("agm".to_string(), Value::from(crate::policy::POLICY_FORMAT));
-                Some(Policy::from_json(&Value::Object(document).to_string())?)
-            }
-            Some(_) => return Err(invalid("policy must be an object".to_string())),
-            None => None,
-        };
+        let epoch = doc.epoch;
+
         let statement = Self {
             epoch,
             action,
@@ -271,28 +259,25 @@ impl Statement {
     }
 }
 
-/// The groups map without its format tag, as a statement carries it.
-fn groups_value(groups: &Groups) -> Value {
-    let map: Map<String, Value> = groups
-        .groups
-        .iter()
-        .map(|(name, members)| {
-            (
-                name.clone(),
-                Value::Array(members.iter().cloned().map(Value::String).collect()),
-            )
-        })
-        .collect();
-    Value::Object(map)
+/// The body a statement's signatures cover (protocol §9.3): `agm`,
+/// `epoch`, `action`, then the one field the action uses.
+#[derive(Serialize)]
+struct Body<'a> {
+    agm: &'static str,
+    epoch: u64,
+    action: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    groups: Option<&'a BTreeMap<String, BTreeSet<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    policy: Option<PolicyBody<'a>>,
 }
 
-/// The policy without its format tag, as a statement carries it.
-fn policy_value(policy: &Policy) -> Value {
-    let mut value = policy.to_value();
-    if let Value::Object(object) = &mut value {
-        object.remove("agm");
-    }
-    value
+/// A policy inside a statement's body: its `accept`, without `agm`.
+#[derive(Serialize)]
+struct PolicyBody<'a> {
+    accept: &'a [Accept],
 }
 
 /// The site's trust: signers, groups and policy, at the store's epoch.
@@ -444,11 +429,11 @@ fn implies(clause: &Clause, wanted: &Clause) -> bool {
 /// The statements of a volume's `trust` array.
 ///
 /// # Errors
-/// As [`Statement::from_value`], and for two statements at one epoch.
-pub fn parse_statements(values: &[Value]) -> Result<Vec<Statement>, Error> {
+/// As [`Statement::from_doc`], and for two statements at one epoch.
+pub fn parse_statements(docs: &[StatementDoc]) -> Result<Vec<Statement>, Error> {
     let mut seen = BTreeMap::new();
-    for value in values {
-        let statement = Statement::from_value(value)?;
+    for doc in docs {
+        let statement = Statement::from_doc(doc)?;
         if seen.insert(statement.epoch, statement).is_some() {
             return Err(Error::Trust(
                 "trust statement: two statements at one epoch".to_string(),
@@ -508,9 +493,42 @@ mod tests {
 
     /// Through `volume.json`'s form and back.
     fn round_trip(statement: &Statement) -> Statement {
-        let value = statement.to_value().unwrap();
-        let text = cjson::to_cjson(&value).unwrap();
-        Statement::from_value(&cjson::from_cjson(&text).unwrap()).unwrap()
+        let text = cjson::to_string(&statement.to_doc().unwrap()).unwrap();
+        Statement::from_doc(&cjson::from_reader(text.as_bytes()).unwrap()).unwrap()
+    }
+
+    /// A statement's signed body and its own fields, in the order of
+    /// protocol §9.3: the body `agm`, `epoch`, `action`, then the one field
+    /// its action uses; the statement `epoch`, `action`, its field, `sigs`.
+    #[test]
+    fn a_statement_is_written_in_its_declared_order() {
+        let mut statement = Statement::new(3, Action::SetGroups);
+        statement.groups = Some(
+            Groups::from_members(BTreeMap::from([(
+                "build".to_string(),
+                vec!["ab".repeat(32)],
+            )]))
+            .unwrap(),
+        );
+        let fp = "ab".repeat(32);
+        assert_eq!(
+            String::from_utf8(statement.signed_body().unwrap()).unwrap(),
+            format!(
+                r#"{{"agm":"trust-statement/1","epoch":3,"action":"set-groups","groups":{{"build":["{fp}"]}}}}"#
+            )
+        );
+        assert_eq!(
+            cjson::to_string(&statement.to_doc().unwrap()).unwrap(),
+            format!(
+                r#"{{"epoch":3,"action":"set-groups","groups":{{"build":["{fp}"]}},"sigs":""}}"#
+            )
+        );
+        let mut policy = Statement::new(4, Action::SetPolicy);
+        policy.policy = Some(Policy::default());
+        assert_eq!(
+            String::from_utf8(policy.signed_body().unwrap()).unwrap(),
+            r#"{"agm":"trust-statement/1","epoch":4,"action":"set-policy","policy":{"accept":[{"all":[{"signers":1,"algorithms":[30]}]}]}}"#
+        );
     }
 
     #[test]
@@ -669,16 +687,15 @@ mod tests {
     #[test]
     fn statements_are_parsed_strictly() {
         let a = key("a");
-        let good = add(1, &a, &a).to_value().unwrap();
+        let good = add(1, &a, &a).to_doc().unwrap();
         let mut extra = good.clone();
-        extra["groups"] = serde_json::json!({});
-        assert!(Statement::from_value(&extra).is_err(), "add with groups");
-        let mut unknown = good.clone();
-        unknown["note"] = Value::from("x");
-        assert!(Statement::from_value(&unknown).is_err());
-        let mut no_sigs = good.clone();
-        no_sigs.as_object_mut().unwrap().remove("sigs");
-        assert!(Statement::from_value(&no_sigs).is_err());
+        extra.groups = Some(BTreeMap::new());
+        assert!(Statement::from_doc(&extra).is_err(), "add with groups");
+        let text = cjson::to_string(&good).unwrap();
+        let read = |text: &str| cjson::from_reader::<_, StatementDoc>(text.as_bytes());
+        assert!(read(&text.replace("\"sigs\"", "\"note\":\"x\",\"sigs\"")).is_err());
+        let no_sigs = text.replace(&format!(",\"sigs\":\"{}\"", good.sigs), "");
+        assert!(read(&no_sigs).is_err(), "{no_sigs}");
         assert!(
             parse_statements(&[good.clone(), good]).is_err(),
             "two at one epoch"

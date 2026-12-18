@@ -12,8 +12,8 @@
 use std::fs;
 use std::path::Path;
 
+use agm_core::trust::StatementDoc;
 use agm_sign::{Chain, Statement, TrustState};
-use serde_json::{Map, Value};
 
 use crate::trust::{TRUST_DIR, read_policy, read_trust, save_policy, save_trust};
 
@@ -55,18 +55,15 @@ pub(crate) fn save_state(store_dir: &Path, state: &TrustState) -> Result<(), Str
     let dir = store_dir.join(TRUST_DIR);
     fs::create_dir_all(&dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
     let journal = dir.join(JOURNAL_FILE);
-    let mut object = Map::new();
-    for (name, text) in [
-        ("trust", state.trust.to_cjson()),
-        ("groups", state.groups.to_cjson()),
-        ("policy", state.policy.to_cjson()),
-    ] {
-        object.insert(
-            name.to_string(),
-            Value::from(text.map_err(|error| error.to_string())?),
-        );
-    }
-    agm_core::fsio::write_atomic(&journal, Value::Object(object).to_string().as_bytes())
+    let text =
+        |document: Result<String, agm_sign::Error>| document.map_err(|error| error.to_string());
+    let document = Journal {
+        trust: text(state.trust.to_cjson())?,
+        groups: text(state.groups.to_cjson())?,
+        policy: text(state.policy.to_cjson())?,
+    };
+    let bytes = agm_core::cjson::to_vec(&document).map_err(|error| error.to_string())?;
+    agm_core::fsio::write_atomic(&journal, &bytes)
         .map_err(|error| format!("writing {}: {error}", journal.display()))?;
     write_state(store_dir, state)?;
     fs::remove_file(&journal).map_err(|error| format!("removing {}: {error}", journal.display()))
@@ -77,19 +74,32 @@ fn write_state(store_dir: &Path, state: &TrustState) -> Result<(), String> {
     Ok(save_trust(store_dir, &state.trust)?)
 }
 
+/// The journal of a trust change: the three documents as they will be
+/// written, each as its text.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Journal {
+    trust: String,
+    groups: String,
+    policy: String,
+}
+
+/// The statement waiting for the operator, with the time to stamp it with.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pending {
+    at: String,
+    statement: StatementDoc,
+}
+
 fn parse_journal(text: &str) -> Result<TrustState, String> {
-    let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    let field = |name: &str| {
-        value
-            .get(name)
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("{name} is missing"))
-    };
+    let journal: Journal =
+        agm_core::cjson::from_reader(text.as_bytes()).map_err(|error| error.to_string())?;
     Ok(TrustState {
-        trust: agm_sign::TrustStore::from_cjson(field("trust")?)
+        trust: agm_sign::TrustStore::from_cjson(&journal.trust)
             .map_err(|error| error.to_string())?,
-        groups: agm_sign::Groups::from_json(field("groups")?).map_err(|error| error.to_string())?,
-        policy: agm_sign::Policy::from_json(field("policy")?).map_err(|error| error.to_string())?,
+        groups: agm_sign::Groups::from_json(&journal.groups).map_err(|error| error.to_string())?,
+        policy: agm_sign::Policy::from_json(&journal.policy).map_err(|error| error.to_string())?,
     })
 }
 
@@ -113,7 +123,7 @@ pub(crate) fn apply(
     #[derive(serde::Deserialize)]
     struct TrustPart {
         #[serde(default)]
-        trust: Vec<Value>,
+        trust: Vec<StatementDoc>,
         #[serde(default)]
         created: String,
     }
@@ -154,14 +164,13 @@ pub(crate) fn apply(
 fn save_pending(store_dir: &Path, statement: &Statement, at: &str) -> Result<(), String> {
     let dir = store_dir.join(TRUST_DIR);
     fs::create_dir_all(&dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
-    let mut object = Map::new();
-    object.insert("at".to_string(), Value::from(at));
-    object.insert(
-        "statement".to_string(),
-        statement.to_value().map_err(|error| error.to_string())?,
-    );
+    let document = Pending {
+        at: at.to_string(),
+        statement: statement.to_doc().map_err(|error| error.to_string())?,
+    };
+    let bytes = agm_core::cjson::to_vec(&document).map_err(|error| error.to_string())?;
     let path = dir.join(PENDING_FILE);
-    agm_core::fsio::write_atomic(&path, Value::Object(object).to_string().as_bytes())
+    agm_core::fsio::write_atomic(&path, &bytes)
         .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 
@@ -181,20 +190,11 @@ fn pending_text(store_dir: &Path) -> Result<Option<(Statement, String)>, String>
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("reading {}: {error}", path.display())),
     };
-    let value: Value =
-        serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
-    let at = value
-        .get("at")
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("{}: at is missing", path.display()))?
-        .to_string();
-    let statement = value
-        .get("statement")
-        .ok_or_else(|| format!("{}: statement is missing", path.display()))
-        .and_then(|item| {
-            Statement::from_value(item).map_err(|error| format!("{}: {error}", path.display()))
-        })?;
-    Ok(Some((statement, at)))
+    let pending: Pending = agm_core::cjson::from_reader(text.as_bytes())
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let statement = Statement::from_doc(&pending.statement)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Some((statement, pending.at)))
 }
 
 /// Accept the policy change waiting for the operator: apply it and return
@@ -247,17 +247,16 @@ mod tests {
         .unwrap();
         let dir = store.join(TRUST_DIR);
         fs::create_dir_all(&dir).unwrap();
-        let mut object = Map::new();
-        object.insert("trust".into(), Value::from(state.trust.to_cjson().unwrap()));
-        object.insert(
-            "groups".into(),
-            Value::from(state.groups.to_cjson().unwrap()),
-        );
-        object.insert(
-            "policy".into(),
-            Value::from(state.policy.to_cjson().unwrap()),
-        );
-        fs::write(dir.join(JOURNAL_FILE), Value::Object(object).to_string()).unwrap();
+        let journal = Journal {
+            trust: state.trust.to_cjson().unwrap(),
+            groups: state.groups.to_cjson().unwrap(),
+            policy: state.policy.to_cjson().unwrap(),
+        };
+        fs::write(
+            dir.join(JOURNAL_FILE),
+            agm_core::cjson::to_vec(&journal).unwrap(),
+        )
+        .unwrap();
         assert_eq!(crate::trust::read_trust(&store).unwrap().epoch(), 0);
 
         assert_eq!(read_state(&store).unwrap(), state);
