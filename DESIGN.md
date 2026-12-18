@@ -189,6 +189,12 @@ The online side uses the same sha256-named blob store as the offline side.
 - **Fetch index:** a small table mapping URL → hash, ETag, Last-Modified and fetch time. It serves two purposes:
   - conditional revalidation of indexes and other mutable URLs;
   - naming the hash of files without upstream hashes (generic URLs, release assets), which lets recovery states be checked (protocol §4.5).
+- **Selection and ages documents:** what a sync chose, for `agm plan`, in the online directory, as CJSON with each object's fields in the order given here (decision 43). They are serde types, written as they go and read from a buffered file, so neither their text nor a tree of it is ever whole (R71):
+  - `cargo-selection/2`: `agm`, `repository`, `index` (the crates whose index files the closure read), `crates`, each version as `name`, `version`, `cksum`, `age` and `new_age` when that plan has it (decision 40), `locked` only when true; sorted by name and version. `cargo-selection/1`, before E6, has no `index` and no ages, and is still read.
+  - `cargo-ages/1`: `agm`, `repository`, `root` (the live snapshot the ages are of), `crates`, each as `name`, `version`, `age`, `locked` only when true; sorted by name and version.
+  - `apt-selection/2`: `agm`, `repository`, `upstream`, `mode`, `versions` with `newest`, `keyring` (`sha256`, `size`), `suites`, each as `archive`, `suite`, `release` when configured, `files` and `pool`, each file as `path`, `sha256`, `size`; suites sorted by archive and suite. Its hash is the snapshot's upstream point.
+
+  An optional field present as `null` is refused, as is `locked: false`.
 - **Snapshots and export:** tree nodes and roots are built as blobs in the same store. Export reads archive entries straight from the store, taking logical paths from the trees.
 - **No eviction, only GC of history.** There are several offline sites. A new site needs every current blob, a site that falls behind needs older ones, and upstream may delete or change files. So a blob is never dropped just because it was delivered. GC removes only **payload** blobs unreachable from:
 
@@ -1144,6 +1150,8 @@ Whichever phase first brings content a site wants (2a or 2b). These were done fo
   | Import | 2,342 MiB, 184 s | 2,341 MiB, 188 s |
 
   The export reads the index files twice now, which costs about 10 s at this size. The import's peak is the site's overlay, built in `ImportStore::apply` after the commit: 1.65 GB of the 2.3 GB, where the commit of the 409,032 blobs adds 3 MiB. Bounding it, and measuring a second sync, is E13. The hand-written streaming of the documents is replaced by serde types in R71 (decision 43).
+
+  *The selection and ages documents on serde (R71, 2026-12-18).* Written through `cjson::to_writer` and read from a buffered file with `cjson::from_reader`, in their declared order (§3.5), the cargo versions converted as they are read. One run on the 1-in-10 sample, the same steps as E12: sync 159 MiB above the sample, as before; plan 602 MiB, 81 s; export 654 MiB, 87 s; import 2,341 MiB, 194 s. No peak moved: the documents' trees were already gone (E11, E12), and what the plan holds is the fetch index, read whole (86 MB of text), and the file list. R72 takes the fetch index into the store.
 
 The cargo part of this phase is in the MVP (decision 36); what it needs for PyPI comes with phase 4.
 

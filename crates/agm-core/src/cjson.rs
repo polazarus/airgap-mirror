@@ -23,7 +23,9 @@
 //! tree (check C5).
 
 mod typed;
-pub use typed::{Formatter, Int53, to_string, to_vec, to_writer, unique_map};
+pub use typed::{
+    Formatter, Int53, Seq, from_reader, some, to_string, to_vec, to_writer, unique_map,
+};
 
 use std::fmt;
 

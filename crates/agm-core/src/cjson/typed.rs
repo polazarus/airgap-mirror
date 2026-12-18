@@ -273,6 +273,53 @@ where
     deserializer.deserialize_map(Unique(std::marker::PhantomData))
 }
 
+/// For an optional field, `#[serde(default, deserialize_with =
+/// "cjson::some")]`: present, it must hold a value, as CJSON has no
+/// absent-by-`null` (protocol §1); `serde`'s own `Option` would read a
+/// `null` as absent.
+///
+/// # Errors
+/// Returns the error of `T`'s, a `null` among them.
+pub fn some<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+/// A list written from an iterator, an item at a time, so a document's
+/// long list is never built (decision 43): `Seq(items.iter().map(...))`.
+/// The iterator is cloned to be walked, so a document can be written more
+/// than once.
+#[derive(Clone)]
+pub struct Seq<I>(pub I);
+
+impl<I> Serialize for Seq<I>
+where
+    I: Iterator + Clone,
+    I::Item: Serialize,
+{
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.clone())
+    }
+}
+
+/// A document of type `T` read from `reader`, which a caller buffers and
+/// bounds: neither the text nor a tree of it is ever whole, and nothing
+/// may follow the document.
+///
+/// # Errors
+/// Returns `serde_json`'s error, with its line and column.
+pub fn from_reader<R: io::Read, T: serde::de::DeserializeOwned>(
+    reader: R,
+) -> Result<T, serde_json::Error> {
+    let mut deserializer = serde_json::Deserializer::from_reader(reader);
+    let value = T::deserialize(&mut deserializer)?;
+    deserializer.end()?;
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1241,74 +1241,87 @@ fn blob(online: &Online, hash: &Hash) -> Result<Vec<u8>, Error> {
 /// Write the selection of `repository` for `agm plan` (B7): its mode, and
 /// every suite, sorted by archive and suite, with its files sorted by path
 /// and its `pool/` files: the closure's in subset mode, all in full mode.
+/// Fields in the order `apt-selection/2` declares (DESIGN §3.5, decision
+/// 43).
 fn save_selection(
     online: &Online,
     repository: &AptRepository,
     suites: &[Suite],
     keyring: &File,
 ) -> Result<(), Error> {
-    use serde_json::{Map, Value};
-    fn files(files: &[File]) -> Value {
-        Value::Array(
-            files
-                .iter()
-                .map(|file| {
-                    let mut object = Map::new();
-                    object.insert("path".to_string(), Value::String(file.path.clone()));
-                    object.insert("sha256".to_string(), Value::String(file.sha256.clone()));
-                    object.insert("size".to_string(), Value::from(file.size));
-                    Value::Object(object)
-                })
-                .collect(),
-        )
+    #[derive(serde::Serialize)]
+    struct Out<'a> {
+        agm: &'a str,
+        repository: &'a str,
+        upstream: &'a str,
+        mode: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        versions: Option<u32>,
+        keyring: Signed<'a>,
+        suites: Vec<SuiteOut<'a>>,
+    }
+    #[derive(serde::Serialize)]
+    struct Signed<'a> {
+        sha256: &'a str,
+        size: u64,
+    }
+    #[derive(serde::Serialize)]
+    struct SuiteOut<'a> {
+        archive: &'a str,
+        suite: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        release: Option<&'a str>,
+        files: Vec<FileOut<'a>>,
+        pool: Vec<FileOut<'a>>,
+    }
+    #[derive(serde::Serialize)]
+    struct FileOut<'a> {
+        path: &'a str,
+        sha256: &'a str,
+        size: u64,
+    }
+    fn files(files: &[File]) -> Vec<FileOut<'_>> {
+        files
+            .iter()
+            .map(|file| FileOut {
+                path: &file.path,
+                sha256: &file.sha256,
+                size: file.size,
+            })
+            .collect()
     }
     let mut sorted: Vec<&Suite> = suites.iter().collect();
     sorted.sort_by(|left, right| {
         (left.archive.as_str(), left.name.as_str())
             .cmp(&(right.archive.as_str(), right.name.as_str()))
     });
-    let suites: Vec<Value> = sorted
-        .into_iter()
-        .map(|suite| {
-            let mut object = Map::new();
-            object.insert("archive".to_string(), Value::String(suite.archive.clone()));
-            if let Some(release) = &repository.dist_sets[suite.set].release {
-                object.insert("release".to_string(), Value::String(release.clone()));
-            }
-            object.insert("suite".to_string(), Value::String(suite.name.clone()));
-            object.insert("files".to_string(), files(&suite.files));
-            object.insert("pool".to_string(), files(&suite.pool));
-            Value::Object(object)
-        })
-        .collect();
-    let mut object = Map::new();
-    object.insert(
-        "agm".to_string(),
-        Value::String(SELECTION_FORMAT.to_string()),
-    );
-    let mut signed = Map::new();
-    signed.insert("sha256".to_string(), Value::String(keyring.sha256.clone()));
-    signed.insert("size".to_string(), Value::from(keyring.size));
-    object.insert("keyring".to_string(), Value::Object(signed));
     let (mode, versions) = mode_fields(repository.mode);
-    object.insert("mode".to_string(), Value::String(mode.to_string()));
-    if let Some(versions) = versions {
-        object.insert("versions".to_string(), Value::from(versions));
-    }
-    object.insert(
-        "repository".to_string(),
-        Value::String(repository.id.clone()),
-    );
-    object.insert("suites".to_string(), Value::Array(suites));
-    object.insert(
-        "upstream".to_string(),
-        Value::String(repository.upstream.clone()),
-    );
+    let document = Out {
+        agm: SELECTION_FORMAT,
+        repository: &repository.id,
+        upstream: &repository.upstream,
+        mode,
+        versions,
+        keyring: Signed {
+            sha256: &keyring.sha256,
+            size: keyring.size,
+        },
+        suites: sorted
+            .into_iter()
+            .map(|suite| SuiteOut {
+                archive: &suite.archive,
+                suite: &suite.name,
+                release: repository.dist_sets[suite.set].release.as_deref(),
+                files: files(&suite.files),
+                pool: files(&suite.pool),
+            })
+            .collect(),
+    };
     let path = online.selection_path(&repository.id);
-    let text = cjson::to_cjson(&Value::Object(object))
-        .map_err(|error| Error::state(path.display().to_string(), error))?;
-    agm_core::fsio::write_atomic(&path, text.as_bytes())
-        .map_err(|error| Error::io(format!("writing {}", path.display()), error))
+    agm_core::fsio::write_atomic_with(&path, |out| {
+        cjson::to_writer(out, &document).map_err(std::io::Error::other)
+    })
+    .map_err(|error| Error::io(format!("writing {}", path.display()), error))
 }
 
 /// The `mode` and `versions` a selection records for `mode`.
@@ -1337,8 +1350,8 @@ pub(crate) fn plan(
 ) -> Result<crate::release::Built, Error> {
     use crate::release::{Built, Planned};
     let path = online.selection_path(&repository.id);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Built::Skip(format!(
                 "{}: nothing synced yet; run `agm sync`",
@@ -1348,8 +1361,15 @@ pub(crate) fn plan(
         Err(error) => return Err(Error::io(format!("reading {}", path.display()), error)),
     };
     let where_ = path.display().to_string();
-    let (suites, keyring) = read_selection(&text, repository)
+    // The upstream point is the hash of the selection's bytes, taken as
+    // they are read.
+    let mut hashing = Hashing {
+        inner: file,
+        hasher: Hash::hasher(),
+    };
+    let (suites, keyring) = read_selection(std::io::BufReader::new(&mut hashing), repository)
         .map_err(|error| Error::plan(&repository.id, format!("{where_}: {error}")))?;
+    let (selection_hash, _) = hashing.hasher.finish();
     let bytes = read_keyring(online, repository)?;
     let hash = Hash::of(&bytes);
     if hash.to_hex() != keyring.sha256 {
@@ -1382,7 +1402,7 @@ pub(crate) fn plan(
     }
     let pool: usize = suites.iter().map(|suite| suite.pool.len()).sum();
     Ok(Built::Go(Planned {
-        upstream_point: Hash::of(text.as_bytes()).to_hex(),
+        upstream_point: selection_hash.to_hex(),
         note: format!(" ({} suites, {pool} pool files)", suites.len()),
         files,
         kind: agm_core::root::Kind::Apt,
@@ -1395,138 +1415,124 @@ pub(crate) fn plan(
     }))
 }
 
-/// The object `value`, with no field but `fields`.
-fn object<'a>(
-    value: &'a serde_json::Value,
-    what: &str,
-    fields: &[&str],
-) -> Result<&'a serde_json::Map<String, serde_json::Value>, String> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| format!("{what}: not an object"))?;
-    if let Some(key) = object.keys().find(|key| !fields.contains(&key.as_str())) {
-        return Err(format!("{what}: unknown field {key:?}"));
-    }
-    Ok(object)
+/// A reader that hashes what it reads.
+struct Hashing<R> {
+    inner: R,
+    hasher: agm_core::store::Hasher,
 }
 
-/// The string `field` of `object`.
-fn string(
-    object: &serde_json::Map<String, serde_json::Value>,
-    field: &str,
-) -> Result<String, String> {
-    object
-        .get(field)
-        .and_then(serde_json::Value::as_str)
-        .map(ToString::to_string)
-        .ok_or_else(|| format!("{field} is missing or not a string"))
+impl<R: std::io::Read> std::io::Read for Hashing<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.hasher.update(&buf[..read]);
+        Ok(read)
+    }
 }
 
-/// The keyring a selection's top object records, once its mode is
-/// checked against `repository`'s (B16).
-fn selection_keyring(
-    top: &serde_json::Map<String, serde_json::Value>,
-    repository: &AptRepository,
-) -> Result<agm_src_apt::PlanFile, String> {
-    use serde_json::Value;
-    let (mode, versions) = mode_fields(repository.mode);
-    if string(top, "mode")? != mode
-        || top.get("versions").map(Value::as_u64)
-            != versions.map(|versions| Some(u64::from(versions)))
-    {
-        return Err("written for another mode; run `agm sync`".to_string());
+/// An `apt-selection/2` document, as read: strict, any field order.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectionIn {
+    agm: String,
+    repository: String,
+    upstream: String,
+    mode: String,
+    #[serde(default, deserialize_with = "cjson::some")]
+    versions: Option<u32>,
+    keyring: SignedIn,
+    suites: Vec<SuiteIn>,
+}
+
+/// The keyring a selection was verified against (B16).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedIn {
+    sha256: String,
+    size: cjson::Int53,
+}
+
+/// One suite of a selection.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuiteIn {
+    archive: String,
+    suite: String,
+    #[serde(default, deserialize_with = "cjson::some")]
+    #[allow(
+        dead_code,
+        reason = "read for strictness; the configuration has the release"
+    )]
+    release: Option<String>,
+    files: Vec<FileIn>,
+    pool: Vec<FileIn>,
+}
+
+/// One file of a suite.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileIn {
+    path: String,
+    sha256: String,
+    size: cjson::Int53,
+}
+
+impl From<FileIn> for agm_src_apt::PlanFile {
+    fn from(file: FileIn) -> Self {
+        Self {
+            path: file.path,
+            sha256: file.sha256,
+            size: file.size.get(),
+        }
     }
-    let signed = object(
-        top.get("keyring").ok_or("keyring is missing")?,
-        "the keyring",
-        &["sha256", "size"],
-    )?;
-    Ok(agm_src_apt::PlanFile {
-        path: agm_src_apt::KEYRING_LEAF.to_string(),
-        sha256: string(signed, "sha256")?,
-        size: signed
-            .get("size")
-            .and_then(Value::as_u64)
-            .ok_or("the keyring: size is missing")?,
-    })
 }
 
 /// The suites of a selection document (`apt-selection/2`, written by
 /// [`save_selection`]), each with every name its archive is served under,
-/// from the configuration. Strict: every field known, the repository and
-/// upstream the configured ones, every archive a configured one.
+/// from the configuration, and the keyring, once the mode is checked
+/// against `repository`'s (B16). Strict: every field known, the repository
+/// and upstream the configured ones, every archive a configured one.
 fn read_selection(
-    text: &str,
+    reader: impl std::io::Read,
     repository: &AptRepository,
 ) -> Result<(Vec<agm_src_apt::SyncedSuite>, agm_src_apt::PlanFile), String> {
-    use serde_json::Value;
-    fn files(value: Option<&Value>, what: &str) -> Result<Vec<agm_src_apt::PlanFile>, String> {
-        let list = value
-            .and_then(Value::as_array)
-            .ok_or_else(|| format!("{what} is missing"))?;
-        list.iter()
-            .map(|file| {
-                let file = object(file, what, &["path", "sha256", "size"])?;
-                Ok(agm_src_apt::PlanFile {
-                    path: string(file, "path")?,
-                    sha256: string(file, "sha256")?,
-                    size: file
-                        .get("size")
-                        .and_then(Value::as_u64)
-                        .ok_or_else(|| format!("{what}: size is missing"))?,
-                })
-            })
-            .collect()
-    }
-    let value = cjson::from_cjson(text).map_err(|error| error.to_string())?;
-    let top = object(
-        &value,
-        "the selection",
-        &[
-            "agm",
-            "keyring",
-            "mode",
-            "repository",
-            "suites",
-            "upstream",
-            "versions",
-        ],
-    )?;
-    if string(top, "agm")? != SELECTION_FORMAT {
+    let document: SelectionIn = cjson::from_reader(reader).map_err(|error| error.to_string())?;
+    if document.agm != SELECTION_FORMAT {
         return Err(format!("not an {SELECTION_FORMAT}; run `agm sync`"));
     }
-    let keyring = selection_keyring(top, repository)?;
-    if string(top, "repository")? != repository.id
-        || string(top, "upstream")? != repository.upstream
-    {
+    let (mode, versions) = mode_fields(repository.mode);
+    if document.mode != mode || document.versions != versions {
+        return Err("written for another mode; run `agm sync`".to_string());
+    }
+    if document.repository != repository.id || document.upstream != repository.upstream {
         return Err("written for another repository or upstream".to_string());
     }
-    let mut suites = Vec::new();
-    for suite in top
-        .get("suites")
-        .and_then(Value::as_array)
-        .ok_or("suites is missing")?
-    {
-        let suite = object(
-            suite,
-            "a suite",
-            &["archive", "release", "suite", "files", "pool"],
-        )?;
-        let archive = string(suite, "archive")?;
-        let name = string(suite, "suite")?;
+    let keyring = agm_src_apt::PlanFile {
+        path: agm_src_apt::KEYRING_LEAF.to_string(),
+        sha256: document.keyring.sha256,
+        size: document.keyring.size.get(),
+    };
+    let mut suites = Vec::with_capacity(document.suites.len());
+    for suite in document.suites {
         let configured = repository
             .dist_sets
             .iter()
             .flat_map(|set| &set.archives)
-            .find(|candidate| candidate.url == archive && candidate.suites.contains(&name))
-            .ok_or_else(|| format!("{archive} {name}: not in the configuration; run `agm sync`"))?;
-        let mut archives = vec![archive];
+            .find(|candidate| {
+                candidate.url == suite.archive && candidate.suites.contains(&suite.suite)
+            })
+            .ok_or_else(|| {
+                format!(
+                    "{} {}: not in the configuration; run `agm sync`",
+                    suite.archive, suite.suite
+                )
+            })?;
+        let mut archives = vec![suite.archive];
         archives.extend(configured.also.iter().cloned());
         suites.push(agm_src_apt::SyncedSuite {
             archives,
-            suite: name,
-            files: files(suite.get("files"), "files")?,
-            pool: files(suite.get("pool"), "pool")?,
+            suite: suite.suite,
+            files: suite.files.into_iter().map(Into::into).collect(),
+            pool: suite.pool.into_iter().map(Into::into).collect(),
         });
     }
     Ok((suites, keyring))
@@ -1767,6 +1773,27 @@ mod tests {
             .collect()
     }
 
+    /// `text` with every 64-character lower-case hex string as `H`.
+    fn blank_hashes(text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find('"') {
+            out.push_str(&rest[..=at]);
+            rest = &rest[at + 1..];
+            let hex = rest.len() > 64
+                && rest.as_bytes()[64] == b'"'
+                && rest[..64]
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            if hex {
+                out.push('H');
+                rest = &rest[64..];
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
     #[test]
     fn a_sync_fetches_exactly_the_indexes_of_the_study() {
         let (dir, online) = open("exact", "");
@@ -1798,10 +1825,40 @@ mod tests {
             (1, 6, 1)
         );
         let selection = fs::read_to_string(online.selection_path("deb")).unwrap();
-        assert!(
-            selection.starts_with("{\"agm\":\"apt-selection/2\""),
-            "{selection}"
+        // Golden, the hashes blanked (decision 43): the fields in the order
+        // `apt-selection/2` declares, the suites' files sorted by path.
+        assert_eq!(
+            blank_hashes(&selection),
+            "{\"agm\":\"apt-selection/2\",\"repository\":\"deb\",\"upstream\":\"deb\",\
+             \"mode\":\"full\",\"keyring\":{\"sha256\":\"H\",\"size\":12190},\
+             \"suites\":[{\"archive\":\"https://archive.example.org/debian\",\"suite\":\"stable\",\
+             \"files\":[{\"path\":\"InRelease\",\"sha256\":\"H\",\"size\":6297},\
+             {\"path\":\"Release\",\"sha256\":\"H\",\"size\":1508},\
+             {\"path\":\"Release.gpg\",\"sha256\":\"H\",\"size\":3448},\
+             {\"path\":\"main/binary-all/Packages.xz\",\"sha256\":\"H\",\"size\":88},\
+             {\"path\":\"main/binary-amd64/Packages.xz\",\"sha256\":\"H\",\"size\":88},\
+             {\"path\":\"main/cnf/Commands-amd64\",\"sha256\":\"H\",\"size\":3},\
+             {\"path\":\"main/dep11/Components-amd64.yml.gz\",\"sha256\":\"H\",\"size\":5},\
+             {\"path\":\"main/i18n/Translation-de.bz2\",\"sha256\":\"H\",\"size\":6},\
+             {\"path\":\"main/i18n/Translation-en.gz\",\"sha256\":\"H\",\"size\":5}],\
+             \"pool\":[]}]}"
         );
+        let configured = online.config.repositories["deb"].apt().unwrap();
+        let (suites, keyring) = read_selection(selection.as_bytes(), configured).unwrap();
+        assert_eq!(
+            (suites.len(), suites[0].files.len(), keyring.size),
+            (1, 9, 12190)
+        );
+        for (from, to) in [
+            ("\"mode\":\"full\"", "\"mode\":\"full\",\"versions\":null"),
+            ("\"size\":12190", "\"size\":9007199254740992"),
+            ("\"pool\":[]", "\"pool\":[],\"release\":null"),
+            ("\"pool\":[]", "\"pool\":[],\"extra\":1"),
+            ("\"mode\":\"full\"", "\"mode\":\"subset\""),
+        ] {
+            let bad = selection.replacen(from, to, 1);
+            assert!(read_selection(bad.as_bytes(), configured).is_err(), "{to}");
+        }
         assert!(
             selection.contains("\"main/i18n/Translation-en.gz\""),
             "{selection}"

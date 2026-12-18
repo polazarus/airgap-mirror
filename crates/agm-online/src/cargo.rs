@@ -1504,189 +1504,168 @@ struct SelectionDocument {
 /// versions are read as chosen in both plans.
 fn read_selection(online: &Online, repository: &str) -> Result<Option<SelectionDocument>, Error> {
     let path = online.selection_path(repository);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
+    let file = match fs::File::open(&path) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(Error::io(format!("reading {}", path.display()), error)),
     };
-    parse_selection(&text, repository)
+    parse_selection(std::io::BufReader::new(file), repository)
         .map(Some)
         .map_err(|error| Error::state(path.display().to_string(), error))
 }
 
-/// [`read_selection`]'s parse.
-fn parse_selection(text: &str, repository: &str) -> Result<SelectionDocument, String> {
-    // The entries are converted as they are parsed, not kept as a tree: a
-    // full view selects millions of versions (E12). Which format they are
-    // in is known only after the parse, so each is read as the second's and
-    // checked against the format then.
-    let mut sink = Entries::new(selected_entry);
-    let value = parse_with(text, &mut sink)?;
-    let object = value.as_object().ok_or("not a selection")?;
-    if let Some(key) = object
-        .keys()
-        .find(|key| !["agm", "repository", "crates", "index"].contains(&key.as_str()))
-    {
-        return Err(format!("unknown field {key:?}"));
+/// A selection document as its format declares it (`cargo-selection/2`,
+/// DESIGN §3.5): the tag, the repository, the index names, then the
+/// versions, sorted by name and version. A `cargo-selection/1` has no
+/// `index` and no ages.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectionWire<C> {
+    agm: String,
+    repository: String,
+    #[serde(default, deserialize_with = "cjson::some")]
+    index: Option<Vec<String>>,
+    crates: C,
+}
+
+/// One version of a selection document, in its declared order: `age` and
+/// `new_age` when that plan has it, `locked` only when true.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectedWire<S> {
+    name: S,
+    version: S,
+    cksum: S,
+    #[serde(
+        default,
+        deserialize_with = "cjson::some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    age: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "cjson::some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    new_age: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "only_true",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    locked: bool,
+}
+
+impl serde::Serialize for Selected {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        SelectedWire {
+            name: self.name.as_str(),
+            version: self.version.as_str(),
+            cksum: self.cksum.as_str(),
+            age: self.ages.now,
+            new_age: self.ages.new,
+            locked: self.ages.locked,
+        }
+        .serialize(serializer)
     }
-    let string = |field: &str| {
-        object
-            .get(field)
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| format!("{field} is missing"))
+}
+
+/// The `crates` of a selection document, converted an entry at a time as
+/// they are read (E12, decision 43), with what the format's check needs:
+/// the first entry with an age, and the first in neither plan.
+#[derive(Default)]
+struct SelectedList {
+    items: Vec<Selected>,
+    first_aged: Option<(usize, &'static str)>,
+    first_in_neither: Option<usize>,
+}
+
+impl<'de> serde::Deserialize<'de> for SelectedList {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visit;
+        impl<'de> serde::de::Visitor<'de> for Visit {
+            type Value = SelectedList;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a list of versions")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<SelectedList, A::Error> {
+                let mut list = SelectedList::default();
+                while let Some(entry) = seq.next_element::<SelectedWire<String>>()? {
+                    let at = list.items.len();
+                    if entry.locked && list.first_aged.is_none() {
+                        list.first_aged = Some((at, "locked"));
+                    }
+                    if let Some(field) = [("age", entry.age), ("new_age", entry.new_age)]
+                        .into_iter()
+                        .find_map(|(field, age)| age.map(|_| field))
+                    {
+                        list.first_aged.get_or_insert((at, field));
+                    }
+                    if entry.age.is_none() && entry.new_age.is_none() {
+                        list.first_in_neither.get_or_insert(at);
+                    }
+                    list.items.push(Selected {
+                        name: entry.name,
+                        version: entry.version,
+                        cksum: entry.cksum,
+                        ages: Ages {
+                            now: entry.age,
+                            new: entry.new_age,
+                            locked: entry.locked,
+                        },
+                    });
+                }
+                Ok(list)
+            }
+        }
+        deserializer.deserialize_seq(Visit)
+    }
+}
+
+/// [`read_selection`]'s parse, from a buffered reader.
+fn parse_selection(
+    reader: impl std::io::Read,
+    repository: &str,
+) -> Result<SelectionDocument, String> {
+    let document: SelectionWire<SelectedList> =
+        cjson::from_reader(reader).map_err(|error| error.to_string())?;
+    let second = match document.agm.as_str() {
+        SELECTION_FORMAT => true,
+        SELECTION_FORMAT_1 => false,
+        _ => return Err(format!("not a {SELECTION_FORMAT}")),
     };
-    let format = string("agm")?;
-    if format != SELECTION_FORMAT && format != SELECTION_FORMAT_1 {
-        return Err(format!("not a {SELECTION_FORMAT}"));
-    }
-    let second = format == SELECTION_FORMAT;
-    if string("repository")? != repository {
+    if document.repository != repository {
         return Err("the selection of another repository".to_string());
     }
-    if !object
-        .get("crates")
-        .is_some_and(serde_json::Value::is_array)
-    {
-        return Err("crates is missing".to_string());
-    }
-    let mut selected = Vec::with_capacity(sink.items.len());
-    for (at, (mut entry, aged)) in sink.items.into_iter().enumerate() {
-        if second {
-            if entry.ages.now.is_none() && entry.ages.new.is_none() {
-                return Err(format!("crates[{at}] is in neither plan"));
-            }
-        } else {
-            if let Some(key) = aged {
-                return Err(format!("crates[{at}] has an unknown field {key:?}"));
-            }
+    let mut crates = document.crates;
+    let index = if second {
+        if let Some(at) = crates.first_in_neither {
+            return Err(format!("crates[{at}] is in neither plan"));
+        }
+        document.index.ok_or("index is missing")?
+    } else {
+        if let Some((at, key)) = crates.first_aged {
+            return Err(format!("crates[{at}] has an unknown field {key:?}"));
+        }
+        if document.index.is_some() {
+            return Err("unknown field \"index\"".to_string());
+        }
+        for entry in &mut crates.items {
             entry.ages = Ages {
                 now: Some(0),
                 new: Some(0),
                 locked: false,
             };
         }
-        selected.push(entry);
-    }
-    let index = match object.get("index") {
-        None if !second => Vec::new(),
-        None => return Err("index is missing".to_string()),
-        Some(value) => value
-            .as_array()
-            .and_then(|names| {
-                names
-                    .iter()
-                    .map(|name| name.as_str().map(ToString::to_string))
-                    .collect::<Option<Vec<String>>>()
-            })
-            .ok_or("index is not a list of names")?,
+        Vec::new()
     };
-    Ok(SelectionDocument { selected, index })
-}
-
-/// One `crates` entry of a selection document; errors start with the
-/// field, after the entry's place.
-fn selected_entry(entry: &serde_json::Value) -> Result<(Selected, Option<&'static str>), String> {
-    const KNOWN: [&str; 6] = ["name", "version", "cksum", "age", "new_age", "locked"];
-    let object = entry.as_object().ok_or(" is not an object")?;
-    if let Some(key) = object.keys().find(|key| !KNOWN.contains(&key.as_str())) {
-        return Err(format!(" has an unknown field {key:?}"));
-    }
-    let field = |name: &str| {
-        object
-            .get(name)
-            .and_then(serde_json::Value::as_str)
-            .map(ToString::to_string)
-            .ok_or_else(|| format!(".{name} is missing"))
-    };
-    let age = |name: &str| match object.get(name) {
-        None => Ok(None),
-        Some(value) => value
-            .as_u64()
-            .and_then(|age| u32::try_from(age).ok())
-            .map(Some)
-            .ok_or_else(|| format!(".{name} is not an age")),
-    };
-    let ages = Ages {
-        now: age("age")?,
-        new: age("new_age")?,
-        locked: match object.get("locked") {
-            None => false,
-            Some(serde_json::Value::Bool(true)) => true,
-            Some(_) => return Err(".locked is only ever true".to_string()),
-        },
-    };
-    let second_only = KNOWN[3..]
-        .iter()
-        .copied()
-        .find(|key| object.contains_key(*key));
-    Ok((
-        Selected {
-            name: field("name")?,
-            version: field("version")?,
-            cksum: field("cksum")?,
-            ages,
-        },
-        second_only,
-    ))
-}
-
-/// The items of a document's `crates` array, each converted by `convert`
-/// as it is parsed (E12), or why one was refused.
-struct Entries<T, F> {
-    /// The items so far.
-    items: Vec<T>,
-    /// Converts one item; its error follows the item's path.
-    convert: F,
-    /// Why an item was refused.
-    error: Option<String>,
-}
-
-impl<T, F: FnMut(&serde_json::Value) -> Result<T, String>> Entries<T, F> {
-    fn new(convert: F) -> Self {
-        Self {
-            items: Vec::new(),
-            convert,
-            error: None,
-        }
-    }
-}
-
-impl<T, F: FnMut(&serde_json::Value) -> Result<T, String>> cjson::ItemSink for Entries<T, F> {
-    fn takes(&self, path: &[cjson::Step]) -> bool {
-        matches!(path, [cjson::Step::Key(key)] if key == "crates")
-    }
-
-    fn item(&mut self, path: &[cjson::Step], value: serde_json::Value) -> bool {
-        let at = match path.last() {
-            Some(cjson::Step::Index(at)) => *at,
-            _ => 0,
-        };
-        match (self.convert)(&value) {
-            Ok(item) => {
-                self.items.push(item);
-                true
-            }
-            Err(error) => {
-                self.error = Some(format!("crates[{at}]{error}"));
-                false
-            }
-        }
-    }
-}
-
-/// `text` parsed, the items of its `crates` array going to `sink`.
-fn parse_with<T, F: FnMut(&serde_json::Value) -> Result<T, String>>(
-    text: &str,
-    sink: &mut Entries<T, F>,
-) -> Result<serde_json::Value, String> {
-    match cjson::from_cjson_with(text, sink) {
-        Ok(value) => Ok(value),
-        Err(cjson::Error::Rejected) => Err(sink
-            .error
-            .take()
-            .unwrap_or_else(|| "an entry was refused".to_string())),
-        Err(error) => Err(error.to_string()),
-    }
+    Ok(SelectionDocument {
+        selected: crates.items,
+        index,
+    })
 }
 
 /// Whether the `.crate` file at `url` is in the store under its index
@@ -2272,12 +2251,12 @@ pub(crate) struct Aged {
 /// Returns an error when the document or the history cannot be read.
 pub(crate) fn live_ages(online: &Online, repository: &CargoRepository) -> Result<Vec<Aged>, Error> {
     let path = online.ages_path(&repository.id);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
+    let file = match fs::File::open(&path) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(Error::io(format!("reading {}", path.display()), error)),
     };
-    let (root, crates) = parse_ages(&text, &repository.id)
+    let (root, crates) = parse_ages(std::io::BufReader::new(file), &repository.id)
         .map_err(|error| Error::state(path.display().to_string(), error))?;
     let live = online
         .store
@@ -2290,77 +2269,85 @@ pub(crate) fn live_ages(online: &Online, repository: &CargoRepository) -> Result
     })
 }
 
-/// An ages document, strictly: its root and its versions.
-fn parse_ages(text: &str, repository: &str) -> Result<(String, Vec<Aged>), String> {
-    let mut sink = Entries::new(aged_entry);
-    let value = parse_with(text, &mut sink)?;
-    let object = value.as_object().ok_or("not an ages document")?;
-    if let Some(key) = object
-        .keys()
-        .find(|key| !["agm", "repository", "root", "crates"].contains(&key.as_str()))
-    {
-        return Err(format!("unknown field {key:?}"));
+/// A flag written only when true: `false` is refused, as the writer
+/// leaves it out.
+fn only_true<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    if <bool as serde::Deserialize>::deserialize(deserializer)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom("locked is only ever true"))
     }
-    let string = |field: &str| {
-        object
-            .get(field)
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| format!("{field} is missing"))
-    };
-    if string("agm")? != AGES_FORMAT {
+}
+
+/// An ages document as its format declares it (`cargo-ages/1`, DESIGN
+/// §3.5): the tag, the repository, the root, then the versions, sorted by
+/// name and version.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgesWire<C> {
+    agm: String,
+    repository: String,
+    root: String,
+    crates: C,
+}
+
+/// One version of an ages document, in its declared order: `locked` only
+/// when true.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgedWire<S> {
+    name: S,
+    version: S,
+    age: u32,
+    #[serde(
+        default,
+        deserialize_with = "only_true",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    locked: bool,
+}
+
+impl serde::Serialize for Aged {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        AgedWire {
+            name: self.name.as_str(),
+            version: self.version.as_str(),
+            age: self.age,
+            locked: self.locked,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Aged {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = AgedWire::<String>::deserialize(deserializer)?;
+        Ok(Self {
+            name: wire.name,
+            version: wire.version,
+            age: wire.age,
+            locked: wire.locked,
+        })
+    }
+}
+
+/// An ages document, strictly, from a buffered reader: its root and its
+/// versions.
+fn parse_ages(reader: impl std::io::Read, repository: &str) -> Result<(String, Vec<Aged>), String> {
+    let document: AgesWire<Vec<Aged>> =
+        cjson::from_reader(reader).map_err(|error| error.to_string())?;
+    if document.agm != AGES_FORMAT {
         return Err(format!("not a {AGES_FORMAT}"));
     }
-    if string("repository")? != repository {
+    if document.repository != repository {
         return Err("the ages of another repository".to_string());
     }
-    let root = string("root")?.to_string();
-    Hash::from_hex(&root).map_err(|_| "root is not a hash".to_string())?;
-    if !object
-        .get("crates")
-        .is_some_and(serde_json::Value::is_array)
-    {
-        return Err("crates is missing".to_string());
-    }
-    let crates = sink.items;
-    Ok((root, crates))
+    Hash::from_hex(&document.root).map_err(|_| "root is not a hash".to_string())?;
+    Ok((document.root, document.crates))
 }
 
-/// One entry of an ages document.
-fn aged_entry(entry: &serde_json::Value) -> Result<Aged, String> {
-    let entry = entry.as_object().ok_or(" is not an object")?;
-    if let Some(key) = entry
-        .keys()
-        .find(|key| !["name", "version", "age", "locked"].contains(&key.as_str()))
-    {
-        return Err(format!(" has an unknown field {key:?}"));
-    }
-    let text = |field: &str| {
-        entry
-            .get(field)
-            .and_then(serde_json::Value::as_str)
-            .map(ToString::to_string)
-            .ok_or_else(|| format!(".{field} is missing"))
-    };
-    let age = entry
-        .get("age")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|age| u32::try_from(age).ok())
-        .ok_or(".age is missing or too large")?;
-    let locked = match entry.get("locked") {
-        None => false,
-        Some(serde_json::Value::Bool(true)) => true,
-        Some(_) => return Err(".locked is only ever true".to_string()),
-    };
-    Ok(Aged {
-        name: text("name")?,
-        version: text("version")?,
-        age,
-        locked,
-    })
-}
-
-/// An ages document into `out`: `crates` sorted by name and version, and
-/// `locked` only when true.
+/// An ages document into `out`, written as it goes (E12): `crates` sorted
+/// by name and version.
 fn write_ages(
     out: &mut dyn std::io::Write,
     repository: &str,
@@ -2372,41 +2359,20 @@ fn write_ages(
         (left.name.as_str(), left.version.as_str())
             .cmp(&(right.name.as_str(), right.version.as_str()))
     });
-    // Written as it goes, in CJSON's key order (E12).
-    let mut text = String::new();
-    text.push_str("{\"agm\":");
-    cjson::write_string(AGES_FORMAT, &mut text);
-    text.push_str(",\"crates\":[");
-    for (at, aged) in sorted.into_iter().enumerate() {
-        if at > 0 {
-            text.push(',');
-        }
-        // Writing to a `String` cannot fail.
-        let _ = write!(text, "{{\"age\":{}", aged.age);
-        if aged.locked {
-            text.push_str(",\"locked\":true");
-        }
-        text.push_str(",\"name\":");
-        cjson::write_string(&aged.name, &mut text);
-        text.push_str(",\"version\":");
-        cjson::write_string(&aged.version, &mut text);
-        text.push('}');
-        out.write_all(text.as_bytes())?;
-        text.clear();
-    }
-    text.push_str("],\"repository\":");
-    cjson::write_string(repository, &mut text);
-    text.push_str(",\"root\":");
-    cjson::write_string(&root.to_hex(), &mut text);
-    text.push('}');
-    out.write_all(text.as_bytes())
+    let document = AgesWire {
+        agm: AGES_FORMAT.to_string(),
+        repository: repository.to_string(),
+        root: root.to_hex(),
+        crates: sorted,
+    };
+    cjson::to_writer(out, &document).map_err(std::io::Error::other)
 }
 
 /// Write the selection of `repository` for `agm plan` (A6).
 ///
-/// The document is CJSON so it can be compared byte for byte: the
-/// repository, then every selected version sorted by name and version. The
-/// fetch index beside it has the blobs.
+/// The document is CJSON so it can be compared byte for byte: every
+/// selected version sorted by name and version. The fetch index beside it
+/// has the blobs.
 fn save_selection(
     online: &Online,
     repository: &str,
@@ -2425,73 +2391,44 @@ fn save_selection(
     .map_err(|error| Error::io(format!("writing {}", path.display()), error))
 }
 
-/// A selection document into `out`, as it goes, in CJSON's key order: not
-/// built as a tree, as a full view selects millions of versions (E11).
+/// A selection document into `out`, as it goes: never built whole, as a
+/// full view selects millions of versions (E11).
 fn write_selection(
     out: &mut dyn std::io::Write,
     repository: &str,
     selected: &[Selected],
     index: &[String],
 ) -> std::io::Result<()> {
-    let mut text = String::new();
-    text.push_str("{\"agm\":");
-    cjson::write_string(SELECTION_FORMAT, &mut text);
-    text.push_str(",\"crates\":[");
-    for (at, selected) in selected.iter().enumerate() {
-        if at > 0 {
-            text.push(',');
-        }
-        selected_text(selected, &mut text);
-        out.write_all(text.as_bytes())?;
-        text.clear();
+    #[derive(serde::Serialize)]
+    struct Out<'a> {
+        agm: &'a str,
+        repository: &'a str,
+        index: &'a [String],
+        crates: &'a [Selected],
     }
-    text.push_str("],\"index\":[");
-    for (at, name) in index.iter().enumerate() {
-        if at > 0 {
-            text.push(',');
-        }
-        cjson::write_string(name, &mut text);
-    }
-    text.push_str("],\"repository\":");
-    cjson::write_string(repository, &mut text);
-    text.push('}');
-    out.write_all(text.as_bytes())
-}
-
-/// One entry of a selection document, in CJSON: its keys in order.
-fn selected_text(selected: &Selected, text: &mut String) {
-    text.push('{');
-    if let Some(age) = selected.ages.now {
-        // Writing to a `String` cannot fail.
-        let _ = write!(text, "\"age\":{age},");
-    }
-    text.push_str("\"cksum\":");
-    cjson::write_string(&selected.cksum, text);
-    if selected.ages.locked {
-        text.push_str(",\"locked\":true");
-    }
-    text.push_str(",\"name\":");
-    cjson::write_string(&selected.name, text);
-    if let Some(age) = selected.ages.new {
-        let _ = write!(text, ",\"new_age\":{age}");
-    }
-    text.push_str(",\"version\":");
-    cjson::write_string(&selected.version, text);
-    text.push('}');
+    let document = Out {
+        agm: SELECTION_FORMAT,
+        repository,
+        index,
+        crates: selected,
+    };
+    cjson::to_writer(out, &document).map_err(std::io::Error::other)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The streamed selection document is the CJSON of its tree (E11), and
-    /// reads back as written: every optional field, and a name to escape.
+    /// A selection document's bytes (golden, decision 43): the tag, the
+    /// repository, the index names, then the versions, each with its
+    /// fields in the declared order and only those it has; read back as
+    /// written.
     #[test]
-    fn a_selection_is_written_as_its_cjson() {
+    fn a_selection_is_written_in_its_declared_order() {
         let entry = |name: &str, version: &str, now, new, locked| Selected {
             name: name.to_string(),
             version: version.to_string(),
-            cksum: Hash::of(name.as_bytes()).to_hex(),
+            cksum: "c".repeat(64),
             ages: Ages { now, new, locked },
         };
         let selected = vec![
@@ -2503,30 +2440,17 @@ mod tests {
         let mut out = Vec::new();
         write_selection(&mut out, "crates", &selected, &index).unwrap();
         let text = String::from_utf8(out).unwrap();
-
-        let tree = serde_json::json!({
-            "agm": SELECTION_FORMAT,
-            "repository": "crates",
-            "index": index,
-            "crates": selected.iter().map(|s| {
-                let mut object = serde_json::Map::new();
-                object.insert("name".into(), s.name.clone().into());
-                object.insert("version".into(), s.version.clone().into());
-                object.insert("cksum".into(), s.cksum.clone().into());
-                if let Some(age) = s.ages.now {
-                    object.insert("age".into(), age.into());
-                }
-                if let Some(age) = s.ages.new {
-                    object.insert("new_age".into(), age.into());
-                }
-                if s.ages.locked {
-                    object.insert("locked".into(), true.into());
-                }
-                serde_json::Value::Object(object)
-            }).collect::<Vec<_>>(),
-        });
-        assert_eq!(text, cjson::to_cjson(&tree).unwrap());
-        let read = parse_selection(&text, "crates").unwrap();
+        let c = "c".repeat(64);
+        assert_eq!(
+            text,
+            format!(
+                "{{\"agm\":\"cargo-selection/2\",\"repository\":\"crates\",\"index\":[\"a\\\"b\",\"c\"],\"crates\":[\
+                 {{\"name\":\"a\\\"b\",\"version\":\"1.0.0\",\"cksum\":\"{c}\",\"age\":0,\"new_age\":1}},\
+                 {{\"name\":\"c\",\"version\":\"0.1.0+x\",\"cksum\":\"{c}\",\"new_age\":0,\"locked\":true}},\
+                 {{\"name\":\"d\",\"version\":\"2.0.0\",\"cksum\":\"{c}\",\"age\":3}}]}}"
+            )
+        );
+        let read = parse_selection(text.as_bytes(), "crates").unwrap();
         assert_eq!(read.selected, selected);
         assert_eq!(read.index, index);
     }
@@ -2534,14 +2458,16 @@ mod tests {
     /// A selection is read an entry at a time and checked against its
     /// format after (E12): a `cargo-selection/1` entry has no ages and is
     /// in both plans; one with an age is refused, as is a second-format
-    /// entry in neither plan, and a malformed entry names its place.
+    /// entry in neither plan; what is not CJSON's or the format's is
+    /// refused by the parse.
     #[test]
     fn a_selection_entry_is_checked_against_its_format() {
         let cksum = Hash::of(b"a").to_hex();
         let first = format!(
             "{{\"agm\":\"cargo-selection/1\",\"crates\":[{{\"cksum\":\"{cksum}\",\"name\":\"a\",\"version\":\"1.0.0\"}}],\"repository\":\"r\"}}"
         );
-        let read = parse_selection(&first, "r").unwrap();
+        let parse = |text: &str| parse_selection(text.as_bytes(), "r");
+        let read = parse(&first).unwrap();
         assert_eq!(
             read.selected[0].ages,
             Ages {
@@ -2553,34 +2479,47 @@ mod tests {
         assert_eq!(read.index, Vec::<String>::new());
         let aged = first.replace("{\"cksum\"", "{\"age\":1,\"cksum\"");
         assert_eq!(
-            parse_selection(&aged, "r").unwrap_err(),
+            parse(&aged).unwrap_err(),
             "crates[0] has an unknown field \"age\""
         );
         let neither = first
             .replace("cargo-selection/1", "cargo-selection/2")
             .replace("\"repository\"", "\"index\":[],\"repository\"");
+        assert_eq!(parse(&neither).unwrap_err(), "crates[0] is in neither plan");
+        let aged = neither.replace("{\"cksum\"", "{\"age\":1,\"cksum\"");
+        assert_eq!(parse(&aged).unwrap().selected[0].ages.now, Some(1));
+        for (from, to) in [
+            ("{\"cksum\"", "{\"age\":-1,\"cksum\""),
+            ("{\"cksum\"", "{\"age\":1.0,\"cksum\""),
+            ("{\"cksum\"", "{\"age\":null,\"cksum\""),
+            ("{\"cksum\"", "{\"age\":1,\"extra\":1,\"cksum\""),
+            ("\"version\":\"1.0.0\"", "\"version\":1"),
+            ("\"repository\":\"r\"", "\"repository\":\"r\",\"more\":0"),
+            ("\"index\":[]", "\"index\":null"),
+            ("{\"cksum\"", "{\"age\":1,\"locked\":false,\"cksum\""),
+            ("{\"cksum\"", "{\"age\":1,\"age\":1,\"cksum\""),
+        ] {
+            let bad = neither.replace(from, to);
+            assert_ne!(bad, neither, "{to}");
+            assert!(parse(&bad).is_err(), "{to}");
+        }
+        assert!(parse(&format!("{neither} {{}}")).is_err());
         assert_eq!(
-            parse_selection(&neither, "r").unwrap_err(),
-            "crates[0] is in neither plan"
-        );
-        let bad = neither.replace("{\"cksum\"", "{\"age\":-1,\"cksum\"");
-        assert!(parse_selection(&bad, "r").is_err());
-        let unknown = neither.replace(
-            "{\"cksum\"",
-            "{\"cksum\":\"x\",\"extra\":1,\"x\":0,\"cksum2\"",
-        );
-        assert!(parse_selection(&unknown, "r").is_err());
-        let wrong = neither.replace("\"version\":\"1.0.0\"", "\"version\":1");
-        assert_eq!(
-            parse_selection(&wrong, "r").unwrap_err(),
-            "crates[0].version is missing"
+            parse(
+                &neither
+                    .replace("\"index\":[],", "")
+                    .replace("{\"cksum\"", "{\"age\":1,\"cksum\"")
+            )
+            .unwrap_err(),
+            "index is missing"
         );
     }
 
-    /// The streamed ages document is the CJSON of its tree (E12), and
-    /// reads back sorted.
+    /// An ages document's bytes (golden, decision 43), written as it goes:
+    /// the tag, the repository, the root, then the versions sorted; read
+    /// back as written.
     #[test]
-    fn an_ages_document_is_written_as_its_cjson() {
+    fn an_ages_document_is_written_in_its_declared_order() {
         let aged = |name: &str, age, locked| Aged {
             name: name.to_string(),
             version: "1.0.0".to_string(),
@@ -2592,23 +2531,33 @@ mod tests {
         let mut out = Vec::new();
         write_ages(&mut out, "crates", root, &crates).unwrap();
         let text = String::from_utf8(out).unwrap();
-        let tree = serde_json::json!({
-            "agm": AGES_FORMAT,
-            "repository": "crates",
-            "root": root.to_hex(),
-            "crates": [
-                {"name": "a", "version": "1.0.0", "age": 0},
-                {"name": "b\"", "version": "1.0.0", "age": 2, "locked": true},
-            ],
-        });
-        assert_eq!(text, cjson::to_cjson(&tree).unwrap());
-        let (read_root, read) = parse_ages(&text, "crates").unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "{{\"agm\":\"cargo-ages/1\",\"repository\":\"crates\",\"root\":\"{root}\",\"crates\":[\
+                 {{\"name\":\"a\",\"version\":\"1.0.0\",\"age\":0}},\
+                 {{\"name\":\"b\\\"\",\"version\":\"1.0.0\",\"age\":2,\"locked\":true}}]}}",
+                root = root.to_hex()
+            )
+        );
+        let (read_root, read) = parse_ages(text.as_bytes(), "crates").unwrap();
         assert_eq!(read_root, root.to_hex());
         assert_eq!(read, vec![crates[1].clone(), crates[0].clone()]);
-        let bad = text.replace("\"age\":2", "\"age\":true");
+        for (from, to) in [
+            ("\"age\":2", "\"age\":true"),
+            ("\"age\":2", "\"age\":4294967296"),
+            ("\"locked\":true", "\"locked\":null"),
+            ("\"locked\":true", "\"locked\":false"),
+            ("\"age\":0", "\"age\":0,\"new_age\":0"),
+        ] {
+            assert!(
+                parse_ages(text.replace(from, to).as_bytes(), "crates").is_err(),
+                "{to}"
+            );
+        }
         assert_eq!(
-            parse_ages(&bad, "crates").unwrap_err(),
-            "crates[1].age is missing or too large"
+            parse_ages(text.as_bytes(), "other").unwrap_err(),
+            "the ages of another repository"
         );
     }
 }
