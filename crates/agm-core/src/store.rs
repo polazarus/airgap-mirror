@@ -211,7 +211,13 @@ impl std::str::FromStr for Hash {
 /// - **2:** each transition record of a history is a value of its own
 ///   ([`TRANSITIONS_TABLE`]); format 1 held the whole history in one value
 ///   per repository.
-pub const FORMAT_VERSION: u64 = 2;
+/// - **3:** the fetch index of each upstream is a table of the store, one
+///   entry per URL ([`FetchTable`], R72); format 2 kept it in a document
+///   per upstream beside the store, which the online directory imports
+///   once when it opens a store of format 3 and finds one. A store of
+///   format 2 needs no change, but an older `agm` must not open it and
+///   read the old files, which are gone.
+pub const FORMAT_VERSION: u64 = 3;
 
 /// The error type of the store.
 #[derive(Debug)]
@@ -368,7 +374,7 @@ pub struct Space {
 /// The store: a database for small blobs, behind the backend trait, and
 /// the `objects/` files for large blobs.
 pub struct Store {
-    backend: Box<dyn Backend>,
+    backend: std::sync::Arc<dyn Backend>,
     objects_root: PathBuf,
     inline_max: usize,
     /// The directory an in-memory store's files would go to, removed
@@ -400,7 +406,7 @@ impl Store {
         let backend = crate::backend::open(root, options.cache_bytes)?;
         check_format(backend.as_ref())?;
         Ok(Self {
-            backend,
+            backend: backend.into(),
             objects_root: root.join(OBJECTS_DIR),
             inline_max: options.inline_max,
             #[cfg(test)]
@@ -416,7 +422,7 @@ impl Store {
         check_format(backend.as_ref())?;
         let objects = agm_testutil::TestDir::new(&format!("mem-{}", tmp_counter()));
         Ok(Self {
-            backend,
+            backend: backend.into(),
             objects_root: objects.to_path_buf(),
             inline_max: usize::MAX,
             _objects: Some(objects),
@@ -744,6 +750,16 @@ impl Store {
     /// Returns an error if the store cannot be read.
     pub fn has_transition(&self, repository: &str, tid: &str) -> Result<bool, Error> {
         self.backend.read()?.has_record(repository, tid)
+    }
+
+    /// The fetch index of `upstream` in this store (R72): a handle that
+    /// reads and writes its entries, and can be kept apart from the store.
+    #[must_use]
+    pub fn fetch_table(&self, upstream: &str) -> FetchTable {
+        FetchTable {
+            backend: std::sync::Arc::clone(&self.backend),
+            upstream: upstream.to_string(),
+        }
     }
 
     /// The ids of the repositories that have a stored history, sorted.
@@ -1165,6 +1181,66 @@ impl WriteTxn<'_> {
     }
 }
 
+/// What [`FetchTable::walk`] hands each URL and its stored value to.
+pub type FetchVisit<'a> = dyn FnMut(&str, &[u8]) -> Result<(), Error> + 'a;
+
+/// The fetch index of one upstream in a store (R72, DESIGN §3.5): one
+/// value per URL, its bytes the caller's (`agm-src-http` writes each entry
+/// as a small CJSON object). Reads are each a read transaction of their
+/// own; writes go in one transaction per call. A handle keeps the store's
+/// database open, as the store does, until the last one is dropped.
+#[derive(Clone)]
+pub struct FetchTable {
+    backend: std::sync::Arc<dyn Backend>,
+    upstream: String,
+}
+
+impl FetchTable {
+    /// The upstream whose entries these are.
+    #[must_use]
+    pub fn upstream(&self) -> &str {
+        &self.upstream
+    }
+
+    /// The stored value of `url`, if it has one.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be read.
+    pub fn get(&self, url: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.backend.read()?.fetch_entry(&self.upstream, url)
+    }
+
+    /// Hand `visit` each URL and its value, in URL order, until it returns
+    /// an error, from one consistent view of the store.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be read, or `visit`'s.
+    pub fn walk(&self, visit: &mut FetchVisit<'_>) -> Result<(), Error> {
+        self.backend.read()?.fetch_entries(&self.upstream, visit)
+    }
+
+    /// Write every `(url, value)` of `entries` whose value is not already
+    /// the stored one, in one transaction; how many were written.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be written.
+    pub fn put<'a>(
+        &self,
+        entries: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    ) -> Result<usize, Error> {
+        let mut batch = self.backend.write()?;
+        let mut written = 0;
+        for (url, value) in entries {
+            if batch.staged_fetch_entry(&self.upstream, url)?.as_deref() != Some(value) {
+                batch.put_fetch_entry(&self.upstream, url, value)?;
+                written += 1;
+            }
+        }
+        batch.commit()?;
+        Ok(written)
+    }
+}
+
 /// A unique temporary-file suffix counter (S9).
 fn tmp_counter() -> u64 {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1409,6 +1485,30 @@ mod tests {
         let root = temp_root("format-new");
         drop(Store::open(&root).unwrap());
         assert_eq!(format_of(&root), Some(FORMAT_VERSION));
+    }
+
+    /// A format 2 store opens as format 3 (R72): its blobs kept, its fetch
+    /// table there and empty, and an older `agm` then refuses it.
+    #[test]
+    fn a_format_2_store_gets_a_fetch_table() {
+        let root = temp_root("format-2");
+        let bytes = b"kept across the upgrade";
+        let hash = Hash::of(bytes);
+        {
+            let store = Store::open(&root).unwrap();
+            store.insert(&hash, bytes).unwrap();
+        }
+        set_format(&root, Some(2));
+        let store = Store::open(&root).unwrap();
+        assert_eq!(store.get(&hash).unwrap(), Some(bytes.to_vec()));
+        let table = store.fetch_table("up");
+        assert_eq!(table.get("u").unwrap(), None);
+        table.put([("u", b"v".as_slice())]).unwrap();
+        assert_eq!(table.get("u").unwrap(), Some(b"v".to_vec()));
+        assert_eq!(store.fetch_table("other").get("u").unwrap(), None);
+        // The handle keeps the database open, as the store does.
+        drop((table, store));
+        assert_eq!(format_of(&root), Some(3));
     }
 
     #[test]

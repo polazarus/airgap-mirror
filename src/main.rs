@@ -146,6 +146,9 @@ enum OnlineSubcommands {
     /// Read the online configuration, agm.toml.
     #[command(subcommand)]
     Config(ConfigCommands),
+    /// Print online state the store keeps, for an operator.
+    #[command(subcommand)]
+    Debug(DebugCommands),
     /// Generate a v6 signing key, ML-DSA-65+Ed25519 (algorithm 30).
     Keygen {
         /// The key's user id, such as "Mirror signing <ops@example.org>".
@@ -195,6 +198,21 @@ enum ConfigCommands {
     /// its templates expand, and what each repository keeps of them.
     Show {
         /// Online directory that holds agm.toml.
+        #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
+        online: PathBuf,
+    },
+}
+
+/// Debug subcommands: online state the store keeps, as text.
+#[derive(Subcommand)]
+enum DebugCommands {
+    /// Print the fetch index of an upstream, or of an `http` repository,
+    /// as CJSON lines in URL order (DESIGN §3.5).
+    FetchIndex {
+        /// The upstream, or the `http` repository.
+        #[arg(value_name = "UPSTREAM")]
+        upstream: String,
+        /// Online directory.
         #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
         online: PathBuf,
     },
@@ -697,6 +715,9 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
         OnlineSubcommands::Cosign { volumes, key, at } => run_sign(volumes, key, at, true),
         OnlineSubcommands::Statement(command) => run_statement(command),
         OnlineSubcommands::Config(ConfigCommands::Show { online }) => run_config_show(online),
+        OnlineSubcommands::Debug(DebugCommands::FetchIndex { upstream, online }) => {
+            run_debug_fetch_index(online, upstream)
+        }
         OnlineSubcommands::Bootstrap { to, key, binaries } => run_bootstrap(to, key, binaries),
         OnlineSubcommands::Keygen {
             user_id,
@@ -1689,6 +1710,20 @@ fn run_config_show(dir: &Path) -> ExitCode {
             write!(io::stdout(), "{}", config.show()).ok();
             ExitCode::SUCCESS
         }
+        Err(error) => fail(&error),
+    }
+}
+
+fn run_debug_fetch_index(dir: &Path, upstream: &str) -> ExitCode {
+    let result = agm_online::dir::Online::open(dir).and_then(|online| {
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        online
+            .fetch_index(upstream)
+            .write_lines(&mut out)
+            .map_err(agm_online::Error::from)
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => fail(&error),
     }
 }

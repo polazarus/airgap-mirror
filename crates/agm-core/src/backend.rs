@@ -19,6 +19,8 @@
 //! - **histories:** the document of a repository, the ids of the
 //!   repositories, the transition records of one repository (oldest first)
 //!   and whether one holds a given `tid`;
+//! - **fetch entries** (R72): one small value per upstream and URL, read
+//!   one at a time or walked in URL order;
 //! - **the format number**, read and written in the opening transaction;
 //! - **batches:** writes are staged and visible only when committed, and a
 //!   batch can read what it has staged (a transition is checked against the
@@ -156,6 +158,17 @@ pub(crate) trait Snapshot {
 
     /// Whether `repository` holds a record with the transition id `tid`.
     fn has_record(&self, repository: &str, tid: &str) -> Result<bool, Error>;
+
+    /// The fetch entry of `url` under `upstream`, as stored.
+    fn fetch_entry(&self, upstream: &str, url: &str) -> Result<Option<Vec<u8>>, Error>;
+
+    /// Hand `visit` each fetch entry of `upstream`, in URL order, until it
+    /// returns an error.
+    fn fetch_entries(
+        &self,
+        upstream: &str,
+        visit: &mut crate::store::FetchVisit<'_>,
+    ) -> Result<(), Error>;
 }
 
 /// A batch of staged writes, with the reads a writer needs to validate
@@ -184,6 +197,12 @@ pub(crate) trait Batch {
 
     /// Stage the removal of every transition record of `repository`.
     fn delete_records(&mut self, repository: &str) -> Result<(), Error>;
+
+    /// Stage the fetch entry of `url` under `upstream`.
+    fn put_fetch_entry(&mut self, upstream: &str, url: &str, value: &[u8]) -> Result<(), Error>;
+
+    /// The fetch entry of `url` under `upstream` as this batch sees it.
+    fn staged_fetch_entry(&mut self, upstream: &str, url: &str) -> Result<Option<Vec<u8>>, Error>;
 
     /// The history document of `repository` as this batch sees it.
     fn history_document(&mut self, repository: &str) -> Result<Option<Vec<u8>>, Error>;

@@ -11,3 +11,8 @@ workspace = true
 
 [dependencies]
 agm-core = { path = "../agm-core" }
+# The fetch index's entries as serde types (decision 43, R72).
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+agm-testutil = { path = "../agm-testutil" }

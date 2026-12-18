@@ -25,7 +25,7 @@ So every host `agm` fetches from today offers a strong validator and ranges: int
 
 ## 3. What `agm` does with it
 
-- **Revalidation:** the fetch index keeps each URL's `ETag` and `Last-Modified` and sends them back; a `304` keeps the entry (DESIGN §3.5).
+- **Revalidation:** the fetch index keeps each URL's `ETag` and `Last-Modified` and sends them back; a `304` keeps the entry (DESIGN §3.5). It is a table of the online store since R72; `agm debug fetch-index <repository>` prints it.
 - **Resumption:** an interrupted download continues with `Range` and `If-Range`, using the strong `ETag` (or `Last-Modified`) of the response that started it, so a changed file starts over whole, never spliced; a `200` to a range request, or a `206` from another offset, starts over (RFC 9110 §13.1.5, §14). A download with no validator is not resumed.
 - **At once:** an `http` repository's URLs are asked as one batch through the fetch engine, up to `[sync] fetch_concurrency` per host and 64 over all, each URL once (R61, DESIGN §3.5); the fetch index is written in the order of the configuration, whatever order the answers came in. Connections are kept alive per host for the whole sync.
 - **Only `https://`** URLs are fetched, except where a kind decides otherwise (none today).

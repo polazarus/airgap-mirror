@@ -537,27 +537,12 @@ fn report_protocol_4_3_roundtrips() {
 }
 
 #[test]
-fn fetch_index_protocol_5_5_roundtrips() {
-    // The fetch index is what the online side keeps per URL (DESIGN §7,
-    // protocol §4.5); protocol §5.5 relies on it when it matches files by
-    // hash.
-    let mut index = FetchIndex::new();
-    index.insert(IndexEntry {
-        url: "https://static.crates.io/crates/serde/serde-1.0.210.crate".to_string(),
-        etag: Some("\"abc123\"".to_string()),
-        last_modified: None,
-        sha256: hash(HASH_G),
-        size: 78_000,
-    });
-    index.insert(IndexEntry {
-        url: "https://index.crates.io/config.json".to_string(),
-        etag: None,
-        last_modified: Some(CREATED.to_string()),
-        sha256: hash(HASH_F),
-        size: 1234,
-    });
-    // Entries are sorted by URL; each entry's keys are in CJSON order.
-    let expected = format!(
+fn fetch_index_lines_and_its_legacy_document() {
+    // The fetch index is what the online side keeps per URL (DESIGN §3.5,
+    // protocol §4.5), a table of the store since R72: `agm debug
+    // fetch-index` prints it as lines, which an `http` snapshot's upstream
+    // point hashes. A `fetch-index/1` document, from before, is read once.
+    let legacy = format!(
         concat!(
             r#"{{"agm":"fetch-index/1","entries":["#,
             r#"{{"etag":null,"last_modified":"2026-12-08T19:47:50Z","sha256":"{f}","size":1234,"#,
@@ -568,18 +553,45 @@ fn fetch_index_protocol_5_5_roundtrips() {
         f = HASH_F,
         g = HASH_G,
     );
-    assert_eq!(
-        index.to_cjson(),
-        expected,
-        "the fetch index differs from its format"
+    let index = FetchIndex::read_legacy(&legacy, None).expect("the legacy index parses");
+    let mut built = FetchIndex::new();
+    built.insert(IndexEntry {
+        url: "https://static.crates.io/crates/serde/serde-1.0.210.crate".to_string(),
+        etag: Some("\"abc123\"".to_string()),
+        last_modified: None,
+        sha256: hash(HASH_G),
+        size: 78_000,
+    });
+    built.insert(IndexEntry {
+        url: "https://index.crates.io/config.json".to_string(),
+        etag: None,
+        last_modified: Some(CREATED.to_string()),
+        sha256: hash(HASH_F),
+        size: 1234,
+    });
+    // One line per URL in URL order: the URL, the hash and size, then the
+    // validators there are.
+    let expected = format!(
+        concat!(
+            r#"{{"url":"https://index.crates.io/config.json","sha256":"{f}","size":1234,"#,
+            r#""last_modified":"2026-12-08T19:47:50Z"}}"#,
+            "\n",
+            r#"{{"url":"https://static.crates.io/crates/serde/serde-1.0.210.crate","sha256":"{g}","#,
+            r#""size":78000,"etag":"\"abc123\""}}"#,
+            "\n",
+        ),
+        f = HASH_F,
+        g = HASH_G,
     );
-    let parsed = FetchIndex::from_cjson(&expected).expect("the golden index parses");
-    assert_eq!(
-        parsed.to_cjson(),
-        expected,
-        "a fetch index must round-trip through its CJSON"
-    );
-    assert_eq!(parsed.len(), 2, "both entries must survive the round trip");
+    for index in [index, built] {
+        let mut lines = Vec::new();
+        index.write_lines(&mut lines).expect("write the lines");
+        assert_eq!(
+            String::from_utf8(lines).expect("UTF-8"),
+            expected,
+            "the fetch index lines differ from their format"
+        );
+    }
 }
 
 /// The `.agm-refs` text of protocol §3.4: refs sorted by refname bytes,

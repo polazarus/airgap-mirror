@@ -8,6 +8,8 @@
 //! - `transitions`: one entry per transition record, keyed
 //!   `<repository>\0<result seq:020>\0<tid>`, so keys sort oldest first and
 //!   two transitions that produce the same snapshot stay apart;
+//! - `fetch_index`: one entry per upstream and URL, keyed
+//!   `<upstream>\0<url>`, so an upstream's entries sort by URL (R72);
 //! - `meta`: the format version.
 
 use std::path::Path;
@@ -21,6 +23,7 @@ const BLOBS_TABLE: TableDefinition<Hash, Vec<u8>> = TableDefinition::new("blobs"
 const HISTORIES_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("histories");
 const TRANSITIONS_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("transitions");
 const META_TABLE: TableDefinition<&str, u64> = TableDefinition::new("meta");
+const FETCH_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("fetch_index");
 
 /// The key of the format version in the `meta` table.
 const FORMAT_KEY: &str = "format";
@@ -103,7 +106,14 @@ fn create_tables(txn: &redb::WriteTransaction) -> Result<(), Error> {
     let _histories = txn.open_table(HISTORIES_TABLE).map_err(err)?;
     let _records = txn.open_table(TRANSITIONS_TABLE).map_err(err)?;
     let _meta = txn.open_table(META_TABLE).map_err(err)?;
+    let _fetch = txn.open_table(FETCH_TABLE).map_err(err)?;
     Ok(())
+}
+
+/// The key of a fetch entry: the upstream, a zero byte, the URL. Neither
+/// holds a zero byte: an upstream is a configured id, a URL is printable.
+fn fetch_key(upstream: &str, url: &str) -> String {
+    format!("{upstream}\u{0}{url}")
 }
 
 /// The key prefix of a repository's transition records.
@@ -218,6 +228,29 @@ macro_rules! reads {
                 }
                 Ok(false)
             }
+
+            fn fetch_entry(&self, upstream: &str, url: &str) -> Result<Option<Vec<u8>>, Error> {
+                let table = self.txn.open_table(FETCH_TABLE).map_err(err)?;
+                let entry = table.get(fetch_key(upstream, url).as_str()).map_err(err)?;
+                Ok(entry.map(|guard| guard.value()))
+            }
+
+            fn fetch_entries(
+                &self,
+                upstream: &str,
+                visit: &mut crate::store::FetchVisit<'_>,
+            ) -> Result<(), Error> {
+                let table = self.txn.open_table(FETCH_TABLE).map_err(err)?;
+                let prefix = fetch_key(upstream, "");
+                for item in table.range(prefix.as_str()..).map_err(err)? {
+                    let (key, value) = item.map_err(err)?;
+                    let Some(url) = key.value().strip_prefix(prefix.as_str()) else {
+                        break;
+                    };
+                    visit(url, &value.value())?;
+                }
+                Ok(())
+            }
         }
 
         impl Snapshot for $type {
@@ -247,6 +280,18 @@ macro_rules! reads {
 
             fn has_record(&self, repository: &str, tid: &str) -> Result<bool, Error> {
                 self.has_record(repository, tid)
+            }
+
+            fn fetch_entry(&self, upstream: &str, url: &str) -> Result<Option<Vec<u8>>, Error> {
+                self.fetch_entry(upstream, url)
+            }
+
+            fn fetch_entries(
+                &self,
+                upstream: &str,
+                visit: &mut crate::store::FetchVisit<'_>,
+            ) -> Result<(), Error> {
+                self.fetch_entries(upstream, visit)
             }
         }
     };
@@ -295,6 +340,18 @@ impl Batch for Writers {
         let mut table = self.txn.open_table(TRANSITIONS_TABLE).map_err(err)?;
         table.insert(key.as_str(), text.to_vec()).map_err(err)?;
         Ok(())
+    }
+
+    fn put_fetch_entry(&mut self, upstream: &str, url: &str, value: &[u8]) -> Result<(), Error> {
+        let mut table = self.txn.open_table(FETCH_TABLE).map_err(err)?;
+        table
+            .insert(fetch_key(upstream, url).as_str(), value.to_vec())
+            .map_err(err)?;
+        Ok(())
+    }
+
+    fn staged_fetch_entry(&mut self, upstream: &str, url: &str) -> Result<Option<Vec<u8>>, Error> {
+        self.fetch_entry(upstream, url)
     }
 
     fn delete_records(&mut self, repository: &str) -> Result<(), Error> {

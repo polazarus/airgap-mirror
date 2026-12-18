@@ -307,7 +307,7 @@ async fn read_metadata(
         online,
         fetch,
         keyring,
-        index: online.fetch_index(upstream)?,
+        index: online.fetch_index(upstream),
         asked: BTreeMap::new(),
         verified: BTreeMap::new(),
         carried: BTreeMap::new(),
@@ -318,7 +318,7 @@ async fn read_metadata(
     for view in views {
         synced.push(run.view(view).await);
     }
-    online.save_fetch_index(upstream, &run.index)?;
+    online.save_fetch_index(&mut run.index)?;
     let mut report = run.report;
     let mut closed = BTreeMap::new();
     for (view, (mut view_report, suites)) in views.iter().zip(synced) {
@@ -861,7 +861,7 @@ impl Run<'_> {
     }
 
     async fn fetch_now(&mut self, url: &str) -> Result<Option<(Hash, u64)>, Error> {
-        let previous = self.index.get(url).cloned();
+        let previous = self.index.get(url)?;
         let result = self.fetch.url_status(previous.as_ref(), url).await;
         self.record(url, previous, result)
     }
@@ -945,14 +945,20 @@ impl Run<'_> {
         urls.sort_unstable();
         urls.dedup();
         urls.retain(|url| !self.asked.contains_key(url));
-        let jobs: Vec<UrlJob> = urls
-            .into_iter()
-            .map(|url| UrlJob {
-                previous: self.index.get(&url).cloned(),
-                url,
-                expected: None,
-            })
-            .collect();
+        let mut jobs = Vec::with_capacity(urls.len());
+        for url in urls {
+            match self.index.get(&url) {
+                Ok(previous) => jobs.push(UrlJob {
+                    previous,
+                    url,
+                    expected: None,
+                }),
+                // Recorded as the URL's answer, as a failed fetch is.
+                Err(error) => {
+                    self.asked.insert(url, Err(error.into()));
+                }
+            }
+        }
         let results = self.fetch.urls(&jobs).await;
         for (job, result) in jobs.into_iter().zip(results) {
             let asked = self.record(&job.url, job.previous, result);
@@ -1907,8 +1913,13 @@ mod tests {
         );
         assert_eq!(report.views[0].indexes, 5);
         // The fetch index is the upstream's, the selection the view's.
-        assert!(online.dir.join("fetch-index/deb.json").exists());
-        assert!(!online.dir.join("fetch-index/deb-en.json").exists());
+        let lines = |upstream: &str| {
+            let mut out = Vec::new();
+            online.fetch_index(upstream).write_lines(&mut out).unwrap();
+            out.len()
+        };
+        assert!(lines("deb") > 0);
+        assert_eq!(lines("deb-en"), 0);
         let selection = fs::read_to_string(online.selection_path("deb-en")).unwrap();
         assert!(
             selection.contains("\"repository\":\"deb-en\"")

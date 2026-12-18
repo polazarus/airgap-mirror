@@ -123,9 +123,9 @@ fn refetch(
         .values()
         .filter_map(crate::config::Repository::http)
     {
-        let mut index = online.fetch_index(&repository.id)?;
+        let mut index = online.fetch_index(&repository.id);
         for url in &repository.urls {
-            if index.get(url).is_none_or(|entry| entry.sha256 != hash) {
+            if index.get(url)?.is_none_or(|entry| entry.sha256 != hash) {
                 continue;
             }
             // The damaged copy must go first: the store does not replace
@@ -135,7 +135,7 @@ fn refetch(
                 Ok(Some(entry)) => {
                     let same = entry.sha256 == hash;
                     index.insert(entry);
-                    online.save_fetch_index(&repository.id, &index)?;
+                    online.save_fetch_index(&mut index)?;
                     if same {
                         return Ok(Ok(()));
                     }
@@ -219,7 +219,7 @@ mod tests {
 
     fn fetched(online: &Online, body: &[u8]) -> Hash {
         let hash = online.store.insert(&Hash::of(body), body).unwrap();
-        let mut index = online.fetch_index("tools").unwrap();
+        let mut index = online.fetch_index("tools");
         index.insert(IndexEntry {
             url: URL.to_string(),
             etag: None,
@@ -227,7 +227,7 @@ mod tests {
             sha256: hash,
             size: body.len() as u64,
         });
-        online.save_fetch_index("tools", &index).unwrap();
+        online.save_fetch_index(&mut index).unwrap();
         plan(online, "2026-01-01T00:00:00Z").unwrap();
         hash
     }
@@ -280,8 +280,8 @@ mod tests {
         assert_eq!(report.problems.len(), 1, "{report:?}");
         assert!(report.problems[0].contains("other bytes"), "{report:?}");
         // The fetch index follows upstream, so the next plan builds from it.
-        let index = online.fetch_index("tools").unwrap();
-        assert_eq!(index.get(URL).unwrap().sha256, Hash::of(&newer));
+        let index = online.fetch_index("tools");
+        assert_eq!(index.get(URL).unwrap().unwrap().sha256, Hash::of(&newer));
 
         // A missing blob that no URL serves any more is reported too.
         let report = verify_serving(&online, Vec::new()).0;

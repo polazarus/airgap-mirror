@@ -1,5 +1,6 @@
-//! The online directory: its store, fetch indexes, channel release lists
-//! and retired snapshots (DESIGN §11.3, "The phase 1a commands").
+//! The online directory: its store, which holds the fetch indexes, channel
+//! release lists and retired snapshots (DESIGN §11.3, "The phase 1a
+//! commands").
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -22,6 +23,51 @@ pub struct Online {
     pub store: Store,
 }
 
+/// The directory that held a fetch index document per upstream before
+/// store format 3 (R72).
+const LEGACY_FETCH_INDEX_DIR: &str = "fetch-index";
+
+/// Move the fetch index documents of a store of format 2 into the store's
+/// table, once (R72): each `fetch-index/<upstream>.json` is read with the
+/// old format's parser, written in one transaction, then removed, and the
+/// directory with the last one. A run stopped between the two reads the
+/// file again next time, and writes the same entries.
+fn import_fetch_indexes(dir: &Path, store: &Store) -> Result<(), Error> {
+    let legacy = dir.join(LEGACY_FETCH_INDEX_DIR);
+    let entries = match fs::read_dir(&legacy) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(Error::io(format!("reading {}", legacy.display()), error)),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|error| Error::io(format!("reading {}", legacy.display()), error))?
+            .path();
+        if let Some(upstream) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".json"))
+        {
+            files.push((upstream.to_string(), path));
+        }
+    }
+    files.sort();
+    for (upstream, path) in files {
+        let text = fs::read_to_string(&path)
+            .map_err(|error| Error::io(format!("reading {}", path.display()), error))?;
+        FetchIndex::read_legacy(&text, Some(store.fetch_table(&upstream)))
+            .and_then(|mut index| index.save().map(drop))
+            .map_err(|error| Error::state(path.display().to_string(), error))?;
+        fs::remove_file(&path)
+            .map_err(|error| Error::io(format!("removing {}", path.display()), error))?;
+    }
+    // Something else in it is left for the operator, and the directory
+    // with it.
+    let _ = fs::remove_dir(&legacy);
+    Ok(())
+}
+
 impl Online {
     /// Open the online directory `dir`, reading its configuration and
     /// creating the store and subdirectories when absent.
@@ -35,19 +81,13 @@ impl Online {
             .map_err(|error| Error::io(format!("reading {}", path.display()), error))?;
         let config = Config::parse(&text)
             .map_err(|error| Error::Config(format!("{}: {error}", path.display())))?;
-        for sub in [
-            "ages",
-            "fetch-index",
-            "names",
-            "releases",
-            "selection",
-            "tmp",
-        ] {
+        for sub in ["ages", "names", "releases", "selection", "tmp"] {
             fs::create_dir_all(dir.join(sub)).map_err(|error| {
                 Error::io(format!("creating {}", dir.join(sub).display()), error)
             })?;
         }
         let store = Store::open(&dir.join("store"))?;
+        import_fetch_indexes(dir, &store)?;
         Ok(Self {
             dir: dir.to_path_buf(),
             config,
@@ -61,36 +101,20 @@ impl Online {
         self.dir.join("tmp")
     }
 
-    /// The fetch index of `repository`, empty when there is none yet: for
+    /// The fetch index of `repository`, a table of the store (R72): for
     /// apt and cargo, of an upstream (decision 38); for `http`, of the
-    /// repository.
-    ///
-    /// # Errors
-    /// Returns an error when the file cannot be read or parsed.
-    pub fn fetch_index(&self, repository: &str) -> Result<FetchIndex, Error> {
-        let path = self.fetch_index_path(repository);
-        match fs::read_to_string(&path) {
-            Ok(text) => FetchIndex::from_cjson(&text)
-                .map_err(|error| Error::state(path.display().to_string(), error)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(FetchIndex::new()),
-            Err(error) => Err(Error::io(format!("reading {}", path.display()), error)),
-        }
+    /// repository. Nothing is read until an entry is asked for.
+    #[must_use]
+    pub fn fetch_index(&self, repository: &str) -> FetchIndex {
+        FetchIndex::on(self.store.fetch_table(repository))
     }
 
-    /// Replace the fetch index of `repository`.
+    /// Write the entries of `index` that changed since it was last saved.
     ///
     /// # Errors
-    /// Returns an error when the file cannot be written.
-    pub fn save_fetch_index(&self, repository: &str, index: &FetchIndex) -> Result<(), Error> {
-        let path = self.fetch_index_path(repository);
-        agm_core::fsio::write_atomic_with(&path, |out| index.write_cjson(out))
-            .map_err(|error| Error::io(format!("writing {}", path.display()), error))
-    }
-
-    fn fetch_index_path(&self, repository: &str) -> PathBuf {
-        self.dir
-            .join("fetch-index")
-            .join(format!("{repository}.json"))
+    /// Returns an error when the store cannot be written.
+    pub fn save_fetch_index(&self, index: &mut FetchIndex) -> Result<(), Error> {
+        index.save().map(drop).map_err(Error::from)
     }
 
     /// The path of the ages document of a cargo repository: the age of
@@ -295,6 +319,43 @@ mod hash_hex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `fetch-index/1` document beside a store of format 2 goes into the
+    /// store's table when the directory opens, once (R72): the file and its
+    /// directory are gone after, and the entries read back.
+    #[test]
+    fn a_fetch_index_document_is_moved_into_the_store() {
+        let dir = agm_testutil::TestDir::new("online-fetch-migration");
+        fs::write(
+            dir.join(CONFIG_FILE),
+            "[repository.tools]\nkind = \"http\"\nurls = [\"https://example.test/a\"]\n",
+        )
+        .unwrap();
+        drop(Online::open(&dir).unwrap());
+        let hash = Hash::of(b"body").to_hex();
+        fs::create_dir_all(dir.join(LEGACY_FETCH_INDEX_DIR)).unwrap();
+        fs::write(
+            dir.join(LEGACY_FETCH_INDEX_DIR).join("tools.json"),
+            format!(
+                "{{\"agm\":\"fetch-index/1\",\"entries\":[{{\"etag\":\"\\\"1\\\"\",\"last_modified\":null,\"sha256\":\"{hash}\",\"size\":4,\"url\":\"https://example.test/a\"}}]}}"
+            ),
+        )
+        .unwrap();
+        let online = Online::open(&dir).unwrap();
+        assert!(!dir.join(LEGACY_FETCH_INDEX_DIR).exists());
+        let entry = online
+            .fetch_index("tools")
+            .get("https://example.test/a")
+            .unwrap()
+            .unwrap();
+        assert_eq!((entry.size, entry.etag.as_deref()), (4, Some("\"1\"")));
+        drop(online);
+        // A damaged document stops the open and stays for the operator.
+        fs::create_dir_all(dir.join(LEGACY_FETCH_INDEX_DIR)).unwrap();
+        fs::write(dir.join(LEGACY_FETCH_INDEX_DIR).join("tools.json"), "{}").unwrap();
+        assert!(Online::open(&dir).is_err());
+        assert!(dir.join(LEGACY_FETCH_INDEX_DIR).join("tools.json").exists());
+    }
 
     #[test]
     fn a_release_list_roundtrips() {

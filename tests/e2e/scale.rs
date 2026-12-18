@@ -188,7 +188,7 @@ impl Clock {
 /// Insert `items` into the online store in batches, and record them in the
 /// fetch index.
 fn ingest(online: &Online, items: impl Iterator<Item = (String, Vec<u8>)>) {
-    let mut index = online.fetch_index("big").unwrap();
+    let mut index = online.fetch_index("big");
     let mut txn = online.store.begin_write().unwrap();
     let mut in_txn = 0;
     for (url, bytes) in items {
@@ -209,7 +209,7 @@ fn ingest(online: &Online, items: impl Iterator<Item = (String, Vec<u8>)>) {
         }
     }
     txn.commit().unwrap();
-    online.save_fetch_index("big", &index).unwrap();
+    online.save_fetch_index(&mut index).unwrap();
 }
 
 fn release(online: &Online, dir: &Path, n: u32, time: &str) -> std::path::PathBuf {
@@ -895,9 +895,9 @@ const CARGO_TIME: &str = "2026-12-17T04:00:00Z";
 ///
 /// Each step runs in a process of its own (E11), [`cargo_full_step`] run
 /// again from this test binary, so its peak is its own and not what an
-/// earlier step left: the sync refused for space, the sync, the plan, the
-/// export and the import. The two syncs build the sample first, and give
-/// their peak above it.
+/// earlier step left: the sync refused for space, the sync, a second sync
+/// of the same upstream (R72), the plan, the export and the import. The
+/// syncs build the sample first, and give their peak above it.
 ///
 /// ```text
 /// AGM_CRATES_INDEX=<clone> AGM_POPULARITY=<blob> \
@@ -913,7 +913,7 @@ fn cargo_full_pipeline() {
         return;
     }
     let dir = agm_testutil::TestDir::new("scale-cargo");
-    for step in ["refused", "sync", "plan", "export", "import"] {
+    for step in ["refused", "sync", "again", "plan", "export", "import"] {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -962,6 +962,71 @@ fn cargo_full_pipeline() {
     );
 }
 
+/// The sync steps of [`cargo_full_step`]: refused for space, the sync,
+/// and the second sync.
+fn cargo_sync_step(step: &str, online_dir: &Path, clock: &mut Clock) {
+    let index_dir = std::path::PathBuf::from(std::env::var_os("AGM_CRATES_INDEX").unwrap());
+    let blob = std::path::PathBuf::from(std::env::var_os("AGM_POPULARITY").unwrap());
+    let sample = setting("AGM_CARGO_SAMPLE", 20).max(1);
+    let (files, line) = cargo_sample(&index_dir, &blob, sample);
+    clock.lap("sample", &line);
+    let start = status_mib("VmRSS:");
+    fs::create_dir_all(online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.crates]\nkind = \"cargo\"\nmode = \"full\"\n\n\
+         [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n",
+    )
+    .unwrap();
+    let online = Online::open(online_dir).unwrap();
+    let engine = agm_fetch::Engine::new(Files {
+        files,
+        asked: std::sync::Mutex::default(),
+    })
+    .unwrap();
+    let time = CARGO_TIME.parse().unwrap();
+    if step == "refused" {
+        // The space check counts the real `.crate` sizes from the
+        // dump: refused on this machine before any `.crate` is
+        // asked.
+        let refused = agm_online::sync::sync_within(&online, time, &engine, |_| Ok(1 << 30))
+            .expect_err("the sample's real sizes do not fit in 1 GiB");
+        clock.lap_above("sync refused (1 GiB free)", start, &refused.to_string());
+    } else {
+        // Let through, as the stand-ins are small.
+        let mut before = Vec::new();
+        online
+            .fetch_index("crates")
+            .write_lines(&mut before)
+            .unwrap();
+        let report =
+            agm_online::sync::sync_within(&online, time, &engine, |_| Ok(u64::MAX)).unwrap();
+        assert_eq!(report.failed, Vec::<String>::new());
+        if step == "again" {
+            // The stand-ins send no validators, so the index files
+            // are fetched again, the same bytes: nothing changes.
+            let mut after = Vec::new();
+            online
+                .fetch_index("crates")
+                .write_lines(&mut after)
+                .unwrap();
+            assert!(before == after, "the second sync changed the fetch index");
+        }
+        clock.lap_above(
+            if step == "again" {
+                "sync again"
+            } else {
+                "sync (metadata and data)"
+            },
+            start,
+            &format!(
+                "{} fetched, {} unchanged; {:?}",
+                report.fetched, report.unchanged, report.notes
+            ),
+        );
+    }
+}
+
 /// One step of [`cargo_full_pipeline`], named by `AGM_CARGO_STEP`, over
 /// the directory `AGM_CARGO_DIR`; nothing without them.
 #[test]
@@ -981,48 +1046,7 @@ fn cargo_full_step() {
     let mut clock = Clock(Instant::now());
     reset_peak();
     match step.as_str() {
-        "refused" | "sync" => {
-            let index_dir = std::path::PathBuf::from(std::env::var_os("AGM_CRATES_INDEX").unwrap());
-            let blob = std::path::PathBuf::from(std::env::var_os("AGM_POPULARITY").unwrap());
-            let sample = setting("AGM_CARGO_SAMPLE", 20).max(1);
-            let (files, line) = cargo_sample(&index_dir, &blob, sample);
-            clock.lap("sample", &line);
-            let start = status_mib("VmRSS:");
-            fs::create_dir_all(&online_dir).unwrap();
-            fs::write(
-                online_dir.join(CONFIG_FILE),
-                "[repository.crates]\nkind = \"cargo\"\nmode = \"full\"\n\n\
-                 [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n",
-            )
-            .unwrap();
-            let online = Online::open(&online_dir).unwrap();
-            let engine = agm_fetch::Engine::new(Files {
-                files,
-                asked: std::sync::Mutex::default(),
-            })
-            .unwrap();
-            let time = CARGO_TIME.parse().unwrap();
-            if step == "refused" {
-                // The space check counts the real `.crate` sizes from the
-                // dump: refused on this machine before any `.crate` is
-                // asked.
-                let refused =
-                    agm_online::sync::sync_within(&online, time, &engine, |_| Ok(1 << 30))
-                        .expect_err("the sample's real sizes do not fit in 1 GiB");
-                clock.lap_above("sync refused (1 GiB free)", start, &refused.to_string());
-            } else {
-                // Let through, as the stand-ins are small.
-                let report =
-                    agm_online::sync::sync_within(&online, time, &engine, |_| Ok(u64::MAX))
-                        .unwrap();
-                assert_eq!(report.failed, Vec::<String>::new());
-                clock.lap_above(
-                    "sync (metadata and data)",
-                    start,
-                    &format!("{} fetched; {:?}", report.fetched, report.notes),
-                );
-            }
-        }
+        "refused" | "sync" | "again" => cargo_sync_step(&step, &online_dir, &mut clock),
         "plan" => {
             let online = Online::open(&online_dir).unwrap();
             let lines = plan(&online, CARGO_TIME).unwrap();

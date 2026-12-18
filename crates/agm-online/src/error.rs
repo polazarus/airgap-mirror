@@ -192,6 +192,12 @@ impl From<agm_core::store::Error> for Error {
     }
 }
 
+impl From<agm_src_http::FetchIndexError> for Error {
+    fn from(error: agm_src_http::FetchIndexError) -> Self {
+        Self::state("the fetch index", error)
+    }
+}
+
 impl From<FetchFailure> for Error {
     fn from(failure: FetchFailure) -> Self {
         Self::Fetch(failure)

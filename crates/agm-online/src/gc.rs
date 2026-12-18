@@ -170,14 +170,12 @@ fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, Error> {
         .values()
         .filter_map(crate::config::Repository::http)
     {
-        let index = online.fetch_index(&repository.id)?;
-        marked.extend(
-            repository
-                .urls
-                .iter()
-                .filter_map(|url| index.get(url))
-                .map(|entry| entry.sha256),
-        );
+        let index = online.fetch_index(&repository.id);
+        for url in &repository.urls {
+            if let Some(entry) = index.get(url)? {
+                marked.insert(entry.sha256);
+            }
+        }
     }
     // The name and popularity lists of each cargo upstream, which the next
     // plan reads (E5).
@@ -251,7 +249,7 @@ mod tests {
     /// Fetch `body` as the URL's new content, as `agm sync` would.
     fn fetched(online: &Online, body: &[u8]) -> Hash {
         let hash = online.store.insert(&Hash::of(body), body).unwrap();
-        let mut index = online.fetch_index("tools").unwrap();
+        let mut index = online.fetch_index("tools");
         index.insert(IndexEntry {
             url: URL.to_string(),
             etag: None,
@@ -259,7 +257,7 @@ mod tests {
             sha256: hash,
             size: body.len() as u64,
         });
-        online.save_fetch_index("tools", &index).unwrap();
+        online.save_fetch_index(&mut index).unwrap();
         hash
     }
 

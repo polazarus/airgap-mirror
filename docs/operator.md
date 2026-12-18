@@ -144,6 +144,7 @@ In mode 0, media travel one way: a medium that comes back is an outbound channel
 
 - `agm verify --online /srv/agm-online` re-hashes every blob and fetches damaged ones again.
 - `agm gc --online /srv/agm-online` applies the `[history]` retention and removes what nothing needs.
+- `agm debug fetch-index <upstream> --online /srv/agm-online` prints what the online side knows of each URL of an upstream, or of an `http` repository: one CJSON line per URL, with its hash, size and validators. The fetch index lives in the store, so this is the way to read it.
 - Back up the online directory and the key. The online side keeps no site state, but its history numbers the snapshots every site follows, and a site ignores a snapshot numbered below its own: an online directory started afresh would begin again at #1, which no existing site applies.
 
 ## 3. A new site
@@ -254,7 +255,7 @@ In mode 0 nothing goes back digitally. The wishlist is optional and off by defau
 
 ## 9. Updating `agm`
 
-- **Online:** replace the binary; the stores carry a format version, and a newer store is refused by an older `agm` rather than misread.
+- **Online:** replace the binary; the stores carry a format version, and a newer store is refused by an older `agm` rather than misread. The first run of a newer `agm` migrates the store; from store format 3, it also moves `fetch-index/*.json` into the store, once, and removes them (a few seconds and a few hundred MiB per million URLs).
 - **On a site:** a new `agm` travels as an ordinary `http` repository named `agm` that mirrors the release binaries (`agm-<arch>-<os>`); `agm self-update --store /srv/agm-store` installs the one for its platform from the live snapshot. Without that repository, a new bootstrap medium does the same, checked the same way (§3.1).
 
 ## 10. Disk

@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 
 use agm_core::build::SnapshotFile;
 use agm_core::root::Kind;
-use agm_core::store::Hash;
 
 use crate::config::HttpRepository;
 use crate::dir::Online;
@@ -40,18 +39,20 @@ impl<'a> Adapter<'a> {
     /// Fetch the repository's URLs, as one batch, each URL once.
     async fn urls(&mut self, online: &Online, fetch: &Fetch<'_>) -> Result<(), Error> {
         let http = self.repository;
-        let mut index = online.fetch_index(&http.id)?;
+        let mut index = online.fetch_index(&http.id);
         let mut seen = BTreeSet::new();
         let jobs: Vec<UrlJob> = http
             .urls
             .iter()
             .filter(|url| seen.insert(url.as_str()))
-            .map(|url| UrlJob {
-                url: url.clone(),
-                previous: index.get(url).cloned(),
-                expected: None,
+            .map(|url| {
+                Ok(UrlJob {
+                    url: url.clone(),
+                    previous: index.get(url)?,
+                    expected: None,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<UrlJob>, Error>>()?;
         for (job, result) in jobs.iter().zip(fetch.urls(&jobs).await) {
             match result {
                 Ok(Some(entry)) => {
@@ -64,7 +65,7 @@ impl<'a> Adapter<'a> {
                     .push(format!("{}: {}", job.url, Error::from(error))),
             }
         }
-        online.save_fetch_index(&http.id, &index)
+        online.save_fetch_index(&mut index)
     }
 }
 
@@ -109,11 +110,11 @@ impl UpstreamSync for Adapter<'_> {
 
 /// Plan an `http` repository from its fetch index.
 fn plan(online: &Online, http: &HttpRepository) -> Result<Built, Error> {
-    let index = online.fetch_index(&http.id)?;
+    let index = online.fetch_index(&http.id);
     let mut files = Vec::new();
     let mut absent = 0;
     for url in &http.urls {
-        match index.get(url) {
+        match index.get(url)? {
             Some(entry) => files.push(SnapshotFile {
                 path: agm_core::url::served_path(url)
                     .map_err(|error| Error::Config(format!("{}: {error}", http.id)))?
@@ -132,7 +133,7 @@ fn plan(online: &Online, http: &HttpRepository) -> Result<Built, Error> {
     }
     Ok(Built::Go(Planned {
         files,
-        upstream_point: Hash::of(index.to_cjson().as_bytes()).to_hex(),
+        upstream_point: index.digest()?.to_hex(),
         note: if absent > 0 {
             format!(" ({absent} URLs not fetched yet)")
         } else {

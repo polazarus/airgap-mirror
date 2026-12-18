@@ -157,7 +157,7 @@ async fn metadata(
     refresh_names(online, first, popularity, now, fetch, &mut report).await?;
     // The fetch index and the name list are the upstream's (decision 38).
     let mut run = Run {
-        index: online.fetch_index(&first.upstream)?,
+        index: online.fetch_index(&first.upstream),
         asked: BTreeSet::new(),
         entries: BTreeMap::new(),
         failed: BTreeMap::new(),
@@ -181,9 +181,8 @@ async fn metadata(
             }
         }
     }
-    online.save_fetch_index(&first.upstream, &run.index)?;
+    online.save_fetch_index(&mut run.index)?;
     synced.map(|()| Pending {
-        upstream: first.upstream.clone(),
         run,
         report,
         closed,
@@ -193,8 +192,6 @@ async fn metadata(
 /// A `cargo` upstream between the phases (B23): its run, and the `.crate`
 /// files of each view whose closure is complete.
 struct Pending {
-    /// The upstream id.
-    upstream: String,
     /// What the views share.
     run: Run,
     /// The report so far.
@@ -268,7 +265,7 @@ impl Pending {
                 .failed
                 .push(format!("{id}: {error}; its previous selection stays")),
         }
-        online.save_fetch_index(&self.upstream, &self.run.index)
+        online.save_fetch_index(&mut self.run.index)
     }
 
     /// The report, once every view had its data phase.
@@ -387,7 +384,7 @@ fn explain(
     let Some(SelectionDocument { index, .. }) = read_selection(online, &repository.id)? else {
         return Ok("nothing synced yet; run `agm sync`\n".to_string());
     };
-    let fetched = online.fetch_index(&repository.upstream)?;
+    let fetched = online.fetch_index(&repository.upstream);
     let mut entries = BTreeMap::new();
     for name in index {
         let layout = index_path(&name).map_err(|error| Error::selection(&repository.id, error))?;
@@ -847,12 +844,16 @@ async fn prefetch(
         .collect();
     urls.sort_unstable();
     urls.dedup();
+    // A URL whose entry cannot be read is left out: the closure asks it
+    // again, one at a time, and fails there with the error.
     let jobs: Vec<UrlJob> = urls
         .into_iter()
-        .map(|url| UrlJob {
-            previous: run.index.get(&url).cloned(),
-            url,
-            expected: None,
+        .filter_map(|url| {
+            Some(UrlJob {
+                previous: run.index.get(&url).ok()?,
+                url,
+                expected: None,
+            })
         })
         .collect();
     let results = fetch.urls(&jobs).await;
@@ -1237,7 +1238,7 @@ async fn fetch_crates(
                 // Checked on arrival (R68): a body that is not the `cksum`
                 // is never stored, and fails the view as a `404` does.
                 jobs.push(UrlJob {
-                    previous: run.index.get(&url).cloned(),
+                    previous: run.index.get(&url)?,
                     url,
                     expected: Some(want.cksum),
                 });
@@ -1258,6 +1259,12 @@ async fn fetch_crates(
             }
             jobs.clear();
         }
+        // The entries are facts about their URLs, whatever the view's
+        // outcome: written as they come, so a full view's are never all
+        // held (R72).
+        if run.index.changed() >= FETCH_BATCH {
+            online.save_fetch_index(&mut run.index)?;
+        }
     }
     // A file that fails fails the view: the first, in the order of the
     // wants.
@@ -1270,7 +1277,7 @@ async fn fetch_crates(
         let url = want.url(&closed.base_url)?;
         let entry = run
             .index
-            .get(&url)
+            .get(&url)?
             .ok_or_else(|| Error::state(url.as_str(), "not in the fetch index after its fetch"))?;
         if entry.sha256 != want.cksum {
             report.failed.push(format!(
@@ -1401,7 +1408,7 @@ fn plan_files(
     // None is yanked here: the selection took each version as it is.
     let planned = agm_src_cargo::plan_snapshot(&entries, &BTreeSet::new(), &repository.base_url)
         .map_err(|error| Error::plan(&repository.id, error))?;
-    let index = online.fetch_index(&repository.upstream)?;
+    let index = online.fetch_index(&repository.upstream);
     // The name list of the db dump, when one has been read (A7); otherwise
     // the plan's own list, the crates the index files know.
     let names = names_state(online, &repository.upstream)?;
@@ -1423,7 +1430,7 @@ fn plan_files(
             }
         } else {
             let url = format!("https://{}", file.path);
-            let entry = index.get(&url).ok_or_else(|| {
+            let entry = index.get(&url)?.ok_or_else(|| {
                 Error::plan(
                     &repository.id,
                     format!(
@@ -1675,7 +1682,7 @@ fn in_store(online: &Online, index: &mut FetchIndex, url: &str, hash: Hash) -> R
     let Some(size) = online.store.size(&hash)? else {
         return Ok(false);
     };
-    if index.get(url).is_none_or(|entry| entry.sha256 != hash) {
+    if index.get(url)?.is_none_or(|entry| entry.sha256 != hash) {
         index.insert(agm_src_http::IndexEntry {
             url: url.to_string(),
             etag: None,
@@ -1701,7 +1708,7 @@ async fn fetch_metadata(
             None => Ok(()),
         };
     }
-    let previous = run.index.get(url).cloned();
+    let previous = run.index.get(url)?;
     let changed = fetch.url(previous.as_ref(), url).await?;
     match changed {
         Some(entry) => {
@@ -1738,7 +1745,7 @@ fn data_failure(url: &str, failure: FetchFailure) -> Error {
 /// The text of the blob the fetch index holds for `url`.
 fn stored(online: &Online, index: &FetchIndex, url: &str) -> Result<String, Error> {
     let entry = index
-        .get(url)
+        .get(url)?
         .ok_or_else(|| Error::state(url, "not in the fetch index"))?;
     let bytes = online
         .store

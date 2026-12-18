@@ -961,7 +961,8 @@ mod tests {
             .unwrap()
             .and_then(|history| history.latest().map(|snapshot| snapshot.root))
             .expect("a snapshot");
-        let index = fs::read(dir.join("fetch-index/zz.json")).unwrap();
+        let mut index = Vec::new();
+        online.fetch_index("zz").write_lines(&mut index).unwrap();
         let selection = fs::read(online.selection_path("zz")).unwrap();
         drop(online);
         let seen = std::mem::take(&mut *seen.lock().unwrap());
@@ -1063,9 +1064,9 @@ mod tests {
         assert_eq!(seen.most_all, 10, "the cap over all hosts");
         assert_eq!(seen.most.len(), 8);
         assert!(seen.most.values().all(|&most| most <= 3), "{:?}", seen.most);
-        let index = online.fetch_index("pool").unwrap();
+        let index = online.fetch_index("pool");
         for (url, body) in &files {
-            assert_eq!(index.get(url).unwrap().sha256, Hash::of(body));
+            assert_eq!(index.get(url).unwrap().unwrap().sha256, Hash::of(body));
             assert_eq!(
                 online.store.get(&Hash::of(body)).unwrap().as_ref(),
                 Some(body)
