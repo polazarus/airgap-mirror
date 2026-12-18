@@ -27,7 +27,9 @@ To study.
 
 ## 5. Consequences for `agm`
 
-To study; the plan is in DESIGN.
+To study; the plan is in DESIGN. Already decided:
+
+- uv's release JSON is read as [`github-release.md`](github-release.md) §5 says (R76): the fields `agm` uses, every other one skipped.
 
 ## 6. Checking against the real thing
 

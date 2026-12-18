@@ -248,17 +248,23 @@ pub(crate) fn read(reader: impl Read, popularity: bool) -> Result<Dump, String> 
 
 /// The dump's time, from `metadata.json`'s `timestamp`.
 fn metadata(reader: &mut impl Read) -> Result<Timestamp, String> {
+    /// The one field read; the others are skipped, whatever they hold.
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        timestamp: String,
+    }
     let mut text = String::new();
     reader
         .take(MAX_METADATA_BYTES)
         .read_to_string(&mut text)
         .map_err(|error| format!("reading metadata.json: {error}"))?;
-    let value: serde_json::Value =
+    if !text.trim_start().starts_with('{') {
+        return Err("metadata.json: expected a JSON object".to_string());
+    }
+    let metadata: Metadata =
         serde_json::from_str(&text).map_err(|error| format!("metadata.json: {error}"))?;
-    value
-        .get("timestamp")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "metadata.json has no timestamp".to_string())?
+    metadata
+        .timestamp
         .parse()
         .map_err(|error| format!("metadata.json: timestamp: {error}"))
 }

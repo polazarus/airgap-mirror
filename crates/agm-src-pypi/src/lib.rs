@@ -20,7 +20,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use agm_core::cjson;
 use agm_core::store::Hash;
 
 /// The name of the public name list, at the top of the `PyPI` host
@@ -38,10 +37,10 @@ pub const DEFAULT_BASE_URL: &str = "https://pypi.org";
 /// page.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The text is not valid JSON.
-    Json(cjson::Error),
-    /// A JSON document is not a JSON object.
-    NotAnObject,
+    /// The text is not JSON, or not the page: not an object, a field this
+    /// crate reads missing, repeated or of the wrong type. What
+    /// `serde_json` says, with the column.
+    Json(String),
     /// A field this format defines is absent.
     MissingField {
         /// The field's path, e.g. `files[0].filename`.
@@ -83,8 +82,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Json(error) => write!(f, "invalid JSON: {error}"),
-            Error::NotAnObject => write!(f, "expected a JSON object"),
+            Error::Json(error) => write!(f, "{error}"),
             Error::MissingField { field } => write!(f, "missing {field:?}"),
             Error::Field { field, what } => write!(f, "{field:?}: {what}"),
             Error::Html { at, what } => write!(f, "HTML at byte {at}: {what}"),
@@ -95,13 +93,22 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Json(error) => Some(error),
-            Error::NotAnObject
+            Error::Json(_)
             | Error::MissingField { .. }
             | Error::Field { .. }
             | Error::Html { .. } => None,
         }
     }
+}
+
+/// Read a JSON page into `T`, the fields this crate does not read skipped
+/// unread, whatever they hold (proposal-documents §7).
+fn read_json<'a, T: serde::Deserialize<'a>>(text: &'a str) -> Result<T, Error> {
+    // A derived struct also takes an array, its fields by position.
+    if !text.trim_start().starts_with('{') {
+        return Err(Error::Json("expected a JSON object".to_string()));
+    }
+    serde_json::from_str(text).map_err(|error| Error::Json(error.to_string()))
 }
 
 /// A required string that may not be empty.
@@ -153,61 +160,40 @@ pub struct SimpleIndex {
 /// `meta`, …) are ignored.
 ///
 /// # Errors
-/// Returns [`Error::Json`] when the text is not JSON, [`Error::NotAnObject`]
-/// when it is not an object, [`Error::MissingField`] for an absent
-/// `files`, `filename` or `url`, and [`Error::Field`] for one of those
-/// with a wrong type, an empty `filename` or `url`, or a bad `sha256`.
+/// Returns [`Error::Json`] when the text is not JSON, not an object, or
+/// has `files`, `filename`, `url` or `hashes` missing (the first three),
+/// repeated or of the wrong type, and [`Error::Field`] for an empty
+/// `filename` or `url`, or a bad `sha256`.
 pub fn parse_simple_json(text: &str) -> Result<SimpleIndex, Error> {
-    let value = cjson::from_cjson(text).map_err(Error::Json)?;
-    let object = value.as_object().ok_or(Error::NotAnObject)?;
-    let Some(value) = object.get("files") else {
-        return Err(Error::missing("files"));
-    };
-    let entries = value
-        .as_array()
-        .ok_or_else(|| Error::wrong("files", "expected an array"))?;
-    let mut files = Vec::with_capacity(entries.len());
-    for (position, value) in entries.iter().enumerate() {
+    #[derive(serde::Deserialize)]
+    struct Page {
+        files: Vec<File>,
+    }
+    #[derive(serde::Deserialize)]
+    struct File {
+        filename: String,
+        url: String,
+        /// An absent or null `hashes` is no hash.
+        #[serde(default)]
+        hashes: Option<Hashes>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Hashes {
+        /// So is a `hashes` without `sha256`.
+        #[serde(default)]
+        sha256: Option<String>,
+    }
+    let page: Page = read_json(text)?;
+    let mut files = Vec::with_capacity(page.files.len());
+    for (position, file) in page.files.into_iter().enumerate() {
         let parent = format!("files[{position}]");
-        let Some(entry) = value.as_object() else {
-            return Err(Error::wrong(parent, "expected an object"));
-        };
-        let string = |field: &str| -> Result<String, Error> {
-            let path = format!("{parent}.{field}");
-            let Some(value) = entry.get(field) else {
-                return Err(Error::missing(path));
-            };
-            let Some(value) = value.as_str() else {
-                return Err(Error::wrong(path, "expected a string"));
-            };
-            non_empty(value, &path)
-        };
-        let filename = string("filename")?;
-        let url = string("url")?;
-        // An absent or null `hashes` is no hash, and so is a `hashes`
-        // object without `sha256`.
-        let path = format!("{parent}.hashes");
-        let sha256 = match entry.get("hashes").filter(|hashes| !hashes.is_null()) {
+        let sha256 = match file.hashes.and_then(|hashes| hashes.sha256) {
+            Some(hash) => Some(checked_sha256(&hash, &format!("{parent}.hashes.sha256"))?),
             None => None,
-            Some(value) => {
-                let Some(hashes) = value.as_object() else {
-                    return Err(Error::wrong(path, "expected an object"));
-                };
-                let path = format!("{path}.sha256");
-                match hashes.get("sha256").filter(|value| !value.is_null()) {
-                    None => None,
-                    Some(value) => {
-                        let Some(text) = value.as_str() else {
-                            return Err(Error::wrong(path, "expected a string"));
-                        };
-                        Some(checked_sha256(text, &path)?)
-                    }
-                }
-            }
         };
         files.push(SimpleFile {
-            filename,
-            url,
+            filename: non_empty(&file.filename, &format!("{parent}.filename"))?,
+            url: non_empty(&file.url, &format!("{parent}.url"))?,
             sha256,
         });
     }
@@ -408,58 +394,44 @@ pub struct JsonProject {
 /// ignored.
 ///
 /// # Errors
-/// Returns [`Error::Json`] when the text is not JSON, [`Error::NotAnObject`]
-/// when it is not an object, [`Error::MissingField`] for an absent
-/// `info`, `info.name`, `releases` or `filename`, and [`Error::Field`]
-/// for one of those with a wrong type, an empty `info.name` or
-/// `filename`, or a release that is not an array of objects.
+/// Returns [`Error::Json`] when the text is not JSON, not an object, or
+/// has `info`, `info.name`, `releases` or `filename` missing, repeated or
+/// of the wrong type (a release that is not an array of objects
+/// included), or a version twice, and [`Error::Field`] for an empty
+/// `info.name` or `filename`.
 pub fn parse_project_json(text: &str) -> Result<JsonProject, Error> {
-    let value = cjson::from_cjson(text).map_err(Error::Json)?;
-    let object = value.as_object().ok_or(Error::NotAnObject)?;
-    let Some(value) = object.get("info") else {
-        return Err(Error::missing("info"));
-    };
-    let Some(info) = value.as_object() else {
-        return Err(Error::wrong("info", "expected an object"));
-    };
-    let Some(value) = info.get("name") else {
-        return Err(Error::missing("info.name"));
-    };
-    let Some(name) = value.as_str() else {
-        return Err(Error::wrong("info.name", "expected a string"));
-    };
-    let project = non_empty(name, "info.name")?;
-    let Some(value) = object.get("releases") else {
-        return Err(Error::missing("releases"));
-    };
-    let Some(table) = value.as_object() else {
-        return Err(Error::wrong("releases", "expected an object"));
-    };
+    #[derive(serde::Deserialize)]
+    struct Page {
+        info: Info,
+        /// A map by version: a version given twice is refused.
+        #[serde(deserialize_with = "agm_core::cjson::unique_map")]
+        releases: BTreeMap<String, Vec<File>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Info {
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct File {
+        filename: String,
+    }
+    let page: Page = read_json(text)?;
     let mut versions = BTreeMap::new();
-    for (release, value) in table {
-        let parent = format!("releases.{release}");
-        let Some(entries) = value.as_array() else {
-            return Err(Error::wrong(parent, "expected an array"));
-        };
-        let mut files = Vec::with_capacity(entries.len());
-        for (position, value) in entries.iter().enumerate() {
-            let path = format!("{parent}[{position}]");
-            let Some(record) = value.as_object() else {
-                return Err(Error::wrong(path, "expected an object"));
-            };
-            let path = format!("{path}.filename");
-            let Some(value) = record.get("filename") else {
-                return Err(Error::missing(path));
-            };
-            let Some(filename) = value.as_str() else {
-                return Err(Error::wrong(path, "expected a string"));
-            };
-            files.push(non_empty(filename, &path)?);
-        }
-        versions.insert(release.clone(), files);
+    for (release, entries) in page.releases {
+        let files = entries
+            .iter()
+            .enumerate()
+            .map(|(position, file)| {
+                non_empty(
+                    &file.filename,
+                    &format!("releases.{release}[{position}].filename"),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        versions.insert(release, files);
     }
     Ok(JsonProject {
-        name: project,
+        name: non_empty(&page.info.name, "info.name")?,
         versions,
     })
 }
@@ -662,13 +634,43 @@ mod tests {
         }
     }
 
+    /// The `serde_json` message of a page's error.
+    fn json_error<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
+        match result {
+            Err(Error::Json(error)) => error,
+            other => panic!("expected a JSON error, got {other:?}"),
+        }
+    }
+
+    /// Fields this crate does not read are skipped, whatever they hold:
+    /// PEP 691 and PEP 700 pages carry `size`, `upload-time` and more,
+    /// and a later version may add fields of any type.
+    #[test]
+    fn unknown_fields_are_ignored_floats_included() {
+        let text = format!(
+            "{{\"meta\":{{\"api-version\":\"1.1\",\"_last-serial\":18446744073709551616}},\"name\":\"demo\",\"versions\":[\"1.0\"],\"files\":[{{\"filename\":\"a.tar.gz\",\"url\":\"https://files.pythonhosted.org/a.tar.gz\",\"hashes\":{{\"sha256\":\"{}\",\"blake2b_256\":\"x\"}},\"size\":12,\"score\":0.5,\"yanked\":false}}]}}",
+            hash("a.tar.gz")
+        );
+        assert_eq!(
+            parse_simple_json(&text)
+                .expect("the page parses")
+                .files
+                .len(),
+            1
+        );
+        let project = "{\"info\":{\"name\":\"demo\",\"version\":\"1.0\",\"weight\":1.5},\"last_serial\":7,\"releases\":{\"1.0\":[{\"filename\":\"demo-1.0.tar.gz\",\"size\":3.0}]}}";
+        assert_eq!(
+            parse_project_json(project).expect("the page parses").name,
+            "demo"
+        );
+        let twice = "{\"info\":{\"name\":\"demo\"},\"releases\":{\"1.0\":[],\"1.0\":[]}}";
+        assert!(json_error(parse_project_json(twice)).contains("1.0"));
+    }
+
     #[test]
     fn rejects_a_file_without_a_url() {
         let text = "{\"files\":[{\"filename\":\"a.tar.gz\"}]}";
-        assert!(matches!(
-            parse_simple_json(text),
-            Err(Error::MissingField { field }) if field == "files[0].url"
-        ));
+        assert!(json_error(parse_simple_json(text)).contains("missing field `url`"));
         let text = "{\"files\":[{\"filename\":\"a.tar.gz\",\"url\":\"\"}]}";
         assert!(matches!(
             parse_simple_json(text),
@@ -676,28 +678,23 @@ mod tests {
                 if field == "files[0].url" && what == "expected a non-empty string"
         ));
         let text = "{\"files\":[{\"url\":\"https://files.pythonhosted.org/a.tar.gz\"}]}";
-        assert!(matches!(
-            parse_simple_json(text),
-            Err(Error::MissingField { field }) if field == "files[0].filename"
-        ));
+        assert!(json_error(parse_simple_json(text)).contains("missing field `filename`"));
     }
 
     #[test]
     fn rejects_a_simple_json_page_that_is_not_an_object_with_files() {
-        assert!(matches!(parse_simple_json("[]"), Err(Error::NotAnObject)));
-        assert!(matches!(
-            parse_simple_json("{\"name\":\"demo\"}"),
-            Err(Error::MissingField { field }) if field == "files"
-        ));
-        assert!(matches!(
-            parse_simple_json("{\"files\":{}}"),
-            Err(Error::Field { field, .. }) if field == "files"
-        ));
-        assert!(matches!(parse_simple_json("{"), Err(Error::Json(_))));
-        assert!(matches!(
-            parse_simple_json("{\"files\":[7]}"),
-            Err(Error::Field { field, .. }) if field == "files[0]"
-        ));
+        assert_eq!(
+            json_error(parse_simple_json("[]")),
+            "expected a JSON object"
+        );
+        assert!(
+            json_error(parse_simple_json("{\"name\":\"demo\"}")).contains("missing field `files`")
+        );
+        assert!(json_error(parse_simple_json("{\"files\":{}}")).contains("invalid type: map"));
+        assert!(json_error(parse_simple_json("{")).contains("EOF"));
+        assert!(
+            json_error(parse_simple_json("{\"files\":[7]}")).contains("invalid type: integer `7`")
+        );
     }
 
     #[test]
@@ -817,32 +814,25 @@ mod tests {
 
     #[test]
     fn rejects_a_project_json_page_that_is_not_an_object_with_versions() {
-        assert!(matches!(
-            parse_project_json("null"),
-            Err(Error::NotAnObject)
-        ));
-        assert!(matches!(
-            parse_project_json("{\"releases\":{}}"),
-            Err(Error::MissingField { field }) if field == "info"
-        ));
-        assert!(matches!(
-            parse_project_json("{\"info\":{},\"releases\":{}}"),
-            Err(Error::MissingField { field }) if field == "info.name"
-        ));
-        assert!(matches!(
-            parse_project_json("{\"info\":{\"name\":\"demo\"}}"),
-            Err(Error::MissingField { field }) if field == "releases"
-        ));
+        assert_eq!(
+            json_error(parse_project_json("null")),
+            "expected a JSON object"
+        );
+        assert!(
+            json_error(parse_project_json("{\"releases\":{}}")).contains("missing field `info`")
+        );
+        assert!(
+            json_error(parse_project_json("{\"info\":{},\"releases\":{}}"))
+                .contains("missing field `name`")
+        );
+        assert!(
+            json_error(parse_project_json("{\"info\":{\"name\":\"demo\"}}"))
+                .contains("missing field `releases`")
+        );
         let text = "{\"info\":{\"name\":\"demo\"},\"releases\":{\"1.0.0\":[{}]}}";
-        assert!(matches!(
-            parse_project_json(text),
-            Err(Error::MissingField { field }) if field == "releases.1.0.0[0].filename"
-        ));
+        assert!(json_error(parse_project_json(text)).contains("missing field `filename`"));
         let text = "{\"info\":{\"name\":\"demo\"},\"releases\":{\"1.0.0\":{}}}";
-        assert!(matches!(
-            parse_project_json(text),
-            Err(Error::Field { field, .. }) if field == "releases.1.0.0"
-        ));
+        assert!(json_error(parse_project_json(text)).contains("invalid type: map"));
     }
 
     #[test]

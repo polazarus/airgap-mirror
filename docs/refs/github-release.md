@@ -24,7 +24,9 @@ To study.
 
 ## 5. Consequences for `agm`
 
-To study; the plan is in DESIGN.
+To study; the plan is in DESIGN. Already decided:
+
+- **Reading the release JSON** (R76, `agm-src-ghrel` `parse_release`, `agm-src-uv` `parse_github_release`): `tag_name` and `assets` are read with `serde_json`, and of each asset `name`, `browser_download_url`, and `size` and `digest`, which are none when absent or `null`. Every other field is skipped, whatever it holds. GitHub adds response fields without a new API version: "Any additive (non-breaking) changes will be available in all supported API versions", and its list of additive changes includes "Adding a response field" ([Breaking changes](https://docs.github.com/en/rest/about-the-rest-api/breaking-changes), read 2026-12-18). A document that is not an object is refused, and so is one where a field `agm` reads is missing, repeated or of the wrong type. The test `unknown_fields_are_ignored_floats_included` checks this.
 
 ## 6. Checking against the real thing
 

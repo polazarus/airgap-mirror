@@ -23,7 +23,9 @@ To study.
 
 ## 5. Consequences for `agm`
 
-To study; the plan is in DESIGN.
+To study; the plan is in DESIGN. Already decided:
+
+- **Reading the JSON pages** (R76, `agm-src-pypi`): a PEP 691 page is read with `serde_json` for its `files`, each `filename`, `url` and `hashes.sha256`. A JSON API page is read for `info.name` and `releases`, each file's `filename`. Every other key is skipped, whatever it holds, as PEP 691 asks of clients: "Additional keys may be added to any dictionary objects in the API responses and clients MUST ignore keys that they don't understand" ([PEP 691](https://peps.python.org/pep-0691/), "JSON Serialization", read 2026-12-18). A page that is not an object is refused, and so is one where a key `agm` reads is missing, repeated or of the wrong type. A version given twice in `releases` is refused too. The test `unknown_fields_are_ignored_floats_included` checks this.
 
 ## 6. Checking against the real thing
 

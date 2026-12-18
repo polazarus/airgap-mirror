@@ -16,7 +16,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use agm_core::cjson;
 use agm_core::store::Hash;
 
 mod filter;
@@ -57,14 +56,16 @@ const NAMES_FILE: &str = ".agm-names";
 // ---------------------------------------------------------------------------
 
 /// One line of a crates.io sparse-index file: one published version.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct CrateEntry {
     /// The crate name.
     pub name: String,
     /// The version, as the index spells it.
+    #[serde(rename = "vers")]
     pub version: String,
     /// The SHA-256 of the version's `.crate` file, as 64 lowercase hex
     /// characters.
+    #[serde(rename = "cksum")]
     pub checksum: String,
     /// Whether the version is yanked.
     pub yanked: bool,
@@ -73,7 +74,7 @@ pub struct CrateEntry {
 }
 
 /// One dependency of an index entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct CrateDep {
     /// The required crate name.
     pub name: String,
@@ -82,15 +83,18 @@ pub struct CrateDep {
     /// Whether the dependency is optional.
     pub optional: bool,
     /// `normal`, `dev` or `build`; `None` when the index names no kind.
+    #[serde(default)]
     pub kind: Option<String>,
     /// The crate the dependency is really on, when it is renamed
     /// (`foo = { package = "bar" }`): `name` is then the alias.
+    #[serde(default)]
     pub package: Option<String>,
     /// The target the dependency applies to, as the index writes it (a
     /// `cfg(...)` expression or a triple); `None` for all targets.
     ///
     /// Phase 2a follows every target, so this is kept for the report and
     /// for the per-target selection of a later phase.
+    #[serde(default)]
     pub target: Option<String>,
 }
 
@@ -98,26 +102,15 @@ pub struct CrateDep {
 /// should become a snapshot path.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
-    /// A line is not valid JSON.
+    /// A line is not JSON, or not an index entry: not an object, a field
+    /// this crate reads missing or of the wrong type.
     Json {
         /// The 1-based line number.
         line: usize,
-        /// The CJSON error.
-        error: cjson::Error,
+        /// What `serde_json` says, with the column.
+        error: String,
     },
-    /// A line is not a JSON object.
-    NotAnObject {
-        /// The 1-based line number.
-        line: usize,
-    },
-    /// A field this format defines is absent.
-    MissingField {
-        /// The 1-based line number.
-        line: usize,
-        /// The field's path, e.g. `deps[0].req`.
-        field: String,
-    },
-    /// A field this format defines has the wrong type or value.
+    /// A field this format defines has the wrong value.
     Field {
         /// The 1-based line number.
         line: usize,
@@ -159,14 +152,6 @@ pub enum Error {
 }
 
 impl Error {
-    /// A missing required field.
-    fn missing(line: usize, field: impl Into<String>) -> Self {
-        Error::MissingField {
-            line,
-            field: field.into(),
-        }
-    }
-
     /// A field with the wrong type or value.
     fn wrong(line: usize, field: impl Into<String>, what: &'static str) -> Self {
         Error::Field {
@@ -180,9 +165,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Json { line, error } => write!(f, "line {line}: invalid JSON: {error}"),
-            Error::NotAnObject { line } => write!(f, "line {line}: expected a JSON object"),
-            Error::MissingField { line, field } => write!(f, "line {line}: missing {field:?}"),
+            Error::Json { line, error } => write!(f, "line {line}: {error}"),
             Error::Field { line, field, what } => write!(f, "line {line}: {field:?}: {what}"),
             Error::InvalidCrateName(name) => write!(f, "invalid crate name {name:?}"),
             Error::InvalidVersion(version) => write!(f, "invalid version {version:?}"),
@@ -211,9 +194,7 @@ impl From<agm_core::url::UrlError> for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Json { error, .. } => Some(error),
-            Error::NotAnObject { .. }
-            | Error::MissingField { .. }
+            Error::Json { .. }
             | Error::Field { .. }
             | Error::InvalidCrateName(_)
             | Error::InvalidVersion(_)
@@ -229,17 +210,16 @@ impl std::error::Error for Error {
 /// Parse a crates.io sparse-index file (DESIGN §7.2).
 ///
 /// Every line is one [`CrateEntry`], and at least `name`, `vers`, `cksum`,
-/// `yanked` and `deps` must be there. Blank lines are skipped. The many
-/// other fields the upstream index writes are ignored; a field this
-/// format defines is checked.
+/// `yanked` and `deps` must be there, and in each dependency `name`,
+/// `req` and `optional`. Blank lines are skipped. The many other fields
+/// the upstream index writes are ignored, whatever they hold (floats
+/// included); a field this crate reads is checked (`docs/refs/cargo.md`).
 ///
 /// # Errors
 /// Returns [`Error::Json`] for a line that is not JSON (a truncated line
-/// included), [`Error::NotAnObject`] for a line that is not an object,
-/// [`Error::MissingField`] for an absent required field and
-/// [`Error::Field`] for a known field with a wrong type or value: a
-/// `cksum` that is not 64 lowercase hex characters, a `yanked` that is not
-/// a bool, or a dependency field of the wrong type.
+/// included), not an object, or with a field this crate reads missing,
+/// repeated or of the wrong type, and [`Error::Field`] for a `cksum` that
+/// is not 64 lowercase hex characters.
 pub fn parse_index_file(text: &str) -> Result<Vec<CrateEntry>, Error> {
     let mut entries = Vec::new();
     for (index, line) in text.lines().enumerate() {
@@ -251,122 +231,29 @@ pub fn parse_index_file(text: &str) -> Result<Vec<CrateEntry>, Error> {
     Ok(entries)
 }
 
-/// Parse one `deps` item of an index line; `position` is its index in the
-/// array, for the error, and `line_number` is 1-based.
-fn parse_dep(
-    item: &serde_json::Value,
-    position: usize,
-    line_number: usize,
-) -> Result<CrateDep, Error> {
-    let parent = format!("deps[{position}]");
-    let dep = item
-        .as_object()
-        .ok_or_else(|| Error::wrong(line_number, parent.as_str(), "expected an object"))?;
-    let dep_string = |field: &str| -> Result<String, Error> {
-        let path = format!("{parent}.{field}");
-        let Some(value) = dep.get(field) else {
-            return Err(Error::missing(line_number, path));
-        };
-        value
-            .as_str()
-            .map(ToString::to_string)
-            .ok_or_else(|| Error::wrong(line_number, path, "expected a string"))
-    };
-    let optional_path = format!("{parent}.optional");
-    let Some(value) = dep.get("optional") else {
-        return Err(Error::missing(line_number, optional_path));
-    };
-    let optional = value
-        .as_bool()
-        .ok_or_else(|| Error::wrong(line_number, optional_path, "expected a bool"))?;
-    // An absent or null kind is none; anything else must be a string.
-    let kind: Option<String> = dep
-        .get("kind")
-        .filter(|value| !value.is_null())
-        .map(|value| {
-            let path = format!("{parent}.kind");
-            value
-                .as_str()
-                .map(ToString::to_string)
-                .ok_or_else(|| Error::wrong(line_number, path, "expected a string"))
-        })
-        .transpose()?;
-    // An absent or null `package` or `target` is none.
-    let optional_string = |field: &str| -> Result<Option<String>, Error> {
-        match dep.get(field) {
-            None => Ok(None),
-            Some(value) if value.is_null() => Ok(None),
-            Some(value) => {
-                let path = format!("{parent}.{field}");
-                value
-                    .as_str()
-                    .map(|text| Some(text.to_string()))
-                    .ok_or_else(|| Error::wrong(line_number, path, "expected a string"))
-            }
-        }
-    };
-    Ok(CrateDep {
-        name: dep_string("name")?,
-        req: dep_string("req")?,
-        optional,
-        kind,
-        package: optional_string("package")?,
-        target: optional_string("target")?,
-    })
-}
-
-/// Parse one index line; `line_number` is 1-based, for the error.
+/// Parse one index line; `line_number` is 1-based, for the error. The
+/// line is read straight into its [`CrateEntry`], the fields this crate
+/// does not read skipped unread (proposal-documents §7).
 fn parse_line(line: &str, line_number: usize) -> Result<CrateEntry, Error> {
-    let value = cjson::from_cjson(line).map_err(|error| Error::Json {
+    // A derived struct also takes an array, its fields by position.
+    if !line.trim_start().starts_with('{') {
+        return Err(Error::Json {
+            line: line_number,
+            error: "expected a JSON object".to_string(),
+        });
+    }
+    let entry: CrateEntry = serde_json::from_str(line).map_err(|error| Error::Json {
         line: line_number,
-        error,
+        error: error.to_string(),
     })?;
-    let object = value
-        .as_object()
-        .ok_or(Error::NotAnObject { line: line_number })?;
-    let string = |field: &str| -> Result<String, Error> {
-        let Some(value) = object.get(field) else {
-            return Err(Error::missing(line_number, field));
-        };
-        value
-            .as_str()
-            .map(ToString::to_string)
-            .ok_or_else(|| Error::wrong(line_number, field, "expected a string"))
-    };
-    let name = string("name")?;
-    let version = string("vers")?;
-    let checksum = string("cksum")?;
-    if Hash::from_hex(&checksum).is_err() {
+    if Hash::from_hex(&entry.checksum).is_err() {
         return Err(Error::wrong(
             line_number,
             "cksum",
             "expected 64 lowercase hex characters",
         ));
     }
-    let Some(value) = object.get("yanked") else {
-        return Err(Error::missing(line_number, "yanked"));
-    };
-    let yanked = value
-        .as_bool()
-        .ok_or_else(|| Error::wrong(line_number, "yanked", "expected a bool"))?;
-    let Some(value) = object.get("deps") else {
-        return Err(Error::missing(line_number, "deps"));
-    };
-    let items = value
-        .as_array()
-        .ok_or_else(|| Error::wrong(line_number, "deps", "expected an array"))?;
-    let deps = items
-        .iter()
-        .enumerate()
-        .map(|(position, item)| parse_dep(item, position, line_number))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(CrateEntry {
-        name,
-        version,
-        checksum,
-        yanked,
-        deps,
-    })
+    Ok(entry)
 }
 
 // ---------------------------------------------------------------------------
@@ -885,7 +772,7 @@ mod tests {
     #[test]
     fn the_config_file_is_a_structural_leaf() {
         let text = fixture("config.json");
-        let value = cjson::from_cjson(&text).expect("config.json is CJSON");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("config.json is JSON");
         let object = value.as_object().expect("an object");
         assert!(object.contains_key("dl"), "no download base");
         assert!(object.contains_key("api"), "no API base");
@@ -1106,16 +993,35 @@ mod tests {
         }
     }
 
+    /// The `serde_json` message of a line's error.
+    fn json_error(text: &str) -> String {
+        match parse_index_file(text) {
+            Err(Error::Json { error, .. }) => error,
+            other => panic!("expected a JSON error, got {other:?}"),
+        }
+    }
+
     #[test]
     fn rejects_a_line_that_is_not_an_object() {
-        assert!(matches!(
-            parse_index_file("[]"),
-            Err(Error::NotAnObject { line: 1 })
-        ));
-        assert!(matches!(
-            parse_index_file("\"an entry\""),
-            Err(Error::NotAnObject { line: 1 })
-        ));
+        assert_eq!(json_error("[]"), "expected a JSON object");
+        assert_eq!(json_error(" \"an entry\""), "expected a JSON object");
+    }
+
+    /// Fields this crate does not read are skipped, whatever they hold:
+    /// the index may carry floats and integers above 2^53 there.
+    #[test]
+    fn unknown_fields_are_ignored_floats_included() {
+        let hash = checksum("a-1.0.0");
+        let line = format!(
+            "{{\"name\":\"a\",\"vers\":\"1.0.0\",\"deps\":[{{\"name\":\"b\",\"req\":\"^1\",\"optional\":false,\"features\":[],\"weight\":0.5}}],\"cksum\":\"{hash}\",\"yanked\":false,\"v\":2,\"score\":1.25,\"big\":18446744073709551616,\"features2\":{{\"x\":[]}}}}"
+        );
+        let entries = parse_index_file(&line).expect("the line parses");
+        assert_eq!(entries[0].deps[0].name, "b");
+        // A field it reads, repeated, is refused.
+        let twice = format!(
+            "{{\"name\":\"a\",\"name\":\"b\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"{hash}\",\"yanked\":false}}"
+        );
+        assert!(json_error(&twice).contains("duplicate field `name`"));
     }
 
     #[test]
@@ -1124,16 +1030,10 @@ mod tests {
         let without_yanked = format!(
             "{{\"name\":\"a\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"{hash}\",\"v\":2}}"
         );
-        assert!(matches!(
-            parse_index_file(&without_yanked),
-            Err(Error::MissingField { field, .. }) if field == "yanked"
-        ));
+        assert!(json_error(&without_yanked).contains("missing field `yanked`"));
         let without_deps =
             format!("{{\"name\":\"a\",\"vers\":\"1.0.0\",\"cksum\":\"{hash}\",\"yanked\":false}}");
-        assert!(matches!(
-            parse_index_file(&without_deps),
-            Err(Error::MissingField { field, .. }) if field == "deps"
-        ));
+        assert!(json_error(&without_deps).contains("missing field `deps`"));
     }
 
     #[test]
@@ -1142,11 +1042,7 @@ mod tests {
             "{{\"name\":\"a\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"{}\",\"yanked\":\"no\"}}",
             checksum("a-1.0.0")
         );
-        assert!(matches!(
-            parse_index_file(&line),
-            Err(Error::Field { field, what, .. })
-                if field == "yanked" && what == "expected a bool"
-        ));
+        assert!(json_error(&line).contains("expected a boolean"));
     }
 
     #[test]
@@ -1158,10 +1054,7 @@ mod tests {
             false,
             "[{\"name\":\"b\",\"req\":\"^1\",\"kind\":null}]",
         );
-        assert!(matches!(
-            parse_index_file(&line),
-            Err(Error::MissingField { field, .. }) if field == "deps[0].optional"
-        ));
+        assert!(json_error(&line).contains("missing field `optional`"));
         let line = entry_line(
             "a",
             "1.0.0",
@@ -1169,10 +1062,7 @@ mod tests {
             false,
             "[{\"name\":\"b\",\"req\":\"^1\",\"optional\":false,\"kind\":7}]",
         );
-        assert!(matches!(
-            parse_index_file(&line),
-            Err(Error::Field { field, .. }) if field == "deps[0].kind"
-        ));
+        assert!(json_error(&line).contains("invalid type: integer `7`"));
     }
 
     #[test]

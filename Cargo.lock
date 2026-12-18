@@ -226,6 +226,7 @@ dependencies = [
  "agm-plan",
  "jiff",
  "semver",
+ "serde",
  "serde_json",
  "toml",
 ]
@@ -235,6 +236,8 @@ name = "agm-src-ghrel"
 version = "0.1.0"
 dependencies = [
  "agm-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -251,6 +254,7 @@ dependencies = [
  "agm-core",
  "agm-testutil",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -258,6 +262,8 @@ name = "agm-src-pypi"
 version = "0.1.0"
 dependencies = [
  "agm-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -272,6 +278,8 @@ name = "agm-src-uv"
 version = "0.1.0"
 dependencies = [
  "agm-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

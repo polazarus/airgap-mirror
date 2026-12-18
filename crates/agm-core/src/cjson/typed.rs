@@ -432,12 +432,11 @@ mod tests {
             assert!(error.contains(says), "{text}: {error}");
         }
         // Depth: a derived type nests only as deep as it is declared. A
-        // free-form `Value` stops one level before `from_cjson` does
-        // (127 against 128); skipping is not recursive, so it has no limit
-        // to need, and a strict type skips nothing.
+        // free-form `Value` stops at 128 levels; skipping is not
+        // recursive, so it has no limit to need, and a strict type skips
+        // nothing.
         let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
-        let depth = super::super::MAX_DEPTH;
-        assert!(super::super::from_cjson(&deep(depth)).is_ok());
+        let depth = 128;
         assert!(serde_json::from_str::<Value>(&deep(depth - 1)).is_ok());
         assert!(serde_json::from_str::<Value>(&deep(depth)).is_err());
         assert!(serde_json::from_str::<serde::de::IgnoredAny>(&deep(10 * depth)).is_ok());

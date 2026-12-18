@@ -13,6 +13,8 @@ workspace = true
 agm-core = { path = "../agm-core" }
 # The fetch index's entries as serde types (decision 43, R72).
 serde = { version = "1", features = ["derive"] }
+# The `fetch-index/1` migration streams its entries (R76).
+serde_json = "1"
 
 [dev-dependencies]
 agm-testutil = { path = "../agm-testutil" }

@@ -22,7 +22,8 @@ agm-plan = { path = "../agm-plan" }
 # `Cargo.lock` (A3) is TOML; the same crate reads `agm.toml` (DESIGN §11.1).
 # Online only.
 toml = { version = "0.9", optional = true }
-# The index lines are JSON; `agm-core`'s CJSON hands back `serde_json::Value`.
+# The index lines are JSON, read straight into typed entries (R76).
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The popularity list's dump time and window (E1).
 jiff = { version = "1", default-features = false, features = ["std"] }

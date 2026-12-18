@@ -16,7 +16,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use agm_core::cjson;
 use agm_core::store::Hash;
 
 /// The host of the `uv` release assets and of the python-build-standalone
@@ -37,15 +36,10 @@ const MAX_ASSET_NAME_LEN: usize = 128;
 /// should become a snapshot path.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The text is not valid JSON.
-    Json(cjson::Error),
-    /// A JSON document is not a JSON object.
-    NotAnObject,
-    /// A field this format defines is absent.
-    MissingField {
-        /// The field's path, e.g. `assets[0].browser_download_url`.
-        field: String,
-    },
+    /// The text is not JSON, or not a release: not an object, a field
+    /// this crate reads missing, repeated or of the wrong type. What
+    /// `serde_json` says, with the column.
+    Json(String),
     /// A field this format defines has the wrong type or value.
     Field {
         /// The field's path, e.g. `assets[0].digest`.
@@ -62,13 +56,6 @@ pub enum Error {
 }
 
 impl Error {
-    /// A missing required field.
-    fn missing(field: impl Into<String>) -> Self {
-        Error::MissingField {
-            field: field.into(),
-        }
-    }
-
     /// A field with the wrong type or value.
     fn wrong(field: impl Into<String>, what: &'static str) -> Self {
         Error::Field {
@@ -81,9 +68,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Json(error) => write!(f, "invalid JSON: {error}"),
-            Error::NotAnObject => write!(f, "expected a JSON object"),
-            Error::MissingField { field } => write!(f, "missing {field:?}"),
+            Error::Json(error) => write!(f, "{error}"),
             Error::Field { field, what } => write!(f, "{field:?}: {what}"),
             Error::NotAnHttpsUrl(url) => {
                 write!(f, "not an https URL with a plain host: {url:?}")
@@ -102,9 +87,7 @@ impl From<agm_core::url::UrlError> for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Error::Json(error) => Some(error),
-            Error::NotAnObject
-            | Error::MissingField { .. }
+            Error::Json(_)
             | Error::Field { .. }
             | Error::NotAnHttpsUrl(_)
             | Error::NotGitHub(_) => None,
@@ -175,85 +158,55 @@ pub struct GitHubRelease {
 /// `None`. A release with no assets is fine.
 ///
 /// The many other fields the API returns (`id`, `draft`, `prerelease`,
-/// `content_type`, `uploader`, …) are ignored; every field this format
-/// defines is checked.
+/// `content_type`, `uploader`, …) are ignored, whatever they hold;
+/// every field this crate reads is checked (`docs/refs/uv.md`).
 ///
 /// # Errors
-/// Returns [`Error::Json`] when the text is not JSON, [`Error::NotAnObject`]
-/// when it is not an object, [`Error::MissingField`] for an absent
-/// `tag_name`, `assets`, `assets[i].name` or
-/// `assets[i].browser_download_url`, and [`Error::Field`] for one of those
-/// with a wrong type or an empty string, for an asset that is not an
-/// object, for a `size` that is not a non-negative integer, and for a
-/// `digest` that is present but not `sha256:` plus 64 lowercase hex
-/// characters.
+/// Returns [`Error::Json`] when the text is not JSON, not an object, or
+/// has `tag_name`, `assets`, an asset's `name` or `browser_download_url`
+/// missing, or one of those, `size` or `digest` repeated or of the wrong
+/// type (a `size` that is not a non-negative integer included), and
+/// [`Error::Field`] for an empty `tag_name`, name or URL and a `digest`
+/// that is not `sha256:` plus 64 lowercase hex characters.
 pub fn parse_github_release(text: &str) -> Result<GitHubRelease, Error> {
-    let value = cjson::from_cjson(text).map_err(Error::Json)?;
-    let object = value.as_object().ok_or(Error::NotAnObject)?;
-    let string = |field: &str| -> Result<String, Error> {
-        let Some(value) = object.get(field) else {
-            return Err(Error::missing(field));
-        };
-        let Some(text) = value.as_str() else {
-            return Err(Error::wrong(field, "expected a string"));
-        };
-        non_empty(text, field)
-    };
-    let tag = string("tag_name")?;
-    let Some(value) = object.get("assets") else {
-        return Err(Error::missing("assets"));
-    };
-    let entries = value
-        .as_array()
-        .ok_or_else(|| Error::wrong("assets", "expected an array"))?;
-    let mut assets = Vec::with_capacity(entries.len());
-    for (position, value) in entries.iter().enumerate() {
+    #[derive(serde::Deserialize)]
+    struct ReleaseIn {
+        tag_name: String,
+        assets: Vec<AssetIn>,
+    }
+    #[derive(serde::Deserialize)]
+    struct AssetIn {
+        name: String,
+        browser_download_url: String,
+        /// Absent or `null` is none.
+        #[serde(default)]
+        size: Option<u64>,
+        /// Absent or `null` is none.
+        #[serde(default)]
+        digest: Option<String>,
+    }
+    // A derived struct also takes an array, its fields by position.
+    if !text.trim_start().starts_with('{') {
+        return Err(Error::Json("expected a JSON object".to_string()));
+    }
+    let release: ReleaseIn =
+        serde_json::from_str(text).map_err(|error| Error::Json(error.to_string()))?;
+    let tag = non_empty(&release.tag_name, "tag_name")?;
+    let mut assets = Vec::with_capacity(release.assets.len());
+    for (position, asset) in release.assets.into_iter().enumerate() {
         let parent = format!("assets[{position}]");
-        let Some(entry) = value.as_object() else {
-            return Err(Error::wrong(parent.as_str(), "expected an object"));
+        let sha256 = match &asset.digest {
+            Some(text) => Some(digest_sha256(text, &format!("{parent}.digest"))?),
+            None => None,
         };
-        let string = |field: &str| -> Result<String, Error> {
-            let path = format!("{parent}.{field}");
-            let Some(value) = entry.get(field) else {
-                return Err(Error::missing(path.as_str()));
-            };
-            let Some(text) = value.as_str() else {
-                return Err(Error::wrong(path.as_str(), "expected a string"));
-            };
-            non_empty(text, &path)
-        };
-        let name = string("name")?;
-        let url = string("browser_download_url")?;
-        // An absent or null size is none; anything else must be a
-        // non-negative integer the JSON can carry.
-        let path = format!("{parent}.size");
-        let size = entry
-            .get("size")
-            .filter(|value| !value.is_null())
-            .map(|value| {
-                value
-                    .as_u64()
-                    .ok_or_else(|| Error::wrong(path.as_str(), "expected a non-negative integer"))
-            })
-            .transpose()?;
-        // An absent or null digest is no digest; anything else must name
-        // a SHA-256.
-        let path = format!("{parent}.digest");
-        let sha256 = entry
-            .get("digest")
-            .filter(|value| !value.is_null())
-            .map(|value| {
-                let Some(text) = value.as_str() else {
-                    return Err(Error::wrong(path.as_str(), "expected a string"));
-                };
-                digest_sha256(text, &path)
-            })
-            .transpose()?;
         assets.push(ReleaseAsset {
-            name,
-            url,
+            name: non_empty(&asset.name, &format!("{parent}.name"))?,
+            url: non_empty(
+                &asset.browser_download_url,
+                &format!("{parent}.browser_download_url"),
+            )?,
             sha256,
-            size,
+            size: asset.size,
         });
     }
     Ok(GitHubRelease { tag, assets })
@@ -516,16 +469,36 @@ mod tests {
         }
     }
 
+    /// The `serde_json` message of a release's error.
+    fn json_error<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
+        match result {
+            Err(Error::Json(error)) => error,
+            other => panic!("expected a JSON error, got {other:?}"),
+        }
+    }
+
+    /// Fields this crate does not read are skipped, whatever they hold:
+    /// the API adds fields, and may give any of them a float.
+    #[test]
+    fn unknown_fields_are_ignored_floats_included() {
+        let text = "{\"tag_name\":\"v1\",\"id\":18446744073709551616,\"score\":0.5,\"author\":{\"login\":\"x\"},\"assets\":[{\"name\":\"a\",\"browser_download_url\":\"https://github.com/cli/cli/releases/download/v1/a\",\"download_count\":3,\"ratio\":1.5,\"size\":null,\"digest\":null}]}";
+        let release = parse_github_release(text).expect("the release parses");
+        assert_eq!(release.assets.len(), 1);
+        assert_eq!(release.assets[0].size, None);
+        let twice = "{\"tag_name\":\"v1\",\"tag_name\":\"v2\",\"assets\":[]}";
+        assert!(json_error(parse_github_release(twice)).contains("duplicate field `tag_name`"));
+    }
+
     #[test]
     fn rejects_an_asset_without_a_url_or_a_name() {
         let no_url = release_json(
             "0.5.0",
             &["{\"name\":\"uv.tar.gz\",\"size\":1}".to_string()],
         );
-        assert!(matches!(
-            parse_github_release(&no_url),
-            Err(Error::MissingField { field }) if field == "assets[0].browser_download_url"
-        ));
+        assert!(
+            json_error(parse_github_release(&no_url))
+                .contains("missing field `browser_download_url`")
+        );
         let empty_url = release_json(
             "0.5.0",
             &["{\"name\":\"uv.tar.gz\",\"browser_download_url\":\"\"}".to_string()],
@@ -541,22 +514,19 @@ mod tests {
             &["{\"browser_download_url\":\"https://github.com/a/b/releases/download/1/c.tar.gz\"}"
                 .to_string()],
         );
-        assert!(matches!(
-            parse_github_release(&no_name),
-            Err(Error::MissingField { field }) if field == "assets[0].name"
-        ));
+        assert!(json_error(parse_github_release(&no_name)).contains("missing field `name`"));
     }
 
     #[test]
     fn rejects_a_release_without_a_tag_or_assets() {
-        assert!(matches!(
-            parse_github_release("{\"assets\":[]}"),
-            Err(Error::MissingField { field }) if field == "tag_name"
-        ));
-        assert!(matches!(
-            parse_github_release("{\"tag_name\":\"0.5.0\"}"),
-            Err(Error::MissingField { field }) if field == "assets"
-        ));
+        assert!(
+            json_error(parse_github_release("{\"assets\":[]}"))
+                .contains("missing field `tag_name`")
+        );
+        assert!(
+            json_error(parse_github_release("{\"tag_name\":\"0.5.0\"}"))
+                .contains("missing field `assets`")
+        );
         assert!(matches!(
             parse_github_release("{\"tag_name\":\"\",\"assets\":[]}"),
             Err(Error::Field { field, .. }) if field == "tag_name"
@@ -565,23 +535,21 @@ mod tests {
 
     #[test]
     fn rejects_a_release_document_that_is_not_an_object_with_assets() {
-        assert!(matches!(
-            parse_github_release("[]"),
-            Err(Error::NotAnObject)
-        ));
-        assert!(matches!(
-            parse_github_release("{\"tag_name\":\"0.5.0\",\"assets\":{}}"),
-            Err(Error::Field { field, .. }) if field == "assets"
-        ));
-        assert!(matches!(
-            parse_github_release("{\"tag_name\":\"0.5.0\",\"assets\":[7]}"),
-            Err(Error::Field { field, .. }) if field == "assets[0]"
-        ));
-        assert!(matches!(
-            parse_github_release("{\"tag_name\":7,\"assets\":[]}"),
-            Err(Error::Field { field, .. }) if field == "tag_name"
-        ));
-        assert!(matches!(parse_github_release("{"), Err(Error::Json(_))));
+        assert_eq!(
+            json_error(parse_github_release("[]")),
+            "expected a JSON object"
+        );
+        for text in [
+            "{\"tag_name\":\"0.5.0\",\"assets\":{}}",
+            "{\"tag_name\":\"0.5.0\",\"assets\":[7]}",
+            "{\"tag_name\":7,\"assets\":[]}",
+        ] {
+            assert!(
+                json_error(parse_github_release(text)).contains("invalid type"),
+                "{text}"
+            );
+        }
+        assert!(json_error(parse_github_release("{")).contains("EOF"));
     }
 
     #[test]
@@ -595,11 +563,7 @@ mod tests {
             )
             .to_string()],
         );
-        assert!(matches!(
-            parse_github_release(&text),
-            Err(Error::Field { field, what })
-                if field == "assets[0].size" && what == "expected a non-negative integer"
-        ));
+        assert!(json_error(parse_github_release(&text)).contains("invalid type: string \"big\""));
     }
 
     #[test]

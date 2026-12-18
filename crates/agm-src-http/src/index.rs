@@ -325,174 +325,153 @@ impl FetchIndex {
     /// entries are changed, until [`Self::save`].
     ///
     /// # Errors
-    /// Returns [`Error::Cjson`] for text that is not valid CJSON (including
-    /// duplicate object keys), [`Error::UnknownField`] for a field this
-    /// format does not define, [`Error::MissingField`] for a missing
-    /// required field, [`Error::DuplicateUrl`] for two entries with one URL
-    /// and [`Error::Field`] for a malformed hash or size.
+    /// Returns [`Error::Json`] for text that is not JSON, not the format, or
+    /// has a field unknown, missing, repeated or malformed (a hash, a
+    /// size that is not an integer below 2^53), and [`Error::DuplicateUrl`]
+    /// for two entries with one URL.
     pub fn read_legacy(text: &str, table: Option<FetchTable>) -> Result<Self, Error> {
-        // Entries are converted as they are parsed, not kept as a tree: an
-        // index can hold a million URLs (check C5).
-        let mut sink = EntrySink {
-            index: Self::new(),
-            error: None,
-        };
-        let value = match cjson::from_cjson_with(text, &mut sink) {
-            Ok(value) => value,
-            Err(cjson::Error::Rejected) => {
-                return Err(sink
-                    .error
-                    .unwrap_or_else(|| invalid("entries", "an entry was rejected")));
-            }
-            Err(error) => return Err(Error::Cjson(error)),
-        };
-        let root = value
-            .as_object()
-            .ok_or_else(|| invalid("$", "expected an object"))?;
-        for key in root.keys() {
-            if !matches!(key.as_str(), "agm" | "entries") {
-                return Err(Error::UnknownField(key.clone()));
-            }
+        use serde::de::DeserializeSeed as _;
+        // Entries are converted as they are parsed, not kept: an index can
+        // hold a million URLs (check C5).
+        let mut index = Self::new();
+        let mut duplicate = None;
+        let mut deserializer = serde_json::Deserializer::from_str(text);
+        let read = LegacySeed {
+            index: &mut index,
+            duplicate: &mut duplicate,
         }
-        let format = root
-            .get("agm")
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| invalid("agm", "expected a string"))?;
-        if format != FORMAT {
-            return Err(Error::Field {
-                path: "agm".to_string(),
-                what: "expected `fetch-index/1`",
-            });
+        .deserialize(&mut deserializer)
+        .and_then(|()| deserializer.end());
+        if let Some(url) = duplicate {
+            return Err(Error::DuplicateUrl(url));
         }
-        root.get("entries")
-            .and_then(|value| value.as_array())
-            .ok_or_else(|| invalid("entries", "expected an array"))?;
-        let mut index = sink.index;
+        read.map_err(|error| Error::Json(error.to_string()))?;
         index.table = table;
         Ok(index)
     }
 }
 
-/// Takes the entries of a fetch index as they are parsed.
-struct EntrySink {
+/// An entry of a `fetch-index/1` document.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyEntry {
+    url: String,
+    /// Absent or `null` is none.
+    #[serde(default)]
+    etag: Option<String>,
+    /// Absent or `null` is none.
+    #[serde(default)]
+    last_modified: Option<String>,
+    sha256: Hash,
+    size: cjson::Int53,
+}
+
+/// Reads a `fetch-index/1` document into an index, an entry at a time.
+struct LegacySeed<'a> {
     /// The index so far.
-    index: FetchIndex,
-    /// Why an entry was refused.
-    error: Option<Error>,
+    index: &'a mut FetchIndex,
+    /// A URL given twice.
+    duplicate: &'a mut Option<String>,
 }
 
-impl cjson::ItemSink for EntrySink {
-    fn takes(&self, path: &[cjson::Step]) -> bool {
-        matches!(path, [cjson::Step::Key(key)] if key == "entries")
+impl<'de> serde::de::DeserializeSeed<'de> for LegacySeed<'_> {
+    type Value = ();
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for LegacySeed<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a {FORMAT} document")
     }
 
-    fn item(&mut self, path: &[cjson::Step], item: cjson::Value) -> bool {
-        let position = match path.last() {
-            Some(cjson::Step::Index(position)) => *position,
-            _ => 0,
-        };
-        let result = entry(&item, position).and_then(|entry| {
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        use serde::de::Error as _;
+        let (mut agm, mut entries) = (false, false);
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "agm" if !agm => {
+                    let format: String = map.next_value()?;
+                    if format != FORMAT {
+                        return Err(A::Error::custom(format!("expected `{FORMAT}`")));
+                    }
+                    agm = true;
+                }
+                "entries" if !entries => {
+                    map.next_value_seed(EntriesSeed {
+                        index: &mut *self.index,
+                        duplicate: &mut *self.duplicate,
+                    })?;
+                    entries = true;
+                }
+                "agm" | "entries" => {
+                    return Err(A::Error::custom(format!("duplicate field `{key}`")));
+                }
+                other => return Err(A::Error::unknown_field(other, &["agm", "entries"])),
+            }
+        }
+        if !agm {
+            return Err(A::Error::missing_field("agm"));
+        }
+        if !entries {
+            return Err(A::Error::missing_field("entries"));
+        }
+        Ok(())
+    }
+}
+
+/// Reads the `entries` list of a `fetch-index/1` document.
+struct EntriesSeed<'a> {
+    index: &'a mut FetchIndex,
+    duplicate: &'a mut Option<String>,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for EntriesSeed<'_> {
+    type Value = ();
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for EntriesSeed<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a list of fetch-index entries")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        use serde::de::Error as _;
+        while let Some(entry) = seq.next_element::<LegacyEntry>()? {
             if self.index.changed.contains(entry.url.as_str()) {
-                return Err(Error::DuplicateUrl(entry.url));
+                *self.duplicate = Some(entry.url);
+                return Err(A::Error::custom("a URL given twice"));
             }
-            self.index.insert(entry);
-            Ok(())
-        });
-        match result {
-            Ok(()) => true,
-            Err(error) => {
-                self.error = Some(error);
-                false
-            }
+            self.index.insert(IndexEntry {
+                url: entry.url,
+                etag: entry.etag,
+                last_modified: entry.last_modified,
+                sha256: entry.sha256,
+                size: entry.size.get(),
+            });
         }
+        Ok(())
     }
-}
-
-/// One entry of a fetch index, checked.
-fn entry(item: &cjson::Value, position: usize) -> Result<IndexEntry, Error> {
-    let path = format!("entries[{position}]");
-    let object = item
-        .as_object()
-        .ok_or_else(|| invalid(&path, "expected an object"))?;
-    for key in object.keys() {
-        if !matches!(
-            key.as_str(),
-            "url" | "etag" | "last_modified" | "sha256" | "size"
-        ) {
-            return Err(Error::UnknownField(format!("{path}.{key}")));
-        }
-    }
-    let get = |key: &str| object.get(key);
-    let required_string = |key: &str| -> Result<String, Error> {
-        match get(key) {
-            None => Err(Error::MissingField(key.to_string())),
-            Some(value) => value
-                .as_str()
-                .map(ToString::to_string)
-                .ok_or_else(|| Error::Field {
-                    path: key.to_string(),
-                    what: "expected a string",
-                }),
-        }
-    };
-    let required_u64 = |key: &str| -> Result<u64, Error> {
-        match get(key) {
-            None => Err(Error::MissingField(key.to_string())),
-            Some(value) => value.as_u64().ok_or_else(|| Error::Field {
-                path: key.to_string(),
-                what: "expected a non-negative integer",
-            }),
-        }
-    };
-    let optional_string = |key: &str| -> Result<Option<String>, Error> {
-        match get(key) {
-            None => Ok(None),
-            Some(value) if value.is_null() => Ok(None),
-            Some(value) => value
-                .as_str()
-                .map(|text| Some(text.to_string()))
-                .ok_or_else(|| Error::Field {
-                    path: key.to_string(),
-                    what: "expected a string or null",
-                }),
-        }
-    };
-    let url = required_string("url")?;
-    let sha256_text = required_string("sha256")?;
-    let sha256 = Hash::from_hex(&sha256_text).map_err(|_| Error::Field {
-        path: "sha256".to_string(),
-        what: "expected a lowercase SHA-256 hex string",
-    })?;
-    let size = required_u64("size")?;
-    let etag = optional_string("etag")?;
-    let last_modified = optional_string("last_modified")?;
-    Ok(IndexEntry {
-        url,
-        etag,
-        last_modified,
-        sha256,
-        size,
-    })
 }
 
 /// An error in a fetch index, while writing or reading one.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The text is not valid CJSON, including duplicate object keys.
-    Cjson(cjson::Error),
-    /// The document has a field this format does not define.
-    UnknownField(String),
-    /// A required field is absent.
-    MissingField(String),
+    /// A `fetch-index/1` document is not JSON, or not the format: a field
+    /// unknown, missing, repeated or malformed. What `serde_json` says.
+    Json(String),
     /// Two entries in one document share a URL.
     DuplicateUrl(String),
-    /// A field has the wrong type or an invalid value.
-    Field {
-        /// The field's path.
-        path: String,
-        /// What is wrong with it.
-        what: &'static str,
-    },
     /// The store's table could not be read or written, or holds a value
     /// that is not an entry.
     Store(String),
@@ -501,25 +480,14 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Cjson(error) => write!(f, "invalid CJSON: {error}"),
-            Error::UnknownField(field) => write!(f, "unknown field {field:?}"),
-            Error::MissingField(field) => write!(f, "missing field {field:?}"),
+            Error::Json(error) => write!(f, "{error}"),
             Error::DuplicateUrl(url) => write!(f, "duplicate url {url:?}"),
-            Error::Field { path, what } => write!(f, "field {path:?}: {what}"),
             Error::Store(what) => write!(f, "the fetch index: {what}"),
         }
     }
 }
 
 impl std::error::Error for Error {}
-
-/// A field error with a static description.
-fn invalid(path: &str, what: &'static str) -> Error {
-    Error::Field {
-        path: path.to_string(),
-        what,
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -676,7 +644,7 @@ mod tests {
         );
         assert!(matches!(
             FetchIndex::read_legacy(&text, None),
-            Err(Error::UnknownField(_))
+            Err(Error::Json(error)) if error.contains("unknown field `extra`")
         ));
     }
 
@@ -701,7 +669,31 @@ mod tests {
         );
         assert!(matches!(
             FetchIndex::read_legacy(&text, None),
-            Err(Error::MissingField(_))
+            Err(Error::Json(error)) if error.contains("missing field `size`")
         ));
+        for (text, what) in [
+            ("{\"entries\":[]}", "missing field `agm`"),
+            (
+                "{\"agm\":\"fetch-index/2\",\"entries\":[]}",
+                "expected `fetch-index/1`",
+            ),
+            (
+                "{\"agm\":\"fetch-index/1\",\"entries\":[],\"x\":1}",
+                "unknown field `x`",
+            ),
+            (
+                "{\"agm\":\"fetch-index/1\",\"agm\":\"fetch-index/1\",\"entries\":[]}",
+                "duplicate field `agm`",
+            ),
+            (
+                "{\"agm\":\"fetch-index/1\",\"entries\":[]} x",
+                "trailing characters",
+            ),
+        ] {
+            assert!(
+                matches!(FetchIndex::read_legacy(text, None), Err(Error::Json(error)) if error.contains(what)),
+                "{text}"
+            );
+        }
     }
 }
