@@ -42,7 +42,17 @@ fn a_watched_landing_directory_settles_and_takes_late_files() {
     let settle = jiff::SignedDuration::from_hours(24);
     let t0: jiff::Timestamp = "2026-12-07T12:00:00Z".parse().unwrap();
     let at = |minutes: i64| t0 + jiff::SignedDuration::from_mins(minutes);
-    let watch = |minutes: i64| pass(&landing, &site, settle, RETENTION, at(minutes)).unwrap();
+    let watch = |minutes: i64| {
+        pass(
+            &landing,
+            &site,
+            settle,
+            RETENTION,
+            agm_site::DEFAULT_MAX_MANIFEST,
+            at(minutes),
+        )
+        .unwrap()
+    };
     let only = |events: Vec<(String, Event)>| {
         assert_eq!(events.len(), 1, "{events:?}");
         events.into_iter().next().unwrap().1
@@ -422,6 +432,7 @@ fn a_bundle_landing_shuffled_and_duplicated_settles_whole() {
             &site,
             settle,
             RETENTION,
+            agm_site::DEFAULT_MAX_MANIFEST,
             t0 + jiff::SignedDuration::from_mins(minute),
         )
         .unwrap()

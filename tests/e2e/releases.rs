@@ -128,6 +128,7 @@ pub(super) fn import_backwards(dir: &Path, week1: &[PathBuf], week2: &[PathBuf])
         true,
         jiff::SignedDuration::from_hours(24),
         None,
+        agm_site::DEFAULT_MAX_MANIFEST,
         jiff::Timestamp::now(),
     )
     .unwrap();
@@ -142,6 +143,7 @@ pub(super) fn import_backwards(dir: &Path, week1: &[PathBuf], week2: &[PathBuf])
         true,
         jiff::SignedDuration::from_hours(24),
         Some("6AVP5-YA34C-KY7AK-V6NGQ"),
+        agm_site::DEFAULT_MAX_MANIFEST,
         jiff::Timestamp::now(),
     )
     .err()

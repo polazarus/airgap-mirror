@@ -201,6 +201,7 @@ fn import_run(volume: &Path, site: &Path) -> agm_site::import::Ended {
         true,
         jiff::SignedDuration::from_hours(90 * 24),
         None,
+        agm_site::DEFAULT_MAX_MANIFEST,
         jiff::Timestamp::now(),
     )
     .unwrap();

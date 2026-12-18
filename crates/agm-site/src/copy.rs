@@ -146,8 +146,10 @@ fn check_name(name: &OsStr) -> Result<(), String> {
 /// payload files and the `meta` archives against it (protocol §5.8).
 fn verify_copy(directory: &Path) -> Result<u64, Vec<String>> {
     let manifest = directory.join(VOLUME_FILE);
-    let text = fs::read_to_string(&manifest)
-        .map_err(|error| vec![format!("reading {}: {error}", manifest.display())])?;
+    let bytes =
+        crate::read_manifest(directory, crate::DEFAULT_MAX_MANIFEST).map_err(|e| vec![e])?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| vec![format!("parse-error: {} is not UTF-8", manifest.display())])?;
     let volume = Volume::from_cjson(&text)
         .map_err(|error| vec![format!("{}: {error}", manifest.display())])?;
     let mut checked = verify_payload(directory, &volume)?;

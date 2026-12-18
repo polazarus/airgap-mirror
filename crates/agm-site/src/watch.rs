@@ -70,7 +70,8 @@ pub struct Pass {
 
 /// Run one pass over `landing` at `now`: import each settled volume, then,
 /// when one was imported, end the run as `agm import` does, with the
-/// pending `retention` (protocol §5.7, §6.3 step 8).
+/// pending `retention` (protocol §5.7, §6.3 step 8). A `volume.json`
+/// larger than `max_manifest` bytes is refused unread (§6.1).
 ///
 /// # Errors
 /// Returns [`Error::Landing`](crate::Error::Landing) when the landing directory or the
@@ -81,10 +82,11 @@ pub fn pass(
     store_dir: &Path,
     settle: SignedDuration,
     retention: SignedDuration,
+    max_manifest: u64,
     now: Timestamp,
 ) -> Result<Pass, crate::Error> {
     let (events, applied) =
-        pass_text(landing, store_dir, settle, now).map_err(crate::Error::Landing)?;
+        pass_text(landing, store_dir, settle, max_manifest, now).map_err(crate::Error::Landing)?;
     let imported = events
         .iter()
         .any(|(_, event)| matches!(event, Event::Imported(_) | Event::Repaired(_)));
@@ -102,6 +104,7 @@ fn pass_text(
     landing: &Path,
     store_dir: &Path,
     settle: SignedDuration,
+    max_manifest: u64,
     now: Timestamp,
 ) -> Result<(Vec<(String, Event)>, bool), String> {
     let memory_path = store_dir.join(WATCH_FILE);
@@ -114,7 +117,7 @@ fn pass_text(
     let mut events = Vec::new();
     let mut applied = false;
     let mut import = |dir: &Path| {
-        let report = crate::import::run(dir, store_dir, true);
+        let report = crate::import::run_limited(dir, store_dir, true, max_manifest);
         applied |= report.as_ref().is_ok_and(|report| report.applied > 0);
         report
     };

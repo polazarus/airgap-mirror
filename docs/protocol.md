@@ -694,7 +694,7 @@ Volumes are written for **exFAT**, **NTFS** and **ISO 9660 images** (optical med
 
 All of these MUST pass, otherwise the volume is rejected:
 
-1. `volume.json` passes strict parsing, and its versions are supported;
+1. `volume.json` is no larger than the site's limit (4 GiB by default; `agm import --max-manifest`), and is refused unread past it; it passes strict parsing, and its versions are supported. A larger one is a `parse-error`;
 2. the signatures in `volume.json.sig` over the exact bytes of `volume.json` satisfy the trust policy (§9.2): enough distinct trusted signers, with every required algorithm;
 3. in each transition, `result.root` is in `keep`, and the `seq` values are consistent: `result.seq` is greater than the `seq` of every allowed base, or equal to it for a carry transition (single base);
 4. (none for structural data) Structural blobs are collected from whatever `meta` archives or extracted files arrive. Each is stored only if its content hash equals the hash in its logical path. Whether all needed ones arrived is checked when the volume is applied (§6.3, step 4).

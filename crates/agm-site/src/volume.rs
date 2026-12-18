@@ -34,13 +34,11 @@ pub fn digest(manifest: &[u8]) -> String {
 /// # Errors
 /// Returns [`Error::Volume`] when `volume.json` cannot be read or has
 /// another digest.
-pub fn check_digest(volume: &Path, expected: Option<&str>) -> Result<(), Error> {
+pub fn check_digest(volume: &Path, expected: Option<&str>, max_manifest: u64) -> Result<(), Error> {
     let Some(expected) = expected else {
         return Ok(());
     };
-    let manifest = volume.join(VOLUME_FILE);
-    let bytes = fs::read(&manifest)
-        .map_err(|error| Error::Volume(format!("reading {}: {error}", manifest.display())))?;
+    let bytes = crate::read_manifest(volume, max_manifest).map_err(Error::Volume)?;
     if digest_matches(expected, &bytes) {
         Ok(())
     } else {
@@ -109,9 +107,8 @@ pub fn dirs(paths: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
 /// key signed already, or the signature file would grow too large.
 pub fn sign(volume_dir: &Path, key: &SigningKey, cosign: bool) -> Result<String, Error> {
     let failed = |error: agm_sign::Error| Error::Volume(error.to_string());
-    let manifest = volume_dir.join(VOLUME_FILE);
-    let bytes = fs::read(&manifest)
-        .map_err(|error| Error::Volume(format!("reading {}: {error}", manifest.display())))?;
+    let bytes =
+        crate::read_manifest(volume_dir, crate::DEFAULT_MAX_MANIFEST).map_err(Error::Volume)?;
     let path = volume_dir.join(SIGNATURE_FILE);
     let mut file = Vec::new();
     if cosign {

@@ -44,6 +44,31 @@ pub const TRUST_FILE: &str = "trust.json";
 /// The manifest of a volume: the file `volume.json.sig` signs (protocol §9.1).
 pub const VOLUME_FILE: &str = "volume.json";
 
+/// The largest [`VOLUME_FILE`] read by default: 4 GiB, about 25 million
+/// files at 160 bytes each (protocol §6.1, R77). `agm import
+/// --max-manifest` sets another.
+pub const DEFAULT_MAX_MANIFEST: u64 = 4 << 30;
+
+/// The bytes of the [`VOLUME_FILE`] in `volume_dir`, refused unread past
+/// `limit` (protocol §6.1, AGENTS.md: every read from transfer media is
+/// bounded).
+///
+/// # Errors
+/// Returns the message: `parse-error` when the file is larger than
+/// `limit`, or why it cannot be read.
+pub fn read_manifest(volume_dir: &std::path::Path, limit: u64) -> Result<Vec<u8>, String> {
+    use agm_core::fsio::{BoundedError, read_bounded};
+    let path = volume_dir.join(VOLUME_FILE);
+    read_bounded(&path, limit).map_err(|error| match error {
+        BoundedError::TooLarge { limit } => format!(
+            "parse-error: {} is larger than {limit} bytes (--max-manifest)",
+            path.display()
+        ),
+        BoundedError::Missing => format!("reading {}: no such file", path.display()),
+        BoundedError::Io(error) => format!("reading {}: {error}", path.display()),
+    })
+}
+
 /// The detached signature of [`VOLUME_FILE`], beside it on the medium.
 pub const SIGNATURE_FILE: &str = "volume.json.sig";
 

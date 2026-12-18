@@ -192,8 +192,9 @@ pub struct RunAll {
 /// `agm import`: import the volumes `paths` name (`crate::volume::dirs`),
 /// each in turn, into the store in `store_dir`; one that fails does not
 /// stop the others, which may not need it. With `expect_digest`, the one
-/// volume must have that digest (modes.md §3.1). Then end the run at `now`
-/// ([`end_run`]).
+/// volume must have that digest (modes.md §3.1). A `volume.json` larger
+/// than `max_manifest` bytes is refused unread (protocol §6.1). Then end
+/// the run at `now` ([`end_run`]).
 ///
 /// # Errors
 /// Returns [`Error::Volume`](crate::Error::Volume) when a path holds no
@@ -205,6 +206,7 @@ pub fn run_all(
     verify: bool,
     retention: jiff::SignedDuration,
     expect_digest: Option<&str>,
+    max_manifest: u64,
     now: Timestamp,
 ) -> Result<RunAll, crate::Error> {
     let dirs = crate::volume::dirs(paths)?;
@@ -216,8 +218,8 @@ pub fn run_all(
     let volumes: Vec<(PathBuf, Result<Report, crate::Error>)> = dirs
         .into_iter()
         .map(|dir| {
-            let report = crate::volume::check_digest(&dir, expect_digest)
-                .and_then(|()| run(&dir, store_dir, verify));
+            let report = crate::volume::check_digest(&dir, expect_digest, max_manifest)
+                .and_then(|()| run_limited(&dir, store_dir, verify, max_manifest));
             (dir, report)
         })
         .collect();
@@ -287,14 +289,32 @@ pub fn end_run(
 /// with the protocol §6.5 code), an archive cannot be scanned, a blob
 /// cannot be staged or committed, or a repository state cannot be read.
 pub fn run(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<Report, crate::Error> {
-    run_text(volume_dir, store_dir, verify).map_err(crate::Error::Import)
+    run_limited(volume_dir, store_dir, verify, crate::DEFAULT_MAX_MANIFEST)
 }
 
-/// [`run`], its errors as text.
-fn run_text(volume_dir: &Path, store_dir: &Path, verify: bool) -> Result<Report, String> {
+/// [`run`], refusing a `volume.json` larger than `max_manifest` bytes
+/// before anything else is read (protocol §6.1, R77).
+///
+/// # Errors
+/// As [`run`]; a larger `volume.json` is a `parse-error`.
+pub fn run_limited(
+    volume_dir: &Path,
+    store_dir: &Path,
+    verify: bool,
+    max_manifest: u64,
+) -> Result<Report, crate::Error> {
+    run_text(volume_dir, store_dir, verify, max_manifest).map_err(crate::Error::Import)
+}
+
+/// [`run_limited`], its errors as text.
+fn run_text(
+    volume_dir: &Path,
+    store_dir: &Path,
+    verify: bool,
+    max_manifest: u64,
+) -> Result<Report, String> {
     let manifest = volume_dir.join(VOLUME_FILE);
-    let bytes =
-        fs::read(&manifest).map_err(|error| format!("reading {}: {error}", manifest.display()))?;
+    let bytes = crate::read_manifest(volume_dir, max_manifest)?;
     let (verification, trust_note) = check_signature(volume_dir, &bytes, store_dir)?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| format!("parse-error: {} is not UTF-8", manifest.display()))?;
@@ -1708,6 +1728,36 @@ mod tests {
                 .count()
         });
         assert_eq!(staged, 0, "nothing is staged from a refused volume");
+    }
+
+    /// A `volume.json` larger than the limit is refused unread, as a
+    /// `parse-error`, before its signature: nothing is staged; at the limit
+    /// it imports (protocol §6.1, R77). `--expect-digest` and `agm sign`
+    /// read it through the same bound.
+    #[test]
+    fn a_manifest_larger_than_the_limit_is_refused_unread() {
+        let dir = temp_dir("max-manifest");
+        let (built, _root, _payload) = exported(&dir);
+        let manifest_bytes = fs::metadata(built.path.join(super::VOLUME_FILE))
+            .expect("the manifest")
+            .len();
+        let site = dir.join("site");
+        crate::testing::trust(&site);
+        let error = super::run_limited(&built.path, &site, true, manifest_bytes - 1)
+            .expect_err("refused")
+            .to_string();
+        assert!(error.starts_with("parse-error: "), "{error}");
+        assert!(error.contains("--max-manifest"), "{error}");
+        let store = ImportStore::open(&site).expect("open the site");
+        assert_eq!(store.state(REPOSITORY).expect("read the state"), None);
+        drop(store);
+        let error = crate::volume::check_digest(&built.path, Some("00000"), manifest_bytes - 1)
+            .expect_err("refused")
+            .to_string();
+        assert!(error.contains("parse-error: "), "{error}");
+        let report = super::run_limited(&built.path, &site, true, manifest_bytes)
+            .expect("imports at the limit");
+        assert!(report.applied > 0);
     }
 
     #[test]

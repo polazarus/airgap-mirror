@@ -331,6 +331,10 @@ enum OfflineSubcommands {
         /// "90 days" or "2 weeks".
         #[arg(long, value_name = "DURATION", default_value = "90 days", value_parser = parse_duration)]
         pending_retention: jiff::SignedDuration,
+        /// The largest volume.json read, such as 4GiB: a larger one is
+        /// refused unread, as a parse-error (protocol §6.1).
+        #[arg(long, value_name = "SIZE", default_value = "4GiB", value_parser = agm_online::config::parse_size)]
+        max_manifest: u64,
     },
     /// Show the offline store state.
     Status {
@@ -787,6 +791,7 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
             // Clap keeps it apart from volumes and --watch.
             drop_pending: _,
             pending_retention,
+            max_manifest,
             expect_digest,
             watch,
             settle,
@@ -799,6 +804,7 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
                 *settle,
                 *interval,
                 *pending_retention,
+                *max_manifest,
                 *once,
             ),
             [] => run_drop_pending(store),
@@ -807,6 +813,7 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
                 store,
                 !no_verify,
                 *pending_retention,
+                *max_manifest,
                 expect_digest.as_deref(),
             ),
         },
@@ -999,6 +1006,7 @@ fn run_watch(
     settle: jiff::SignedDuration,
     interval: jiff::SignedDuration,
     pending_retention: jiff::SignedDuration,
+    max_manifest: u64,
     once: bool,
 ) -> ExitCode {
     let pause = interval.unsigned_abs();
@@ -1008,6 +1016,7 @@ fn run_watch(
             store_dir,
             settle,
             pending_retention,
+            max_manifest,
             jiff::Timestamp::now(),
         ) {
             Ok(pass) => {
@@ -1051,6 +1060,7 @@ fn run_import(
     store_dir: &Path,
     verify: bool,
     pending_retention: jiff::SignedDuration,
+    max_manifest: u64,
     expect_digest: Option<&str>,
 ) -> ExitCode {
     let run = match import::run_all(
@@ -1059,6 +1069,7 @@ fn run_import(
         verify,
         pending_retention,
         expect_digest,
+        max_manifest,
         jiff::Timestamp::now(),
     ) {
         Ok(run) => run,
