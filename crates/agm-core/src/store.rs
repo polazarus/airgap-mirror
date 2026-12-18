@@ -217,7 +217,11 @@ impl std::str::FromStr for Hash {
 ///   once when it opens a store of format 3 and finds one. A store of
 ///   format 2 needs no change, but an older `agm` must not open it and
 ///   read the old files, which are gone.
-pub const FORMAT_VERSION: u64 = 3;
+/// - **4:** a transition record's row is its head, with no files; each of
+///   its files is a row of its own (R73), so a record is written a file
+///   at a time and one file is read without the rest. Format 3 held the
+///   whole list in the record's row.
+pub const FORMAT_VERSION: u64 = 4;
 
 /// The error type of the store.
 #[derive(Debug)]
@@ -721,14 +725,53 @@ impl Store {
         let Some(mut history) = read_history_document(&*snapshot, repository)? else {
             return Ok(None);
         };
-        for text in snapshot.records(repository)? {
-            let text = text_of(&text)?;
-            history.transitions.push(
-                crate::history::TransitionRecord::from_cjson(text).map_err(|e| history_err(&e))?,
-            );
+        history.transitions = read_heads(&*snapshot, repository)?;
+        for record in &mut history.transitions {
+            snapshot.record_files(repository, record.result.seq, &record.tid, &mut |bytes| {
+                record.files.push(file_of(bytes)?);
+                Ok(())
+            })?;
         }
         history.validate().map_err(|e| history_err(&e))?;
         Ok(Some(history))
+    }
+
+    /// The transition records of `repository`, oldest first, each without
+    /// its files (R73): what GC needs to trim a history.
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be read or a record does not
+    /// parse.
+    pub fn transition_heads(
+        &self,
+        repository: &str,
+    ) -> Result<Vec<crate::history::TransitionRecord>, Error> {
+        read_heads(&*self.backend.read()?, repository)
+    }
+
+    /// The file `index` of the transition `tid` of `repository`, read
+    /// alone: what a repair line names (protocol §4.5, R73).
+    ///
+    /// # Errors
+    /// Returns an error if the store cannot be read or the file does not
+    /// parse.
+    pub fn transition_file(
+        &self,
+        repository: &str,
+        tid: &str,
+        index: u64,
+    ) -> Result<Option<crate::volume::File>, Error> {
+        let snapshot = self.backend.read()?;
+        let Some(record) = read_heads(&*snapshot, repository)?
+            .into_iter()
+            .find(|record| record.tid == tid)
+        else {
+            return Ok(None);
+        };
+        snapshot
+            .record_file(repository, record.result.seq, tid, index)?
+            .map(|bytes| file_of(&bytes))
+            .transpose()
     }
 
     /// The snapshots of `repository`, with no transition records: what
@@ -1161,15 +1204,36 @@ impl WriteTxn<'_> {
         self.insert_record(repository, record)
     }
 
-    /// Stage one record, without checking it against a history.
+    /// Stage one record, without checking it against a history: its head,
+    /// then its files a row each (R73), so its file list is never one
+    /// value.
     fn insert_record(
         &mut self,
         repository: &str,
         record: crate::history::RecordRef<'_>,
     ) -> Result<(), Error> {
-        let value = record.to_cjson().map_err(|e| history_err(&e))?;
-        self.batch
-            .put_record(repository, record.result.seq, record.tid, value.as_bytes())
+        put_record_rows(&mut *self.batch, repository, record)
+    }
+
+    /// Stage the removal of every transition record of `repository` that
+    /// `keep` refuses, with its files, without reading them: what GC does
+    /// when snapshots leave the history (§3.5).
+    ///
+    /// # Errors
+    /// Returns an error if a record cannot be read or removed.
+    pub fn retain_transitions(
+        &mut self,
+        repository: &str,
+        keep: &mut dyn FnMut(&crate::history::TransitionRecord) -> bool,
+    ) -> Result<(), Error> {
+        for text in self.batch.staged_records(repository)? {
+            let record = head_of(&text)?;
+            if !keep(&record) {
+                self.batch
+                    .delete_record(repository, record.result.seq, &record.tid)?;
+            }
+        }
+        Ok(())
     }
 
     /// Commit the transaction, persisting all staged changes.
@@ -1304,7 +1368,73 @@ fn migrate(batch: &mut dyn Batch, from: u64) -> Result<(), Error> {
     if from < 2 {
         records_one_by_one(batch)?;
     }
+    if from < 4 {
+        record_files_as_rows(batch)?;
+    }
     Ok(())
+}
+
+/// Format 4 keeps a transition record's files as rows of their own (R73):
+/// each record of format 3, files included, is written again as its head
+/// and its rows.
+fn record_files_as_rows(batch: &mut dyn Batch) -> Result<(), Error> {
+    for repository in batch.history_ids()? {
+        for text in batch.staged_records(&repository)? {
+            let record = crate::history::TransitionRecord::from_cjson(text_of(&text)?)
+                .map_err(|e| history_err(&e))?;
+            put_record_rows(batch, &repository, record.as_ref())?;
+        }
+    }
+    Ok(())
+}
+
+/// Stage a record as its head and one row per file (R73).
+fn put_record_rows(
+    batch: &mut dyn Batch,
+    repository: &str,
+    record: crate::history::RecordRef<'_>,
+) -> Result<(), Error> {
+    let head = crate::history::RecordRef {
+        files: &[],
+        ..record
+    }
+    .to_cjson()
+    .map_err(|e| history_err(&e))?;
+    batch.put_record(repository, record.result.seq, record.tid, head.as_bytes())?;
+    for (index, file) in record.files.iter().enumerate() {
+        let text = crate::cjson::to_cjson(&file.to_value()).map_err(|e| history_err(&e.into()))?;
+        batch.put_record_file(
+            repository,
+            record.result.seq,
+            record.tid,
+            index as u64,
+            text.as_bytes(),
+        )?;
+    }
+    Ok(())
+}
+
+/// The heads of the transition records of `repository`, oldest first.
+fn read_heads(
+    snapshot: &dyn Snapshot,
+    repository: &str,
+) -> Result<Vec<crate::history::TransitionRecord>, Error> {
+    snapshot
+        .records(repository)?
+        .iter()
+        .map(|text| head_of(text))
+        .collect()
+}
+
+/// A record's head, as stored.
+fn head_of(bytes: &[u8]) -> Result<crate::history::TransitionRecord, Error> {
+    crate::history::TransitionRecord::from_cjson(text_of(bytes)?).map_err(|e| history_err(&e))
+}
+
+/// One file of a record, as stored.
+fn file_of(bytes: &[u8]) -> Result<crate::volume::File, Error> {
+    let value = crate::cjson::from_cjson(text_of(bytes)?).map_err(|e| history_err(&e.into()))?;
+    crate::volume::File::from_value(&value, "transition file").map_err(|e| history_err(&e.into()))
 }
 
 /// Format 2 stores each transition record as a value of its own, keyed by
@@ -1508,7 +1638,7 @@ mod tests {
         assert_eq!(store.fetch_table("other").get("u").unwrap(), None);
         // The handle keeps the database open, as the store does.
         drop((table, store));
-        assert_eq!(format_of(&root), Some(3));
+        assert_eq!(format_of(&root), Some(FORMAT_VERSION));
     }
 
     #[test]
@@ -2014,6 +2144,113 @@ mod tests {
                 .unwrap()
         );
         assert!(!store.has_transition("crates-top5000", "00000000").unwrap());
+    }
+
+    /// A record's files are rows of their own (R73): the history reads
+    /// them back in order, one reads alone by its index, the heads carry
+    /// none, and trimming a record removes its rows.
+    #[test]
+    fn a_record_s_files_are_rows() {
+        use crate::volume::{File, FileKind};
+        let root = temp_root("record-rows");
+        let store = Store::open(&root).unwrap();
+        let mut history = history_with_a_record();
+        let extra = Hash::of(b"extra");
+        let hex = extra.to_hex();
+        history.transitions[0].files.push(File {
+            kind: FileKind::Blob,
+            path: format!("files/{}/{}", &hex[..2], &hex[2..14]),
+            sha256: extra,
+            size: 5,
+            repo: None,
+            prerequisites: vec![],
+            tips: vec![],
+        });
+        let record = history.transitions[0].clone();
+        {
+            let mut txn = store.begin_write().unwrap();
+            txn.put_history(&history).unwrap();
+            txn.commit().unwrap();
+        }
+        assert_eq!(store.history("crates-top5000").unwrap().unwrap(), history);
+        let heads = store.transition_heads("crates-top5000").unwrap();
+        assert_eq!(heads.len(), 1);
+        assert_eq!(
+            (heads[0].tid.as_str(), heads[0].files.len()),
+            (record.tid.as_str(), 0)
+        );
+        assert_eq!(
+            store
+                .transition_file("crates-top5000", &record.tid, 1)
+                .unwrap(),
+            Some(record.files[1].clone())
+        );
+        assert_eq!(
+            store
+                .transition_file("crates-top5000", &record.tid, 2)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .transition_file("crates-top5000", "00000000", 0)
+                .unwrap(),
+            None
+        );
+        {
+            let mut txn = store.begin_write().unwrap();
+            txn.retain_transitions("crates-top5000", &mut |_| false)
+                .unwrap();
+            txn.commit().unwrap();
+        }
+        assert_eq!(
+            store.transition_heads("crates-top5000").unwrap(),
+            Vec::new()
+        );
+        assert_eq!(
+            store
+                .transition_file("crates-top5000", &record.tid, 0)
+                .unwrap(),
+            None
+        );
+    }
+
+    /// A format 3 record, files in its row, is split into a head and rows
+    /// when the store opens (R73), and reads back the same.
+    #[test]
+    fn a_format_3_record_is_split_into_rows() {
+        let root = temp_root("format-3-rows");
+        let history = history_with_a_record();
+        let snapshots = crate::history::History {
+            transitions: Vec::new(),
+            ..history.clone()
+        };
+        let record = &history.transitions[0];
+        drop(Store::open(&root).unwrap());
+        crate::backend::test_put_format_3_history(
+            &root,
+            "crates-top5000",
+            snapshots.to_cjson().unwrap().as_bytes(),
+            &[(
+                record.result.seq,
+                record.tid.clone(),
+                record.to_cjson().unwrap().into_bytes(),
+            )],
+        );
+        let store = Store::open(&root).unwrap();
+        assert_eq!(store.history("crates-top5000").unwrap().unwrap(), history);
+        assert_eq!(
+            store
+                .transition_file("crates-top5000", &record.tid, 0)
+                .unwrap(),
+            Some(record.files[0].clone())
+        );
+        assert_eq!(
+            store.transition_heads("crates-top5000").unwrap()[0].files,
+            Vec::new()
+        );
+        drop(store);
+        assert_eq!(format_of(&root), Some(FORMAT_VERSION));
     }
 
     #[test]

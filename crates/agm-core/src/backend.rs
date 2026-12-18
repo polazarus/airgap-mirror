@@ -113,6 +113,34 @@ pub(crate) fn test_put_format_1_history(root: &std::path::Path, repository: &str
     batch.commit().expect("commit the document");
 }
 
+/// Write a history the way format 3 did: its snapshots in its document,
+/// and each transition record as one value, files included, for the
+/// store's own tests.
+#[cfg(test)]
+pub(crate) fn test_put_format_3_history(
+    root: &std::path::Path,
+    repository: &str,
+    document: &[u8],
+    records: &[(u64, String, Vec<u8>)],
+) {
+    let backend = open(root, 0).expect("open the store");
+    let mut batch = backend.write().expect("begin a batch");
+    batch.prepare().expect("prepare the batch");
+    batch
+        .delete_records(repository)
+        .expect("forget the records");
+    batch
+        .put_history_document(repository, document)
+        .expect("write the document");
+    for (seq, tid, text) in records {
+        batch
+            .put_record(repository, *seq, tid, text)
+            .expect("write a record");
+    }
+    batch.set_format(Some(3)).expect("set the format");
+    batch.commit().expect("commit the history");
+}
+
 /// An in-memory database, for tests: the same code paths, no fsync per
 /// commit. The tests that need the store on disk open one in a directory.
 #[cfg(test)]
@@ -153,8 +181,28 @@ pub(crate) trait Snapshot {
     /// The repositories with a history document, sorted.
     fn history_ids(&self) -> Result<Vec<String>, Error>;
 
-    /// The transition records of `repository`, oldest first.
+    /// The transition records of `repository`, oldest first: each its
+    /// head, with no files (R73).
     fn records(&self, repository: &str) -> Result<Vec<Vec<u8>>, Error>;
+
+    /// Hand `visit` each file of the record `(repository, seq, tid)`, in
+    /// index order, until it returns an error.
+    fn record_files(
+        &self,
+        repository: &str,
+        seq: u64,
+        tid: &str,
+        visit: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
+    ) -> Result<(), Error>;
+
+    /// The file `index` of the record `(repository, seq, tid)`.
+    fn record_file(
+        &self,
+        repository: &str,
+        seq: u64,
+        tid: &str,
+        index: u64,
+    ) -> Result<Option<Vec<u8>>, Error>;
 
     /// Whether `repository` holds a record with the transition id `tid`.
     fn has_record(&self, repository: &str, tid: &str) -> Result<bool, Error>;
@@ -195,8 +243,27 @@ pub(crate) trait Batch {
         text: &[u8],
     ) -> Result<(), Error>;
 
-    /// Stage the removal of every transition record of `repository`.
+    /// Stage one file of a transition record, by its index in the
+    /// record's `files` (R73).
+    fn put_record_file(
+        &mut self,
+        repository: &str,
+        seq: u64,
+        tid: &str,
+        index: u64,
+        text: &[u8],
+    ) -> Result<(), Error>;
+
+    /// Stage the removal of every transition record of `repository`, and
+    /// of their files.
     fn delete_records(&mut self, repository: &str) -> Result<(), Error>;
+
+    /// Stage the removal of one transition record and of its files.
+    fn delete_record(&mut self, repository: &str, seq: u64, tid: &str) -> Result<(), Error>;
+
+    /// The transition records of `repository` as this batch sees them, as
+    /// stored: before format 4, each with its files.
+    fn staged_records(&mut self, repository: &str) -> Result<Vec<Vec<u8>>, Error>;
 
     /// Stage the fetch entry of `url` under `upstream`.
     fn put_fetch_entry(&mut self, upstream: &str, url: &str, value: &[u8]) -> Result<(), Error>;

@@ -10,6 +10,9 @@
 //!   two transitions that produce the same snapshot stay apart;
 //! - `fetch_index`: one entry per upstream and URL, keyed
 //!   `<upstream>\0<url>`, so an upstream's entries sort by URL (R72);
+//! - `transition_files`: the files of each transition record, keyed by
+//!   the record's key, a zero byte and the file's index on ten digits, so a
+//!   record's files sort in index order (R73);
 //! - `meta`: the format version.
 
 use std::path::Path;
@@ -24,6 +27,7 @@ const HISTORIES_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("hi
 const TRANSITIONS_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("transitions");
 const META_TABLE: TableDefinition<&str, u64> = TableDefinition::new("meta");
 const FETCH_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("fetch_index");
+const RECORD_FILES_TABLE: TableDefinition<&str, Vec<u8>> = TableDefinition::new("transition_files");
 
 /// The key of the format version in the `meta` table.
 const FORMAT_KEY: &str = "format";
@@ -107,6 +111,7 @@ fn create_tables(txn: &redb::WriteTransaction) -> Result<(), Error> {
     let _records = txn.open_table(TRANSITIONS_TABLE).map_err(err)?;
     let _meta = txn.open_table(META_TABLE).map_err(err)?;
     let _fetch = txn.open_table(FETCH_TABLE).map_err(err)?;
+    let _files = txn.open_table(RECORD_FILES_TABLE).map_err(err)?;
     Ok(())
 }
 
@@ -125,6 +130,37 @@ fn record_prefix(repository: &str) -> String {
 /// number padded so keys sort oldest first, and the `tid` (protocol §4.2.2).
 fn record_key(repository: &str, seq: u64, tid: &str) -> String {
     format!("{repository}\u{0}{seq:020}\u{0}{tid}")
+}
+
+/// The key of one file of a transition record: the record's key, then the
+/// index padded so a record's files sort in order.
+fn record_file_key(repository: &str, seq: u64, tid: &str, index: u64) -> String {
+    format!("{}\u{0}{index:010}", record_key(repository, seq, tid))
+}
+
+/// Remove every key of `table` that starts with `prefix`.
+fn remove_prefix(
+    txn: &redb::WriteTransaction,
+    table: TableDefinition<&str, Vec<u8>>,
+    prefix: &str,
+) -> Result<(), Error> {
+    let mut keys: Vec<String> = Vec::new();
+    {
+        let table = txn.open_table(table).map_err(err)?;
+        for item in table.range(prefix..).map_err(err)? {
+            let (key, _value) = item.map_err(err)?;
+            let key = key.value();
+            if !key.starts_with(prefix) {
+                break;
+            }
+            keys.push(key.to_string());
+        }
+    }
+    let mut table = txn.open_table(table).map_err(err)?;
+    for key in keys {
+        table.remove(key.as_str()).map_err(err)?;
+    }
+    Ok(())
 }
 
 impl Backend for Redb {
@@ -213,6 +249,40 @@ macro_rules! reads {
                 Ok(records)
             }
 
+            fn record_files(
+                &self,
+                repository: &str,
+                seq: u64,
+                tid: &str,
+                visit: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
+            ) -> Result<(), Error> {
+                let table = self.txn.open_table(RECORD_FILES_TABLE).map_err(err)?;
+                let prefix = format!("{}\u{0}", record_key(repository, seq, tid));
+                for item in table.range(prefix.as_str()..).map_err(err)? {
+                    let (key, value) = item.map_err(err)?;
+                    if !key.value().starts_with(prefix.as_str()) {
+                        break;
+                    }
+                    visit(&value.value())?;
+                }
+                Ok(())
+            }
+
+            fn record_file(
+                &self,
+                repository: &str,
+                seq: u64,
+                tid: &str,
+                index: u64,
+            ) -> Result<Option<Vec<u8>>, Error> {
+                let table = self.txn.open_table(RECORD_FILES_TABLE).map_err(err)?;
+                let key = record_file_key(repository, seq, tid, index);
+                Ok(table
+                    .get(key.as_str())
+                    .map_err(err)?
+                    .map(|guard| guard.value()))
+            }
+
             fn has_record(&self, repository: &str, tid: &str) -> Result<bool, Error> {
                 let table = self.txn.open_table(TRANSITIONS_TABLE).map_err(err)?;
                 let prefix = record_prefix(repository);
@@ -280,6 +350,26 @@ macro_rules! reads {
 
             fn has_record(&self, repository: &str, tid: &str) -> Result<bool, Error> {
                 self.has_record(repository, tid)
+            }
+
+            fn record_files(
+                &self,
+                repository: &str,
+                seq: u64,
+                tid: &str,
+                visit: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
+            ) -> Result<(), Error> {
+                self.record_files(repository, seq, tid, visit)
+            }
+
+            fn record_file(
+                &self,
+                repository: &str,
+                seq: u64,
+                tid: &str,
+                index: u64,
+            ) -> Result<Option<Vec<u8>>, Error> {
+                self.record_file(repository, seq, tid, index)
             }
 
             fn fetch_entry(&self, upstream: &str, url: &str) -> Result<Option<Vec<u8>>, Error> {
@@ -356,26 +446,36 @@ impl Batch for Writers {
 
     fn delete_records(&mut self, repository: &str) -> Result<(), Error> {
         let prefix = record_prefix(repository);
-        let mut keys: Vec<String> = Vec::new();
-        {
-            let table = self.txn.open_table(TRANSITIONS_TABLE).map_err(err)?;
-            for item in table.range(prefix.as_str()..).map_err(err)? {
-                let (key, _value) = item.map_err(err)?;
-                let key = key.value();
-                if !key.starts_with(prefix.as_str()) {
-                    break;
-                }
-                keys.push(key.to_string());
-            }
-        }
-        if keys.is_empty() {
-            return Ok(());
-        }
-        let mut table = self.txn.open_table(TRANSITIONS_TABLE).map_err(err)?;
-        for key in keys {
-            table.remove(key.as_str()).map_err(err)?;
-        }
+        remove_prefix(&self.txn, TRANSITIONS_TABLE, &prefix)?;
+        remove_prefix(&self.txn, RECORD_FILES_TABLE, &prefix)
+    }
+
+    fn delete_record(&mut self, repository: &str, seq: u64, tid: &str) -> Result<(), Error> {
+        let key = record_key(repository, seq, tid);
+        self.txn
+            .open_table(TRANSITIONS_TABLE)
+            .map_err(err)?
+            .remove(key.as_str())
+            .map_err(err)?;
+        remove_prefix(&self.txn, RECORD_FILES_TABLE, &format!("{key}\u{0}"))
+    }
+
+    fn put_record_file(
+        &mut self,
+        repository: &str,
+        seq: u64,
+        tid: &str,
+        index: u64,
+        text: &[u8],
+    ) -> Result<(), Error> {
+        let key = record_file_key(repository, seq, tid, index);
+        let mut table = self.txn.open_table(RECORD_FILES_TABLE).map_err(err)?;
+        table.insert(key.as_str(), text.to_vec()).map_err(err)?;
         Ok(())
+    }
+
+    fn staged_records(&mut self, repository: &str) -> Result<Vec<Vec<u8>>, Error> {
+        Writers::records(self, repository)
     }
 
     fn history_document(&mut self, repository: &str) -> Result<Option<Vec<u8>>, Error> {

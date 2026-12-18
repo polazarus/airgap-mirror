@@ -84,9 +84,11 @@ fn retain(online: &Online, now: Timestamp, report: &mut GcReport) -> Result<Reti
     let mut retired = online.retired()?;
     let mut trimmed = Vec::new();
     for id in online.store.histories()? {
-        let Some(mut history) = online.store.history(&id)? else {
+        // The records' heads only: trimming reads no file list (R73).
+        let Some(mut history) = online.store.snapshots(&id)? else {
             continue;
         };
+        history.transitions = online.store.transition_heads(&id)?;
         let latest = history.latest().map(|snapshot| snapshot.seq);
         let (stay, go): (Vec<Snapshot>, Vec<Snapshot>) =
             history.snapshots.iter().cloned().partition(|snapshot| {
@@ -132,7 +134,15 @@ fn retain(online: &Online, now: Timestamp, report: &mut GcReport) -> Result<Reti
     if !trimmed.is_empty() {
         let mut txn = online.store.begin_write()?;
         for history in &trimmed {
-            txn.put_history(history)?;
+            txn.put_snapshots(history)?;
+            let kept: BTreeSet<(u64, &str)> = history
+                .transitions
+                .iter()
+                .map(|record| (record.result.seq, record.tid.as_str()))
+                .collect();
+            txn.retain_transitions(&history.repository, &mut |record| {
+                kept.contains(&(record.result.seq, record.tid.as_str()))
+            })?;
         }
         txn.commit()?;
     }
