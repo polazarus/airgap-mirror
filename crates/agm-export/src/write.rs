@@ -71,7 +71,28 @@ const TREE_NAME: &str = "tree.bin";
 /// One structural blob and the logical path it is written under.
 struct Structural {
     path: String,
-    bytes: Vec<u8>,
+    /// Its hash: the bytes are read from the source again when written, so
+    /// a volume's structural blobs are never all in memory (E12; a full
+    /// cargo mirror's index files are gigabytes).
+    hash: Hash,
+    size: u64,
+}
+
+impl Structural {
+    /// Its bytes, from `source`, checked against its hash.
+    fn bytes(&self, source: &dyn BlobSource) -> Result<Vec<u8>, Error> {
+        let bytes = source
+            .blob(&self.hash)?
+            .ok_or(Error::MissingBlob(self.hash))?;
+        let actual = Hash::of(&bytes);
+        if actual != self.hash {
+            return Err(Error::HashMismatch {
+                expected: self.hash,
+                actual,
+            });
+        }
+        Ok(bytes)
+    }
 }
 
 /// One archive of a volume: its path relative to the volume directory and
@@ -165,11 +186,7 @@ pub fn write_volume(
         Layout::Tree => Vec::new(),
     };
     let meta_batches = match options.layout {
-        Layout::Archives => archive_batches(
-            META_DIR,
-            blobs.iter().map(|blob| length(&blob.bytes)),
-            options,
-        ),
+        Layout::Archives => archive_batches(META_DIR, blobs.iter().map(|blob| blob.size), options),
         Layout::Tree => Vec::new(),
     };
     manifest.meta = match options.layout {
@@ -208,13 +225,13 @@ pub fn write_volume(
             write_loose(&path, &loose, source, options)?;
             if !all_archives_complete(&path, &archived, &payload_batches, &blobs, &meta_batches) {
                 write_payload_archives(&path, &archived, &payload_batches, source, options)?;
-                write_meta_archives(&path, &blobs, &meta_batches, options)?;
+                write_meta_archives(&path, &blobs, &meta_batches, source, options)?;
             }
         }
         Layout::Tree => {
             write_loose(&path, &loose, source, options)?;
             for blob in &blobs {
-                write_plain(&path, &blob.path, &blob.bytes)?;
+                write_plain(&path, &blob.path, &blob.bytes(source)?)?;
             }
         }
     }
@@ -347,7 +364,7 @@ pub(crate) fn structural_bytes(
     for hash in roots {
         set.add_root(hash, &present)?;
     }
-    Ok(total(set.blobs.values().map(|blob| length(&blob.bytes))))
+    Ok(total(set.blobs.values().map(|blob| blob.size)))
 }
 
 /// The structural blobs of a volume while they are collected.
@@ -400,7 +417,7 @@ impl<'a> StructuralSet<'a> {
         let text = std::str::from_utf8(&bytes).map_err(|_| Error::RootNotUtf8(hash))?;
         let root = Root::from_cjson(text).map_err(|source| Error::Root { hash, source })?;
         self.reachable.insert(hash);
-        insert_structural(&mut self.blobs, hash, root_path(&hash), bytes);
+        insert_structural(&mut self.blobs, hash, root_path(&hash), &bytes);
         self.walk(root.tree, root.kind, present)
     }
 
@@ -415,7 +432,7 @@ impl<'a> StructuralSet<'a> {
             }
             let bytes = self.source.blob(&hash)?.ok_or(Error::MissingBlob(hash))?;
             let node = Node::decode(&bytes).map_err(|source| Error::Tree { hash, source })?;
-            insert_structural(&mut self.blobs, hash, tree_path(&hash), bytes);
+            insert_structural(&mut self.blobs, hash, tree_path(&hash), &bytes);
             match node {
                 Node::Directory(entries) => {
                     for entry in entries {
@@ -459,7 +476,7 @@ impl<'a> StructuralSet<'a> {
             Some(kind.index_extension(name)),
             is_text,
         );
-        insert_structural(&mut self.blobs, hash, path, bytes);
+        insert_structural(&mut self.blobs, hash, path, &bytes);
         Ok(())
     }
 
@@ -483,7 +500,7 @@ fn insert_structural(
     structural: &mut BTreeMap<Hash, Structural>,
     hash: Hash,
     path: String,
-    bytes: Vec<u8>,
+    bytes: &[u8],
 ) {
     if let Some(existing) = structural.get_mut(&hash) {
         if path < existing.path {
@@ -491,7 +508,14 @@ fn insert_structural(
         }
         return;
     }
-    structural.insert(hash, Structural { path, bytes });
+    structural.insert(
+        hash,
+        Structural {
+            path,
+            hash,
+            size: length(bytes),
+        },
+    );
 }
 
 /// The logical path of a snapshot root (protocol §5.2).
@@ -515,7 +539,7 @@ fn check_size(
         return Ok(());
     }
     let bytes = total(payload.values().map(|file| file.size))
-        .saturating_add(total(structural.values().map(|blob| length(&blob.bytes))));
+        .saturating_add(total(structural.values().map(|blob| blob.size)));
     if bytes > options.max_volume_bytes {
         return Err(Error::VolumeTooBig {
             bytes,
@@ -549,7 +573,7 @@ fn meta_archives(batches: &[ArchiveBatch], blobs: &[&Structural]) -> Vec<MetaArc
         .iter()
         .map(|batch| {
             let entries = &blobs[batch.range.clone()];
-            let sizes = || entries.iter().map(|blob| length(&blob.bytes));
+            let sizes = || entries.iter().map(|blob| blob.size);
             MetaArchive {
                 file: batch.path.clone(),
                 blobs: count(entries.len()),
@@ -595,6 +619,7 @@ fn write_meta_archives(
     dir: &Path,
     blobs: &[&Structural],
     batches: &[ArchiveBatch],
+    source: &dyn BlobSource,
     options: &WriteOptions,
 ) -> Result<(), Error> {
     for batch in batches {
@@ -606,7 +631,9 @@ fn write_meta_archives(
         let mut writer =
             ArchiveWriter::create(dir.join(&batch.path), options.archive).map_err(Error::Io)?;
         for blob in entries {
-            writer.add(&blob.path, &blob.bytes).map_err(Error::Io)?;
+            writer
+                .add(&blob.path, &blob.bytes(source)?)
+                .map_err(Error::Io)?;
         }
         writer.finish().map_err(Error::Io)?;
     }
@@ -791,13 +818,10 @@ fn expected_files(files: &[&File]) -> Vec<Expected> {
 fn expected_blobs(blobs: &[&Structural]) -> Vec<Expected> {
     blobs
         .iter()
-        .map(|blob| {
-            let sha256 = Hash::of(&blob.bytes);
-            Expected {
-                path: blob.path.clone(),
-                size: length(&blob.bytes),
-                sha256: *sha256.as_bytes(),
-            }
+        .map(|blob| Expected {
+            path: blob.path.clone(),
+            size: blob.size,
+            sha256: *blob.hash.as_bytes(),
         })
         .collect()
 }

@@ -1135,6 +1135,16 @@ Whichever phase first brings content a site wants (2a or 2b). These were done fo
 
   The sync's own peak grows by about 210 MiB per million versions above about 75 MiB (the database's page cache among them), so about 0.9 GB for the registry's 4.1 million: what stays is the list of files to fetch, the URLs asked in the run and the fetch index, each a few hundred bytes per version. The times are E8's. The steps after the sync are now the larger ones, and grow with the versions as fast: by the same rule about 8 GB to plan, 13 GB to export and 22 GB to import the whole registry, more than this machine has; and a second sync reads the fetch index whole, about 1 GB of text for the registry. Bounding them is E12.
 
+  *Plan and export bounded (E12, in part, 2026-12-18).* Probes in each step, in a process of its own, on the 1-in-10 sample: the plan read the selection document as a JSON tree (about 540 MiB), built the file list of both plans of decision 40 even when they named the same versions, as a full view's always do, and wrote the ages document through a tree (160 MiB); the export held the bytes of every structural blob of the volume from the walk that found them to the archive that wrote them, the index files among them (about 1 GB). Now the selection and ages documents are read an entry at a time (an `ItemSink`) and the ages written as they go; the plan builds one file list when both plans name the same versions; a structural blob is kept as its hash, path and size, and its bytes are read from the store, checked against its hash, when its archive is written. One run each, release build:
+
+  | Step, 1 in 10 | Before | After |
+  |---|---|---|
+  | Plan | 813 MiB, 96 s | 602 MiB, 86 s |
+  | Export | 1,352 MiB, 86 s | 655 MiB, 98 s |
+  | Import | 2,342 MiB, 184 s | 2,341 MiB, 188 s |
+
+  The export reads the index files twice now, which costs about 10 s at this size. The import's peak is the site's overlay, built in `ImportStore::apply` after the commit: 1.65 GB of the 2.3 GB, where the commit of the 409,032 blobs adds 3 MiB. Bounding it, and measuring a second sync, is E13. The hand-written streaming of the documents is replaced by serde types in R71 (decision 43).
+
 The cargo part of this phase is in the MVP (decision 36); what it needs for PyPI comes with phase 4.
 
 #### Phase 3: toolchains
