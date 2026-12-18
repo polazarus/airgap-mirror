@@ -69,6 +69,47 @@ pub fn read_manifest(volume_dir: &std::path::Path, limit: u64) -> Result<Vec<u8>
     })
 }
 
+/// Copy the [`VOLUME_FILE`] in `volume_dir` to `to`, refused past `limit`
+/// as [`read_manifest`] refuses it, and synced: the import checks and
+/// reads this copy, which the medium cannot change under it (R74).
+///
+/// # Errors
+/// As [`read_manifest`], and why the copy cannot be written.
+pub fn copy_manifest(
+    volume_dir: &std::path::Path,
+    to: &std::path::Path,
+    limit: u64,
+) -> Result<u64, String> {
+    use agm_core::fsio::{BoundedError, copy_bounded};
+    let path = volume_dir.join(VOLUME_FILE);
+    copy_bounded(&path, to, limit).map_err(|error| match error {
+        BoundedError::TooLarge { limit } => format!(
+            "parse-error: {} is larger than {limit} bytes (--max-manifest)",
+            path.display()
+        ),
+        BoundedError::Missing => format!("reading {}: no such file", path.display()),
+        BoundedError::Io(error) => format!("copying {}: {error}", path.display()),
+    })
+}
+
+/// The [`VOLUME_FILE`] at `path` parsed strictly as a stream, never past
+/// `limit` bytes (R74).
+///
+/// # Errors
+/// Returns the message: why the file cannot be opened, or why it does
+/// not parse, a read past `limit` among the reasons.
+pub fn parse_manifest(
+    path: &std::path::Path,
+    limit: u64,
+) -> Result<agm_core::volume::Volume, String> {
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("reading {}: {error}", path.display()))?;
+    let reader =
+        std::io::BufReader::with_capacity(1 << 16, agm_core::fsio::Bounded::new(file, limit));
+    agm_core::volume::Volume::from_reader(reader)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
 /// The detached signature of [`VOLUME_FILE`], beside it on the medium.
 pub const SIGNATURE_FILE: &str = "volume.json.sig";
 

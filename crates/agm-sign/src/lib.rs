@@ -579,7 +579,9 @@ pub fn verify_detached(
     let mut seen = BTreeSet::new();
     let mut created = Timestamp::UNIX_EPOCH;
     for packet in &packets {
-        if let Some((algorithm, at)) = verify_signature(packet, &certificate, bytes)? {
+        if let Some((algorithm, at)) =
+            verify_signature(packet, &certificate, &Content::Bytes(bytes))?
+        {
             seen.insert(algorithm);
             created = created.max(at);
         }
@@ -626,6 +628,111 @@ pub struct Accepted {
 pub fn verify_volume(
     signature: &[u8],
     volume_json: &[u8],
+    trust: &TrustStore,
+    groups: &Groups,
+    policy: &Policy,
+    newest_accepted: Option<Timestamp>,
+) -> Result<Accepted, Error> {
+    accept_volume(
+        signature,
+        &Content::Bytes(volume_json),
+        trust,
+        groups,
+        policy,
+        newest_accepted,
+    )
+}
+
+/// [`verify_volume`] over the file at `volume_json`, read as a stream once
+/// per signature checked, so a manifest of any size is never held (R74).
+/// The caller passes a copy no one else writes, such as the site's staged
+/// one: each pass reads it again.
+///
+/// # Errors
+/// As [`verify_volume`], and [`Error::Signature`] when the file cannot be
+/// read.
+pub fn verify_volume_file(
+    signature: &[u8],
+    volume_json: &std::path::Path,
+    trust: &TrustStore,
+    groups: &Groups,
+    policy: &Policy,
+    newest_accepted: Option<Timestamp>,
+) -> Result<Accepted, Error> {
+    accept_volume(
+        signature,
+        &Content::File(volume_json),
+        trust,
+        groups,
+        policy,
+        newest_accepted,
+    )
+}
+
+/// What a signature covers: bytes in memory, or a file read as a stream.
+enum Content<'a> {
+    Bytes(&'a [u8]),
+    File(&'a std::path::Path),
+}
+
+impl Content<'_> {
+    /// Whether `signature` verifies over the content with `key`: `Ok(false)`
+    /// when it does not, an error when the file cannot be read, which is
+    /// not the signature's fault.
+    fn verifies(
+        &self,
+        signature: &DetachedSignature,
+        key: &impl pgp::types::VerifyingKey,
+    ) -> Result<Result<(), pgp::errors::Error>, Error> {
+        match self {
+            Content::Bytes(bytes) => Ok(signature.verify(key, bytes)),
+            Content::File(path) => {
+                let file = std::fs::File::open(path).map_err(|error| {
+                    Error::Signature(format!("reading {}: {error}", path.display()))
+                })?;
+                let mut reader = Watched {
+                    inner: BufReader::with_capacity(1 << 16, file),
+                    failed: None,
+                };
+                let outcome = signature.signature.verify(key, &mut reader);
+                match reader.failed {
+                    Some(error) => Err(Error::Signature(format!(
+                        "reading {}: {error}",
+                        path.display()
+                    ))),
+                    None => Ok(outcome),
+                }
+            }
+        }
+    }
+}
+
+/// A reader that keeps its first error, so a failed read is told apart
+/// from a signature that does not verify.
+struct Watched<R> {
+    inner: R,
+    failed: Option<std::io::Error>,
+}
+
+impl<R: std::io::Read> std::io::Read for Watched<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.inner.read(buf) {
+            Ok(n) => Ok(n),
+            Err(error) => {
+                let message = error.to_string();
+                if self.failed.is_none() {
+                    self.failed = Some(error);
+                }
+                Err(std::io::Error::other(message))
+            }
+        }
+    }
+}
+
+/// [`verify_volume`] over either kind of content.
+fn accept_volume(
+    signature: &[u8],
+    volume_json: &Content<'_>,
     trust: &TrustStore,
     groups: &Groups,
     policy: &Policy,
@@ -732,7 +839,7 @@ pub fn verify_volume_signature(
 /// `volume_json`, by fingerprint.
 fn signer_hits(
     signature: &[u8],
-    volume_json: &[u8],
+    volume_json: &Content<'_>,
     trust: &TrustStore,
 ) -> Result<BTreeMap<String, SignerHit>, Error> {
     let packets = parse_signatures(signature)?;
@@ -851,7 +958,7 @@ fn parse_certificate(certificate_armored: &str) -> Result<SignedPublicKey, Error
 fn verify_signature(
     signature: &DetachedSignature,
     certificate: &SignedPublicKey,
-    bytes: &[u8],
+    content: &Content<'_>,
 ) -> Result<Option<(u8, Timestamp)>, Error> {
     let packet = &signature.signature;
     let issuer_fingerprints = packet.issuer_fingerprint();
@@ -889,7 +996,7 @@ fn verify_signature(
                 }
                 continue;
             }
-            match signature.verify(&subkey.key, bytes) {
+            match content.verifies(signature, &subkey.key)? {
                 Ok(()) => return signed_by(packet).map(Some),
                 Err(error) if by_subkey => {
                     return Err(Error::Signature(format!("does not verify: {error}")));
@@ -901,7 +1008,7 @@ fn verify_signature(
     if !named && !unattributed {
         return Ok(None);
     }
-    match signature.verify(certificate, bytes) {
+    match content.verifies(signature, certificate)? {
         Ok(()) => signed_by(packet).map(Some),
         Err(error) if named => Err(Error::Signature(format!("does not verify: {error}"))),
         Err(_) => Ok(None),
@@ -1746,6 +1853,35 @@ mod tests {
             .map(|signer| signer.fingerprint.clone())
             .collect();
         assert_eq!(counted, expected);
+    }
+
+    /// A volume checked over its file streams it once per signature and
+    /// accepts what the bytes accept; a changed file fails, and a missing
+    /// one is a read error, not a bad signature (R74).
+    #[test]
+    fn a_volume_file_is_verified_as_a_stream() {
+        let (a, b, store, groups) = two_signers();
+        let rule = policy(r#"[{"all":[{"signers":2,"algorithms":[30]}]}]"#);
+        let mut both = signature(&a, VOLUME);
+        both.extend(signature(&b, VOLUME));
+        let dir = agm_testutil::TestDir::new("agm-sign-stream");
+        let path = dir.path().join("volume.json");
+        std::fs::write(&path, VOLUME).unwrap();
+        assert_eq!(
+            verify_volume_file(&both, &path, &store, &groups, &rule, None).unwrap(),
+            verify_volume(&both, VOLUME, &store, &groups, &rule, None).unwrap()
+        );
+        let mut changed = VOLUME.to_vec();
+        changed.push(b' ');
+        std::fs::write(&path, &changed).unwrap();
+        let error = verify_volume_file(&both, &path, &store, &groups, &rule, None).unwrap_err();
+        assert!(matches!(error, Error::Signature(_)), "{error}");
+        std::fs::remove_file(&path).unwrap();
+        let error = verify_volume_file(&both, &path, &store, &groups, &rule, None).unwrap_err();
+        assert!(
+            matches!(&error, Error::Signature(message) if message.starts_with("reading ")),
+            "{error}"
+        );
     }
 
     #[test]

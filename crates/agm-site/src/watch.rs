@@ -142,7 +142,7 @@ fn pass_text(
             },
             None => {
                 let first: Timestamp = seen.first.parse().unwrap_or(now);
-                let complete = stable && listed_archives_present(&dir);
+                let complete = stable && listed_archives_present(&dir, max_manifest);
                 if complete || now.duration_since(first) >= settle {
                     match import(&dir) {
                         Ok(report) => Event::Imported(report.summary()),
@@ -219,11 +219,8 @@ fn collect(root: &Path, dir: &Path, files: &mut Vec<(String, u64)>) -> Result<()
 /// Whether every archive the manifest lists, structural and payload, is
 /// in the volume directory. A manifest that does not parse counts as
 /// complete: the import refuses it with the reason.
-fn listed_archives_present(dir: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(dir.join(VOLUME_FILE)) else {
-        return true;
-    };
-    let Ok(volume) = agm_core::volume::Volume::from_cjson(&text) else {
+fn listed_archives_present(dir: &Path, max_manifest: u64) -> bool {
+    let Ok(volume) = crate::parse_manifest(&dir.join(VOLUME_FILE), max_manifest) else {
         return true;
     };
     volume

@@ -33,11 +33,9 @@ pub struct Joined {
     pub bad: Vec<String>,
 }
 
+/// The volume's manifest, parsed as a stream under the default bound.
 fn read_volume(volume_dir: &Path) -> Result<Volume, String> {
-    let path = volume_dir.join(VOLUME_FILE);
-    let text = fs::read_to_string(&path)
-        .map_err(|error| format!("reading {}: {error}", path.display()))?;
-    Volume::from_cjson(&text).map_err(|error| format!("{}: {error}", path.display()))
+    crate::parse_manifest(&volume_dir.join(VOLUME_FILE), crate::DEFAULT_MAX_MANIFEST)
 }
 
 /// Join the parts of every listed payload file of the volume.

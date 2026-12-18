@@ -63,6 +63,82 @@ pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, BoundedError> {
     Ok(bytes)
 }
 
+/// Copy the file at `from` to `to`, refusing one larger than `limit` bytes
+/// without copying past `limit + 1`, as [`read_bounded`] does, and sync
+/// the copy. Returns how many bytes were copied. A partial copy is
+/// removed.
+///
+/// A reader then reads the copy, which no one else writes, instead of
+/// `from`, which may change between two reads (R74).
+///
+/// # Errors
+/// As [`read_bounded`], and [`BoundedError::Io`] when the copy cannot be
+/// written.
+pub fn copy_bounded(from: &Path, to: &Path, limit: u64) -> Result<u64, BoundedError> {
+    let source = fs::File::open(from).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            BoundedError::Missing
+        } else {
+            BoundedError::Io(error)
+        }
+    })?;
+    let outcome = (|| {
+        let mut target = fs::File::create(to).map_err(BoundedError::Io)?;
+        let copied = io::copy(&mut source.take(limit.saturating_add(1)), &mut target)
+            .map_err(BoundedError::Io)?;
+        if copied > limit {
+            return Err(BoundedError::TooLarge { limit });
+        }
+        target.sync_all().map_err(BoundedError::Io)?;
+        Ok(copied)
+    })();
+    if outcome.is_err() {
+        let _ = fs::remove_file(to);
+    }
+    outcome
+}
+
+/// A reader of at most `limit` bytes: one more is an error of kind
+/// `InvalidData`, so a parser that reads it as a stream stops at the
+/// bound instead of reading on (AGENTS.md, "Bound every read").
+#[derive(Debug)]
+pub struct Bounded<R> {
+    inner: R,
+    left: u64,
+    limit: u64,
+}
+
+impl<R: Read> Bounded<R> {
+    /// `inner`, read to no more than `limit` bytes.
+    pub fn new(inner: R, limit: u64) -> Self {
+        Self {
+            inner,
+            left: limit,
+            limit,
+        }
+    }
+}
+
+impl<R: Read> Read for Bounded<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        // One byte past the bound is enough to know it is passed.
+        let room = usize::try_from(self.left.saturating_add(1)).unwrap_or(usize::MAX);
+        let len = buf.len().min(room);
+        let n = self.inner.read(&mut buf[..len])?;
+        if n as u64 > self.left {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("larger than {} bytes", self.limit),
+            ));
+        }
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+
 /// A process-wide suffix for temporary file names, so two writers of one
 /// path never share one. It never enters what is written.
 fn tmp_counter() -> u64 {
@@ -159,6 +235,39 @@ mod tests {
             read_bounded(&path, 4).unwrap_err().to_string(),
             "larger than 4 bytes"
         );
+    }
+
+    #[test]
+    fn a_bounded_copy_takes_up_to_the_limit_and_leaves_nothing_past_it() {
+        let dir = TestDir::new("fsio-copy-bounded");
+        let path = dir.path().join("f");
+        let copy = dir.path().join("copy");
+        fs::write(&path, b"12345").unwrap();
+        assert_eq!(copy_bounded(&path, &copy, 5).unwrap(), 5);
+        assert_eq!(fs::read(&copy).unwrap(), b"12345");
+        assert!(matches!(
+            copy_bounded(&path, &copy, 4),
+            Err(BoundedError::TooLarge { limit: 4 })
+        ));
+        assert!(!copy.exists(), "a refused copy is removed");
+        assert!(matches!(
+            copy_bounded(&dir.path().join("none"), &copy, 5),
+            Err(BoundedError::Missing)
+        ));
+    }
+
+    #[test]
+    fn a_bounded_reader_stops_one_byte_past_the_limit() {
+        let mut text = String::new();
+        Bounded::new(&b"12345"[..], 5)
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "12345");
+        let error = Bounded::new(&b"12345"[..], 4)
+            .read_to_string(&mut String::new())
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "larger than 4 bytes");
     }
 
     #[test]

@@ -9,6 +9,8 @@
 //! Repair lines name transitions by it, since several transitions can
 //! produce the same snapshot.
 
+use serde::ser::SerializeStruct as _;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::cjson;
@@ -19,7 +21,14 @@ use crate::store::Hash;
 pub const FORMAT: &str = "volume/1";
 
 /// A volume document (protocol §5.3).
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Written and read through serde (decision 43, R74): the fields in the
+/// order §5.3 declares, `transitions` last and each one's `files` last,
+/// so a reader meets the short fields first and the long lists as a
+/// stream; read strictly, each part checked as it is converted and the
+/// whole by [`Volume::validate`].
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "VolumeIn")]
 pub struct Volume {
     /// The bundle id, shared by all volumes of one export.
     pub bundle: String,
@@ -41,8 +50,10 @@ pub struct Volume {
     pub totals: Totals,
 }
 
-/// One transition of one repository.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One transition of one repository, its fields in the order of protocol
+/// §5.3, which is also the order its `tid` hashes them in (§4.2.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Transition {
     /// The repository id.
     pub repository: String,
@@ -60,16 +71,19 @@ pub struct Transition {
 }
 
 /// A snapshot: a sequence number and its root.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Base {
     /// The snapshot's sequence number.
+    #[serde(deserialize_with = "int53")]
     pub seq: u64,
     /// Its root id.
     pub root: Hash,
 }
 
 /// A carry transition this transition depends on.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Need {
     /// The bundle id of the carry transition.
     pub bundle: String,
@@ -78,7 +92,8 @@ pub struct Need {
 }
 
 /// What a file is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum FileKind {
     /// A payload blob.
     Blob,
@@ -97,8 +112,10 @@ impl FileKind {
     }
 }
 
-/// One payload file or git bundle of a transition.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One payload file or git bundle of a transition: a `git` file alone has
+/// `repo`, `prerequisites` and `tips`, so it is read through [`FileIn`].
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "FileIn")]
 pub struct File {
     /// Whether it is a blob or a git bundle.
     pub kind: FileKind,
@@ -117,25 +134,180 @@ pub struct File {
 }
 
 /// One structural archive.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MetaArchive {
     /// Its path, e.g. `meta/0001.zip`.
     pub file: String,
     /// How many structural blobs it holds.
+    #[serde(deserialize_with = "int53")]
     pub blobs: u64,
     /// The total uncompressed size.
+    #[serde(deserialize_with = "int53")]
     pub bytes: u64,
     /// The largest structural blob in it.
+    #[serde(deserialize_with = "int53")]
     pub max_blob: u64,
 }
 
 /// Totals of one volume.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Totals {
     /// The number of blobs.
+    #[serde(deserialize_with = "int53")]
     pub blobs: u64,
     /// Their total size.
+    #[serde(deserialize_with = "int53")]
     pub bytes: u64,
+}
+
+/// An integer field of a document: in `[0, 2^53)` (protocol §1).
+fn int53<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    cjson::Int53::deserialize(deserializer).map(cjson::Int53::get)
+}
+
+/// `volume.json` as read, before [`Volume::validate`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VolumeIn {
+    agm: String,
+    bundle: String,
+    volume: u32,
+    volumes: u32,
+    created: String,
+    meta: Vec<MetaArchive>,
+    archives: Vec<String>,
+    trust: Vec<Value>,
+    totals: Totals,
+    transitions: Vec<Transition>,
+}
+
+impl TryFrom<VolumeIn> for Volume {
+    type Error = Error;
+
+    fn try_from(input: VolumeIn) -> Result<Self, Error> {
+        if input.agm != FORMAT {
+            return Err(invalid("agm", input.agm));
+        }
+        let volume = Self {
+            bundle: input.bundle,
+            volume: input.volume,
+            volumes: input.volumes,
+            created: input.created,
+            transitions: input.transitions,
+            meta: input.meta,
+            archives: input.archives,
+            trust: input.trust,
+            totals: input.totals,
+        };
+        volume.validate()?;
+        Ok(volume)
+    }
+}
+
+impl Serialize for Volume {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_struct("Volume", 10)?;
+        out.serialize_field("agm", FORMAT)?;
+        out.serialize_field("bundle", &self.bundle)?;
+        out.serialize_field("volume", &self.volume)?;
+        out.serialize_field("volumes", &self.volumes)?;
+        out.serialize_field("created", &self.created)?;
+        out.serialize_field("meta", &self.meta)?;
+        out.serialize_field("archives", &self.archives)?;
+        out.serialize_field("trust", &self.trust)?;
+        out.serialize_field("totals", &self.totals)?;
+        out.serialize_field("transitions", &self.transitions)?;
+        out.end()
+    }
+}
+
+/// A file as read: the git fields present or not, checked against its
+/// kind as it is converted.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileIn {
+    kind: FileKind,
+    path: String,
+    sha256: Hash,
+    #[serde(deserialize_with = "int53")]
+    size: u64,
+    #[serde(default, deserialize_with = "cjson::some")]
+    repo: Option<String>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    prerequisites: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    tips: Option<Vec<String>>,
+}
+
+impl TryFrom<FileIn> for File {
+    type Error = Error;
+
+    fn try_from(input: FileIn) -> Result<Self, Error> {
+        let (repo, prerequisites, tips) =
+            match (input.kind, input.repo, input.prerequisites, input.tips) {
+                (FileKind::Blob, None, None, None) => (None, Vec::new(), Vec::new()),
+                (FileKind::Blob, ..) => {
+                    return Err(field(
+                        &input.path,
+                        "only a git file has repo, prerequisites and tips",
+                    ));
+                }
+                (FileKind::Git, Some(repo), Some(prerequisites), Some(tips)) => {
+                    (Some(repo), prerequisites, tips)
+                }
+                (FileKind::Git, ..) => {
+                    return Err(field(
+                        &input.path,
+                        "a git file has repo, prerequisites and tips",
+                    ));
+                }
+            };
+        let file = Self {
+            kind: input.kind,
+            path: input.path,
+            sha256: input.sha256,
+            size: input.size,
+            repo,
+            prerequisites,
+            tips,
+        };
+        file.validate("file")?;
+        Ok(file)
+    }
+}
+
+impl Serialize for File {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let git = self.kind == FileKind::Git;
+        let mut out = serializer.serialize_struct("File", if git { 7 } else { 4 })?;
+        out.serialize_field("kind", &self.kind)?;
+        out.serialize_field("path", &self.path)?;
+        out.serialize_field("sha256", &self.sha256)?;
+        out.serialize_field("size", &self.size)?;
+        if git {
+            out.serialize_field("repo", self.repo.as_deref().unwrap_or_default())?;
+            out.serialize_field("prerequisites", &self.prerequisites)?;
+            out.serialize_field("tips", &self.tips)?;
+        }
+        out.end()
+    }
+}
+
+/// Feeds what is written into SHA-256, so a document is hashed without
+/// its text being kept (R74).
+struct HashingWriter(sha2::Sha256);
+
+impl std::io::Write for HashingWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        sha2::Digest::update(&mut self.0, bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A volume error.
@@ -145,6 +317,10 @@ pub enum Error {
     Cjson(cjson::Error),
     /// The top level is not an object.
     NotAnObject,
+    /// The document does not read as a volume: its syntax, a field
+    /// missing, unknown or of the wrong type, or a value out of range,
+    /// with `serde_json`'s line and column.
+    Parse(String),
     /// A field is missing, unknown, or of the wrong type.
     Field {
         /// The field's path, e.g. `transitions[0].keep`.
@@ -166,6 +342,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Cjson(e) => write!(f, "invalid CJSON: {e}"),
             Error::NotAnObject => write!(f, "volume.json must be a JSON object"),
+            Error::Parse(message) => write!(f, "{message}"),
             Error::Field { path, what } => write!(f, "field {path:?}: {what}"),
             Error::Value { path, value } => write!(f, "field {path:?} has invalid value {value:?}"),
         }
@@ -179,21 +356,6 @@ impl From<cjson::Error> for Error {
         Error::Cjson(e)
     }
 }
-
-const VOLUME_FIELDS: [&str; 10] = [
-    "agm",
-    "bundle",
-    "volume",
-    "volumes",
-    "created",
-    "transitions",
-    "meta",
-    "archives",
-    "trust",
-    "totals",
-];
-
-const TRANSITION_FIELDS: [&str; 6] = ["repository", "bases", "result", "keep", "needs", "files"];
 
 const FILE_FIELDS: [&str; 7] = [
     "kind",
@@ -226,71 +388,17 @@ impl Volume {
     /// Returns an error if a field is out of range.
     pub fn to_cjson(&self) -> Result<String, Error> {
         self.validate()?;
-        let mut object = Map::new();
-        object.insert("agm".to_string(), Value::String(FORMAT.to_string()));
-        object.insert("bundle".to_string(), Value::String(self.bundle.clone()));
-        object.insert("volume".to_string(), Value::from(self.volume));
-        object.insert("volumes".to_string(), Value::from(self.volumes));
-        object.insert("created".to_string(), Value::String(self.created.clone()));
-        // The files are written one at a time below, not as a tree: a
-        // volume can list a million (check C5).
-        object.insert(
-            "transitions".to_string(),
-            Value::Array(
-                self.transitions
-                    .iter()
-                    .map(Transition::to_value_without_files)
-                    .collect(),
-            ),
-        );
-        object.insert(
-            "meta".to_string(),
-            Value::Array(
-                self.meta
-                    .iter()
-                    .map(|meta| {
-                        let mut object = Map::new();
-                        object.insert("file".to_string(), Value::String(meta.file.clone()));
-                        object.insert("blobs".to_string(), Value::from(meta.blobs));
-                        object.insert("bytes".to_string(), Value::from(meta.bytes));
-                        object.insert("max_blob".to_string(), Value::from(meta.max_blob));
-                        Value::Object(object)
-                    })
-                    .collect(),
-            ),
-        );
-        object.insert(
-            "archives".to_string(),
-            Value::Array(
-                self.archives
-                    .iter()
-                    .map(|path| Value::String(path.clone()))
-                    .collect(),
-            ),
-        );
-        object.insert("trust".to_string(), Value::Array(self.trust.clone()));
-        let mut totals = Map::new();
-        totals.insert("blobs".to_string(), Value::from(self.totals.blobs));
-        totals.insert("bytes".to_string(), Value::from(self.totals.bytes));
-        object.insert("totals".to_string(), Value::Object(totals));
-        Ok(cjson::to_cjson_with(
-            &Value::Object(object),
-            &mut |path, out| {
-                let [
-                    cjson::Step::Key(transitions),
-                    cjson::Step::Index(i),
-                    cjson::Step::Key(files),
-                ] = path
-                else {
-                    return Ok(false);
-                };
-                if transitions != "transitions" || files != "files" {
-                    return Ok(false);
-                }
-                write_files(&self.transitions[*i].files, out)?;
-                Ok(true)
-            },
-        )?)
+        Ok(cjson::to_string(self)?)
+    }
+
+    /// Write the volume as CJSON into `writer`, a file at a time, without
+    /// its text being built (R74).
+    ///
+    /// # Errors
+    /// Returns an error if a field is out of range or the writer fails.
+    pub fn to_writer(&self, writer: impl std::io::Write) -> Result<(), Error> {
+        self.validate()?;
+        Ok(cjson::to_writer(writer, self)?)
     }
 
     /// Parse a volume strictly (protocol §1 and §5.3).
@@ -299,91 +407,17 @@ impl Volume {
     /// Returns an error for unknown or missing fields, wrong types and
     /// out-of-range values.
     pub fn from_cjson(text: &str) -> Result<Self, Error> {
-        // Each file is converted as it is parsed, not kept as a tree: a
-        // volume can list a million (check C5).
-        let mut sink = FileSink::default();
-        let value = match cjson::from_cjson_with(text, &mut sink) {
-            Ok(value) => value,
-            Err(cjson::Error::Rejected) => {
-                return Err(sink
-                    .error
-                    .unwrap_or_else(|| field("transitions", "a file was rejected")));
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let Value::Object(object) = value else {
-            return Err(Error::NotAnObject);
-        };
-        check_fields(&object, &VOLUME_FIELDS, "")?;
-        if string(&object, "agm", "")? != FORMAT {
-            return Err(invalid("agm", string(&object, "agm", "")?));
-        }
-        let bundle = string(&object, "bundle", "")?;
-        if !is_bundle_id(&bundle) {
-            return Err(invalid("bundle", bundle));
-        }
-        let volume = integer(&object, "volume", "")?;
-        let volumes = integer(&object, "volumes", "")?;
-        let volume = u32::try_from(volume).map_err(|_| invalid("volume", volume))?;
-        let volumes = u32::try_from(volumes).map_err(|_| invalid("volumes", volumes))?;
-        if volume == 0 || volumes == 0 || volume > volumes {
-            return Err(invalid("volume", format!("{volume} of {volumes}")));
-        }
-        let created = string(&object, "created", "")?;
-        if !is_rfc3339_utc(&created) {
-            return Err(invalid("created", created));
-        }
-        let mut transitions = array(&object, "transitions", "")?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| Transition::from_value(value, &format!("transitions[{i}]")))
-            .collect::<Result<Vec<_>, _>>()?;
-        for (i, transition) in transitions.iter_mut().enumerate() {
-            transition.files = sink.files.remove(&i).unwrap_or_default();
-        }
-        let meta = array(&object, "meta", "")?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| MetaArchive::from_value(value, &format!("meta[{i}]")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let archives = array(&object, "archives", "")?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| {
-                let path = value
-                    .as_str()
-                    .ok_or_else(|| field(&format!("archives[{i}]"), "expected a string"))?;
-                if !is_printable(path, 200) {
-                    return Err(invalid(&format!("archives[{i}]"), path));
-                }
-                Ok(path.to_string())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let trust = array(&object, "trust", "")?.clone();
-        let totals_value = object
-            .get("totals")
-            .ok_or_else(|| field("totals", "missing"))?;
-        let Value::Object(totals_object) = totals_value else {
-            return Err(field("totals", "expected an object"));
-        };
-        check_fields(totals_object, &["blobs", "bytes"], "totals")?;
-        let totals = Totals {
-            blobs: integer(totals_object, "blobs", "totals")?,
-            bytes: integer(totals_object, "bytes", "totals")?,
-        };
-        let volume = Self {
-            bundle,
-            volume,
-            volumes,
-            created,
-            transitions,
-            meta,
-            archives,
-            trust,
-            totals,
-        };
-        volume.validate()?;
-        Ok(volume)
+        Self::from_reader(text.as_bytes())
+    }
+
+    /// Parse a volume strictly from `reader` as a stream (R74): its text is
+    /// never whole, and each file is converted as it is read. The caller
+    /// buffers and bounds the reader.
+    ///
+    /// # Errors
+    /// As [`Volume::from_cjson`], and the reader's errors.
+    pub fn from_reader(reader: impl std::io::Read) -> Result<Self, Error> {
+        cjson::from_reader(reader).map_err(|error| Error::Parse(error.to_string()))
     }
 
     /// Validate the document's invariants (protocol §5.3).
@@ -393,6 +427,15 @@ impl Volume {
     pub fn validate(&self) -> Result<(), Error> {
         if !is_bundle_id(&self.bundle) {
             return Err(invalid("bundle", &self.bundle));
+        }
+        if self.volume == 0 || self.volumes == 0 || self.volume > self.volumes {
+            return Err(invalid(
+                "volume",
+                format!("{} of {}", self.volume, self.volumes),
+            ));
+        }
+        if !is_rfc3339_utc(&self.created) {
+            return Err(invalid("created", &self.created));
         }
         if self.transitions.is_empty() {
             return Err(field("transitions", "a volume carries at least one"));
@@ -472,142 +515,6 @@ impl cjson::ItemSink for FileSink {
 }
 
 impl Transition {
-    /// The transition as one tree, files included: what [`Transition::tid`]
-    /// and `Volume::to_cjson` write piecewise, kept for the tests that
-    /// compare the two.
-    #[cfg(test)]
-    pub(crate) fn to_value(&self) -> Value {
-        let mut value = self.to_value_without_files();
-        if let Value::Object(object) = &mut value {
-            object.insert(
-                "files".to_string(),
-                Value::Array(self.files.iter().map(File::to_value).collect()),
-            );
-        }
-        value
-    }
-
-    /// The transition as a tree, with an empty `files` list.
-    pub(crate) fn to_value_without_files(&self) -> Value {
-        let mut object = Map::new();
-        object.insert(
-            "repository".to_string(),
-            Value::String(self.repository.clone()),
-        );
-        object.insert(
-            "bases".to_string(),
-            Value::Array(
-                self.bases
-                    .iter()
-                    .map(|base| match base {
-                        Some(base) => base.to_value(),
-                        None => Value::Null,
-                    })
-                    .collect(),
-            ),
-        );
-        object.insert("result".to_string(), self.result.to_value());
-        object.insert(
-            "keep".to_string(),
-            Value::Array(
-                self.keep
-                    .iter()
-                    .map(|hash| Value::String(hash.to_hex()))
-                    .collect(),
-            ),
-        );
-        object.insert(
-            "needs".to_string(),
-            Value::Array(
-                self.needs
-                    .iter()
-                    .map(|need| {
-                        let mut object = Map::new();
-                        object.insert("bundle".to_string(), Value::String(need.bundle.clone()));
-                        object.insert("volume".to_string(), Value::from(need.volume));
-                        Value::Object(object)
-                    })
-                    .collect(),
-            ),
-        );
-        object.insert("files".to_string(), Value::Array(Vec::new()));
-        Value::Object(object)
-    }
-
-    fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
-        let Value::Object(object) = value else {
-            return Err(field(path, "expected an object"));
-        };
-        check_fields(object, &TRANSITION_FIELDS, path)?;
-        let repository = string(object, "repository", path)?;
-        if !crate::root::is_repository_id(&repository) {
-            return Err(invalid(&format!("{path}.repository"), repository));
-        }
-        let bases = array(object, "bases", path)?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| {
-                if value.is_null() {
-                    Ok(None)
-                } else {
-                    Base::from_value(value, &format!("{path}.bases[{i}]")).map(Some)
-                }
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let result = Base::from_value(
-            object
-                .get("result")
-                .ok_or_else(|| field(&format!("{path}.result"), "missing"))?,
-            &format!("{path}.result"),
-        )?;
-        let keep = array(object, "keep", path)?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| {
-                let text = value
-                    .as_str()
-                    .ok_or_else(|| field(&format!("{path}.keep[{i}]"), "expected a string"))?;
-                Hash::from_hex(text).map_err(|_| invalid(&format!("{path}.keep[{i}]"), text))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let needs = array(object, "needs", path)?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| {
-                let Value::Object(object) = value else {
-                    return Err(field(&format!("{path}.needs[{i}]"), "expected an object"));
-                };
-                check_fields(object, &["bundle", "volume"], &format!("{path}.needs[{i}]"))?;
-                let bundle = string(object, "bundle", &format!("{path}.needs[{i}]"))?;
-                if !is_bundle_id(&bundle) {
-                    return Err(invalid(&format!("{path}.needs[{i}].bundle"), bundle));
-                }
-                let volume = integer(object, "volume", &format!("{path}.needs[{i}]"))?;
-                let volume = u32::try_from(volume)
-                    .map_err(|_| invalid(&format!("{path}.needs[{i}].volume"), volume))?;
-                if volume == 0 {
-                    return Err(invalid(&format!("{path}.needs[{i}].volume"), volume));
-                }
-                Ok(Need { bundle, volume })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let files = array(object, "files", path)?
-            .iter()
-            .enumerate()
-            .map(|(i, value)| File::from_value(value, &format!("{path}.files[{i}]")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let transition = Self {
-            repository,
-            bases,
-            result,
-            keep,
-            needs,
-            files,
-        };
-        transition.validate(path)?;
-        Ok(transition)
-    }
-
     /// Whether this is a carry transition: its single base is its own
     /// result, so it changes nothing and only brings files that another
     /// transition of the same bundle `needs` (protocol §5.3).
@@ -623,6 +530,9 @@ impl Transition {
     /// not alone, a `keep` that is empty, repeated or missing the result,
     /// and files whose kind does not match their fields.
     pub fn validate(&self, path: &str) -> Result<(), Error> {
+        if !crate::root::is_repository_id(&self.repository) {
+            return Err(invalid(&format!("{path}.repository"), &self.repository));
+        }
         validate_transition(
             &self.bases,
             self.result,
@@ -637,8 +547,7 @@ impl Transition {
     /// (used when recording a history entry).
     #[cfg(test)]
     pub(crate) fn raw_tid(&self) -> String {
-        let text = cjson::to_cjson(&self.to_value()).unwrap_or_default();
-        tid_of(text.as_bytes())
+        self.hashed_tid().unwrap_or_default()
     }
 
     /// The transition id: the first 40 bits of the hash of this transition
@@ -648,14 +557,16 @@ impl Transition {
     /// Returns an error if the transition is invalid.
     pub fn tid(&self) -> Result<String, Error> {
         self.validate("transition")?;
-        let text = cjson::to_cjson_with(&self.to_value_without_files(), &mut |path, out| {
-            if !matches!(path, [cjson::Step::Key(key)] if key == "files") {
-                return Ok(false);
-            }
-            write_files(&self.files, out)?;
-            Ok(true)
-        })?;
-        Ok(crate::volume::tid_of(text.as_bytes()))
+        self.hashed_tid()
+    }
+
+    /// The transition's CJSON hashed as it is written, its `files` a file
+    /// at a time (R74).
+    fn hashed_tid(&self) -> Result<String, Error> {
+        let mut hasher = HashingWriter(<sha2::Sha256 as sha2::Digest>::new());
+        cjson::to_writer(&mut hasher, self)?;
+        let digest = sha2::Digest::finalize(hasher.0);
+        Ok(crate::crockford::encode(&digest, 8))
     }
 }
 
@@ -730,6 +641,14 @@ pub(crate) fn validate_transition(
             "must contain the newest base root",
         ));
     }
+    for (i, need) in needs.iter().enumerate() {
+        if !is_bundle_id(&need.bundle) {
+            return Err(invalid(&format!("{path}.needs[{i}].bundle"), &need.bundle));
+        }
+        if need.volume == 0 {
+            return Err(invalid(&format!("{path}.needs[{i}].volume"), 0));
+        }
+    }
     let unique: std::collections::BTreeSet<&Hash> = keep.iter().collect();
     if unique.len() != keep.len() {
         return Err(field(&format!("{path}.keep"), "roots must be unique"));
@@ -761,28 +680,13 @@ pub fn bundle_id(reference_time: &str, transitions: &[Transition]) -> Result<Str
     let mut keyed = Vec::with_capacity(transitions.len());
     for transition in transitions {
         transition.validate("transition")?;
-        let key = Value::Array(vec![
-            Value::String(transition.repository.clone()),
-            Value::Array(
-                transition
-                    .bases
-                    .iter()
-                    .map(|base| match base {
-                        Some(base) => base.to_value(),
-                        None => Value::Null,
-                    })
-                    .collect(),
-            ),
-            transition.result.to_value(),
-        ]);
-        let text = cjson::to_cjson(&key)?;
-        keyed.push((text, key));
+        let key = (&transition.repository, &transition.bases, transition.result);
+        keyed.push(cjson::to_string(&key)?);
     }
     // Sorting the serialised elements sorts by the repository, then by the
     // bases and the result, which is the same on every run.
-    keyed.sort_by(|a, b| a.0.cmp(&b.0));
-    let elements: Vec<Value> = keyed.into_iter().map(|(_, value)| value).collect();
-    let text = cjson::to_cjson(&Value::Array(elements))?;
+    keyed.sort();
+    let text = format!("[{}]", keyed.join(","));
     let digest = <sha2::Sha256 as sha2::Digest>::digest(text.as_bytes());
     let mut hex = String::with_capacity(8);
     for byte in &digest[..4] {
@@ -935,8 +839,14 @@ impl File {
         }
         match self.kind {
             FileKind::Git => {
-                if self.repo.is_none() {
-                    return Err(field(&format!("{path}.repo"), "a git file needs a repo"));
+                match &self.repo {
+                    None => {
+                        return Err(field(&format!("{path}.repo"), "a git file needs a repo"));
+                    }
+                    Some(repo) if !is_printable(repo, 200) => {
+                        return Err(invalid(&format!("{path}.repo"), repo));
+                    }
+                    Some(_) => {}
                 }
                 for id in self.prerequisites.iter().chain(self.tips.iter()) {
                     if !is_object_id(id) {
@@ -978,23 +888,6 @@ impl MetaArchive {
             return Err(invalid(&format!("{path}.file"), &self.file));
         }
         Ok(())
-    }
-
-    fn from_value(value: &Value, path: &str) -> Result<Self, Error> {
-        let Value::Object(object) = value else {
-            return Err(field(path, "expected an object"));
-        };
-        check_fields(object, &["file", "blobs", "bytes", "max_blob"], path)?;
-        let file = string(object, "file", path)?;
-        if !is_meta_file(&file) {
-            return Err(invalid(&format!("{path}.file"), file));
-        }
-        Ok(Self {
-            file,
-            blobs: integer(object, "blobs", path)?,
-            bytes: integer(object, "bytes", path)?,
-            max_blob: integer(object, "max_blob", path)?,
-        })
     }
 }
 
@@ -1235,7 +1128,45 @@ mod tests {
     fn roundtrips_as_cjson() {
         let volume = sample();
         let text = volume.to_cjson().unwrap();
-        assert!(text.starts_with(r#"{"agm":"volume/1","archives":["#));
+        // The bytes, in the order protocol §5.3 declares: `transitions`
+        // last, each transition's `files` last, a git file's fields after
+        // a blob's.
+        let golden = concat!(
+            r#"{"agm":"volume/1","bundle":"20261208T1947Z-3f2a9c1e","volume":1,"volumes":3,"#,
+            r#""created":"2026-12-08T19:47:50Z","#,
+            r#""meta":[{"file":"meta/0001.zip","blobs":4211,"bytes":31457280,"max_blob":52428800}],"#,
+            r#""archives":["payload/0001.zip"],"trust":[],"totals":{"blobs":51234,"bytes":987654321},"#,
+            r#""transitions":[{"repository":"crates-top5000","#,
+            r#""bases":[{"seq":38,"root":"0101010101010101010101010101010101010101010101010101010101010101"},"#,
+            r#"{"seq":41,"root":"0202020202020202020202020202020202020202020202020202020202020202"}],"#,
+            r#""result":{"seq":42,"root":"0303030303030303030303030303030303030303030303030303030303030303"},"#,
+            r#""keep":["0202020202020202020202020202020202020202020202020202020202020202","#,
+            r#""0303030303030303030303030303030303030303030303030303030303030303"],"needs":[],"#,
+            r#""files":[{"kind":"blob","path":"files/3f/2a9c1e0b7d44-serde-1.0.210.crate","#,
+            r#""sha256":"0404040404040404040404040404040404040404040404040404040404040404","size":78000}]},"#,
+            r#"{"repository":"git-rust","bases":[null],"#,
+            r#""result":{"seq":9,"root":"0505050505050505050505050505050505050505050505050505050505050505"},"#,
+            r#""keep":["0505050505050505050505050505050505050505050505050505050505050505"],"#,
+            r#""needs":[{"bundle":"20261101T1200Z-0badc0de","volume":2}],"#,
+            r#""files":[{"kind":"git","path":"git/7c/41d09a2b3e5f-tokio.bundle","#,
+            r#""sha256":"0606060606060606060606060606060606060606060606060606060606060606","size":123456,"#,
+            r#""repo":"github.com/tokio-rs/tokio","#,
+            r#""prerequisites":["0000000000000000000000000000000000000000"],"#,
+            r#""tips":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}]}]}"#,
+        );
+        assert_eq!(text, golden);
+        let mut written = Vec::new();
+        volume.to_writer(&mut written).unwrap();
+        assert_eq!(written, golden.as_bytes());
+        // The `tid`s and the bundle id of these bytes (protocol §4.2.2,
+        // §5.1), pinned so a change of order shows; checked against an
+        // independent computation over the bytes above.
+        assert_eq!(volume.transitions[0].tid().unwrap(), "R2DQNWH8");
+        assert_eq!(volume.transitions[1].tid().unwrap(), "8ZEWJ5B2");
+        assert_eq!(
+            bundle_id(&volume.created, &volume.transitions).unwrap(),
+            "20261208T1947Z-813e1c34"
+        );
         assert_eq!(Volume::from_cjson(&text).unwrap(), volume);
         // Deterministic: the same document always gives the same bytes.
         assert_eq!(volume.to_cjson().unwrap(), text);
@@ -1247,7 +1178,7 @@ mod tests {
         let with_extra = text.replace(r#""volume":1"#, r#""volume":1,"extra":0"#);
         let err = Volume::from_cjson(&with_extra).unwrap_err();
         assert!(
-            matches!(err, Error::Field { ref path, .. } if path == "extra"),
+            matches!(err, Error::Parse(ref message) if message.contains("unknown field `extra`")),
             "{err}"
         );
         let without_bundle = text.replace(r#""bundle":"20261208T1947Z-3f2a9c1e","#, "");
@@ -1376,8 +1307,10 @@ mod tests {
         // It is stable, and the two transitions differ.
         assert_eq!(tid, transition.tid().unwrap());
         assert_ne!(tid, volume.transitions[1].tid().unwrap());
-        // It is the first 40 bits of H(CJSON of the transition object).
-        let text = cjson::to_cjson(&transition.to_value()).unwrap();
+        // It is the first 40 bits of H(CJSON of the transition object as
+        // it appears in volume.json).
+        let text = cjson::to_string(transition).unwrap();
+        assert!(volume.to_cjson().unwrap().contains(&text));
         let digest = <sha2::Sha256 as sha2::Digest>::digest(text.as_bytes());
         let mut expected = String::new();
         let mut bits = 0u32;

@@ -80,9 +80,12 @@ impl Report {
 /// The signature file is read no further than [`agm_sign::MAX_SIGNATURE`]
 /// bytes, since it comes from the same media as the payload. An empty trust
 /// store accepts nothing: a site trusts no volume before `agm trust add`.
+///
+/// `manifest` is the site's copy of `volume.json`, read as a stream once
+/// for its trust statements and once per signature checked (R74).
 fn check_signature(
     volume_dir: &Path,
-    manifest: &[u8],
+    manifest: &Path,
     store_dir: &Path,
 ) -> Result<(agm_sign::Accepted, Option<String>), String> {
     let path = volume_dir.join(SIGNATURE_FILE);
@@ -104,7 +107,7 @@ fn check_signature(
     }
     let accepted = newest_signature(store_dir)
         .and_then(|newest| {
-            agm_sign::verify_volume(
+            agm_sign::verify_volume_file(
                 &signature,
                 manifest,
                 &state.trust,
@@ -218,8 +221,8 @@ pub fn run_all(
     let volumes: Vec<(PathBuf, Result<Report, crate::Error>)> = dirs
         .into_iter()
         .map(|dir| {
-            let report = crate::volume::check_digest(&dir, expect_digest, max_manifest)
-                .and_then(|()| run_limited(&dir, store_dir, verify, max_manifest));
+            let report = run_text(&dir, store_dir, verify, max_manifest, expect_digest)
+                .map_err(crate::Error::Import);
             (dir, report)
         })
         .collect();
@@ -303,7 +306,7 @@ pub fn run_limited(
     verify: bool,
     max_manifest: u64,
 ) -> Result<Report, crate::Error> {
-    run_text(volume_dir, store_dir, verify, max_manifest).map_err(crate::Error::Import)
+    run_text(volume_dir, store_dir, verify, max_manifest, None).map_err(crate::Error::Import)
 }
 
 /// [`run_limited`], its errors as text.
@@ -312,14 +315,32 @@ fn run_text(
     store_dir: &Path,
     verify: bool,
     max_manifest: u64,
+    expect_digest: Option<&str>,
 ) -> Result<Report, String> {
-    let manifest = volume_dir.join(VOLUME_FILE);
-    let bytes = crate::read_manifest(volume_dir, max_manifest)?;
-    let (verification, trust_note) = check_signature(volume_dir, &bytes, store_dir)?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| format!("parse-error: {} is not UTF-8", manifest.display()))?;
-    let volume =
-        Volume::from_cjson(text).map_err(|error| format!("{}: {error}", manifest.display()))?;
+    // `volume.json` is copied off the medium once, under the bound, and
+    // everything below reads the copy: the signatures are checked over the
+    // bytes that are parsed and staged, whatever the medium does meanwhile,
+    // and the text is never held (R74).
+    let copy = Incoming::new(store_dir)?;
+    crate::copy_manifest(volume_dir, &copy.path, max_manifest)?;
+    #[cfg(test)]
+    tests::AFTER_COPY.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook();
+        }
+    });
+    if let Some(expected) = expect_digest {
+        crate::volume::check_digest_of(&copy.path, expected, max_manifest)?;
+    }
+    let (verification, trust_note) = check_signature(volume_dir, &copy.path, store_dir)?;
+    let volume = crate::parse_manifest(&copy.path, max_manifest).map_err(|error| {
+        // The message names the copy; the operator knows the medium's file.
+        error.replacen(
+            &copy.path.display().to_string(),
+            &volume_dir.join(VOLUME_FILE).display().to_string(),
+            1,
+        )
+    })?;
     let store = ImportStore::open(store_dir).map_err(|error| error.to_string())?;
 
     let mut collected = Collected::default();
@@ -375,11 +396,40 @@ fn run_text(
         .commit_staged_all(&structural_hashes)
         .map_err(|error| format!("committing the structural blobs: {error}"))?;
     store
-        .stage_volume(&volume, &bytes)
+        .stage_volume_copy(&volume, &copy.take())
         .map_err(|error| format!("staging the manifest: {error}"))?;
     apply_staged(&store, &volume, &mut report)?;
     record_newest_signature(store_dir, verification.created)?;
     Ok(report)
+}
+
+/// The site's copy of the manifest being imported, removed unless it is
+/// staged.
+struct Incoming {
+    path: std::path::PathBuf,
+    kept: bool,
+}
+
+impl Incoming {
+    fn new(store_dir: &Path) -> Result<Self, String> {
+        let path = ImportStore::incoming_manifest(store_dir)
+            .map_err(|error| format!("staging the manifest: {error}"))?;
+        Ok(Self { path, kept: false })
+    }
+
+    /// The path, for staging; the file is no longer removed.
+    fn take(mut self) -> std::path::PathBuf {
+        self.kept = true;
+        std::mem::take(&mut self.path)
+    }
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        if !self.kept {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// The payload files of the volume by hash, with the size they must have
@@ -1728,6 +1778,65 @@ mod tests {
                 .count()
         });
         assert_eq!(staged, 0, "nothing is staged from a refused volume");
+    }
+
+    thread_local! {
+        /// Run once right after the import copies `volume.json`, to change
+        /// the medium under it.
+        pub(super) static AFTER_COPY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            std::cell::RefCell::new(None);
+    }
+
+    /// The import reads `volume.json` off the medium once: swapped after
+    /// the copy, for garbage or for another signed manifest, it changes
+    /// nothing, and the staged manifest is the bytes that were copied
+    /// (R74).
+    #[test]
+    fn a_manifest_swapped_after_the_copy_changes_nothing() {
+        let dir = temp_dir("swapped-manifest");
+        let (built, _root, _payload) = exported(&dir);
+        let manifest = built.path.join(super::VOLUME_FILE);
+        let original = fs::read(&manifest).expect("the manifest");
+        let site = dir.join("site");
+        crate::testing::trust(&site);
+        let swapped = manifest.clone();
+        AFTER_COPY.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::write(&swapped, b"{\"agm\":\"volume/1\"}").expect("swap the manifest");
+            }));
+        });
+        let report = super::run_limited(&built.path, &site, true, crate::DEFAULT_MAX_MANIFEST)
+            .expect("the copy imports");
+        assert!(report.applied > 0);
+        assert_eq!(
+            fs::read(&manifest).expect("the swapped file"),
+            b"{\"agm\":\"volume/1\"}"
+        );
+        // Applied whole, the volume is no longer staged; its copy is not
+        // left behind either.
+        let volumes = site
+            .join(agm_import::import::STAGING_DIR)
+            .join(agm_import::import::VOLUMES_DIR);
+        let left: Vec<_> = fs::read_dir(&volumes)
+            .expect("the staged volumes")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert_eq!(left, Vec::<std::ffi::OsString>::new());
+        let store = ImportStore::open(&site).expect("open the site");
+        let original =
+            agm_core::volume::Volume::from_cjson(std::str::from_utf8(&original).expect("UTF-8"))
+                .expect("the original manifest");
+        assert_eq!(
+            store
+                .state(REPOSITORY)
+                .expect("read the state")
+                .map(|state| (state.seq, state.root)),
+            Some((
+                original.transitions[0].result.seq,
+                Some(original.transitions[0].result.root)
+            )),
+            "the copied manifest's transition is applied"
+        );
     }
 
     /// A `volume.json` larger than the limit is refused unread, as a

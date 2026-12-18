@@ -132,6 +132,8 @@ pub enum Error {
     Cjson(cjson::Error),
     /// The top level is not an object.
     NotAnObject,
+    /// A part read through serde does not parse, with its message.
+    Parse(String),
     /// A field is missing, unknown or of the wrong type.
     Field {
         /// The field's path, e.g. `wishlist[0].url`.
@@ -163,6 +165,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Cjson(error) => write!(f, "invalid CJSON: {error}"),
             Error::NotAnObject => write!(f, "a report must be a JSON object"),
+            Error::Parse(message) => write!(f, "{message}"),
             Error::Field { path, what } => write!(f, "field {path:?}: {what}"),
             Error::Value { path, value } => write!(f, "field {path:?} has invalid value {value:?}"),
             Error::TooMany { path, limit } => write!(
@@ -186,6 +189,7 @@ impl From<crate::volume::Error> for Error {
         match error {
             crate::volume::Error::Cjson(error) => Error::Cjson(error),
             crate::volume::Error::NotAnObject => Error::NotAnObject,
+            crate::volume::Error::Parse(message) => Error::Parse(message),
             crate::volume::Error::Field { path, what } => Error::Field { path, what },
             crate::volume::Error::Value { path, value } => Error::Value { path, value },
         }

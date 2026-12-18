@@ -14,8 +14,8 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io;
 use std::io::Read as _;
-use std::io::{self, Write as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -894,21 +894,25 @@ fn split(sizes: &[u64], max_bytes: u64) -> Vec<Range<usize>> {
 }
 
 /// Write `volume.json` through a temporary file and a rename
-/// (protocol §5.5).
+/// (protocol §5.5), a file at a time: its text is never built (R74).
 fn write_manifest(dir: &Path, volume: &Volume) -> Result<(), Error> {
-    let text = volume.to_cjson().map_err(Error::Volume)?;
+    volume.validate().map_err(Error::Volume)?;
     let temporary = dir.join(MANIFEST_TMP);
-    let written = (|| -> io::Result<()> {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(text.as_bytes())?;
+    let written = (|| -> Result<(), Error> {
+        let mut file = io::BufWriter::with_capacity(1 << 16, fs::File::create(&temporary)?);
+        volume.to_writer(&mut file).map_err(Error::Volume)?;
+        let file = file
+            .into_inner()
+            .map_err(|error| Error::Io(error.into_error()))?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temporary, dir.join(VOLUME_JSON))
+        fs::rename(&temporary, dir.join(VOLUME_JSON))?;
+        Ok(())
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    written.map_err(Error::Io)
+    written
 }
 
 /// Write `README.txt`, the human instructions beside `volume.json`

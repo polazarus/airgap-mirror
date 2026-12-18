@@ -19,7 +19,12 @@ const DIGEST_CHARS: usize = 20;
 /// five, such as `7KQ2M-9XW4T-B3H8D-1RFZC`.
 #[must_use]
 pub fn digest(manifest: &[u8]) -> String {
-    let encoded = agm_core::crockford::encode(Hash::of(manifest).as_bytes(), DIGEST_CHARS);
+    hash_digest(&Hash::of(manifest))
+}
+
+/// The digest of a manifest whose hash is `hash`.
+fn hash_digest(hash: &Hash) -> String {
+    let encoded = agm_core::crockford::encode(hash.as_bytes(), DIGEST_CHARS);
     encoded
         .as_bytes()
         .chunks(5)
@@ -38,14 +43,41 @@ pub fn check_digest(volume: &Path, expected: Option<&str>, max_manifest: u64) ->
     let Some(expected) = expected else {
         return Ok(());
     };
-    let bytes = crate::read_manifest(volume, max_manifest).map_err(Error::Volume)?;
-    if digest_matches(expected, &bytes) {
+    check_digest_of(&volume.join(crate::VOLUME_FILE), expected, max_manifest).map_err(Error::Volume)
+}
+
+/// [`check_digest`] over the manifest at `path`, hashed as a stream under
+/// `limit`: the import checks its own copy, the bytes it verifies and
+/// parses (R74).
+///
+/// # Errors
+/// Returns the message when the file cannot be read, is larger than
+/// `limit`, or has another digest.
+pub(crate) fn check_digest_of(path: &Path, expected: &str, limit: u64) -> Result<(), String> {
+    let file =
+        fs::File::open(path).map_err(|error| format!("reading {}: {error}", path.display()))?;
+    let (hash, _) = Hash::of_reader(std::io::BufReader::with_capacity(
+        1 << 16,
+        agm_core::fsio::Bounded::new(file, limit),
+    ))
+    .map_err(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            // Past the bound (`Bounded`), as `read_manifest` says it.
+            format!(
+                "parse-error: {} is larger than {limit} bytes (--max-manifest)",
+                path.display()
+            )
+        } else {
+            format!("reading {}: {error}", path.display())
+        }
+    })?;
+    let digest = hash_digest(&hash);
+    if typed_matches(expected, &digest) {
         Ok(())
     } else {
-        Err(Error::Volume(format!(
-            "digest-mismatch: volume.json has the digest {}, not {expected}",
-            digest(&bytes)
-        )))
+        Err(format!(
+            "digest-mismatch: volume.json has the digest {digest}, not {expected}"
+        ))
     }
 }
 
@@ -54,12 +86,17 @@ pub fn check_digest(volume: &Path, expected: Option<&str>, max_manifest: u64) ->
 /// not matter.
 #[must_use]
 pub fn digest_matches(expected: &str, manifest: &[u8]) -> bool {
+    typed_matches(expected, &digest(manifest))
+}
+
+/// Whether `expected`, as typed, is `digest`.
+fn typed_matches(expected: &str, digest: &str) -> bool {
     let typed: String = expected
         .chars()
         .filter(|c| !matches!(c, '-' | ' '))
         .collect();
     agm_core::crockford::is_valid(&typed, DIGEST_CHARS)
-        && agm_core::crockford::canonical(&typed) == digest(manifest).replace('-', "")
+        && agm_core::crockford::canonical(&typed) == digest.replace('-', "")
 }
 
 /// The volume directories `paths` name, in the order given: a path that

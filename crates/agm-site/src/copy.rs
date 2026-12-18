@@ -145,13 +145,8 @@ fn check_name(name: &OsStr) -> Result<(), String> {
 /// Re-open the copied volume, parse its manifest strictly, and check the
 /// payload files and the `meta` archives against it (protocol §5.8).
 fn verify_copy(directory: &Path) -> Result<u64, Vec<String>> {
-    let manifest = directory.join(VOLUME_FILE);
-    let bytes =
-        crate::read_manifest(directory, crate::DEFAULT_MAX_MANIFEST).map_err(|e| vec![e])?;
-    let text = String::from_utf8(bytes)
-        .map_err(|_| vec![format!("parse-error: {} is not UTF-8", manifest.display())])?;
-    let volume = Volume::from_cjson(&text)
-        .map_err(|error| vec![format!("{}: {error}", manifest.display())])?;
+    let volume = crate::parse_manifest(&directory.join(VOLUME_FILE), crate::DEFAULT_MAX_MANIFEST)
+        .map_err(|error| vec![error])?;
     let mut checked = verify_payload(directory, &volume)?;
     for meta in &volume.meta {
         match verify_meta(directory, meta) {

@@ -248,6 +248,37 @@ impl ImportStore {
         crate::fsutil::write_atomic(&self.volume_path(&volume.bundle, volume.volume), bytes)
     }
 
+    /// [`ImportStore::stage_volume`] from a synced copy of the manifest,
+    /// renamed into place instead of written again, so its text is never
+    /// held (R74). The copy must be in the staged volumes' directory,
+    /// [`ImportStore::incoming_manifest`].
+    ///
+    /// # Errors
+    /// Returns an error if the blobs cannot be written or the copy cannot
+    /// be moved.
+    pub fn stage_volume_copy(&self, volume: &Volume, copy: &Path) -> Result<(), Error> {
+        self.staging.flush()?;
+        let path = self.volume_path(&volume.bundle, volume.volume);
+        fs::rename(copy, &path)?;
+        if let Some(dir) = path.parent() {
+            agm_core::fsio::sync_dir(dir)?;
+        }
+        Ok(())
+    }
+
+    /// Where the manifest of a volume being imported is copied in `root`,
+    /// the site root: in the staged volumes' directory, made if needed, so
+    /// that staging it is a rename; under a name the staged volumes never
+    /// have (they end in `.json`), one per process.
+    ///
+    /// # Errors
+    /// Returns an error if the directory cannot be made.
+    pub fn incoming_manifest(root: &Path) -> Result<PathBuf, Error> {
+        let dir = root.join(STAGING_DIR).join(VOLUMES_DIR);
+        fs::create_dir_all(&dir)?;
+        Ok(dir.join(format!("incoming-{}.part", std::process::id())))
+    }
+
     /// Whether volume `number` of `bundle` is staged.
     #[must_use]
     pub fn volume_staged(&self, bundle: &str, number: u32) -> bool {
@@ -280,8 +311,10 @@ impl ImportStore {
         names.sort();
         let mut volumes = Vec::with_capacity(names.len());
         for name in names {
-            let text = fs::read_to_string(dir.join(&name))?;
-            let volume = Volume::from_cjson(&text).map_err(|error| Error::StagedVolume {
+            // Read as a stream: a staged manifest is never held as text
+            // (R74). It was bounded when it was copied in.
+            let file = std::io::BufReader::new(fs::File::open(dir.join(&name))?);
+            let volume = Volume::from_reader(file).map_err(|error| Error::StagedVolume {
                 name: name.clone(),
                 message: error.to_string(),
             })?;

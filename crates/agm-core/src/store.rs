@@ -200,6 +200,33 @@ impl std::str::FromStr for Hash {
     }
 }
 
+/// A hash in a document is its lowercase hex (protocol §1).
+impl serde::Serialize for Hash {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_hex())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Hash {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct HexVisitor;
+
+        impl serde::de::Visitor<'_> for HexVisitor {
+            type Value = Hash;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("64 lowercase hex characters")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Hash, E> {
+                Hash::from_hex(text).map_err(|_| E::custom(format!("{text:?} is not a hash")))
+            }
+        }
+
+        deserializer.deserialize_str(HexVisitor)
+    }
+}
+
 /// The store format this build writes and reads.
 ///
 /// A store records its format when it is created. Opening a store with a

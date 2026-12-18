@@ -106,7 +106,7 @@ fn parse_journal(text: &str) -> Result<TrustState, String> {
 /// invalid.
 pub(crate) fn apply(
     store_dir: &Path,
-    manifest: &[u8],
+    manifest: &Path,
 ) -> Result<(TrustState, bool, Option<String>), String> {
     /// The two fields of `volume.json` read here; the rest, which can
     /// list a million files, is skipped without being kept (check C5).
@@ -121,7 +121,14 @@ pub(crate) fn apply(
     let TrustPart {
         trust: items,
         created,
-    } = serde_json::from_slice(manifest)
+    } = std::fs::File::open(manifest)
+        .map_err(|error| error.to_string())
+        .and_then(|file| {
+            // Read as a stream: the transitions are skipped, not kept
+            // (R74). The copy was bounded when it was made.
+            serde_json::from_reader(std::io::BufReader::with_capacity(1 << 16, file))
+                .map_err(|error| error.to_string())
+        })
         .map_err(|error| format!("parse-error: volume.json: {error}"))?;
     if items.is_empty() {
         return Ok((state, false, None));
