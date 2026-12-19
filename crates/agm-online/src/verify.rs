@@ -550,6 +550,20 @@ mod tests {
         assert_eq!(asked, 0);
     }
 
+    /// R82: a repair this machine cannot write is an error, not one more
+    /// URL that failed.
+    #[test]
+    fn a_repair_that_cannot_be_written_is_a_local_failure() {
+        let (_dir, online) = online("local");
+        let good = body(0);
+        let hash = fetched(&online, &good);
+        online.store.remove(&hash).unwrap();
+        fs::write(online.tmp().join("partial"), b"not a directory").unwrap();
+        let engine = Engine::new(Serves(good, AtomicU32::new(0))).unwrap();
+        let error = verify(&online, &engine).unwrap_err();
+        assert!(matches!(error, Error::Io { .. }), "{error:?}");
+    }
+
     #[test]
     fn a_rotten_blob_is_fetched_again() {
         let (_dir, online) = online("rotten");

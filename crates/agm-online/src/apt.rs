@@ -238,6 +238,8 @@ struct Run<'a> {
     /// Each index carried, by its `dists/<suite>/<base>`: the variant
     /// taken, or why none was.
     carried: BTreeMap<String, Result<File, Error>>,
+    /// The first failure of this machine: it ends the sync (R82).
+    local: Option<Error>,
     report: Report,
 }
 
@@ -311,6 +313,7 @@ async fn read_metadata(
         asked: BTreeMap::new(),
         verified: BTreeMap::new(),
         carried: BTreeMap::new(),
+        local: None,
         report: Report::default(),
     };
     run.prefetch(views).await;
@@ -319,6 +322,9 @@ async fn read_metadata(
         synced.push(run.view(view).await);
     }
     online.save_fetch_index(&mut run.index)?;
+    if let Some(error) = run.local {
+        return Err(error);
+    }
     let mut report = run.report;
     let mut closed = BTreeMap::new();
     for (view, (mut view_report, suites)) in views.iter().zip(synced) {
@@ -336,6 +342,9 @@ async fn read_metadata(
                 ),
             };
             if let Err(error) = listed {
+                if error.is_local() {
+                    return Err(error);
+                }
                 report.fail(format!("{}: {error}", view.id));
             }
             if report.failed.len() == failures {
@@ -455,13 +464,14 @@ impl Pending {
                     self.report.pool_fetched += 1;
                     self.report.pool_bytes += size;
                 }
-                Err(FetchFailure {
+                Err(error) if error.is_local() => return Err(error),
+                Err(Error::Fetch(FetchFailure {
                     status: Some(404), ..
-                }) => failed.push(format!(
+                })) => failed.push(format!(
                     "{}: 404 Not Found: upstream moved since its indexes were read",
                     job.url
                 )),
-                Err(failure) => failed.push(format!("{}: {}", job.url, failure.message)),
+                Err(error) => failed.push(format!("{}: {error}", job.url)),
             }
         }
         let saved = failed.is_empty();
@@ -705,6 +715,16 @@ impl Run<'_> {
         (report, complete.then_some(suites))
     }
 
+    /// Report that `what` failed with `error`, or keep the error for the end
+    /// of the run when this machine is at fault.
+    fn fail(&mut self, what: &str, error: Error) {
+        if error.is_local() {
+            self.local.get_or_insert(error);
+        } else {
+            self.report.fail(format!("{what}: {error}"));
+        }
+    }
+
     /// The files of one suite as `dist_set` carries it, and how many are
     /// indexes; `Err` when the suite or one of them failed, which the
     /// report says.
@@ -718,7 +738,7 @@ impl Run<'_> {
         let verified = match self.verify(&dists).await {
             Ok(verified) => verified,
             Err(error) => {
-                self.report.fail(format!("{archive} {suite}: {error}"));
+                self.fail(&format!("{archive} {suite}"), error);
                 return Err(());
             }
         };
@@ -749,7 +769,7 @@ impl Run<'_> {
                     files.push(file);
                 }
                 Err(error) => {
-                    self.report.fail(format!("{key}: {error}"));
+                    self.fail(&key, error);
                     complete = false;
                 }
             }
@@ -988,16 +1008,17 @@ impl Run<'_> {
                     previous.ok_or_else(|| Error::state(url, "unchanged, but never fetched"))?;
                 Ok(Some((entry.sha256, entry.size)))
             }
-            Err(FetchFailure {
+            Err(Error::Fetch(FetchFailure {
                 status: Some(404), ..
-            }) => {
+            })) => {
                 self.report.missing_variants += 1;
                 Ok(None)
             }
-            Err(failure) => Err(Error::Fetch(FetchFailure {
+            Err(Error::Fetch(failure)) => Err(Error::Fetch(FetchFailure {
                 message: format!("{url}: {}", failure.message),
                 ..failure
             })),
+            Err(error) => Err(error),
         }
     }
 }

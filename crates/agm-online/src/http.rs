@@ -54,6 +54,8 @@ impl<'a> Adapter<'a> {
                 })
             })
             .collect::<Result<Vec<UrlJob>, Error>>()?;
+        // What did arrive is indexed before a local failure is returned.
+        let mut local = None;
         for (job, result) in jobs.iter().zip(fetch.urls(&jobs).await) {
             match result {
                 Ok(Some(entry)) => {
@@ -61,12 +63,14 @@ impl<'a> Adapter<'a> {
                     self.fetched += 1;
                 }
                 Ok(None) => self.unchanged += 1,
-                Err(error) => self
-                    .failed
-                    .push(format!("{}: {}", job.url, Error::from(error))),
+                Err(error) if error.is_local() => {
+                    local.get_or_insert(error);
+                }
+                Err(error) => self.failed.push(format!("{}: {error}", job.url)),
             }
         }
-        online.save_fetch_index(&mut index)
+        online.save_fetch_index(&mut index)?;
+        local.map_or(Ok(()), Err)
     }
 }
 

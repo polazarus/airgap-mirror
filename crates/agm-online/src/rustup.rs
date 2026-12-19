@@ -832,7 +832,7 @@ impl<'a> Metadata<'a> {
                 self.unchanged += 1;
                 Ok(entry)
             }
-            Err(error) => Err(Error::Fetch(error)),
+            Err(error) => Err(error),
         }
     }
 

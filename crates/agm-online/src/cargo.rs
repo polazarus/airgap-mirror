@@ -164,7 +164,7 @@ async fn metadata(
     };
     let mut closed = BTreeMap::new();
     // config.json first: it is part of every snapshot and cheap.
-    let synced = fetch_metadata(
+    let mut synced = fetch_metadata(
         fetch,
         &mut run,
         &format!("https://{CARGO_INDEX_HOST}/{CONFIG_FILE}"),
@@ -176,6 +176,10 @@ async fn metadata(
             match sync_view(online, view, fetch, &mut run, &mut report).await {
                 Ok(wants) => {
                     closed.insert(view.id.clone(), wants);
+                }
+                Err(error) if error.is_local() => {
+                    synced = Err(error);
+                    break;
                 }
                 Err(error) => report.failed.push(error.to_string()),
             }
@@ -643,7 +647,7 @@ struct Run {
     /// Each index file read, parsed.
     entries: BTreeMap<String, Vec<CrateEntry>>,
     /// Why each URL asked ahead failed (B25), for the view that reads it.
-    failed: BTreeMap<String, FetchFailure>,
+    failed: BTreeMap<String, Error>,
 }
 
 /// The closure of one view of the upstream, and the `.crate` files it
@@ -1385,8 +1389,9 @@ async fn fetch_crates(
                         report.crates += 1;
                     }
                     Ok(None) => report.unchanged += 1,
-                    Err(failure) => {
-                        failed.get_or_insert_with(|| data_failure(&job.url, failure));
+                    Err(error) if error.is_local() => return Err(error),
+                    Err(error) => {
+                        failed.get_or_insert_with(|| data_failure(&job.url, error));
                     }
                 }
             }
@@ -1840,7 +1845,7 @@ async fn fetch_metadata(
 ) -> Result<(), Error> {
     if !run.asked.insert(url.to_string()) {
         return match run.failed.get(url) {
-            Some(failure) => Err(Error::Fetch(failure.clone())),
+            Some(error) => Err(error.clone()),
             None => Ok(()),
         };
     }
@@ -1862,19 +1867,20 @@ async fn fetch_metadata(
 
 /// Why the data file `url` failed (B23): a `404` says that upstream moved
 /// since the metadata phase read the index file that lists it.
-fn data_failure(url: &str, failure: FetchFailure) -> Error {
-    match failure {
-        FetchFailure {
+fn data_failure(url: &str, error: Error) -> Error {
+    match error {
+        Error::Fetch(FetchFailure {
             status: Some(404), ..
-        } => Error::Fetch(FetchFailure {
+        }) => Error::Fetch(FetchFailure {
             url: url.to_string(),
             status: Some(404),
             message: format!("{url}: 404 Not Found: upstream moved since its index file was read"),
         }),
-        failure => Error::Fetch(FetchFailure {
+        Error::Fetch(failure) => Error::Fetch(FetchFailure {
             message: format!("{url}: {}", failure.message),
             ..failure
         }),
+        error => error,
     }
 }
 
@@ -1955,8 +1961,18 @@ fn checksum(
         })
 }
 
-/// The pins and lockfile entries of a repository (A2, A3).
+/// The pins and lockfile entries of a repository (A2, A3). A lockfile that
+/// cannot be read or parsed is an [`Error::Config`], the configuration of
+/// this view alone: the others still sync (R82).
 fn mandatory(online: &Online, repository: &CargoRepository) -> Result<Requested, Error> {
+    read_mandatory(online, repository).map_err(|error| match error {
+        error if error.is_local() => Error::Config(error.to_string()),
+        error => error,
+    })
+}
+
+/// [`mandatory`], each error by its own type.
+fn read_mandatory(online: &Online, repository: &CargoRepository) -> Result<Requested, Error> {
     let mut locked = Vec::new();
     for pattern in &repository.lockfiles {
         for path in expand(&online.dir, pattern)? {

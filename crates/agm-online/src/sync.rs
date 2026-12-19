@@ -1,6 +1,7 @@
 //! `agm sync`: the two phases over every upstream, whatever its kind
 //! (B23, R59), and the fetch path every kind uses (DESIGN §3.5).
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -303,7 +304,7 @@ impl Fetch<'_> {
     }
 
     /// One URL into the store: `None` when it is unchanged, and on a
-    /// failure the HTTP status when a response had one, so a caller can
+    /// failed fetch the HTTP status when a response had one, so a caller can
     /// tell a `404` from other failures (the apt sync tries the next listed
     /// compression on a `404`, `docs/refs/apt.md` §4.3).
     ///
@@ -321,20 +322,19 @@ impl Fetch<'_> {
         self.urls(std::slice::from_ref(&job))
             .await
             .pop()
-            .unwrap_or_else(|| Err(not_fetched(url, "not fetched")))
+            .unwrap_or_else(|| Err(not_fetched(url, "not fetched").into()))
     }
 
-    /// [`Self::url_status`], the failure an [`Error::Fetch`].
+    /// [`Self::url_status`].
     ///
     /// # Errors
-    /// Returns [`Error::Fetch`] when the fetch fails or the store cannot
-    /// keep the file.
+    /// As [`UrlResult`].
     pub(crate) async fn url(
         &self,
         previous: Option<&IndexEntry>,
         url: &str,
     ) -> Result<Option<IndexEntry>, Error> {
-        Ok(self.url_status(previous, url).await?)
+        self.url_status(previous, url).await
     }
 
     /// One URL with expected identity/length and a hard streaming byte bound.
@@ -456,8 +456,11 @@ impl<'a> Writer<'a> {
     }
 }
 
-/// What [`Fetch::url_status`] gives for one URL.
-pub(crate) type UrlResult = Result<Option<IndexEntry>, FetchFailure>;
+/// What [`Fetch::url_status`] gives for one URL. A failure of the upstream,
+/// or a body refused, is an [`Error::Fetch`]; one of this machine keeps its
+/// own type ([`Error::is_local`]), so that no kind reports it as a view's
+/// (R82).
+pub(crate) type UrlResult = Result<Option<IndexEntry>, Error>;
 
 /// One URL for [`Fetch::urls`].
 pub(crate) struct UrlJob {
@@ -491,8 +494,8 @@ pub(crate) fn not_fetched(url: &str, message: &str) -> FetchFailure {
 /// it streams in; the store write goes through `writer`.
 ///
 /// # Errors
-/// The failure, with the HTTP status when a response had one; a body that
-/// does not hash to the job's `expected` is a failure with no status.
+/// As [`UrlResult`]: an [`Error::Fetch`] has the HTTP status when a response
+/// had one, and none for a body that does not hash to the job's `expected`.
 async fn fetch_url<'w>(
     online: &'w Online,
     fetcher: &impl Fetcher,
@@ -512,28 +515,24 @@ async fn fetch_url_limited<'w>(
     max_size: Option<u64>,
 ) -> UrlResult {
     let (url, expected, expected_size) = (job.url.as_str(), job.expected, job.expected_size);
-    let failure = |status: Option<u16>, message: String| FetchFailure {
-        url: url.to_string(),
-        status,
-        message,
+    let failure = |status: Option<u16>, message: String| {
+        Error::Fetch(FetchFailure {
+            url: url.to_string(),
+            status,
+            message,
+        })
     };
     // The validators are only worth sending when the blob they stand for
     // is still in the store.
     let known = match &job.previous {
-        Some(entry)
-            if online
-                .store
-                .contains(&entry.sha256)
-                .map_err(|error| failure(None, error.to_string()))? =>
-        {
+        Some(entry) if online.store.contains(&entry.sha256)? => {
             let actual = online
                 .store
-                .size(&entry.sha256)
-                .map_err(|error| failure(None, error.to_string()))?
-                .ok_or_else(|| failure(None, "the indexed blob disappeared".to_string()))?;
+                .size(&entry.sha256)?
+                .ok_or_else(|| Error::state(url, "the indexed blob disappeared"))?;
             if actual != entry.size {
-                return Err(failure(
-                    None,
+                return Err(Error::state(
+                    url,
                     format!(
                         "the indexed blob size {actual} did not match its cache entry {}",
                         entry.size
@@ -543,13 +542,13 @@ async fn fetch_url_limited<'w>(
             if let Some(limit) = max_size
                 && actual > limit
             {
-                return Err(failure(None, size_limit(limit).to_string()));
+                return Err(failure(None, size_limit(limit)));
             }
             Some(entry)
         }
         _ => None,
     };
-    let partial = Partial::of(online, url).map_err(|error| failure(None, error.to_string()))?;
+    let partial = Partial::of(online, url)?;
     let resume = partial.held();
     let get = Get {
         online,
@@ -572,6 +571,8 @@ async fn fetch_url_limited<'w>(
         }
         // A transfer that broke off is continued by the next sync.
         Err(Failure::Fetch(error @ FetchError::Io(_))) => Err(failure(None, error.to_string())),
+        // So is one this machine could not write, as when its disk is full.
+        Err(Failure::Local(error)) => Err(error),
         Err(failed) => {
             partial.discard();
             Err(match failed {
@@ -579,7 +580,8 @@ async fn fetch_url_limited<'w>(
                     failure(Some(status), FetchError::Status { status }.to_string())
                 }
                 Failure::Fetch(error) => failure(None, error.to_string()),
-                Failure::Local(message) => failure(None, message),
+                Failure::Refused(message) => failure(None, message),
+                Failure::Local(error) => error,
             })
         }
     }
@@ -589,38 +591,80 @@ async fn fetch_url_limited<'w>(
 enum Failure {
     /// The fetch itself.
     Fetch(FetchError),
-    /// The local side: the partial file or the store.
-    Local(String),
+    /// A response that is not what was published, or is over its bound.
+    Refused(String),
+    /// This machine: the partial file or the store.
+    Local(Error),
 }
 
-/// A local error as a [`Failure`].
-fn local(error: impl std::fmt::Display) -> Failure {
-    Failure::Local(error.to_string())
+/// The message of a hard response-size bound.
+fn size_limit(limit: u64) -> String {
+    format!("the body exceeds the {limit} byte limit")
 }
 
-/// The error a hard response-size bound produces.
-fn size_limit(limit: u64) -> std::io::Error {
-    std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        format!("the body exceeds the {limit} byte limit"),
-    )
+/// Why this side stopped a transfer. [`fetch_resumable`] reports a failed
+/// write or read of the partial file as it reports a broken connection, by
+/// the kind alone; what was noted here tells them apart.
+#[derive(Default)]
+struct Stopped(RefCell<Option<Failure>>);
+
+impl Stopped {
+    /// Note that `error` stopped the transfer while doing `what`, and give
+    /// the error to return.
+    fn local(&self, what: impl Into<String>, error: std::io::Error) -> std::io::Error {
+        let kind = error.kind();
+        *self.0.borrow_mut() = Some(Failure::Local(Error::io(what, error)));
+        kind.into()
+    }
+
+    /// Note that the body is over its bound of `limit` bytes.
+    fn too_large(&self, limit: u64) -> std::io::Error {
+        *self.0.borrow_mut() = Some(Failure::Refused(size_limit(limit)));
+        std::io::ErrorKind::InvalidData.into()
+    }
+}
+
+/// The bytes already held of a resumed download, read for the hash.
+struct Held<'a> {
+    inner: std::io::Take<fs::File>,
+    path: &'a Path,
+    stopped: &'a Stopped,
+}
+
+impl std::io::Read for Held<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buffer).map_err(|error| {
+            self.stopped
+                .local(format!("reading {}", self.path.display()), error)
+        })
+    }
 }
 
 /// A sink that counts the complete object, including a resumed prefix, and
 /// refuses the write that would cross its bound.
-struct BoundedSink<'a> {
-    inner: &'a mut fs::File,
+struct BoundedSink<'a, W> {
+    inner: W,
+    path: &'a Path,
+    stopped: &'a Stopped,
     size: u64,
     limit: u64,
 }
 
-impl std::io::Write for BoundedSink<'_> {
+impl<W: std::io::Write> std::io::Write for BoundedSink<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let offered = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         if self.size.saturating_add(offered) > self.limit {
-            return Err(size_limit(self.limit));
+            return Err(self.stopped.too_large(self.limit));
         }
-        let written = self.inner.write(bytes)?;
+        let written = match self.inner.write(bytes) {
+            Ok(written) => written,
+            // Not a failure: the caller writes again.
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => return Err(error),
+            Err(error) => {
+                let what = format!("writing {}", self.path.display());
+                return Err(self.stopped.local(what, error));
+            }
+        };
         self.size = self
             .size
             .saturating_add(u64::try_from(written).unwrap_or(u64::MAX));
@@ -651,7 +695,7 @@ impl<F: Fetcher> Get<'_, '_, F> {
     /// A 304 is valid only for the same published identity and length.
     fn check_not_modified(&self, known: Option<&IndexEntry>) -> Result<(), Failure> {
         let Some(known) = known else {
-            return Err(Failure::Local("304 without a validator".to_string()));
+            return Err(Failure::Refused("304 without a validator".to_string()));
         };
         // A validator proves only that the old bytes are unchanged. If
         // upstream published a different digest or size, 304 must not make
@@ -659,7 +703,7 @@ impl<F: Fetcher> Get<'_, '_, F> {
         if let Some(expected) = self.expected
             && expected != known.sha256
         {
-            return Err(Failure::Local(format!(
+            return Err(Failure::Refused(format!(
                 "304 but the published SHA-256 changed from {} to {expected}",
                 known.sha256
             )));
@@ -667,7 +711,7 @@ impl<F: Fetcher> Get<'_, '_, F> {
         if let Some(expected) = self.expected_size
             && expected != known.size
         {
-            return Err(Failure::Local(format!(
+            return Err(Failure::Refused(format!(
                 "304 but the published size changed from {} to {expected}",
                 known.size
             )));
@@ -680,14 +724,14 @@ impl<F: Fetcher> Get<'_, '_, F> {
         if let Some(expected) = self.expected_size
             && size != expected
         {
-            return Err(Failure::Local(format!(
+            return Err(Failure::Refused(format!(
                 "the body size {size} did not match the published size {expected}"
             )));
         }
         if let Some(limit) = self.max_size
             && size > limit
         {
-            return Err(Failure::Local(size_limit(limit).to_string()));
+            return Err(Failure::Refused(size_limit(limit)));
         }
         Ok(())
     }
@@ -705,7 +749,7 @@ impl<F: Fetcher> Get<'_, '_, F> {
             None => (0, None),
         };
         if self.max_size.is_some_and(|limit| range_from > limit) {
-            return Err(Failure::Local(format!(
+            return Err(Failure::Refused(format!(
                 "the partial body exceeds the {} byte limit",
                 self.max_size.unwrap_or(0)
             )));
@@ -719,18 +763,29 @@ impl<F: Fetcher> Get<'_, '_, F> {
             if_range,
             github: None,
         };
+        let path = partial.data.as_path();
+        let local = |what: &str, error: std::io::Error| {
+            Failure::Local(Error::io(format!("{what} {}", path.display()), error))
+        };
         let mut file = if range_from > 0 {
             fs::OpenOptions::new().append(true).open(&partial.data)
         } else {
             fs::File::create(&partial.data)
         }
-        .map_err(local)?;
-        let existing = fs::File::open(&partial.data)
-            .map_err(local)?
-            .take(range_from);
+        .map_err(|error| local("opening", error))?;
+        let stopped = Stopped::default();
+        let existing = Held {
+            inner: fs::File::open(path)
+                .map_err(|error| local("opening", error))?
+                .take(range_from),
+            path,
+            stopped: &stopped,
+        };
         let response = {
             let mut sink = BoundedSink {
                 inner: &mut file,
+                path,
+                stopped: &stopped,
                 size: range_from,
                 limit: self.max_size.unwrap_or(u64::MAX),
             };
@@ -739,23 +794,19 @@ impl<F: Fetcher> Get<'_, '_, F> {
                     && let Some(length) = headers.content_length
                     && range_from.saturating_add(length) > limit
                 {
-                    return Err(size_limit(limit));
+                    return Err(stopped.too_large(limit));
                 }
-                partial.record(url, headers)
+                partial.record(url, headers).map_err(|error| {
+                    stopped.local(format!("writing {}", partial.meta.display()), error)
+                })
             })
             .await
         };
         // Whatever arrived stays on disk for the next attempt.
-        file.sync_all().map_err(local)?;
+        file.sync_all().map_err(|error| local("syncing", error))?;
         drop(file);
-        let response = response.map_err(|error| match error {
-            FetchError::Io(kind)
-                if self.max_size.is_some() && kind == std::io::ErrorKind::InvalidData =>
-            {
-                Failure::Local(size_limit(self.max_size.unwrap_or(0)).to_string())
-            }
-            other => Failure::Fetch(other),
-        })?;
+        let response =
+            response.map_err(|error| stopped.0.take().unwrap_or(Failure::Fetch(error)))?;
         if response.not_modified {
             self.check_not_modified(known)?;
             return Ok(None);
@@ -764,26 +815,29 @@ impl<F: Fetcher> Get<'_, '_, F> {
         let store = &self.online.store;
         let (sha256, size, data) = (response.sha256, response.size, partial.data.clone());
         self.writer
-            .run(move || -> Result<(), String> {
+            .run(move || -> Result<(), Error> {
                 // A file the store keeps as a file is moved there, not
                 // copied: a large `pool/` file never takes twice its size on
                 // disk (B6).
                 if size >= agm_core::store::DEFAULT_INLINE_MAX as u64 {
-                    store
-                        .adopt_file(&sha256, &data)
-                        .map(drop)
-                        .map_err(|error| error.to_string())
+                    store.adopt_file(&sha256, &data)?;
                 } else {
-                    let reader = fs::File::open(&data).map_err(|error| error.to_string())?;
-                    store
-                        .insert_reader(&sha256, Some(size), reader)
-                        .map(drop)
-                        .map_err(|error| error.to_string())
+                    let reader = fs::File::open(&data)
+                        .map_err(|error| Error::io(format!("opening {}", data.display()), error))?;
+                    store.insert_reader(&sha256, Some(size), reader)?;
                 }
+                Ok(())
             })
             .await
-            .unwrap_or_else(|| Err("the store writer stopped".to_string()))
-            .map_err(Failure::Local)?;
+            .unwrap_or_else(|| {
+                let stopped = std::io::Error::other("the store writer stopped");
+                Err(Error::io(format!("storing {url}"), stopped))
+            })
+            .map_err(|error| {
+                // Complete, so there is nothing for a range to continue.
+                partial.discard();
+                Failure::Local(error)
+            })?;
         Ok(Some(IndexEntry {
             url: url.to_string(),
             etag: response.headers.etag,
@@ -1792,5 +1846,209 @@ mod tests {
             let history = online.store.snapshots(id).unwrap().expect(id);
             assert_eq!(history.latest().unwrap().seq, 1, "{id}");
         }
+    }
+
+    /// R82: a project's lockfile is its view's input: a broken one fails
+    /// that view, and the other views sync.
+    #[test]
+    fn a_broken_lockfile_fails_its_view_only() {
+        let dir = TestDir::new("sync-lockfile");
+        let (online, fetcher) = two_phases(&dir, &["1.0.0"], false);
+        let config = fs::read_to_string(dir.join(crate::config::CONFIG_FILE)).unwrap();
+        drop(online);
+        fs::write(
+            dir.join(crate::config::CONFIG_FILE),
+            config.replace(
+                "from = \"zz\"\n",
+                "from = \"zz\"\nlockfiles = [\"inputs/Cargo.lock\"]\n",
+            ),
+        )
+        .unwrap();
+        fs::create_dir_all(dir.join("inputs")).unwrap();
+        fs::write(dir.join("inputs/Cargo.lock"), b"not a lockfile").unwrap();
+        let online = Online::open(&dir).unwrap();
+        let report = run(&online, &fetcher).unwrap();
+        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+        assert!(
+            report.failed[0].contains("Cargo.lock"),
+            "{:?}",
+            report.failed
+        );
+        assert!(online.selection_path("zz").exists());
+        assert!(!online.selection_path("ab").exists());
+    }
+
+    /// The config of one repository `r` of each kind whose first request
+    /// goes through the partial files; a release's goes through the API.
+    const KINDS: [(&str, &str); 4] = [
+        ("http", "urls = [\"https://example.org/x\"]"),
+        ("cargo", "pins = [\"aa@1\"]"),
+        (
+            "apt",
+            "mode = \"full\"\ncomponents = [\"main\"]\narch = [\"amd64\"]\n\
+             keyring = \"keyring.asc\"\n\
+             archives = [{ url = \"https://deb.example.org/debian/\", suites = [\"stable\"] }]",
+        ),
+        (
+            "rustup",
+            "toolchains = [\"stable\"]\nhosts = [\"x86_64-unknown-linux-gnu\"]",
+        ),
+    ];
+
+    /// Every path, with the same answer: `200` with `body`, or the status.
+    struct Always(u16, Vec<u8>);
+
+    impl Fetcher for Always {
+        fn get(
+            &self,
+            _: &FetchSpec,
+        ) -> impl Future<Output = Result<(Headers, BoxBody<'_>), FetchError>> {
+            let (headers, body, _) = answer(self.0, None, None, &self.1);
+            std::future::ready(Ok((
+                headers,
+                Box::pin(ReadBody(io::Cursor::new(body))) as BoxBody<'_>,
+            )))
+        }
+    }
+
+    /// R82: in every kind, a partial file that cannot be made stops the
+    /// sync with the I/O error, and is not a failure of the view; an
+    /// upstream that answers `500` is one, and does not stop the sync.
+    #[test]
+    fn a_local_failure_stops_the_sync_of_any_kind_and_an_upstream_one_does_not() {
+        for (kind, config) in KINDS {
+            let dir = TestDir::new(&format!("sync-local-{kind}"));
+            fs::write(
+                dir.join(crate::config::CONFIG_FILE),
+                format!("[repository.r]\nkind = \"{kind}\"\n{config}\n"),
+            )
+            .unwrap();
+            fs::write(dir.join("keyring.asc"), b"keyring").unwrap();
+            let online = Online::open(&dir).unwrap();
+            let report = run(&online, &Always(500, Vec::new())).unwrap();
+            assert!(!report.failed.is_empty(), "{kind}");
+
+            let partial = online.tmp().join("partial");
+            fs::remove_dir_all(&partial).unwrap();
+            fs::write(&partial, b"not a directory").unwrap();
+            // The answer is never reached, but for the names dump, not served.
+            let error = run(&online, &Always(404, Vec::new())).unwrap_err();
+            assert!(
+                matches!(&error, Error::Io { what, .. } if what.contains("partial")),
+                "{kind}: {error:?}"
+            );
+        }
+    }
+
+    /// R82: the store's refusal of a finished download, small or large, is
+    /// an [`Error::Store`], and nothing of the download is left.
+    #[test]
+    fn a_store_that_cannot_keep_a_file_stops_the_sync() {
+        let (_dir, online) = online("local-store");
+        let body = vec![7; 2 * agm_core::store::DEFAULT_INLINE_MAX];
+        // A file where the blob's directory goes.
+        let hex = Hash::of(&body).to_hex();
+        let objects = online.dir.join("store").join(agm_core::store::OBJECTS_DIR);
+        assert!(objects.is_dir(), "the store's layout");
+        let shard = objects.join(&hex[..2]);
+        fs::write(&shard, b"not a directory").unwrap();
+        let error = run(&online, &Always(200, body.clone())).unwrap_err();
+        assert!(matches!(error, Error::Store(_)), "{error:?}");
+        assert_eq!(partial_files(&online), 0);
+        // With the fault gone, the same sync works.
+        fs::remove_file(&shard).unwrap();
+        assert_eq!(run(&online, &Always(200, body)).unwrap().fetched, 1);
+    }
+
+    /// A fetcher that puts a directory where the validator of the download
+    /// goes, once the request is made.
+    struct BlocksMeta(PathBuf);
+
+    impl Fetcher for BlocksMeta {
+        fn get(
+            &self,
+            _: &FetchSpec,
+        ) -> impl Future<Output = Result<(Headers, BoxBody<'_>), FetchError>> {
+            fs::create_dir(&self.0).unwrap();
+            let (headers, body, _) = answer(200, Some("\"v1\""), None, &body());
+            std::future::ready(Ok((
+                headers,
+                Box::pin(ReadBody(io::Cursor::new(body))) as BoxBody<'_>,
+            )))
+        }
+    }
+
+    /// R82: a write that fails during the transfer is told from a broken
+    /// connection, though [`fetch_resumable`] gives both by their kind.
+    #[test]
+    fn a_write_that_fails_in_a_transfer_is_not_a_broken_connection() {
+        let (_dir, online) = online("local-meta");
+        let partial = Partial::of(&online, URL).unwrap();
+        let error = run(&online, &BlocksMeta(partial.meta.clone())).unwrap_err();
+        assert!(
+            matches!(&error, Error::Io { what, .. } if what.starts_with("writing ")),
+            "{error:?}"
+        );
+        fs::remove_dir(&partial.meta).unwrap();
+        let broken = Scripted::new(vec![(
+            answer(200, Some("\"v1\""), None, b"").0,
+            body(),
+            Some(1000),
+        )]);
+        let report = run(&online, &broken).unwrap();
+        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+        assert_eq!(partial_files(&online), 2, "kept for the next sync");
+    }
+
+    /// A disk that is full, and its sink's two other outcomes.
+    #[test]
+    fn a_sink_notes_why_it_stopped() {
+        struct Full;
+        impl io::Write for Full {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let stopped = Stopped::default();
+        let mut sink = BoundedSink {
+            inner: Full,
+            path: Path::new("the-partial-file"),
+            stopped: &stopped,
+            size: 0,
+            limit: 4,
+        };
+        let error = io::Write::write(&mut sink, b"1234").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert!(matches!(
+            stopped.0.take(),
+            Some(Failure::Local(Error::Io { what, source }))
+                if what == "writing the-partial-file"
+                    && source.kind() == io::ErrorKind::StorageFull
+        ));
+        io::Write::write(&mut sink, b"12345").unwrap_err();
+        assert!(matches!(stopped.0.take(), Some(Failure::Refused(_))));
+    }
+
+    /// R82: a store writer that is gone is this machine's failure.
+    #[test]
+    fn a_stopped_store_writer_is_a_local_failure() {
+        let (_dir, online) = online("local-writer");
+        let (sender, receiver) = std::sync::mpsc::channel::<Write<'_>>();
+        drop(receiver);
+        let engine = Engine::new(Always(200, body())).unwrap();
+        let job = UrlJob {
+            url: URL.to_string(),
+            previous: None,
+            expected: None,
+            expected_size: None,
+        };
+        let error = engine
+            .block_on(fetch_url(&online, engine.fetcher(), &Writer(sender), &job))
+            .unwrap_err();
+        assert!(error.is_local(), "{error:?}");
+        assert!(error.to_string().contains("writer stopped"), "{error}");
     }
 }

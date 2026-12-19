@@ -488,13 +488,7 @@ impl<'a> Adapter<'a> {
             return Ok(());
         };
         let selection_path = online.selection_path(view);
-        let previous = match read_state_bytes(&selection_path, MAX_SELECTION as u64) {
-            Ok(previous) => previous,
-            Err(error) => {
-                self.failed.push(error.to_string());
-                return Ok(());
-            }
-        };
+        let previous = read_state_bytes(&selection_path, MAX_SELECTION as u64)?;
         // The fetch index stays staged in memory until every asset and the
         // selection write succeed. A failed view therefore cannot leave its
         // old selection pointing at new index entries.
@@ -503,15 +497,13 @@ impl<'a> Adapter<'a> {
             .await
         {
             Ok(index) => index,
+            Err(error) if error.is_local() => return Err(error),
             Err(error) => {
                 self.failed.push(error.to_string());
                 return Ok(());
             }
         };
-        if let Err(error) = write_selection(online, &selection) {
-            self.failed.push(error.to_string());
-            return Ok(());
-        }
+        write_selection(online, &selection)?;
         if let Err(error) = online.save_fetch_index(&mut index) {
             // The index save is one transaction. Restore the old selection if
             // that transaction fails, so the two states never knowingly mix.
@@ -524,13 +516,15 @@ impl<'a> Adapter<'a> {
                     Err(error) => Err(Error::io("removing the new selection", error)),
                 },
             };
-            match rollback {
-                Ok(()) => self.failed.push(error.to_string()),
-                Err(rollback) => self.failed.push(format!(
-                    "{error}; additionally could not restore the previous selection: {rollback}"
-                )),
-            }
-            return Ok(());
+            return Err(match rollback {
+                Ok(()) => error,
+                Err(rollback) => Error::state(
+                    selection_path.display().to_string(),
+                    format!(
+                        "{error}; additionally could not restore the previous selection: {rollback}"
+                    ),
+                ),
+            });
         }
         let count = selected_assets(&selection).count();
         self.notes
@@ -607,8 +601,9 @@ impl<'a> Adapter<'a> {
                     self.fetched += 1;
                 }
                 Ok(None) => self.unchanged += 1,
+                Err(error) if error.is_local() => return Err(error),
                 Err(error) => {
-                    let message = if error.status == Some(404) {
+                    let message = if error.status() == Some(404) {
                         format!(
                             "{}: 404 Not Found: upstream moved since the release listed this asset; previous selection stays",
                             job.url
@@ -639,6 +634,7 @@ impl UpstreamSync for Adapter<'_> {
                     self.pending = Some(selection);
                     Ok(())
                 }
+                Err(error) if error.is_local() => Err(error),
                 Err(error) => Err(Error::selection(
                     &self.repository.id,
                     format!("{error}; previous selection stays"),
@@ -1382,6 +1378,22 @@ mod tests {
         let error = resolve_only(&tag_empty, &mock, None).unwrap_err();
         assert!(error.to_string().contains("matched nothing"), "{error}");
         assert_eq!(mock.calls.borrow().len(), 1);
+    }
+
+    /// R82: an asset this machine cannot write stops the sync, with the
+    /// error's type, and the state stays as it was.
+    #[test]
+    fn a_local_failure_stops_the_sync() {
+        let (_dir, online) = recorded_online("ghrel-local");
+        let mock = Mock::new(vec![
+            Answer::new(200, FIXTURE16.as_bytes().to_vec()),
+            Answer::new(200, ASSET_BYTES.to_vec()),
+        ]);
+        fs::write(online.tmp().join("partial"), b"not a directory").unwrap();
+        let engine = agm_fetch::Engine::new(&mock).unwrap();
+        let error = sync_with_github_token(&online, now(), &engine, None).unwrap_err();
+        assert!(matches!(error, Error::Io { .. }), "{error:?}");
+        assert!(!online.selection_path("assets").exists());
     }
 
     #[test]

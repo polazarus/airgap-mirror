@@ -143,6 +143,13 @@ impl Error {
         )
     }
 
+    /// Whether this is a failure of this machine: a file, the store, or the
+    /// state in them. No view is at fault, so a sync stops with it and
+    /// never reports it as an upstream's (R82).
+    pub(crate) fn is_local(&self) -> bool {
+        matches!(self, Self::Io { .. } | Self::Store(_) | Self::State { .. })
+    }
+
     /// The HTTP status of a fetch that got one; `None` for anything else.
     #[must_use]
     pub fn status(&self) -> Option<u16> {
