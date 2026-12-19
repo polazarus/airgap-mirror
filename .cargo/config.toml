@@ -1,0 +1,12 @@
+# R51: the released binary is a static x86_64 Linux executable
+# (protocol §9.4).
+[target.x86_64-unknown-linux-musl]
+# Rust builds the musl target as a static PIE by default, whose ELF has a
+# dynamic section; `file` then says "static-pie linked", not "statically
+# linked". Build non-PIE code and a plain static executable instead.
+rustflags = ["-C", "relocation-model=static"]
+
+# `ring` compiles its C with a musl compiler. cc-rs finds `musl-gcc` on
+# PATH by itself; name it here so a missing one fails the build.
+[env]
+CC_x86_64_unknown_linux_musl = "musl-gcc"

@@ -12,6 +12,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace
       # A site's import builds without agm-src-cargo's `online` feature (R57).
@@ -20,8 +21,8 @@ jobs:
       # signature cross-checks, `xorriso` for the ISO round trip, and nginx
       # over the static tree (`cargo` itself is the toolchain's). With
       # AGM_REQUIRE_INTEROP set, a test fails instead of skipping without them.
-      - name: Install xorriso and nginx
-        run: sudo apt-get update && sudo apt-get install -y xorriso nginx
+      - name: Install xorriso, nginx and the musl compiler
+        run: sudo apt-get update && sudo apt-get install -y xorriso nginx musl-tools
       # sqv is built from source (no package has ML-DSA), once per version
       # and runner image: its own root, so rust-cache never touches it.
       - name: Runner image
@@ -54,9 +55,19 @@ jobs:
         run: crates/agm-src-apt/tests/fixtures/fetch.sh ~/apt-fixtures
       - name: Use the apt fixtures
         run: echo "AGM_APT_FIXTURES=$HOME/apt-fixtures" >> "$GITHUB_ENV"
+      # The released binary is a static x86_64 Linux executable (R51).
+      - name: Build the static binary
+        run: cargo build --release --locked --bin agm --target x86_64-unknown-linux-musl
+      - name: Check the static binary
+        run: |
+          file target/x86_64-unknown-linux-musl/release/agm
+          file target/x86_64-unknown-linux-musl/release/agm | grep -q 'statically linked'
+          readelf -d target/x86_64-unknown-linux-musl/release/agm | grep -q 'There is no dynamic section in this file'
       - run: cargo test --workspace
         env:
           AGM_REQUIRE_INTEROP: "1"
+          AGM_STATIC_BIN: ${{ github.workspace }}/target/x86_64-unknown-linux-musl/release/agm
+          AGM_REQUIRE_STATIC: "1"
       # The whole shrunk suites (B9, B11) and apt's build-dep over them
       # (B29) take minutes in a debug build: release, by name, so the C5
       # scale check (also ignored) stays out.
@@ -65,6 +76,8 @@ jobs:
           --ignored the_shrunk_suites shrunk_suite_pipeline real_apt_build_dep
         env:
           AGM_REQUIRE_INTEROP: "1"
+          AGM_STATIC_BIN: ${{ github.workspace }}/target/x86_64-unknown-linux-musl/release/agm
+          AGM_REQUIRE_STATIC: "1"
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo fmt --all --check
       - uses: EmbarkStudios/cargo-deny-action@v2

@@ -136,7 +136,8 @@ enum OnlineSubcommands {
         #[arg(long, value_name = "PATH")]
         key: PathBuf,
         /// A binary for an offline platform, as <arch>-<os>=<path> such as
-        /// x86_64-linux=target/release/agm; repeatable. This agm when absent.
+        /// x86_64-linux=target/x86_64-unknown-linux-musl/release/agm;
+        /// repeatable. This agm when absent.
         #[arg(long = "binary", value_name = "PLATFORM=PATH")]
         binaries: Vec<String>,
     },

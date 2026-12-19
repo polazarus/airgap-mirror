@@ -14,19 +14,22 @@ How to run `agm`: what to run on which machine, and in what order. It covers wha
 - **Small deployment:** one online host, which also signs and writes media, and one offline machine that is the site and the server. `agm` is the site's CA.
 - **Larger deployment:** the server is its own machine, run by whoever runs web servers, serving the static tree (§6.2). A media station and a scanner can sit between the media and the site (`docs/modes.md` §3.3). Splitting signing from fetching (protocol §9.5) comes in phase 7.
 
-Every machine runs the same `agm` binary: one file, linked only to the C library, glibc 2.39 or later (Debian 13, Ubuntu 24.04; R51 makes it static). Nothing else is installed, apart from `git` (phase 5) and, for ISO images, `xorriso`. Every command below runs as root, or as the user that owns `/srv/agm-*`.
+Every machine runs the same `agm` binary: one static file for x86_64 Linux, with no dynamic libraries, so it runs on any Linux distribution, including RHEL 9 and Debian 12. Nothing else is installed, apart from `git` (phase 5) and, for ISO images, `xorriso`. Every command below runs as root, or as the user that owns `/srv/agm-*`.
 
 ## 2. The online host
 
 ### 2.1 Set it up
 
-No release is published yet: build `agm` from its source, with a current stable Rust (tested with 1.100), and install it:
+No release is published yet: from the repository root, build `agm` from its source, with a current stable Rust (tested with 1.100), the `x86_64-unknown-linux-musl` target and `musl-gcc` (Debian and Ubuntu: the `musl-tools` package; `ring`'s C is compiled with it), and install the static binary:
 
 ```sh
-cargo build --release --locked --bin agm
-install -m 0755 target/release/agm /usr/local/bin/agm
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --locked --bin agm --target x86_64-unknown-linux-musl
+install -m 0755 target/x86_64-unknown-linux-musl/release/agm /usr/local/bin/agm
 mkdir -p /srv/agm-online/inputs && cd /srv/agm-online
 ```
+
+With a distribution's Rust instead of rustup, install its musl standard-library package; if your musl compiler is not `musl-gcc`, set `CC_x86_64_unknown_linux_musl` to it. `file /usr/local/bin/agm` says `statically linked`, and `agm bootstrap` ships this binary when no `--binary` is given (§3.1). The repository's `.cargo/config.toml` links a plain static executable (not a static PIE) for the musl target and names `musl-gcc` for `ring`.
 
 `agm.toml`, in the online directory (`--online`, default `./agm-online`):
 
@@ -158,7 +161,7 @@ The first medium carries a bootstrap directory beside the volumes:
 agm bootstrap --to /media/out --key /srv/agm-keys/signer.key
 ```
 
-On a disc, put it on the image of the first volume: `agm iso /media/out/agm-<…>-v1 --bootstrap /media/out/bootstrap`. It holds the `agm` binary (`--binary x86_64-linux=<path>` for other platforms), the signer's certificate, their `SHA256SUMS`, signed, and a `README.txt` with the steps below. It prints the binary's SHA-256 and the fingerprint. **Send both to the site out of band**, by phone or on paper: the medium alone proves nothing.
+On a disc, put it on the image of the first volume: `agm iso /media/out/agm-<…>-v1 --bootstrap /media/out/bootstrap`. It holds the static `agm` binary (`--binary x86_64-linux=<path>` for other platforms), the signer's certificate, their `SHA256SUMS`, signed, and a `README.txt` with the steps below. It prints the binary's SHA-256 and the fingerprint. **Send both to the site out of band**, by phone or on paper: the medium alone proves nothing.
 
 ### 3.2 On the site
 

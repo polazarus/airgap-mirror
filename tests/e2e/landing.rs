@@ -484,3 +484,152 @@ fn a_bundle_landing_shuffled_and_duplicated_settles_whole() {
     }
     assert_eq!(next_pass(&landing), Vec::new());
 }
+
+/// The static release binary: `$AGM_STATIC_BIN`, or the musl release
+/// target; fails under `$AGM_REQUIRE_STATIC` when it is absent.
+fn static_binary() -> Option<PathBuf> {
+    let named = std::env::var_os("AGM_STATIC_BIN");
+    let path = named.clone().map_or_else(
+        || {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target/x86_64-unknown-linux-musl/release/agm")
+        },
+        PathBuf::from,
+    );
+    if path.is_file() {
+        return Some(path);
+    }
+    assert!(
+        named.is_none() && std::env::var_os("AGM_REQUIRE_STATIC").is_none(),
+        "no static binary at {} (build it with \
+         cargo build --release --locked --bin agm --target x86_64-unknown-linux-musl)",
+        path.display()
+    );
+    eprintln!(
+        "skipped: no static binary at {} (build it for the musl target)",
+        path.display()
+    );
+    None
+}
+
+/// Check that `bytes` is an ELF64 `x86_64` executable with no interpreter,
+/// no `PT_DYNAMIC` program header and no `SHT_DYNAMIC` section.
+fn assert_static_elf(bytes: &[u8], path: &Path) {
+    assert!(
+        bytes.starts_with(b"\x7fELF"),
+        "{}: not an ELF file",
+        path.display()
+    );
+    assert_eq!(bytes.get(4), Some(&2), "{}: not ELF64", path.display());
+    assert_eq!(
+        bytes.get(5),
+        Some(&1),
+        "{}: not little-endian",
+        path.display()
+    );
+    let read_u16 = |offset: usize| -> u16 {
+        let slice = bytes.get(offset..offset + 2).expect("ELF header");
+        u16::from_le_bytes([slice[0], slice[1]])
+    };
+    let read_u32 = |offset: usize| -> u32 {
+        let slice = bytes.get(offset..offset + 4).expect("ELF header");
+        u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]])
+    };
+    let read_u64 = |offset: usize| -> u64 {
+        let slice = bytes.get(offset..offset + 8).expect("ELF header");
+        let mut array = [0_u8; 8];
+        array.copy_from_slice(slice);
+        u64::from_le_bytes(array)
+    };
+    assert_eq!(read_u16(18), 62, "{}: not x86_64", path.display());
+    let ph_offset = usize::try_from(read_u64(32)).unwrap();
+    let ph_entry_size = usize::from(read_u16(54));
+    let ph_count = usize::from(read_u16(56));
+    for index in 0..ph_count {
+        let at = ph_offset + index * ph_entry_size;
+        let kind = read_u32(at);
+        // PT_DYNAMIC = 2, PT_INTERP = 3.
+        assert!(
+            kind != 2 && kind != 3,
+            "{}: has program header type {kind} (dynamic or interpreter)",
+            path.display()
+        );
+    }
+    let sh_offset = usize::try_from(read_u64(40)).unwrap();
+    let sh_entry_size = usize::from(read_u16(58));
+    let sh_count = usize::from(read_u16(60));
+    for index in 0..sh_count {
+        let at = sh_offset + index * sh_entry_size;
+        // SHT_DYNAMIC = 6.
+        assert_ne!(
+            read_u32(at + 4),
+            6,
+            "{}: has a dynamic section",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn a_release_build_is_static_and_bootstrap_ships_it() {
+    let Some(binary) = static_binary() else {
+        return;
+    };
+    let bytes = fs::read(&binary).unwrap();
+    assert_static_elf(&bytes, &binary);
+
+    let version = std::process::Command::new(&binary)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(
+        version.status.success(),
+        "{}",
+        String::from_utf8_lossy(&version.stderr)
+    );
+    assert!(String::from_utf8_lossy(&version.stdout).starts_with("agm "));
+
+    // `agm bootstrap` with no --binary ships the running binary.
+    let dir = agm_testutil::TestDir::new("e2e-static-bootstrap");
+    let key = agm_site::testing::key();
+    let key_file = dir.join("signer.key");
+    fs::write(&key_file, key.to_armored().unwrap()).unwrap();
+    let medium = dir.join("medium");
+    let output = std::process::Command::new(&binary)
+        .args(["bootstrap", "--to"])
+        .arg(&medium)
+        .arg("--key")
+        .arg(&key_file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let boot = medium.join(agm_site::bootstrap::BOOTSTRAP_DIR);
+    let platform = agm_site::bootstrap::platform();
+    let name = agm_site::bootstrap::binary_name(&platform);
+    let shipped = boot.join(&name);
+    let shipped_bytes = fs::read(&shipped).unwrap();
+    assert_eq!(shipped_bytes, bytes, "bootstrap shipped another binary");
+    assert_static_elf(&shipped_bytes, &shipped);
+    let written = agm_site::bootstrap::Written {
+        dir: boot.clone(),
+        sums: vec![
+            (name.clone(), Hash::of(&bytes)),
+            (
+                "signer.pgp".to_string(),
+                Hash::of(key.certificate_armored().unwrap().as_bytes()),
+            ),
+        ],
+        fingerprint: key.fingerprint(),
+    };
+    check_bootstrap_dir(&boot, &written, &name);
+    let shipped_version = std::process::Command::new(&shipped)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(shipped_version.status.success());
+}
