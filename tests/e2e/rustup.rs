@@ -65,7 +65,7 @@ impl Fetcher for Recorded {
 
 /// An offline site subscribed to repository `r`, with no structural leaves
 /// initially missing, just as the GitHub flow subscribes to `assets`.
-fn site(dir: &Path, name: &str) -> PathBuf {
+pub(super) fn site(dir: &Path, name: &str) -> PathBuf {
     let site = dir.join(name);
     agm_site::site::init(&site, name).unwrap();
     agm_site::testing::trust(&site);
@@ -107,7 +107,11 @@ fn contents(store: &Store, root: Hash) -> BTreeMap<String, Vec<u8>> {
 
 /// Sync and plan one independent online directory, returning its authoritative
 /// selection bytes and snapshot root for cross-directory comparisons.
-fn sync_plan(dir: &Path, name: &str, files: &[(String, Vec<u8>)]) -> (Online, Vec<u8>, Hash) {
+pub(super) fn sync_plan(
+    dir: &Path,
+    name: &str,
+    files: &[(String, Vec<u8>)],
+) -> (Online, Vec<u8>, Hash) {
     let online_dir = dir.join(name);
     fs::create_dir_all(&online_dir).unwrap();
     fs::write(online_dir.join(CONFIG_FILE), config()).unwrap();

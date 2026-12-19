@@ -65,7 +65,7 @@ fn site_with_fingerprint(dir: &Path, name: &str) -> (PathBuf, String) {
 
 /// Start `agm serve` on `site`: HTTPS and plain HTTP listeners, on ports of
 /// the runtime's choosing.
-fn serve_site(site: &Path) -> (SocketAddr, SocketAddr, tokio::runtime::Runtime) {
+pub(super) fn serve_site(site: &Path) -> (SocketAddr, SocketAddr, tokio::runtime::Runtime) {
     let (view, resolver, _) = agm_site::site::open_site(site).unwrap();
     let plain = view.only(|kind| kind == Kind::Apt);
     let runtime = tokio::runtime::Builder::new_multi_thread()

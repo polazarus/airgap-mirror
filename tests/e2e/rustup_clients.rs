@@ -1,4 +1,5 @@
-//! R81's hermetic phase-3 fixture proof, without implementing F3: a tiny
+//! Real rustup, over loopback only. F6: against a site synced, exported and
+//! imported by agm, whole and with holes. R81: the fixture proof, a tiny
 //! artificial v2 manifest and valid rust-installer-v3 component archives are
 //! served as a generic HTTP snapshot. Real rustup uses its default
 //! `static.rust-lang.org` URL through the loopback CONNECT proxy and trusts
@@ -131,6 +132,172 @@ fn serve(dir: &Path, files: &[(String, Vec<u8>)]) -> Site {
     }
 }
 
+/// The first line of `rustup --version`, or `None`, the test skipped, when
+/// rustup is not installed.
+fn rustup_version() -> Option<String> {
+    match std::process::Command::new("rustup")
+        .arg("--version")
+        .output()
+    {
+        Ok(output) if output.status.success() => Some(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .next()
+                .unwrap_or("rustup")
+                .to_string(),
+        ),
+        Ok(output) => panic!("rustup --version failed: {output:?}"),
+        Err(_) => {
+            interop_skipped("rustup is not installed: the tiny rustup client test is skipped");
+            None
+        }
+    }
+}
+
+/// Run real rustup with its own home below `dir`, trusting only `ca` and
+/// reaching every host name through `proxy`. No mirror variable is set.
+fn rustup(dir: &Path, ca: &Path, proxy: SocketAddr, args: &[&str]) -> std::process::Output {
+    let empty_certs = dir.join("empty-certs");
+    fs::create_dir_all(&empty_certs).unwrap();
+    let proxy = format!("http://{proxy}");
+    let mut command = std::process::Command::new("rustup");
+    command
+        .args(args)
+        .env("RUSTUP_HOME", dir.join("rustup-home"))
+        .env("CARGO_HOME", dir.join("cargo-home"))
+        .env("NO_PROXY", "")
+        .env("no_proxy", "")
+        .env("SSL_CERT_FILE", ca)
+        .env("SSL_CERT_DIR", &empty_certs)
+        .env("CURL_CA_BUNDLE", ca);
+    for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+        command.env(name, &proxy);
+    }
+    for name in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "RUSTUP_DIST_SERVER",
+        "RUSTUP_DIST_ROOT",
+        "RUSTUP_UPDATE_ROOT",
+        "RUSTUP_VERSION",
+        "RUSTUP_TOOLCHAIN",
+    ] {
+        command.env_remove(name);
+    }
+    command.output().unwrap()
+}
+
+/// Assert `output` succeeded, with what it printed.
+fn assert_success(output: &std::process::Output) {
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// F6: real rustup against a site that a rustup repository was synced,
+/// planned, exported, signed and imported into, by the commands its setup
+/// page shows. Then with holes: what `agm holes --affected` reports broken
+/// fails, and what it does not report still installs.
+#[test]
+fn real_rustup_uses_an_imported_site_from_its_setup_page() {
+    if rustup_version().is_none() {
+        return;
+    }
+    let dir = agm_testutil::TestDir::new("e2e-rustup-client-site");
+    let generated = agm_src_rustup::testing::pipeline_fixture();
+    assert!(generated.total_bytes < 64 * 1024, "the fixture stays tiny");
+    let (online, _, _) = super::rustup::sync_plan(dir.path(), "online", &generated.files);
+    let built = export(
+        &online,
+        &ExportKind::Seed,
+        &dir.path().join("seed"),
+        SYNC_TIME,
+        0,
+    )
+    .unwrap();
+    agm_site::testing::sign(&built[0].path);
+    let site = super::rustup::site(dir.path(), "site");
+    import(&built[0].path, &site);
+    let ca = site.join(agm_site::site::CA_DIR).join("ca.pem");
+
+    let (https, _http, runtime) = super::setup::serve_site(&site);
+    let proxy = connect_proxy(https);
+    let page = super::serving::https_get(
+        &super::serving::tls_client(&ca),
+        https,
+        "static.rust-lang.org",
+        ".agm/",
+    )
+    .unwrap()
+    .1;
+    let page = String::from_utf8(page).unwrap();
+    let shown = page
+        .split("<pre>rustup ")
+        .nth(1)
+        .and_then(|rest| rest.split("</pre>").next())
+        .expect("the page shows a rustup command");
+    let mut install: Vec<&str> = shown.split(' ').collect();
+    assert_eq!(install[..3], ["toolchain", "install", "stable"], "{shown}");
+    install.push("--no-self-update");
+    let client = dir.path().join("client");
+    assert_success(&rustup(&client, &ca, proxy, &install));
+    let add = ["target", "add", TARGET, "--toolchain", "stable"];
+    assert_success(&rustup(&client, &ca, proxy, &add));
+    let toolchain = client.join(format!("rustup-home/toolchains/stable-{HOST}"));
+    assert!(toolchain.join("bin/rustc").is_file());
+    let target = toolchain.join("lib/rustlib").join(TARGET);
+    assert!(target.join("lib/libstd.rlib").is_file());
+    drop(runtime);
+
+    // The newer release loses its target, the older one its compiler.
+    let lost = [
+        format!("{DIST_HOST}/dist/2026-02-03/rust-std-1.1.0-{TARGET}.tar.xz"),
+        format!("{DIST_HOST}/dist/2026-01-02/rustc-1.0.0-{HOST}.tar.xz"),
+    ];
+    let hashes: Vec<Hash> = generated
+        .files
+        .iter()
+        .filter(|(path, _)| lost.contains(path))
+        .map(|(_, bytes)| Hash::of(bytes))
+        .collect();
+    assert_eq!(hashes.len(), 2);
+    {
+        let store = agm_import::ImportStore::open(&site).unwrap();
+        let mut state = store.state("r").unwrap().unwrap();
+        state.missing = hashes;
+        state.missing.sort();
+        fs::write(
+            site.join(agm_import::import::STATE_DIR).join("r.json"),
+            state.to_cjson().unwrap(),
+        )
+        .unwrap();
+    }
+    let affected = agm_site::holes::affected_lines(&site, "r").unwrap();
+    let reported = |line: &str| affected.iter().any(|found| found.starts_with(line));
+    assert!(reported(&format!("affected target stable {TARGET} ")));
+    assert!(reported(&format!("affected toolchain 1.0.0 {HOST} ")));
+    assert!(!reported("affected toolchain stable "), "{affected:#?}");
+
+    let (https, _http, runtime) = super::setup::serve_site(&site);
+    let proxy = connect_proxy(https);
+    let client = dir.path().join("client-holes");
+    assert_success(&rustup(&client, &ca, proxy, &install));
+    assert!(!rustup(&client, &ca, proxy, &add).status.success());
+    let old = [
+        "toolchain",
+        "install",
+        "1.0.0",
+        "--profile",
+        "minimal",
+        "--no-self-update",
+    ];
+    assert!(!rustup(&client, &ca, proxy, &old).status.success());
+    drop(runtime);
+}
+
 /// R81: real rustup installs the tiny toolchain and adds its tiny target.
 /// Every connection is forced through the loopback CONNECT proxy, the
 /// default distribution hostname is not overridden, and `--no-self-update`
@@ -141,20 +308,8 @@ fn serve(dir: &Path, files: &[(String, Vec<u8>)]) -> Site {
     reason = "one install/target proof and its hermetic client environment"
 )]
 fn real_rustup_installs_tiny_toolchain_and_target() {
-    let version = match std::process::Command::new("rustup")
-        .arg("--version")
-        .output()
-    {
-        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .next()
-            .unwrap_or("rustup")
-            .to_string(),
-        Ok(output) => panic!("rustup --version failed: {output:?}"),
-        Err(_) => {
-            interop_skipped("rustup is not installed: the tiny rustup client test is skipped");
-            return;
-        }
+    let Some(version) = rustup_version() else {
+        return;
     };
     let studied_version = version
         .strip_prefix("rustup ")
@@ -171,34 +326,7 @@ fn real_rustup_installs_tiny_toolchain_and_target() {
     let dir = agm_testutil::TestDir::new("e2e-rustup-tiny");
     let site = serve(dir.path(), &generated.files);
     let proxy = connect_proxy(site.address);
-    let rustup_home = dir.path().join("rustup-home");
-    let cargo_home = dir.path().join("cargo-home");
-    let empty_certs = dir.path().join("empty-certs");
-    fs::create_dir_all(&empty_certs).unwrap();
-    let run = |args: &[&str]| {
-        let mut command = std::process::Command::new("rustup");
-        command
-            .args(args)
-            .env("RUSTUP_HOME", &rustup_home)
-            .env("CARGO_HOME", &cargo_home)
-            .env("HTTPS_PROXY", format!("http://{proxy}"))
-            .env("https_proxy", format!("http://{proxy}"))
-            .env("ALL_PROXY", format!("http://{proxy}"))
-            .env("all_proxy", format!("http://{proxy}"))
-            .env("NO_PROXY", "")
-            .env("no_proxy", "")
-            .env("SSL_CERT_FILE", &site.ca_file)
-            .env("SSL_CERT_DIR", &empty_certs)
-            .env("CURL_CA_BUNDLE", &site.ca_file)
-            .env_remove("HTTP_PROXY")
-            .env_remove("http_proxy")
-            .env_remove("RUSTUP_DIST_SERVER")
-            .env_remove("RUSTUP_DIST_ROOT")
-            .env_remove("RUSTUP_UPDATE_ROOT")
-            .env_remove("RUSTUP_VERSION")
-            .env_remove("RUSTUP_TOOLCHAIN");
-        command.output().unwrap()
-    };
+    let run = |args: &[&str]| rustup(dir.path(), &site.ca_file, proxy, args);
     let output = run(&[
         "toolchain",
         "install",
@@ -207,12 +335,7 @@ fn real_rustup_installs_tiny_toolchain_and_target() {
         "minimal",
         "--no-self-update",
     ]);
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let output = run(&[
         "target",
         "add",
@@ -220,13 +343,10 @@ fn real_rustup_installs_tiny_toolchain_and_target() {
         "--toolchain",
         &format!("{VERSION}-{HOST}"),
     ]);
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let toolchain = rustup_home
+    assert_success(&output);
+    let toolchain = dir
+        .path()
+        .join("rustup-home")
         .join("toolchains")
         .join(format!("{VERSION}-{HOST}"));
     assert!(toolchain.join("bin/rustc").is_file());

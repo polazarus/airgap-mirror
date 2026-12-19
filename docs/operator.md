@@ -1,6 +1,6 @@
 # Operator guide
 
-How to run `agm`: what to run on which machine, and in what order. It covers what `agm` does today: crates.io from lockfiles, pins, popularity views and full mirrors, apt repositories, GitHub release assets (F2), and rustup repositories (F3; F6–F8 still open) (DESIGN §11.3, the MVP of decision 32), in mode 0: channels, nothing sent back (`docs/modes.md`). Each command's `--help` has the details. Where this guide and a command disagree, the command is right and this guide has a bug.
+How to run `agm`: what to run on which machine, and in what order. It covers what `agm` does today: crates.io from lockfiles, pins, popularity views and full mirrors, apt repositories, GitHub release assets (F2), and rustup repositories (F3; F7–F8 still open) (DESIGN §11.3, the MVP of decision 32), in mode 0: channels, nothing sent back (`docs/modes.md`). Each command's `--help` has the details. Where this guide and a command disagree, the command is right and this guide has a bug.
 
 ## 1. Machines
 
@@ -119,7 +119,7 @@ seed    = "quarterly"
   Without a token, all GitHub views on this fetch host share `github-api-budget.json`: at most 20 unauthenticated core API calls in the hour from the first call, recorded before each request, reserving 40 of GitHub's 60 for urgent fixes. Call 21 is refused before network I/O. The budget file records which auth class owns the last remote `remaining`/`reset`; switching between tokened and untokened syncs clears those remote headers before preflight but never resets the shared unauthenticated counter/window, so one class cannot block or authorize the other. To use GitHub's authenticated limit instead, set `GITHUB_TOKEN` in the fetch host's environment for `agm sync`. The token is read once, kept only in memory and sent only on the initial `api.github.com` request—never to asset downloads, redirects or storage hosts, and never written to state or logs. `403`/`429` fails once with its reset/`Retry-After`; `agm` does not retry. API metadata redirects are refused before rate-limit recording or parsing, so no redirect target is requested and only the initial allowance/auth class is used; asset redirects still work. API metadata is cached with ETags/Links. Every selected asset's exact canonical GitHub URL is validated before download. Published digest/size is checked before storage and against the known index entry on a 304 (null digests are hashed on arrival). Fetch-index changes remain staged until the whole selection succeeds, so a listed-asset 404 leaves the old selection and index usable together.
 
   After `plan`/`export`/`import`, clients fetch the original `https://github.com/<owner>/<repo>/releases/download/<tag>/<asset>` through the site's DNS and CA. The site answers the bytes directly with `200`, not a redirect; an unknown path is `404` and a payload hole is `410`. No `api.github.com` or signed storage hostname is served. The setup page lists every URL (§5).
-- **`rustup` repositories** (F3; F6–F8 open). Configure exactly one independent repository; `from`/upstream views are not accepted:
+- **`rustup` repositories** (F3; F7–F8 open). Configure exactly one independent repository; `from`/upstream views are not accepted:
 
   ```toml
   [repository.rust-toolchains]

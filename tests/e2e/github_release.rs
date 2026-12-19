@@ -176,6 +176,9 @@ fn recorded_asset_sync_plan_export_import_and_serve_offline() {
         view.lookup("github.com", PATH).unwrap(),
         Response::File { .. }
     ));
+    // One process opens a store at a time.
+    drop(view);
+    curl_downloads_the_asset(&imported);
 
     // A medium that loses the payload imports as a hole, never as a redirect
     // or a fabricated leaf: the same path answers 410.
@@ -192,6 +195,49 @@ fn recorded_asset_sync_plan_export_import_and_serve_offline() {
         get_host(&holed, "github.com", PATH),
         Err(FetchError::Status { status: 410 })
     );
+}
+
+/// F6: real curl downloads the asset from its original URL, as the site
+/// answers it: the bytes, no redirect, and a `404` for any other name.
+/// The CONNECT proxy sends every host name to the loopback site.
+fn curl_downloads_the_asset(site: &Path) {
+    if std::process::Command::new("curl")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        interop_skipped("curl is not installed: the release asset client test is skipped");
+        return;
+    }
+    let (https, _http, runtime) = super::setup::serve_site(site);
+    let proxy = super::serving::connect_proxy(https);
+    let ca = site.join(agm_site::site::CA_DIR).join("ca.pem");
+    // `-q` first: no curlrc. `-L` as clients use it: a redirect would count.
+    let curl = |url: &str| {
+        let output = std::process::Command::new("curl")
+            .args(["-q", "-sS", "-L", "--max-time", "30", "--noproxy", ""])
+            .args(["--proxy", &format!("http://{proxy}")])
+            .args(["-w", "\n%{http_code} %{num_redirects}"])
+            .arg("--cacert")
+            .arg(&ca)
+            .arg(url)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let end = output
+            .stdout
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .unwrap();
+        (
+            output.stdout[..end].to_vec(),
+            String::from_utf8(output.stdout[end + 1..].to_vec()).unwrap(),
+        )
+    };
+    assert_eq!(curl(ASSET), (BYTES.to_vec(), "200 0".to_string()));
+    assert_eq!(curl(&format!("{ASSET}.missing")).1, "404 0");
+    assert_eq!(curl(API).1, "404 0", "the API is not mirrored");
+    drop(runtime);
 }
 
 #[test]

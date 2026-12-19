@@ -1,6 +1,6 @@
 # GitHub release assets, for `agm`
 
-**Status:** implemented in F2 (2026-12-19), building on the F1 study (2026-12-18). `agm-src-ghrel` and `agm-online` now implement strict configuration, selectors, typed metadata/cache, the shared API budget, API-only optional token, verified asset sync and direct offline snapshots. Used by phase 3 (F2 done; F5 done; F6–F8 remain), and by `uv` and git LFS binaries later. Measurements were taken on 2026-12-18 with `curl` 8.14.1 against the public GitHub REST API and `BurntSushi/ripgrep` releases `16.0.0`, `15.2.0`, `15.0.0`, `14.1.1` and `11.0.0`, plus `astral-sh/uv` release `0.14.0`; the shell clock read 2026-12-19 05:35–05:50 UTC. F2 reused the saved responses and spent zero additional API calls. The template is in [`README.md`](README.md). The choices are in DESIGN §8.2, §9.4 and §10; the snapshot paths and per-repository overlap are in protocol §3.1/§3.3.
+**Status:** implemented in F2 (2026-12-19), building on the F1 study (2026-12-18). `agm-src-ghrel` and `agm-online` now implement strict configuration, selectors, typed metadata/cache, the shared API budget, API-only optional token, verified asset sync and direct offline snapshots. Used by phase 3 (F2 done; F5 and F6 done; F7–F8 remain), and by `uv` and git LFS binaries later. Measurements were taken on 2026-12-18 with `curl` 8.14.1 against the public GitHub REST API and `BurntSushi/ripgrep` releases `16.0.0`, `15.2.0`, `15.0.0`, `14.1.1` and `11.0.0`, plus `astral-sh/uv` release `0.14.0`; the shell clock read 2026-12-19 05:35–05:50 UTC. F2 reused the saved responses and spent zero additional API calls. The template is in [`README.md`](README.md). The choices are in DESIGN §8.2, §9.4 and §10; the snapshot paths and per-repository overlap are in protocol §3.1/§3.3.
 
 ## 1. Official references
 
@@ -123,6 +123,8 @@ The former implementation choices are resolved as follows: defaults `latest`/`["
 F3's owner-open items are separate and unchanged in `docs/refs/rustup.md` §8.
 
 ## 9. Verification log
+
+- 2026-12-19, F6, real client: curl 8.14.1 with `-L`, through the loopback proxy and trusting only the site CA, got the recorded 109-byte asset from its original URL on an imported site (`200`, no redirect), and `404` for an unlisted asset and for `api.github.com` (`recorded_asset_sync_plan_export_import_and_serve_offline`). No upstream request.
 
 - 2026-12-19, F2 independent-review corrections: all nine findings are fixed and regressed offline—API redirects stop after one initial allowance in both auth classes; changed-digest/size 304 preserves old selection/index; a two-asset replacement-then-404 leaves old state planning; noncanonical URLs cause zero asset requests; snapshot/1/no-view and hidden owner/repository roots are refused on read/write; bounded state boundaries, normalized duplicates and the corrected `../../crates/...` fixture link are covered. Targeted suites passed (22 online, 20 ghrel, 11 root, 8 fetch, 2 golden, 2 e2e, including a real loopback HttpFetcher hop-count test), then the full fixture-free required-interop/static workspace passed (32 e2e/7 ignored), with clippy, fmt and diff checks clean. Zero new API calls.
 
