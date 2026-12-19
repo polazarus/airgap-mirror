@@ -146,3 +146,87 @@ pub(super) fn grace_answers(
         }
     }
 }
+
+/// R78: `agm status` reads the validity suites from the store it has
+/// already opened, so a site with an imported apt snapshot prints its
+/// repository line and its suite's dates instead of redb's `InUse`.
+#[test]
+fn status_prints_a_repository_and_its_apt_suite_dates() {
+    let dir = agm_testutil::TestDir::new("e2e-status");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.deb]\nkind = \"apt\"\nmode = \"full\"\n\
+         archives = [{ url = \"https://deb.example.org/debian/\", suites = [\"stable\"] }]\n\
+         components = [\"main\"]\narch = [\"amd64\"]\nkeyring = \"keyring.asc\"\n\n\
+         [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n",
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let site = site(&dir, "status");
+    let host = "deb.example.org";
+    let dists = "debian/dists/stable";
+    let key = agm_sign::SigningKey::generate("Status archive <test@example.org>").unwrap();
+    let release_text = "Origin: Example\nSuite: stable\n\
+                   Date: Sun, 13 Dec 2026 22:15:18 UTC\n\
+                   Valid-Until: Sun, 20 Dec 2026 22:15:18 UTC\n";
+    let inrelease = key.sign_cleartext(release_text).unwrap().into_bytes();
+    let files = [(&format!("{dists}/InRelease"), inrelease)]
+        .iter()
+        .map(|(path, bytes)| {
+            let hash = online.store.insert(&Hash::of(bytes), bytes).unwrap();
+            SnapshotFile {
+                path: format!("{host}/{path}"),
+                hash,
+                size: bytes.len() as u64,
+            }
+        })
+        .collect();
+    let time = "2026-12-14T00:00:00Z";
+    let line = agm_online::release::record(
+        &online,
+        time,
+        "deb",
+        agm_online::release::Planned {
+            files,
+            upstream_point: "week 1".to_string(),
+            note: String::new(),
+            kind: Kind::Apt,
+            view: Some(agm_core::root::View {
+                upstream: "deb".to_string(),
+                suites: vec![format!("https://{host}/{dists}")],
+            }),
+            instead: None,
+            recorded: None,
+        },
+    )
+    .unwrap();
+    assert!(line.starts_with("deb: #1 "), "{line}");
+    import_run(&release(&online, &dir, 1, time), &site);
+
+    let now: jiff::Timestamp = "2026-12-16T00:00:00Z".parse().unwrap();
+    let lines = agm_site::state::status(&site, Some("deb"), now).unwrap();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("deb seq=1 root="), "{lines:?}");
+    assert!(
+        !lines[0].contains("root=none") && !lines[0].contains("live=none"),
+        "{lines:?}"
+    );
+    assert!(lines[0].ends_with(" missing=0"), "{lines:?}");
+    assert_eq!(
+        lines[1],
+        format!(
+            "  https://{host}/{dists} date=2026-12-13T22:15:18Z \
+             valid-until=2026-12-20T22:15:18Z"
+        )
+    );
+
+    // Every repository prints the same lines, with the empty `misc` one
+    // beside them.
+    let all = agm_site::state::status(&site, None, now).unwrap();
+    assert!(
+        all.contains(&lines[0]) && all.contains(&lines[1]),
+        "{all:?}"
+    );
+}

@@ -534,8 +534,11 @@ fn apt_file_needs_contents_or_its_target_off(dir: &Path, served: &Served, source
 fn status_min(served: Served, suite: &str) -> (String, Served) {
     let store = served.site.clone();
     drop(served);
-    let suites = agm_site::validity::suites(&store, "deb").unwrap();
-    let lines = agm_site::validity::lines(&suites, jiff::Timestamp::now());
+    let lines = {
+        let imported = ImportStore::open(&store).unwrap();
+        let suites = agm_site::validity::suites(&imported, "deb").unwrap();
+        agm_site::validity::lines(&suites, jiff::Timestamp::now())
+    };
     let warning = lines
         .iter()
         .find(|line| line.starts_with(&format!("warning: {suite} expired")))

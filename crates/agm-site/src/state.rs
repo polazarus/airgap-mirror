@@ -91,7 +91,7 @@ pub fn status(
             hex_or_none(state.live),
             state.missing.len()
         ));
-        let suites = crate::validity::suites(store_dir, repository)?;
+        let suites = crate::validity::suites(&store, repository)?;
         lines.extend(crate::validity::lines(&suites, now));
     }
     Ok(lines)

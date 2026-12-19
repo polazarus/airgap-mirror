@@ -6,8 +6,6 @@
 //! apt takes `max(Valid-Until, Date + Min)`. The status says when
 //! `Valid-Until` has passed, and the least `Min` that covers today.
 
-use std::path::Path;
-
 use agm_core::root::{Kind, Root};
 use agm_import::ImportStore;
 use jiff::Timestamp;
@@ -26,19 +24,18 @@ pub struct Suite {
     pub valid_until: Option<Timestamp>,
 }
 
-/// The suites of the live snapshot of `repository` at `store_dir`;
-/// empty when it is not apt or has no live snapshot.
+/// The suites of the live snapshot of `repository` in the already-open
+/// `site`; empty when it is not apt or has no live snapshot.
 ///
 /// # Errors
 /// Returns [`Error::Import`](crate::Error::Import) when the state, the root or a `Release`
 /// cannot be read, or a date does not parse.
-pub fn suites(store_dir: &Path, repository: &str) -> Result<Vec<Suite>, crate::Error> {
-    suites_text(store_dir, repository).map_err(crate::Error::Import)
+pub fn suites(site: &ImportStore, repository: &str) -> Result<Vec<Suite>, crate::Error> {
+    suites_text(site, repository).map_err(crate::Error::Import)
 }
 
 /// [`suites`], its errors as text.
-fn suites_text(store_dir: &Path, repository: &str) -> Result<Vec<Suite>, String> {
-    let site = ImportStore::open(store_dir).map_err(|error| error.to_string())?;
+fn suites_text(site: &ImportStore, repository: &str) -> Result<Vec<Suite>, String> {
     let Some(root) = site
         .state(repository)
         .map_err(|error| error.to_string())?
