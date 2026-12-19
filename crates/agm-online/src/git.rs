@@ -370,6 +370,13 @@ impl UpstreamSync for Adapter<'_> {
     fn finish(self: Box<Self>, report: &mut SyncReport) {
         report.fetched += self.fetched;
         report.unchanged += self.unchanged;
+        if self.failed.is_empty() {
+            report.notes.push(format!(
+                "{}: {} repos selected",
+                self.repository.id,
+                self.repository.repos.len()
+            ));
+        }
         report.failed.extend(self.failed);
     }
 
@@ -616,6 +623,7 @@ pub(crate) mod tests {
         let report = setup.sync().unwrap();
         assert_eq!((report.fetched, report.unchanged), (2, 0));
         assert_eq!(report.failed, Vec::<String>::new());
+        assert_eq!(report.notes, ["g: 2 repos selected"]);
         assert_eq!(
             setup.refs(ONE),
             format!("{main} refs/heads/main\n{tag} refs/tags/v1\n@HEAD refs/heads/main\n")

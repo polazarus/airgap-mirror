@@ -405,6 +405,10 @@ fn an_apt_site_serves_its_setup_sources_and_keyring() {
     assert!(index.contains(&fingerprint), "{index}");
     assert!(index.contains("deb.sources"), "{index}");
     assert!(index.contains("deb.keyring"), "{index}");
+    assert!(
+        index.contains("//(deb[.]example[.]org/debian)/?"),
+        "{index}"
+    );
     assert!(index.contains("Valid-Until-Min: 2678400"), "{index}");
     let (status, body, _) = plain_get(http, "mirror.lan", "");
     assert_eq!(status, 200);

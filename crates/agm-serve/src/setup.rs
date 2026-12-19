@@ -955,7 +955,8 @@ fn index_html(ca: &agm_pki::Ca, hosts: &BTreeSet<String>, sections: &[Section]) 
                 let _ = writeln!(html, "\n<h3>apt: {repository}</h3>");
                 if let Some(host) = first_host {
                     let host = escape_html(host);
-                    let mut commands = String::new();
+                    let mut commands =
+                        escape_html(&disable_sources(&section.uris, &section.repository));
                     if section.keyring {
                         let _ = writeln!(
                             commands,
@@ -972,7 +973,12 @@ fn index_html(ca: &agm_pki::Ca, hosts: &BTreeSet<String>, sections: &[Section]) 
                     );
                     let _ = writeln!(
                         html,
-                        "<p>Save the deb822 sources file{}, then run <code>apt update</code>:</p>\n<pre>{commands}</pre>",
+                        "<p>Turn off the files that already name these archives, such as the \
+                         distribution's own: apt refuses an archive named twice with another \
+                         <code>Signed-By</code>, over <code>http://</code> or \
+                         <code>https://</code>. The first command renames each to \
+                         <code>*.disabled</code>. Then save the deb822 sources file{}, and run \
+                         <code>apt update</code>:</p>\n<pre>{commands}</pre>",
                         if section.keyring {
                             " and the keyring"
                         } else {
@@ -1104,6 +1110,32 @@ fn rustup_html(html: &mut String, section: &RustupSection) {
         );
     }
     html.push_str("</ul>\n");
+}
+
+/// The shell command that renames the apt sources that name one of `uris`,
+/// except the file this page publishes: apt fails on an archive that two
+/// entries name with different `Signed-By` values, whatever their scheme.
+fn disable_sources(uris: &[String], repository: &str) -> String {
+    let archives: Vec<String> = uris
+        .iter()
+        .map(|uri| {
+            let mut pattern = String::new();
+            for ch in uri.trim_start_matches("https://").chars() {
+                if ch.is_ascii_punctuation() && !"/-_~%:".contains(ch) {
+                    let _ = write!(pattern, "[{ch}]");
+                } else {
+                    pattern.push(ch);
+                }
+            }
+            pattern
+        })
+        .collect();
+    format!(
+        "for f in $(grep -lsE '//({})/?([[:space:]]|$)' /etc/apt/sources.list \
+         /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources | \
+         grep -v '/agm-{repository}[.]sources$'); do sudo mv \"$f\" \"$f.disabled\"; done\n",
+        archives.join("|")
+    )
 }
 
 /// HTML-escape a dynamic value for text and quoted attributes.
@@ -1444,6 +1476,60 @@ mod tests {
         );
         let error = Setup::build(&ca(), &[apt]).unwrap_err();
         assert!(error.contains("keyrings differ"), "{error}");
+    }
+
+    /// D5: the distribution's own file conflicts with the site's. The
+    /// command is run by a real shell, on a directory of its own.
+    #[test]
+    fn the_sources_that_name_the_same_archive_are_disabled() {
+        let dir = agm_testutil::TestDir::new("setup-disable");
+        let parts = dir.join("sources.list.d");
+        std::fs::create_dir_all(&parts).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        write(
+            "sources.list",
+            "deb http://deb.example.org/debian stable main\n",
+        );
+        write(
+            "sources.list.d/debian.sources",
+            "Types: deb\nURIs: http://deb.example.org/debian/\nSuites: stable\n",
+        );
+        write(
+            "sources.list.d/agm-deb.sources",
+            "Types: deb\nURIs: https://deb.example.org/debian\nSuites: stable\n",
+        );
+        write(
+            "sources.list.d/other.list",
+            "deb https://deb.example.org/debian-security stable main\n\
+             deb https://debXexample.org/debian stable main\n",
+        );
+        let command = disable_sources(
+            &[
+                "https://deb.example.org/debian".to_string(),
+                "https://ppa.example.org/a+b".to_string(),
+            ],
+            "deb",
+        );
+        let command = command
+            .replace("/etc/apt", dir.to_str().unwrap())
+            .replace("sudo ", "");
+        for _ in 0..2 {
+            let status = std::process::Command::new("sh")
+                .args(["-c", &command])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let mut names: Vec<String> = std::fs::read_dir(&parts)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            assert_eq!(
+                names,
+                ["agm-deb.sources", "debian.sources.disabled", "other.list"]
+            );
+            assert!(dir.join("sources.list.disabled").exists());
+        }
     }
 
     #[test]
