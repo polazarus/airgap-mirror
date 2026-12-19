@@ -3,7 +3,8 @@
 //! `agm-online` and `agm-site`, against an HTTPS upstream. This module
 //! holds what they share: the fake upstream, a site, a release and an
 //! import. The flows are its modules:
-//! `releases` (weekly releases, split volumes, holes, key rotation),
+//! `git` (bundles and bare repositories), `releases` (weekly releases, split
+//! volumes, holes, key rotation),
 //! `landing` (the landing directory, media, bootstrap), `cargo`, `serving`
 //! (the static tree, nginx, the proxy), `apt_site` and `apt_clients` (the
 //! real `apt`). Beside them, run on purpose in release mode: the scale
@@ -37,6 +38,7 @@ mod apt_fetch;
 mod apt_site;
 mod bench;
 mod cargo;
+mod git;
 mod github_release;
 mod landing;
 mod popularity;

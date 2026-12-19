@@ -23,7 +23,7 @@ use agm_core::fsio::{BoundedError, read_bounded};
 use agm_core::root::Root;
 use agm_core::store::Hash;
 use agm_core::tree::{EntryKind, Node};
-use agm_core::volume::{FileKind, Transition, Volume};
+use agm_core::volume::{Transition, Volume};
 #[cfg(test)]
 use agm_import::import::STAGING_DIR;
 use agm_import::{Error as ImportError, ImportStore};
@@ -439,16 +439,13 @@ impl Drop for Incoming {
 /// by the `files/<hh>/<h12>` prefix of its path, which is the protocol's
 /// fallback match (§6.1), so no path of the volume is held (check C5).
 ///
-/// A git bundle is left out: importing one is a verify and a fetch, which
-/// this command does not do yet, so a bundle stays a hole
-/// (protocol §6.3 step 1).
+/// A git bundle is one of them: it is staged as a blob, and applying its
+/// transition brings its objects in (protocol §6.3 step 1).
 fn payload_files(volume: &Volume) -> BTreeMap<Hash, u64> {
     let mut files = BTreeMap::new();
     for transition in &volume.transitions {
         for file in &transition.files {
-            if file.kind == FileKind::Blob {
-                files.insert(file.sha256, file.size);
-            }
+            files.insert(file.sha256, file.size);
         }
     }
     files
@@ -625,11 +622,13 @@ fn logical_suffix(path: &str) -> &str {
 }
 
 /// The first 60 bits of the hash a payload logical path names, from its
-/// `files/<hh>/<h12>` prefix (protocol §5.2).
+/// `files/<hh>/<h12>` prefix, or `git/` for a bundle (protocol §5.2).
 ///
 /// The hex digits must be lowercase, as [`Hash::from_hex`] requires.
 fn payload_prefix(path: &str) -> Option<[u8; 7]> {
-    let rest = path.strip_prefix("files/")?;
+    let rest = path
+        .strip_prefix("files/")
+        .or_else(|| path.strip_prefix("git/"))?;
     let (hh, tail) = rest.split_once('/')?;
     if hh.len() != 2 || tail.len() < 12 {
         return None;
@@ -907,6 +906,8 @@ enum Outcome {
     /// A seed of a repository the site has no state for, not started: it
     /// would serve what a subscribed view of its upstream serves (B20).
     Overlaps(String),
+    /// A git bundle it needs is lost: it stays staged (protocol §6.3).
+    Held(String),
     /// It failed, with the message.
     Failed(String),
 }
@@ -975,6 +976,7 @@ fn apply_staged(store: &ImportStore, current: &Volume, report: &mut Report) -> R
                 }
                 Ok(_) => Outcome::Ignored,
                 Err(ImportError::WaitingForBase(_)) => Outcome::Waiting,
+                Err(error @ ImportError::BundleMissing { .. }) => Outcome::Held(error.to_string()),
                 Err(error @ ImportError::ViewOverlap { .. }) if before.is_none() => {
                     Outcome::Overlaps(error.to_string())
                 }
@@ -1096,6 +1098,18 @@ fn report_outcome(report: &mut Report, transition: &Transition, outcome: &Outcom
             if current {
                 report.waiting += 1;
             }
+            "waiting"
+        }
+        Outcome::Held(why) => {
+            if current {
+                report.waiting += 1;
+            }
+            report.notes.push(format!(
+                "{} {} {}: not applied: {why}",
+                transition.repository,
+                transition.result.seq,
+                tid_or_dash(transition)
+            ));
             "waiting"
         }
         Outcome::Failed(error) => {

@@ -106,6 +106,7 @@ impl ImportStore {
             }
         }
         txn.commit()?;
+        self.settle(None, true)?;
         Ok(report)
     }
 
@@ -159,6 +160,7 @@ impl ImportStore {
             }
         }
         check_leaves(&blobs, &leaves, &mut report)?;
+        report.problems.extend(self.check_git()?);
         report.problems.sort();
         Ok(report)
     }

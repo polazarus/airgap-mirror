@@ -4,7 +4,8 @@
 //! [`ImportStore`] keeps a `redb` database in `store/store.redb`, the large
 //! blobs in `store/objects/`, one state document per repository in
 //! `state/`, and its staging area in `staging/`. A backup copies the
-//! database, the object files and the state documents; staging holds only
+//! database, the object files, the bare git repositories in `git/` and the
+//! state documents; staging holds only
 //! uncommitted blobs that a re-import can stage again, so it is left out
 //! (protocol §6.2).
 //!
@@ -20,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use agm_core::store::{DB_FILE, OBJECTS_DIR};
 use agm_import::ImportStore;
+use agm_import::git::GIT_DIR;
 use agm_import::import::{STATE_DIR, STORE_DIR};
 
 /// What one backup did.
@@ -166,6 +168,11 @@ fn copy_and_verify(store_dir: &Path, target: &Path, to_dir: &Path) -> Result<Rep
         &store_source.join(OBJECTS_DIR),
         &store_target.join(OBJECTS_DIR),
     )?;
+
+    let git_source = store_dir.join(GIT_DIR);
+    if git_source.is_dir() {
+        copy_tree(&git_source, &target.join(GIT_DIR))?;
+    }
 
     let state_source = store_dir.join(STATE_DIR);
     let state_target = target.join(STATE_DIR);

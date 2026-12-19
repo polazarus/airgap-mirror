@@ -248,7 +248,7 @@ count × entry, sorted by name bytes, strictly increasing:
   - **`<host>/<path>.git/.agm-refs`:** a leaf with the ref list. The format is text: one line `<40- or 64-hex object id> <refname>\n` per ref, sorted by refname bytes, then `@HEAD <refname>\n` for the symbolic HEAD. Like every `.agm-` name, it is never served.
   - **`<host>/<path>.git/info/lfs/objects/<oid>`:** one leaf per LFS object mirrored. The oid *is* the leaf hash.
 - Git objects arrive in git bundles, one per git repo and transition (§5.3), not as blobs.
-- **Refs offline:** each bare repo holds the live root's refs as ordinary refs, and the refs of every other kept root under `refs/agm/kept/<root id>/<refname>`. `git gc` therefore never prunes objects a kept root needs: a fallback root, a rollback target, or the prerequisites of a future bundle, even after an upstream force-push. Everything under `refs/agm/` (kept and incoming refs) is hidden from clients with `transfer.hideRefs = refs/agm`.
+- **Refs offline:** each bare repo holds the live root's refs as ordinary refs, and the refs of every kept root under `refs/agm/kept/<root id>/<refname>`. `git gc` therefore never prunes objects a kept root needs: a fallback root, a rollback target, or the prerequisites of a future bundle, even after an upstream force-push. Everything under `refs/agm/` (kept and incoming refs) is hidden from clients with `transfer.hideRefs = refs/agm`.
 - The snapshot is complete when:
   - every leaf is present (the usual check), and
   - for every git repo, every object id in `.agm-refs` exists in the offline bare repo, with full connectivity (`git fsck --connectivity-only` limited to those tips).
@@ -559,7 +559,7 @@ The fields come in the example's order (§1): `transitions` last, and in each tr
 
 Blobs named as **alternatives** in this run's repair input (§4.5) are left out. They join `M` directly offline.
 
-**Fallback root:** whenever a transition changes the live root, `keep` MUST still contain the newest allowed base root. A site at an older base keeps its own root as a fallback for this one transition, and the next transition's `keep` drops it. If the new root can't go live (a structural blob or git bundle was lost), the repository stays on its previous root (§6.3). For `bases = [null]` there is no fallback.
+**Fallback root:** whenever a transition changes the live root, `keep` MUST still contain the newest allowed base root. A site at an older base keeps its own root as a fallback for this one transition, and the next transition's `keep` drops it. If the new root can't go live (a structural blob was lost), the repository stays on its previous root (§6.3); a lost git bundle stops the whole transition. For `bases = [null]` there is no fallback.
 
 **Carry transitions:** a snapshot bigger than one disk is split.
 - A **carry transition** has a single base equal to its `result` (so it changes nothing), and only `files` and structural blobs.
@@ -750,14 +750,14 @@ After staging, the importer repeatedly looks for a staged transition `T` of a su
 
 If several match (from different channels, a seed, or a catch-up), it takes the one with the **highest `result.seq`**; if that one can't complete (step 4), it stays staged and the next candidate is tried. It then **applies** `T`:
 
-1. **Git:** `git bundle verify`, then fetch each bundle that arrived into `git/<host>/<path>.git` under `refs/agm/incoming/<bundle>/…`.
+1. **Git:** bring the objects of each bundle that arrived into `git/<host>/<path>.git`. Its header MUST be the one its `prerequisites` and `tips` imply (§5.3); the pack after it goes to git, and no ref of the bundle is used. Then every object that the refs of `T.keep` reach MUST be there (§3.4).
+   - If one is not and a bundle of that repo was lost or damaged, `T` does not apply: the repository keeps its state and its live root, `T` stays staged, and the import reports it with `payload-missing`. An intact copy of the volume completes it, and so does any later transition that allows the site's state as a base. A lost bundle therefore never leaves a state whose objects are not there, which the next bundle would need. It is not added to `M`.
    - Prerequisites are commits present in every allowed base, so they are present by the invariant. If they are missing anyway, the store is corrupt: stop with `missing-prerequisites` and tell the operator to run `agm verify`.
 2. **Blobs:** move every blob reachable from `T.keep` from staging into the main store.
 3. **Missing set:** add `T`'s holes to `M`, and remove anything just delivered.
 4. **Usability:** check the `result` root (§7.1).
    - If a structural blob is missing (a `meta` archive was lost or damaged), stop with `structural-missing`, leave `T` staged, and report it. Re-importing the same volume from an intact copy, or a resend, completes it.
 5. **Activation:** if the `result` root is usable, make it live (§7.3).
-   - If its git bundle was a hole, it is not usable: the repository stays on its previous live root, which `keep` retains (§5.3), and is reported in `held`.
 6. **State:** set the repository's state to `T.result`, and `K_r := T.keep`, plus the site's previous root if `keep` doesn't contain it (the fallback for a site at an older base, §5.3). That extra root is dropped at the next transition.
 7. Repeat from the top until no staged transition applies.
 8. **GC,** once at the end of the run, not per transition: remove main-store blobs no longer reachable from any subscribed repository's kept roots, drop from `M` what they no longer reach, and drop staging copies of the applied transitions (§7.4).
@@ -784,7 +784,7 @@ If several match (from different channels, a seed, or a catch-up), it takes the 
 A root `R` is **usable** (it can go live) when:
 - every **structural** blob reachable from it is in the main store,
 - its `files` and `bytes` match the totals of its tree (otherwise `totals-mismatch`), and
-- for git, every git bundle its transition lists arrived (there may be none, §5.3) and the conditions of §3.4 hold.
+- for git, the conditions of §3.4 hold: every object its refs reach is there.
 
 A usable root is **complete** if no blob it reaches is in `M`, and **partial** otherwise.
 
@@ -814,7 +814,7 @@ A usable root is **complete** if no blob it reaches is in `M`, and **partial** o
 
 For each repository to activate:
 1. Build the repository's overlay tree for the new root (derived indexes) in the local store. This MUST complete before step 3, so a filtered path (§3.3) is never live without its overlay.
-2. For git, apply each git repo's `.agm-refs` to its bare repo in one transaction (`git update-ref --stdin`), and prune refs that are gone. The refs of the other kept roots stay under `refs/agm/kept/` (§3.4).
+2. For git, apply each git repo's `.agm-refs` to its bare repo in one transaction (`git update-ref --stdin`), refs that are gone included. Where a branch `a` gives way to `a/b`, or the reverse, git needs two: the deletions, then the rest. The kept refs of the new roots are set at the same time, and the state is saved after: a run cut short between them is settled by the next import or `agm gc`, which set the refs from the state. The refs of the other kept roots stay under `refs/agm/kept/` (§3.4).
 3. Replace the repository's live pointer (`live/<repository>`: the root id and the overlay root id), atomically, in the same store transaction as the repository state (§6.3). The server picks up the new root on its next lookup.
 
 Nothing is laid out by path. All content is served from sha256-named blobs (§12).
@@ -823,7 +823,7 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
 
 - At the end of each import run (§6.3 step 8), remove every main-store blob not reachable from the kept roots of any subscribed repository, and drop from `M` what they no longer reach, so the store invariant holds again.
 - `agm unsubscribe <repository>` drops its kept roots; GC then removes what only it used.
-- Git repos no longer in any kept root are deleted. In the others, `refs/agm/kept/` is set to the refs of the current kept roots, the incoming refs of applied transitions are deleted, then `git gc --prune=now` removes what no ref reaches (§3.4).
+- Git repos no longer in any kept root are deleted. In the others, `refs/agm/kept/` is set to the refs of the current kept roots, then `git gc --prune=now` removes what no ref reaches (§3.4).
 - **Retention is decided online** through `keep`, per repository. That includes how many previous roots to keep for rollback and for the apt grace period (§12), which lasts as long as `keep` retains a root.
 - Any manual change to the main store outside `agm import` breaks the invariant. It requires tier-2 recovery for the repositories concerned, and `agm status` says so.
 

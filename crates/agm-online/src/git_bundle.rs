@@ -21,12 +21,13 @@ use agm_core::cjson;
 use agm_core::root::Kind;
 use agm_core::store::Hash;
 use agm_core::volume::{Base, File};
+use agm_src_git::process::{self, MAX_LIST_BYTES, Out};
 use agm_src_git::{Bundle, bundle_file, bundle_header};
 use serde::{Deserialize, Serialize};
 
 use crate::dir::Online;
 use crate::error::Error;
-use crate::git::{Out, command, read_selection, repo_dir, run_with, snapshot_refs};
+use crate::git::{command, failed, read_selection, repo_dir, run_with, snapshot_refs};
 
 /// The options that make a pack a function of its objects
 /// (`docs/refs/git.md` §5): one thread, no delta or compressed object taken
@@ -45,16 +46,9 @@ const PACK: [&str; 11] = [
     "--depth=50",
 ];
 
-/// The output of a listing of objects: 40 million of them.
-const MAX_LIST_BYTES: u64 = 1 << 31;
-
 /// The refs that keep the objects of the histories' snapshots, each named
 /// by the id it points at.
 const KEEP_PREFIX: &str = "refs/agm/keep/";
-
-/// The file in a bare repository that says which refs it was collected
-/// for.
-const COLLECTED: &str = "agm-collected";
 
 /// The format tag of [`Packed`].
 const FORMAT: &str = "git-bundle/1";
@@ -77,14 +71,10 @@ fn packed_dir(online: &Online) -> PathBuf {
     online.dir.join("git-bundles")
 }
 
-/// A command in the bare repository of `repo`, whose answers do not depend
-/// on the indexes git may have built beside its objects.
+/// A command in the bare repository of `repo`.
 fn in_repo(online: &Online, repo: &str) -> Command {
     let mut git = command(online);
-    git.args(["-c", "pack.useBitmaps=false"])
-        .args(["-c", "core.commitGraph=false"])
-        .arg("--git-dir")
-        .arg(repo_dir(online, repo));
+    git.arg("--git-dir").arg(repo_dir(online, repo));
     git
 }
 
@@ -405,34 +395,6 @@ pub(crate) fn needed(online: &Online) -> Result<Needed, Error> {
     Ok(needed)
 }
 
-/// Every bare repository below `git/`, by repo name.
-fn repositories(online: &Online) -> Result<BTreeSet<String>, Error> {
-    let top = online.dir.join("git");
-    let mut found = BTreeSet::new();
-    let mut stack = vec![(top, String::new())];
-    while let Some((dir, name)) = stack.pop() {
-        let io = |error| Error::io(format!("reading {}", dir.display()), error);
-        for entry in fs::read_dir(&dir).map_err(io)? {
-            let entry = entry.map_err(io)?;
-            let file_name = entry.file_name();
-            let Some(file_name) = file_name.to_str() else {
-                continue;
-            };
-            if !entry.file_type().map_err(io)?.is_dir() {
-                continue;
-            }
-            let path = format!("{name}{file_name}");
-            match path.strip_suffix(".git") {
-                Some(repo) if agm_core::refs::is_repo(repo) => {
-                    found.insert(repo.to_string());
-                }
-                _ => stack.push((entry.path(), format!("{path}/"))),
-            }
-        }
-    }
-    Ok(found)
-}
-
 /// Collect the bare repositories (DESIGN §8.1): one nothing needs is
 /// removed; in the others [`KEEP_PREFIX`] refs hold what the histories and
 /// selections name, and git prunes the rest. One whose refs did not change
@@ -442,7 +404,10 @@ fn repositories(online: &Online) -> Result<BTreeSet<String>, Error> {
 /// Returns an error when git fails, such as for an id that is not there
 /// any more: nothing of that repository is pruned then.
 pub(crate) fn collect(online: &Online, needed: &Needed) -> Result<(), Error> {
-    for repo in repositories(online)? {
+    let top = online.dir.join("git");
+    for repo in process::repositories(&top)
+        .map_err(|error| Error::io(format!("reading {}", top.display()), error))?
+    {
         let dir = repo_dir(online, &repo);
         let Some(ids) = needed.tips.get(&repo) else {
             fs::remove_dir_all(&dir)
@@ -468,18 +433,9 @@ pub(crate) fn collect(online: &Online, needed: &Needed) -> Result<(), Error> {
             refs.args(["update-ref", "--stdin"]);
             must(online, &repo, refs, &update)?;
         }
-        let mut list = in_repo(online, &repo);
-        list.arg("for-each-ref");
-        let state = Hash::of(must(online, &repo, list, "")?.as_bytes()).to_hex();
-        let marker = dir.join(COLLECTED);
-        if fs::read_to_string(&marker).is_ok_and(|text| text == state) {
-            continue;
-        }
-        let mut gc = in_repo(online, &repo);
-        gc.args(["gc", "--quiet", "--prune=now"]);
-        must(online, &repo, gc, "")?;
-        agm_core::fsio::write_atomic(&marker, state.as_bytes())
-            .map_err(|error| Error::io(format!("writing {}", marker.display()), error))?;
+        process::collect(&|| in_repo(online, &repo), &dir, false)
+            .map_err(failed)?
+            .map_err(|message| Error::state(dir.display().to_string(), message))?;
     }
     Ok(())
 }
@@ -531,30 +487,15 @@ pub(crate) fn check(online: &Online) -> Result<Vec<String>, Error> {
         if ids.is_empty() {
             continue;
         }
-        let packs = repo_dir(online, repo).join("objects/pack");
-        let mut checks = Vec::new();
-        for entry in fs::read_dir(&packs).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|extension| extension == "idx") {
-                let mut verify = in_repo(online, repo);
-                verify.arg("verify-pack").arg(path);
-                checks.push((verify, String::new()));
-            }
-        }
-        let mut walk = in_repo(online, repo);
-        walk.args(["rev-list", "--objects", "--quiet", "--stdin"]);
-        let tips = ids.iter().flat_map(|id| [id.as_str(), "\n"]).collect();
-        checks.push((walk, tips));
-        for (git, input) in checks {
-            let output = run_with(git, input.as_bytes(), Out::Read(MAX_LIST_BYTES))?;
-            if let Err(message) = output {
-                problems.push(format!(
-                    "{}: {message}; remove it and run `agm sync`, which brings back what \
-                     upstream still has, or restore it from a backup",
-                    repo_dir(online, repo).display()
-                ));
-                break;
-            }
+        let dir = repo_dir(online, repo);
+        if let Some(message) =
+            process::check(&|| in_repo(online, repo), &dir, ids).map_err(failed)?
+        {
+            problems.push(format!(
+                "{}: {message}; remove it and run `agm sync`, which brings back what upstream \
+                 still has, or restore it from a backup",
+                dir.display()
+            ));
         }
     }
     Ok(problems)

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use agm_core::history::{History, Snapshot};
 use agm_core::root::Root;
 use agm_core::store::{Hash, Store, WriteTxn};
-use agm_core::volume::{Base, Transition, Volume};
+use agm_core::volume::{Base, FileKind, Transition, Volume};
 
 use crate::error::Error;
 use crate::staging::{Incoming, Staging};
@@ -455,6 +455,7 @@ impl ImportStore {
         if !replay {
             self.check_overlap(&transition.repository, &transition.result.root)?;
         }
+        let is_git = self.receive_git(&document, transition)?;
 
         let (blobs, holes) = staged_files(&self.store, &self.staging, transition)?;
         let mut missing: BTreeSet<Hash> = document.missing.iter().copied().collect();
@@ -531,6 +532,10 @@ impl ImportStore {
             overlay,
             structural_missing,
         };
+        if is_git {
+            // The kept refs of the old roots stay until the next collection.
+            self.settle(Some(&updated), false)?;
+        }
         state::save(&directory, &updated)?;
         Ok(Applied {
             activated: updated.live == Some(transition.result.root),
@@ -576,7 +581,7 @@ impl ImportStore {
 
     /// The root document `hash`, from the main store or staging; `None`
     /// when it is in neither or does not parse (activation checks it).
-    fn read_root(&self, hash: &Hash) -> Result<Option<Root>, Error> {
+    pub(crate) fn read_root(&self, hash: &Hash) -> Result<Option<Root>, Error> {
         let bytes = match self.store.get(hash)? {
             Some(bytes) => Some(bytes),
             None => self.staging.read(hash)?,
@@ -608,6 +613,7 @@ impl ImportStore {
         // The overlay first, then the switch (protocol §7.3).
         document.overlay = self.overlay(Some(*root), &document.missing)?;
         document.live = Some(*root);
+        self.settle(Some(&document), false)?;
         state::save(&self.root.join(STATE_DIR), &document)
     }
 
@@ -722,6 +728,10 @@ fn staged_files(
     let mut blobs: Vec<Hash> = Vec::new();
     let mut holes: Vec<Hash> = Vec::new();
     for file in &transition.files {
+        // A bundle is not a blob of the snapshot: `receive_git` takes it.
+        if file.kind == FileKind::Git {
+            continue;
+        }
         if staging.contains(&file.sha256)? {
             blobs.push(file.sha256);
         } else if !store.contains(&file.sha256)? {

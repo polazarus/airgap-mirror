@@ -55,6 +55,20 @@ pub enum Error {
     },
     /// The blob is not in the staging area.
     NotStaged(Hash),
+    /// A git bundle did not arrive intact, and the objects of `repo` are not
+    /// complete without it: the transition stays staged, and the site at
+    /// its state (protocol §6.3 step 1).
+    BundleMissing {
+        /// The git repo, `<host>/<path>`.
+        repo: String,
+        /// The bundles' logical paths in their volume.
+        paths: Vec<String>,
+    },
+    /// The bare repository at this path lacks a commit that every allowed
+    /// base of the transition has: it was damaged (protocol §6.3 step 1).
+    MissingPrerequisites(String),
+    /// `git` failed, or a git snapshot cannot be read.
+    Git(String),
     /// The root is not one of the repository's kept roots, so it cannot be
     /// made live (protocol §7.2).
     NotKept {
@@ -125,6 +139,18 @@ impl fmt::Display for Error {
                 )
             }
             Error::NotStaged(hash) => write!(f, "the blob {hash} is not staged"),
+            Error::BundleMissing { repo, paths } => write!(
+                f,
+                "payload-missing: the git bundle of {repo} did not arrive intact ({}); import \
+                 an intact copy of the volume, or a later release or a seed",
+                paths.join(", ")
+            ),
+            Error::MissingPrerequisites(path) => write!(
+                f,
+                "missing-prerequisites: {path} lacks commits that the site's state says it \
+                 has; run `agm verify`"
+            ),
+            Error::Git(message) => write!(f, "git-error: {message}"),
             Error::NotKept { root } => write!(f, "the root {root} is not kept"),
             Error::UnknownRepository(repository) => {
                 write!(f, "the repository {repository:?} has no state")
@@ -162,6 +188,9 @@ impl std::error::Error for Error {
             | Error::History(_)
             | Error::NotStaged(_)
             | Error::NotKept { .. }
+            | Error::BundleMissing { .. }
+            | Error::MissingPrerequisites(_)
+            | Error::Git(_)
             | Error::UnknownRepository(_)
             | Error::InvalidRepository(_)
             | Error::State { .. }

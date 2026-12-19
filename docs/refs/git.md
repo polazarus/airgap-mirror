@@ -1,6 +1,6 @@
 # Git and Git LFS, for `agm`
 
-**Status:** studied 2026-12-19 (G1); `agm sync` (G2), planning and the bundles of an export (G3) are implemented; importing and serving are not. Used by phase 5 (`git`, DESIGN §8), in the MVP (decision 32). Decisions 56–58 answer the study's questions.
+**Status:** studied 2026-12-19 (G1); `agm sync` (G2), planning and the bundles of an export (G3), and importing them (G4) are implemented; serving is not. Used by phase 5 (`git`, DESIGN §8), in the MVP (decision 32). Decisions 56–58 answer the study's questions.
 
 Studied with `git` 2.47.3 and `git-lfs` 3.6.1 on Debian 13, against `github.com` and `gitlab.com` and a local `git http-backend`. The template is in [`README.md`](README.md).
 
@@ -67,6 +67,8 @@ Not studied: the MVP serves real bare repositories through git's own backend (de
 - **A transition may need no bundle.** When refs only move to commits the base has, or are deleted, `git bundle create` refuses (`Refusing to create empty bundle`, exit 128). Such a transition lists no bundle for that repo, and protocol §7.1 asks for every bundle the transition lists, not for one.
 - **A prerequisite is a commit every base reaches, not one every base names** (G3). `main` moves between two releases, so with two allowed bases no ref of `main` is named by both, and the bundle would carry the whole history again.
 - **Force-pushes work:** with the old tips as prerequisites, the bundle of a rewritten memchr branch was 31 KB, and verified against the base.
+- **Importing a bundle needs no `git bundle`** (G4): `git index-pack --stdin --fix-thin` takes the pack after the header as a stream, so a bundle is never copied to a file of its own. It does not check connectivity: `git rev-list --objects --quiet --stdin` does, with the tips already checked as `^<id>`.
+- **One `update-ref` transaction cannot replace `a` by `a/b`**, or the reverse: `'refs/heads/a' exists; cannot create 'refs/heads/a/b'`, loose or packed (git 2.47.3, 2026-12-19). Two transactions in one `update-ref --stdin`, deletions first, can.
 - **`refs/agm/` hiding is tidiness, not access control.** `transfer.hideRefs` keeps the refs out of the advertisement, but protocol v2 gives a hidden commit to a client that knows its id. A commit upstream removed by force-push stays readable on the site until `keep` drops its root, as it does on GitHub. And the dumb `info/refs` file that `git update-server-info` writes **lists** the hidden refs: `http.getanyfile` must be `false` on the smart server, and a static tree must write its own `info/refs`.
 - **Server settings**, per repository, written by `agm`: `transfer.hideRefs=refs/agm`, `http.getanyfile=false`, `http.receivepack=false`, `uploadpack.allowAnySHA1InWant=true` and `uploadpack.allowFilter=true`, as GitHub does. The last one costs the server CPU.
 - **`ls-remote`** lists every ref, pull requests included (7.2 MB for `rust-lang/rust`): only `--heads` and `--tags` filter at the server, and they leave HEAD out. It is one request when nothing moved.
@@ -91,6 +93,7 @@ Not measured: request bodies sent chunked, and clones while a root is activated 
 
 ## 9. Verification log
 
+- 2026-12-19, G4: `tests/e2e/git.rs` runs sync, plan, export, sign and import with the system's git 2.47.3 on both sides.
 - 2026-12-19, G3: sync, plan, seed export, `verify --online` and `gc --online` of `github.com/BurntSushi/memchr` and `github.com/rust-lang/.github` with the real binary; two exports were byte-identical, the first in 4.6 s and the second in 0.3 s, without packing. The packing costs of §5.
 - 2026-12-19, G2: `agm sync` of `github.com/BurntSushi/memchr` and `gitlab.com/gitlab-org/cli`, 7.4 s, and 1.4 s again with nothing to fetch. For a repository it does not show, GitHub asks for an account rather than answer `404`, so git says `could not read Username`.
 - 2026-12-19, G1 study: the measurements above, with public unauthenticated requests. No code changed.

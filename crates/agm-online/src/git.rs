@@ -17,13 +17,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use agm_core::build::SnapshotFile;
 use agm_core::cjson;
 use agm_core::refs::Refs;
 use agm_core::root::{Kind, View};
 use agm_core::store::Hash;
+use agm_src_git::process::{self, Out};
 use serde::{Deserialize, Serialize};
 
 use crate::config::GitRepository;
@@ -40,9 +41,6 @@ const MAX_SELECTION_BYTES: u64 = 1024 * 1024;
 /// The bytes of one repo's ref list: about a million refs, 8 times what
 /// `rust-lang/rust` lists with its pull requests (`docs/refs/git.md` §2).
 const MAX_REFS_BYTES: u64 = 64 * 1024 * 1024;
-/// How much of what `git` prints on its standard error is kept.
-const MAX_STDERR_BYTES: u64 = 64 * 1024;
-
 /// What `.agm-refs` carries (decision 56), as fetch refspecs: upstream may
 /// rewrite any of them.
 const REFSPECS: [&str; 2] = ["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"];
@@ -134,37 +132,12 @@ pub(crate) fn repo_dir(online: &Online, repo: &str) -> PathBuf {
     online.dir.join("git").join(format!("{repo}.git"))
 }
 
-/// A `git` command that reads no configuration but the repository's own
-/// and what is given here, and asks nobody anything.
+/// A `git` command of [`process::command`], for https upstreams only.
 pub(crate) fn command(online: &Online) -> Command {
-    let mut command = Command::new("git");
-    for (name, _) in std::env::vars_os() {
-        // `GIT_DIR`, `GIT_CONFIG_PARAMETERS` and the rest would change what
-        // git does; the CA of a fetch host behind a proxy stays.
-        let kept = name == "GIT_SSL_CAINFO" || name == "GIT_SSL_CAPATH";
-        if name.to_string_lossy().starts_with("GIT_") && !kept {
-            command.env_remove(&name);
-        }
-    }
-    command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        // No `.netrc` and no `$XDG_CONFIG_HOME/git`.
-        .env("HOME", online.dir.join("git"))
-        .env_remove("XDG_CONFIG_HOME");
+    let mut command = process::command(&online.dir.join("git"));
     let settings = [
         // A redirect may not leave https.
-        ("protocol.allow", "never"),
         ("protocol.https.allow", "always"),
-        ("credential.helper", ""),
-        ("core.hooksPath", "/dev/null"),
-        // Objects older selections name have no ref: nothing may prune them.
-        ("gc.auto", "0"),
-        ("maintenance.auto", "false"),
-        // Every fetch leaves a pack, which `verify --online` can check.
-        ("fetch.unpackLimit", "1"),
         // A transfer under 1 kB/s for a minute is dead.
         ("http.lowSpeedLimit", "1000"),
         ("http.lowSpeedTime", "60"),
@@ -179,121 +152,27 @@ pub(crate) fn command(online: &Online) -> Command {
     command
 }
 
-/// [`run_with`] without input.
-fn run(command: Command, limit: u64) -> Result<Result<Vec<u8>, String>, Error> {
-    run_with(command, &[], Out::Read(limit))
-}
-
-/// Where the standard output of a `git` command goes.
-pub(crate) enum Out {
-    /// Back to the caller, at most this many bytes.
-    Read(u64),
-    /// To the end of this file.
-    File(fs::File),
-}
-
-/// Run `command` with `input` on its standard input: its standard output,
-/// empty when that goes to a file, or why git failed.
+/// [`process::run`]: its outer error, this machine's, stops the sync.
 ///
 /// # Errors
 /// Returns [`Error::Io`] when git cannot be run at all, or says that this
 /// machine's disk failed it.
 pub(crate) fn run_with(
-    mut command: Command,
+    command: Command,
     input: &[u8],
     out: Out,
 ) -> Result<Result<Vec<u8>, String>, Error> {
-    let io = |error| Error::io("running git, which `git` repositories need", error);
-    let (stdout, limit) = match out {
-        Out::Read(limit) => (Stdio::piped(), limit),
-        Out::File(file) => (Stdio::from(file), 0),
-    };
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(stdout)
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(io)?;
-    let (Some(mut stdin), Some(mut stderr)) = (child.stdin.take(), child.stderr.take()) else {
-        return Err(io(std::io::Error::other("no pipe")));
-    };
-    let stdout = child.stdout.take();
-    let mut output = Vec::new();
-    let (read, message) = std::thread::scope(|scope| {
-        let message = scope.spawn(move || {
-            let mut kept = Vec::new();
-            let _ = stderr
-                .by_ref()
-                .take(MAX_STDERR_BYTES)
-                .read_to_end(&mut kept);
-            // git waits for a reader of the rest.
-            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
-            kept
-        });
-        scope.spawn(move || {
-            // A git that stops early closes the pipe, and its exit status
-            // says why.
-            let _ = std::io::Write::write_all(&mut stdin, input);
-        });
-        // Past the limit, git gets a closed pipe and stops.
-        let read = stdout.map_or(Ok(0), |stdout| {
-            stdout.take(limit + 1).read_to_end(&mut output)
-        });
-        (read, message.join().unwrap_or_default())
-    });
-    let status = child.wait().map_err(io)?;
-    read.map_err(io)?;
-    if output.len() as u64 > limit {
-        return Ok(Err(format!("more than {limit} bytes of output")));
-    }
-    if status.success() {
-        return Ok(Ok(output));
-    }
-    let mut message = message_of(&message);
-    if message.contains("could not read Username") {
-        // What the forges answer for a repository they do not show.
-        message.push_str(" (no such public repository: agm signs in nowhere)");
-    }
-    if is_local(&message) {
-        return Err(io(std::io::Error::other(message)));
-    }
-    Ok(Err(if message.is_empty() {
-        status.to_string()
-    } else {
-        message
-    }))
+    process::run(command, input, out).map_err(failed)
 }
 
-/// What `git` itself said, on one line: without the server's own words
-/// (`remote: …`) and without control characters.
-fn message_of(stderr: &[u8]) -> String {
-    String::from_utf8_lossy(stderr)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with("remote:"))
-        .map(|line| line.replace(char::is_control, " "))
-        .collect::<Vec<_>>()
-        .join("; ")
+/// An error of this machine while running git.
+pub(crate) fn failed(error: std::io::Error) -> Error {
+    Error::io("running git, which `git` repositories need", error)
 }
 
-/// Whether `message` says that this machine failed, not the upstream: git
-/// has one exit status for both. These are the C library's words, in the
-/// `C` locale; what a server answered (`remote error: …`) does not count.
-fn is_local(message: &str) -> bool {
-    let words = [
-        "No space left on device",
-        "Disk quota exceeded",
-        "Read-only file system",
-        "Input/output error",
-        "Permission denied",
-        "Too many open files",
-        "Cannot allocate memory",
-        "detected dubious ownership",
-    ];
-    message
-        .split("; ")
-        .filter(|line| !line.contains("remote error:"))
-        .any(|line| words.iter().any(|words| line.contains(words)))
+/// [`run_with`] without input.
+fn run(command: Command, limit: u64) -> Result<Result<Vec<u8>, String>, Error> {
+    run_with(command, &[], Out::Read(limit))
 }
 
 /// The branches and tags of `<id>` and name pairs, and `head` when it names
@@ -454,21 +333,11 @@ impl<'a> Adapter<'a> {
 }
 
 /// Create the bare repository `dir` unless it is there, with the object
-/// format of upstream's ids. An `init` cut short is finished by the next.
+/// format of upstream's ids.
 fn init(online: &Online, dir: &Path, upstream: &Refs) -> Result<(), Error> {
-    if dir.join("HEAD").is_file() {
-        return Ok(());
-    }
-    fs::create_dir_all(dir)
-        .map_err(|error| Error::io(format!("creating {}", dir.display()), error))?;
     let sha256 = upstream.refs.iter().any(|(id, _)| id.len() == 64);
-    let format = if sha256 { "sha256" } else { "sha1" };
-    let mut init = command(online);
-    init.args(["init", "--quiet", "--bare", "--template="])
-        .arg(format!("--object-format={format}"))
-        .arg(dir);
-    run(init, MAX_STDERR_BYTES)?
-        .map(drop)
+    process::init(command(online), dir, sha256)
+        .map_err(failed)?
         .map_err(|message| Error::state(dir.display().to_string(), message))
 }
 
@@ -842,11 +711,6 @@ pub(crate) mod tests {
         let error = run(Command::new("/nonexistent/git"), 1).unwrap_err();
         assert!(error.is_local() && error.to_string().contains("running git"));
         // The disk's errors, and not a server that quotes one.
-        assert!(is_local("fatal: write error: No space left on device"));
-        assert!(!is_local("fatal: remote error: Permission denied"));
-        assert!(!is_local(
-            "fatal: unable to access 'https://x/': Connection refused"
-        ));
     }
 
     #[test]
@@ -879,8 +743,6 @@ pub(crate) mod tests {
             run(help, 10).unwrap().unwrap_err(),
             "more than 10 bytes of output"
         );
-        let message = message_of(b"remote: ignore me\nfatal: \x1b[31mred\n\nerror: two\n");
-        assert_eq!(message, "fatal:  [31mred; error: two");
         assert!(advertised(b"no tab here").is_err());
         assert!(advertised(b"\xff\tHEAD\n").is_err());
     }

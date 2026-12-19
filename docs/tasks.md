@@ -8,9 +8,8 @@ The plan's next steps, broken into tasks, and other open work. The phases are pl
 
 ### Phase 5, git (DESIGN §8, §11.3, decision 32)
 
-G1 studied it (`docs/refs/git.md`), decisions 56–58 set the scope; G2 syncs it and G3 plans and exports it. G8 and G9 come after D5 (decision 58).
+G1 studied it (`docs/refs/git.md`), decisions 56–58 set the scope; G2 syncs it, G3 plans and exports it, G4 imports it. G8 and G9 come after D5 (decision 58).
 
-- [ ] **G4. Import, activation and GC.** Today a site imports a git volume but leaves its bundles as holes. Verify and fetch each bundle into `refs/agm/incoming/`, check connectivity, set the refs in one transaction, keep `refs/agm/kept/` (protocol §3.4, §6.3, §7.1, §7.3, §7.4); a lost bundle holds the repository on its previous root. *Done when* tests cover a seed, an increment, a force-push, a lost and a damaged bundle, a rollback, a crash between the ref transaction and the store's, and GC that keeps every kept root.
 - [ ] **G5. Serve clone and fetch.** `git http-backend` from `agm serve`, read-only, with and without `.git`, with the settings of `docs/refs/git.md` §5; bounded processes, bodies and time; the wishlist for a repo not mirrored; the setup page lists the repos. *Done when* real git clones, shallow-clones, fetches an update and a commit by id, a push is refused, and `refs/agm/` is never advertised.
 - [ ] **G6. Real clients and the L3 check.** End-to-end over import and update, a cargo git dependency included; a clone during an activation; `scripts/refcheck-git.sh` by hand on a GitHub and a GitLab repository. *Done when* they pass and the line is in `docs/refs/git.md` §9.
 - [ ] **G7. Static serving.** Dumb HTTP from the static tree, with an `info/refs` that leaves `refs/agm/` out; `bundle-uri` if it helps (proposal §5.3). *Done when* git clones from the tree behind a plain web server.
@@ -25,6 +24,7 @@ G1 studied it (`docs/refs/git.md`), decisions 56–58 set the scope; G2 syncs it
 
 - [ ] **D5. The guide and a dry run for the whole MVP** (decision 32). Add apt, rustup and git to `docs/operator.md` as their phases land, then dry-run the guide as D4 did: an apt subset with `apt-get install`, `rustup toolchain install` and `git clone` on the client, beside cargo. *Done when* a second run by the corrected guide goes through without a fix, and DESIGN §11.3 records it.
 - [ ] **R80. D4 lab run of the setup page** (R52, decision 34). R52's setup page was verified locally with `agm serve`, the static tree and a cargo client, but not in the D4 lab, not with a real apt client consuming the generated `.sources`/keyring, and not against live nginx with its plain-HTTP default server. Run the lab client flow from the page alone (CA installed, fingerprint checked, `cargo build`; apt `update`/`install` from the generated `.sources` and keyring), and nginx over the static tree including plain HTTP. *Done when* both pass by the guide and the outcome is recorded in DESIGN §11.3 and `docs/refs/apt.md` §12 and `docs/refs/cargo.md` §9.
+- [ ] **R83. `agm activate` and overlapping views.** An import refuses a root that overlaps another repository's (protocol §6.3), but a rollback does not check: after a repository drops a suite or a git repo that another one then takes, activating its older root makes both serve the same paths. *Done when* `activate` refuses it with `view-overlap`, tested, and protocol §7.2 says so.
 
 ### Store at scale
 
@@ -56,6 +56,7 @@ Each line is one commit; `git log` has the details.
 - **G1** the study of git (2026-12-19): `docs/refs/git.md`, with refs, bundle determinism, hidden refs, real clients against `git http-backend`, raw files and the LFS batch API measured; phase 5 broken into G2–G10.
 - **G2** `git` repositories, synced (2026-12-19): `repos`, branches and tags only (decision 56), one bare repository per git repo fetched by an isolated system `git`, `git-selection/1` replaced when the whole group is in; `plan` says they are not planned yet.
 - **G3** plan and export with git bundles (2026-12-19, decision 57): one reproducible bundle per repo that needs one, starting from the commits every base reaches (protocol §5.3 changed), kept as a blob; git roots name their repos and overlap by them; online GC and `verify` cover the bare repositories; packing measured up to `rust-lang/rust` (`docs/refs/git.md` §5).
+- **G4** git on the site (2026-12-19): bundles streamed into bare repositories by the isolated `git` both sides share (`agm_src_git::process`), refs set from the state documents by import, `activate` and `gc`, `verify` and `backup` covering `git/`; a lost bundle stops its transition instead of holding the live root (protocol §6.3 step 1 changed), so the next bundle always has its base; `tests/e2e/git.rs`.
 
 ### Phase 2c, the cargo part (E1–E13)
 

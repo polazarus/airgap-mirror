@@ -455,6 +455,10 @@ Repositories are mirrored with **full history** (all branches and tags). Upstrea
   - **Too big for a volume:** a bundle is never split between volumes, so `--volume-size` must hold the largest.
 - **Online collection (G3):** `agm gc --online` points `refs/agm/keep/<id>` at every id the histories and selections name, then runs `git gc --prune=now` in each bare repository whose refs changed since the last time, and removes the repositories nothing names. `agm verify --online` checks every pack and every object those ids reach, and reports damage.
 - **Serving:** smart HTTP through `git http-backend`, at `https://github.com/<owner>/<repo>(.git)` and the GitLab equivalents.
+- **Importing (G4):** a site runs the same isolated `git`, without any transport. It streams the pack of each bundle from staging into `git index-pack`, after comparing the bundle's header with the signed manifest, then checks every object that the kept roots reach and its previous ones do not.
+  - **A lost bundle stops its transition** (protocol §6.3 step 1): the site stays at its previous state, not only on its previous live root. Had the state moved on, the next bundle would start from commits the site lacks, and look like a damaged store. A group therefore waits as a whole for its one lost bundle.
+  - **Refs follow from the state documents.** Imports, `agm activate` and `agm gc` set them from the states, so a run cut short is settled by the next one.
+  - **`agm verify`** checks every pack and the objects of every kept root; **`agm backup`** copies `git/` too. A bare repository that is damaged is removed and filled again by a newer seed.
 - **Offline refs:** the refs of every kept root (fallback, rollback target) stay under `refs/agm/kept/`, so `git gc` never prunes them, even after an upstream force-push. `refs/agm/` is hidden from clients with `transfer.hideRefs` (protocol §3.4).
 - **Browsing:** cgit or gitweb on the same bare repositories, on the same URLs (decision 26). `agm` builds no viewer of its own.
 - **`raw.githubusercontent.com`:** answered from the git objects. LFS pointer files are served as pointers, as upstream does.

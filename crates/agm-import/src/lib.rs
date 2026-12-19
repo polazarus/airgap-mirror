@@ -40,6 +40,7 @@ pub mod state;
 
 mod fsutil;
 pub mod gc;
+pub mod git;
 pub mod import;
 pub mod overlay;
 

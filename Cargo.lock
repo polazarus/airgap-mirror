@@ -107,6 +107,7 @@ version = "0.1.0"
 dependencies = [
  "agm-core",
  "agm-src-cargo",
+ "agm-src-git",
  "agm-testutil",
  "jiff",
  "serde",

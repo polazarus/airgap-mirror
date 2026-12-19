@@ -9,8 +9,10 @@
 //! turns into the `volume.json` entry of a transition and [`group_files`]
 //! collects for a whole group (protocol §5.3).
 //!
-//! There is no network and no `git` process here: fetching and bundling are
-//! the caller's part, and this crate only describes the result.
+//! There is no network here. [`process`] runs the system's `git` for both
+//! sides; what to fetch, pack or apply is the caller's part.
+
+pub mod process;
 
 use std::fmt;
 
