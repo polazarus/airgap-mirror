@@ -15,19 +15,38 @@
 # each checked against the size and SHA-256 its Packages gives. InRelease's signature is not
 # checked here: that is agm's job, and its tests do it.
 #
-# Needs curl, awk, xz and sha256sum. Re-running skips files already correct.
+# Needs curl, awk, xz, sha256sum and du. This is a heavy, manual L2 fetch,
+# never a push/PR CI step. The proposed AFTER-THE-FACT TRIPWIRES default to
+# 500,000,000 reported downloaded bytes and 1,000 curl calls + redirects;
+# they are not hard caps, and one response/redirect chain may cross a limit
+# before it is checked. Override them with AGM_APT_FIXTURE_MAX_BYTES and
+# AGM_APT_FIXTURE_MAX_REQUESTS. Curl status and reported metadata are logged
+# even on failure; retries are disabled, but this is not packet-level wire
+# accounting. The script prints reported downloaded/cache bytes and requests.
+# A local same-workspace rerun skips listed files whose size and SHA-256 are
+# already correct (InRelease is refreshed). Hosted actions/cache saves a
+# complete cache only after a successful job: a fresh hosted rerun starts
+# empty unless a complete cache was saved and restored; partial work is not
+# resumed by the hosted cache.
 set -eu
 
 DATE=20261214T000000Z
 
 cache=${1:?usage: fetch.sh <cache-dir> [debian|ubuntu|all]}
 which=${2:-all}
+max_bytes=${AGM_APT_FIXTURE_MAX_BYTES:-500000000}
+max_requests=${AGM_APT_FIXTURE_MAX_REQUESTS:-1000}
+mkdir -p "$cache"
+log=$cache/.fetch-log
+: > "$log"
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+. "$script_dir/fetch-lib.sh"
 
 # fetch <base-url> <suite> <dir-name>
 fetch_suite() {
     base=$1 suite=$2 dir=$cache/$3/dists/$suite
     mkdir -p "$dir"
-    curl -fsSL --retry 3 -o "$dir/InRelease" "$base/dists/$suite/InRelease"
+    fetch "$dir/InRelease" "$base/dists/$suite/InRelease"
     # The SHA256 section, then the paths this test set keeps, then one
     # variant per index: the first of xz, gz, bz2, else the plain file.
     awk '
@@ -59,12 +78,7 @@ fetch_suite() {
     ' | sort -k3 |
     while read -r sha size path; do
         file=$dir/$path
-        if [ -f "$file" ] && [ "$(wc -c < "$file")" -eq "$size" ] &&
-            [ "$(sha256sum "$file" | cut -d' ' -f1)" = "$sha" ]; then
-            continue
-        fi
-        mkdir -p "$(dirname "$file")"
-        curl -fsSL --retry 3 -o "$file" "$base/dists/$suite/$path"
+        fetch_if_current "$file" "$base/dists/$suite/$path" "$size" "$sha"
         if [ "$(wc -c < "$file")" -ne "$size" ] ||
             [ "$(sha256sum "$file" | cut -d' ' -f1)" != "$sha" ]; then
             echo "fetch.sh: $suite/$path does not match InRelease" >&2
@@ -96,11 +110,7 @@ fetch_debs() {
     ' "$found" > "$found.want"
     while read -r sha size dir base path; do
         file=$cache/$dir/$path
-        if [ -f "$file" ] && [ "$(sha256sum "$file" | cut -d' ' -f1)" = "$sha" ]; then
-            continue
-        fi
-        mkdir -p "$(dirname "$file")"
-        curl -fsSL --retry 3 -o "$file" "$base/$path"
+        fetch_if_current "$file" "$base/$path" "$size" "$sha"
         if [ "$(wc -c < "$file")" -ne "$size" ] ||
             [ "$(sha256sum "$file" | cut -d' ' -f1)" != "$sha" ]; then
             echo "fetch.sh: $path does not match its Packages" >&2
@@ -132,3 +142,7 @@ ubuntu | all)
     ;;
 esac
 echo "$DATE" > "$cache/DATE"
+totals=$(awk '{ bytes += $1; requests += $2 } END { print bytes + 0, requests + 0 }' "$log")
+cache_bytes=$(du -sb "$cache" | awk '{ print $1 }')
+printf 'fetch.sh: reported %s downloaded bytes in %s curl calls + redirects; cache is %s bytes (after-the-fact tripwires %s bytes/%s requests)\n' \
+    "${totals% *}" "${totals#* }" "$cache_bytes" "$max_bytes" "$max_requests"

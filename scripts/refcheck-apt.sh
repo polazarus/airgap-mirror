@@ -32,7 +32,7 @@ die() { printf 'refcheck-apt: %s\n' "$*" >&2; exit 1; }
 
 [ -x "$AGM_BIN" ] || die "no executable $AGM_BIN (build it: cargo build --release --locked --bin agm, or set AGM_BIN)"
 [ -r "$KEYRING" ] || die "no Debian archive keyring at $KEYRING (set DEBIAN_ARCHIVE_KEYRING)"
-for tool in apt-get python3 mktemp date; do
+for tool in apt-get python3 mktemp date du; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
 done
 [ "$(id -u)" -ne 0 ] || die "run as a non-root user: the check uses an unprivileged apt"
@@ -362,6 +362,10 @@ if grep -q '/dists/' "$TMP/relay.log"; then
   die "the stale client fetched an index without apt-get update"
 fi
 APT_VERSION=$(apt-get --version | awk 'NR == 1 { print $2 }')
+APT_SCRATCH_BYTES=$(du -sb "$APT_ROOT" | awk '{ print $1 }')
+HELLO_BYTES=$(wc -c < "${HELLO_DEBS[0]}" | tr -d ' ')
+printf 'refcheck-apt: actual apt scratch=%s bytes; stale hello .deb=%s bytes. The relay log does not give a reliable total HTTP request count.\n' \
+  "$APT_SCRATCH_BYTES" "$HELLO_BYTES" >&2
 
 printf '%s, L3 (R54, scripts/refcheck-apt.sh): Debian trixie and trixie-security synced from deb.debian.org and served by agm serve on plain HTTP; unprivileged apt %s updated from the site with no warnings and install --simulate curl planned %s packages, curl %s.\n' \
   "$DATE" "$APT_VERSION" "$PLANNED" "$CURL_VERSION"

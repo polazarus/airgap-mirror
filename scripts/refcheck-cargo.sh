@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# R54: the L3 check of the cargo reference (docs/refs/cargo.md §6, §9).
+# R54, R81: HEAVY, explicit-opt-in L3 check of the cargo reference
+# (docs/refs/cargo.md §6, §9). The crates.io names db-dump is about 2.5 GB
+# (2,534,933,760 bytes measured on 2026-12-17), before other sync/client
+# traffic and scratch space. It is never run in normal or heavyweight CI.
+# Set AGM_ALLOW_HEAVY_REFCHECK=1 to acknowledge that download and run it by
+# hand; without that exact opt-in this script exits before creating scratch
+# files or making any network request.
 #
 # Generates a real Cargo.lock for a small project from crates.io, syncs that
 # lockfile from today's crates.io into a scratch online directory, plans,
@@ -11,7 +17,7 @@
 # CI. Progress goes to stderr; the one-line L3 entry for the reference's
 # verification log goes to stdout, printed only after every check passes.
 #
-# Usage: scripts/refcheck-cargo.sh
+# Usage: AGM_ALLOW_HEAVY_REFCHECK=1 scripts/refcheck-cargo.sh
 # AGM_BIN overrides target/release/agm.
 
 set -euo pipefail
@@ -22,8 +28,10 @@ AGM_BIN=${AGM_BIN:-"$ROOT/target/release/agm"}
 say() { printf '==> %s\n' "$*" >&2; }
 die() { printf 'refcheck-cargo: %s\n' "$*" >&2; exit 1; }
 
+[ "${AGM_ALLOW_HEAVY_REFCHECK:-0}" = 1 ] ||
+  die "HEAVY live check: about 2.5 GB names dump plus other traffic; rerun by hand with AGM_ALLOW_HEAVY_REFCHECK=1 (never in CI)"
 [ -x "$AGM_BIN" ] || die "no executable $AGM_BIN (build it: cargo build --release --locked --bin agm, or set AGM_BIN)"
-for tool in cargo python3 mktemp date; do
+for tool in cargo python3 mktemp date du; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
 done
 
@@ -247,6 +255,10 @@ CACHED=$(find "$TMP/client-home/registry/cache" -type f -name '*.crate' | wc -l 
 CRATES=$(sed -n 's/.*Downloaded \([^ ]*\) v\([^ ]*\) .*/\1 \2/p' "$TMP/fetch.log" | sort | paste -sd ',' - | sed 's/,/, /g')
 [ -n "$CRATES" ] || die "cargo fetch reported no downloaded crates"
 CARGO_VERSION=$(cargo --version | awk '{ print $2 }')
+ONLINE_BYTES=$(du -sb "$TMP/online" | awk '{ print $1 }')
+SITE_BYTES=$(du -sb "$TMP/site" | awk '{ print $1 }')
+printf 'refcheck-cargo: actual scratch online=%s bytes site=%s bytes; cargo reported %s crate downloads. agm does not expose its upstream HTTP request count.\n' \
+  "$ONLINE_BYTES" "$SITE_BYTES" "$DOWNLOADED" >&2
 
 printf '%s, L3 (R54, scripts/refcheck-cargo.sh): crates.io synced for a serde lockfile and served by agm serve over HTTPS; cargo %s fetched %s crates with source replacement through the site: %s.\n' \
   "$DATE" "$CARGO_VERSION" "$DOWNLOADED" "$CRATES"

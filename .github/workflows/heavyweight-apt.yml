@@ -1,0 +1,91 @@
+name: Heavyweight apt L2 (manual)
+
+# Deliberately not triggered by push, pull_request or schedule: the pinned
+# snapshot download spends upstream bandwidth and the shrunk-suite checks are
+# scale tests (decision 28). Run this only when a real-metadata result is
+# needed. Proposed job budgets, not measurements: 500,000,000 downloaded
+# bytes, 1,000 HTTP requests, 8 GiB scratch and 4 GiB RAM; 60 minutes total.
+# fetch.sh records failure metadata and checks AFTER-THE-FACT byte/request
+# tripwires, not hard caps: one response/redirect chain may cross a limit.
+# Scratch and RAM are documented guardrails, not cgroup limits; the workflow
+# prints their actual use.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apt-l2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      AGM_APT_FIXTURES: ${{ github.workspace }}/apt-fixtures
+      AGM_REQUIRE_INTEROP: "1"
+      AGM_STATIC_BIN: ${{ github.workspace }}/target/x86_64-unknown-linux-musl/release/agm
+      AGM_REQUIRE_STATIC: "1"
+      AGM_APT_FIXTURE_MAX_BYTES: "500000000"
+      AGM_APT_FIXTURE_MAX_REQUESTS: "1000"
+      # Retries are disabled; the count is curl calls + redirects, not
+      # packet-level wire accounting. Local same-workspace reruns skip files
+      # whose size/hash is correct. actions/cache saves only after a successful
+      # job: a fresh hosted rerun is empty unless a complete cache was restored.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Install test tools (not test fixtures)
+        run: sudo apt-get update && sudo apt-get install -y xorriso nginx musl-tools
+      - name: Runner image
+        id: image
+        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+      - name: Cache sqv 1.6
+        id: sqv-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/sqv
+          key: sqv-1.6.0-crypto-rust-${{ steps.image.outputs.os }}-${{ runner.arch }}
+      - name: Build sqv 1.6
+        if: steps.sqv-cache.outputs.cache-hit != 'true'
+        run: >-
+          cargo install --locked --root ~/sqv sequoia-sqv@1.6.0 --no-default-features
+          --features crypto-rust,sequoia-openpgp/allow-experimental-crypto,sequoia-openpgp/allow-variable-time-crypto
+      - name: Use the cached sqv
+        run: echo "AGM_SQV=$HOME/sqv/bin/sqv" >> "$GITHUB_ENV"
+      - name: Cache the pinned apt L2 fixtures
+        id: apt-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/apt-fixtures
+          # fetch.sh pins DATE; the helper and both lists change fetch behavior/bytes.
+          key: apt-fixtures-${{ hashFiles('crates/agm-src-apt/tests/fixtures/fetch.sh', 'crates/agm-src-apt/tests/fixtures/fetch-lib.sh', 'crates/agm-src-apt/tests/fixtures/debian/subset-curl.txt', 'crates/agm-src-apt/tests/fixtures/ubuntu/subset-curl.txt') }}
+      - name: Fetch the pinned apt L2 fixtures
+        if: steps.apt-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 20
+        run: crates/agm-src-apt/tests/fixtures/fetch.sh "$AGM_APT_FIXTURES"
+      - name: Build and check the static binary
+        run: |
+          cargo build --release --locked --bin agm --target x86_64-unknown-linux-musl
+          file "$AGM_STATIC_BIN" | grep -q 'statically linked'
+          readelf -d "$AGM_STATIC_BIN" | grep -q 'There is no dynamic section in this file'
+      - name: Run offline tests and non-ignored real apt metadata/client tests
+        timeout-minutes: 20
+        run: cargo test --workspace -- --test-threads=1
+      - name: B9 shrunk suites at the real package count
+        timeout-minutes: 20
+        run: cargo test --release --test e2e the_shrunk_suites -- --ignored --nocapture --test-threads=1
+      - name: B11 shrunk-suite pipeline
+        timeout-minutes: 20
+        run: cargo test --release --test e2e shrunk_suite_pipeline -- --ignored --nocapture --test-threads=1
+      - name: B29 real apt build dependencies
+        timeout-minutes: 20
+        run: cargo test --release --test e2e real_apt_build_dep -- --ignored --nocapture --test-threads=1
+      - name: Report actual scratch and memory use
+        if: always()
+        run: |
+          du -sh "$AGM_APT_FIXTURES" /tmp || true
+          free -h
+          df -h "$GITHUB_WORKSPACE" /tmp

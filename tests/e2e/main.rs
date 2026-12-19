@@ -33,12 +33,14 @@ use agm_online::release::{ExportKind, export, plan};
 use agm_online::sync::sync;
 
 mod apt_clients;
+mod apt_fetch;
 mod apt_site;
 mod bench;
 mod cargo;
 mod landing;
 mod popularity;
 mod releases;
+mod rustup_clients;
 mod scale;
 mod serving;
 mod setup;

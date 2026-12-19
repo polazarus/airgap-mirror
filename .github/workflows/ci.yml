@@ -41,20 +41,10 @@ jobs:
           --features crypto-rust,sequoia-openpgp/allow-experimental-crypto,sequoia-openpgp/allow-variable-time-crypto
       - name: Use the cached sqv
         run: echo "AGM_SQV=$HOME/sqv/bin/sqv" >> "$GITHUB_ENV"
-      # The complete apt metadata of Debian and Ubuntu suites, pinned to a
-      # date (task B3), and the real .deb files of the subset of curl (B10):
-      # about 360 MB. The key names the script, whose DATE pins the content.
-      - name: Cache the apt fixtures
-        id: apt-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/apt-fixtures
-          key: apt-fixtures-${{ hashFiles('crates/agm-src-apt/tests/fixtures/fetch.sh') }}
-      - name: Fetch the apt fixtures
-        if: steps.apt-cache.outputs.cache-hit != 'true'
-        run: crates/agm-src-apt/tests/fixtures/fetch.sh ~/apt-fixtures
-      - name: Use the apt fixtures
-        run: echo "AGM_APT_FIXTURES=$HOME/apt-fixtures" >> "$GITHUB_ENV"
+      # Tests use committed small fixtures and loopback servers only. Live
+      # apt L2 and the ignored B9/B11/B29 checks are in heavyweight-apt.yml,
+      # which is manual-only; build-tool and action downloads above are not
+      # test upstream requests.
       # The released binary is a static x86_64 Linux executable (R51).
       - name: Build the static binary
         run: cargo build --release --locked --bin agm --target x86_64-unknown-linux-musl
@@ -64,16 +54,6 @@ jobs:
           file target/x86_64-unknown-linux-musl/release/agm | grep -q 'statically linked'
           readelf -d target/x86_64-unknown-linux-musl/release/agm | grep -q 'There is no dynamic section in this file'
       - run: cargo test --workspace
-        env:
-          AGM_REQUIRE_INTEROP: "1"
-          AGM_STATIC_BIN: ${{ github.workspace }}/target/x86_64-unknown-linux-musl/release/agm
-          AGM_REQUIRE_STATIC: "1"
-      # The whole shrunk suites (B9, B11) and apt's build-dep over them
-      # (B29) take minutes in a debug build: release, by name, so the C5
-      # scale check (also ignored) stays out.
-      - run: >-
-          cargo test --release --test e2e --
-          --ignored the_shrunk_suites shrunk_suite_pipeline real_apt_build_dep
         env:
           AGM_REQUIRE_INTEROP: "1"
           AGM_STATIC_BIN: ${{ github.workspace }}/target/x86_64-unknown-linux-musl/release/agm
