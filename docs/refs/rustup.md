@@ -1,6 +1,6 @@
 # rustup and Rust toolchains, for `agm`
 
-**Status:** F3 implemented and verified on 2026-12-19 under owner decisions 48–55, with independent-review corrections and final review applied; the full-workspace gate passes, and F8 remains open. Real L1 fixtures and hermetic artificial/client checks are recorded below; L3 passed on 2026-12-19 (F7). F1 (2026-12-18; shell clock 2026-12-19 05:35–05:50 UTC, so nightly manifests were dated 2026-12-19) was the upstream study and changed no code; R81 separately proved the small artificial real-client fixture before F3. Used by phase 3 (`rustup`, decision 37).
+**Status:** F3 implemented and verified on 2026-12-19 under owner decisions 48–55, with independent-review corrections and final review applied; the full-workspace gate passes; phase 3 is closed (F8). Real L1 fixtures and hermetic artificial/client checks are recorded below; L3 passed on 2026-12-19 (F7). F1 (2026-12-18; shell clock 2026-12-19 05:35–05:50 UTC, so nightly manifests were dated 2026-12-19) was the upstream study and changed no code; R81 separately proved the small artificial real-client fixture before F3. Used by phase 3 (`rustup`, decision 37).
 
 Studied with `rustup` 1.29.4 (`373310ae7 2026-12-15`), `cargo` 1.100.1 and `rustc` 1.100.1 on `x86_64-unknown-linux-gnu`, the live hosts `static.rust-lang.org` and `sh.rustup.rs`, and `rustup`'s source at tag `1.29.4` (`raw.githubusercontent.com/rust-lang/rustup/1.29.4/…`, read 2026-12-18). The template is in [`README.md`](README.md). The implemented choices are in DESIGN §9.2/§10 and the snapshot paths in protocol §3.3; the authoritative online-only selection is in protocol §4.0, not the gap-crossing snapshot formats.
 
@@ -209,7 +209,7 @@ No offline mirror found serves the original `static.rust-lang.org` and `sh.rustu
 
 ## 8. Open points
 
-F3's owner decisions and former implementation choices are resolved below and implemented in §5; DESIGN §13 and protocol §13 reference this page. F3's technical criteria and the full-workspace gate pass, and independent final review passes. F8 remains; R82, the error-typing follow-up, is done.
+F3's owner decisions and former implementation choices are resolved below and implemented in §5; DESIGN §13 and protocol §13 reference this page. F3's technical criteria and the full-workspace gate pass, and independent final review passes. R82, the error-typing follow-up, is done.
 
 **Owner decisions recorded and implemented (decisions 48–55, approved 2026-12-19):**
 1. **Decision 48 — `latest-n` semantics and tracking aliases.** Take the last N dated `channel-rust-<channel>.toml` entries from `manifests.txt`, counting point releases separately (`1.100.0` and `1.100.1` are two). Serve dated and versioned manifests for every selected release; only the newest selected release of each tracking channel also supplies the canonical `dist/channel-rust-<channel>.toml`. Explicit version/dated-only selections serve only their own paths.
