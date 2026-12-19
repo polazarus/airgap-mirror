@@ -1258,6 +1258,8 @@ Current evidence, rerun on 2026-12-19: **40 `agm-src-rustup` tests passed** with
 
 #### Phase 5: git
 
+**Study (G1, 2026-12-19):** [`docs/refs/git.md`](docs/refs/git.md). It changes four things assumed in §8.1: `git clone --mirror` also copies every pull-request ref (115,000 for `rust-lang/rust`), bundles are reproducible only when packed with fixed options, a transition may need no bundle, and hidden refs are not access control. Tasks G2–G10 are in `docs/tasks.md`; three questions wait for the owner (§13).
+
 - repository groups, bundles, kept refs (`refs/agm/kept/`), hidden refs, smart HTTP through `git http-backend`, browsing through cgit or gitweb (§8.1), `raw.githubusercontent.com`, then LFS (batch API client and server, `media.githubusercontent.com`);
 - dumb HTTP and `bundle-uri` for static serving (proposal §5.3);
 - **tests:** `git clone` and `git lfs pull`.
@@ -1367,6 +1369,8 @@ Decided 2026-12-14:
 55. **Every required manifest alias and sidecar is mandatory** (approved 2026-12-19, the owner's decision): every alias required by decision 48 and its own `.sha256` and `.asc` must be present and coherent, or the view fails and keeps its previous selection. Verification is sidecar-first per alias, and aliases of one release must carry identical manifest bytes/hash (§9.2, protocol §9.5).
 
 ## 13. Open questions
+
+**Open for the owner, before G2 and G3** (`docs/refs/git.md` §8): which refs of a git repository are mirrored (proposed: branches and tags only); whether bundles must be reproducible, at about 12 times the packing time on tokio (proposed: yes, and kept for resends); and whether the MVP's git is clone and fetch first, with LFS, raw files and browsing after D5 (proposed: yes).
 
 No design decision is open for F2: owner decisions 44–47 are implemented and its former implementation choices are resolved in §9.4 and `docs/refs/github-release.md` §8. F3 implements owner decisions 48–55 and its former implementation choices are resolved in §9.2/§10 and `docs/refs/rustup.md` §5/§8; independent-review corrections are applied. **F3 is done.** R82, the one F3 follow-up, is done. The `/archive/` on-demand path and uv's `releases.astral.sh` first URL remain deferred proposals, excluded from F2. R81 records the proposed CI size/RAM/scratch/request budgets without measuring the heavyweight ones, and validates the artificial rustup fixture feasibility and small-client ceilings; those budgets are proposals, not owner decisions. Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1, C2 and C5 are done, C5 except its large half (R40):
 

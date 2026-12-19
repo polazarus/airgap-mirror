@@ -1,44 +1,88 @@
 # Git and Git LFS, for `agm`
 
-**Status:** skeleton. Used by phase 5 (`git`, DESIGN §8), in the MVP (decision 32). The study that fills it opens phase 5. The template is in [`README.md`](README.md).
+**Status:** studied 2026-12-19 (G1); nothing is implemented beyond the parsers of `agm-src-git`. Used by phase 5 (`git`, DESIGN §8), in the MVP (decision 32). Three questions wait for the owner (§8).
+
+Studied with `git` 2.47.3 and `git-lfs` 3.6.1 on Debian 13, against `github.com` and `gitlab.com` and a local `git http-backend`. The template is in [`README.md`](README.md).
 
 ## 1. Official references
 
 - [Protocol v2](https://git-scm.com/docs/gitprotocol-v2) and [the HTTP transport](https://git-scm.com/docs/gitprotocol-http).
-- [git-http-backend](https://git-scm.com/docs/git-http-backend), which serves offline, and [git-bundle](https://git-scm.com/docs/git-bundle), which crosses the gap.
+- [git-http-backend](https://git-scm.com/docs/git-http-backend), which serves offline; [git-bundle](https://git-scm.com/docs/git-bundle) and [the bundle format](https://git-scm.com/docs/gitformat-bundle), which cross the gap; [git-pack-objects](https://git-scm.com/docs/git-pack-objects), which writes a bundle's pack.
 - Git LFS: [the pointer specification](https://github.com/git-lfs/git-lfs/blob/main/docs/spec.md) and [the batch API](https://github.com/git-lfs/git-lfs/blob/main/docs/api/batch.md).
 
 ## 2. What upstream publishes
 
-Not yet studied. The plan is DESIGN §8: full history by `git clone --mirror`, bundles across the gap, smart HTTP offline, LFS objects found from pointer blobs and fetched through the batch API.
+All measured on 2026-12-19.
+
+**Refs** (`git ls-remote`, lines, peeled tags included in the tags):
+
+| Repository | All | Branches | Tags | Pull or merge requests | Other |
+|---|---|---|---|---|---|
+| `github.com/rust-lang/rust` | 115,354 | 10 | 334 | 114,994 | 15 |
+| `github.com/tokio-rs/tokio` | 6,080 | 82 | 419 | 5,577 | 1 |
+| `github.com/BurntSushi/ripgrep` | 1,941 | 16 | 550 | 1,374 | 0 |
+| `github.com/BurntSushi/memchr` | 291 | 9 | 96 | 185 | 0 |
+| `gitlab.com/gitlab-org/gitlab-runner` | 47,928 | 483 | 1,096 | 1,169 | 45,179 |
+
+`git clone --mirror` copies every one of them. For memchr that is 15,660 KiB and 3,134 objects, against 12,588 KiB and 1,911 for branches and tags. Pull-request refs hold commits nobody has reviewed.
+
+**Smart HTTP:** GitHub answers with and without `.git`; GitLab redirects the form without it (`301` to `….git/info/refs`). GitHub's v2 capabilities are `ls-refs=unborn`, `fetch=shallow wait-for-done filter`, `server-option`, `object-format=sha1`. It gives a commit that no ref names when asked by id, with protocol v0 too.
+
+**`raw.githubusercontent.com/<o>/<r>/<ref>/<path>`:** `<ref>` can be a branch (also one with a `/`, `ag/ai-policy`), a tag, `refs/heads/<branch>`, `HEAD`, a full commit id or a short one. A file is `200`, `text/plain; charset=utf-8`, `cache-control: max-age=300`, with a 64-hex `ETag`; a directory is `404`. GitLab's form is `/<path>/-/raw/<ref>/<file>`.
+
+**LFS:** `POST <repo>.git/info/lfs/objects/batch` works with no account on both. An unknown object is a per-object `404` inside a `200`. GitHub's `href` is a signed URL on `github-cloud.githubusercontent.com`, valid one hour (`expires_in` 3600), whose query names a key and an actor: never log or store it, as for release assets. The downloads count against the bandwidth quota of the repository's owner.
 
 ## 3. What clients fetch
 
-To study.
+Against `git http-backend` in a small CGI server:
+
+| Client action | Result |
+|---|---|
+| `git clone`, with and without `.git`, `--depth 1` | works |
+| `git fetch <url> <commit id>`, protocol v2 (git's default) | works for any object in the repository, **hidden refs' commits included** |
+| the same, protocol v0 | refused (`Server does not allow request for unadvertised object`) unless `uploadpack.allowAnySHA1InWant` is set; GitHub allows it |
+| `git clone --filter=blob:none` | the filter is ignored with a warning unless `uploadpack.allowFilter` is set |
+| `git push` | `403` |
+
+Requests are a `GET …/info/refs?service=git-upload-pack` and `POST …/git-upload-pack`; larger bodies arrive with `Content-Encoding: gzip`, and the client sends `Git-Protocol: version=2`, which the backend wants as `GIT_PROTOCOL`.
 
 ## 4. What other tools do
 
-To study.
+Not studied: the MVP serves real bare repositories through git's own backend (decision 4), so no other mirror's layout matters to it.
 
 ## 5. Consequences for `agm`
 
-To study; the plan is in DESIGN.
+- **Refs:** fetch `refs/heads/*` and `refs/tags/*`, not `--mirror` (§8, question 1).
+- **Bundle bytes are not reproducible by default.** `git bundle create` reuses the mirror's own deltas, so the same refs give other bytes from another packing (memchr: `d12d…` and, after a `repack`, `6ee9…`). A full repack with 4 threads gave other bytes on each run. The same bytes came from three packings of tokio only with **all** of: one thread, `--no-reuse-delta --no-reuse-object`, `pack.useBitmaps=false` (a bitmap changes the order of the walk), and the tips in a fixed order. They still depend on git's version. It costs 6.1 s against 0.5 s for tokio (52,914 objects), and the pack is smaller (11.0 MB against 19.4) (§8, question 2).
+- **agm writes the bundle's header itself:** `git bundle create` takes none of those options. The header is text (`# v2 git bundle`, `-<id>` per prerequisite, `<id> <ref>` per ref, an empty line) and the pack follows. `git bundle verify` and `git fetch` accept the result.
+- **A transition may need no bundle.** When refs only move to commits the base has, or are deleted, `git bundle create` refuses (`Refusing to create empty bundle`, exit 128). Such a transition lists no bundle for that repo, and protocol §7.1's "its git bundle arrived" must read "every bundle the transition lists arrived".
+- **Force-pushes work:** with the old tips as prerequisites, the bundle of a rewritten memchr branch was 31 KB, and verified against the base.
+- **`refs/agm/` hiding is tidiness, not access control.** `transfer.hideRefs` keeps the refs out of the advertisement, but protocol v2 gives a hidden commit to a client that knows its id. A commit upstream removed by force-push stays readable on the site until `keep` drops its root, as it does on GitHub. And the dumb `info/refs` file that `git update-server-info` writes **lists** the hidden refs: `http.getanyfile` must be `false` on the smart server, and a static tree must write its own `info/refs`.
+- **Server settings**, per repository, written by `agm`: `transfer.hideRefs=refs/agm`, `http.getanyfile=false`, `http.receivepack=false`, `uploadpack.allowAnySHA1InWant=true` and `uploadpack.allowFilter=true`, as GitHub does. The last one costs the server CPU.
+- **Isolation:** git runs with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0` and no hooks, so that no setting of the host changes what it writes.
+- **Checks:** `git fsck --strict` passed on memchr, tokio and the LFS sample (0.8 s, 2.3 s, 0.03 s). Old histories elsewhere may fail it, so the check that decides is connectivity (protocol §3.4).
+- **Finding LFS pointers:** list the blobs under 1 KiB, then read those. Listing memchr's took 0.03 s.
 
 ## 6. Checking against the real thing
 
-Planned:
-
-- **L1:** small real repositories and LFS pointers, from the study.
-- **L3:** `git clone`, `git fetch` and `git lfs pull` against `agm serve`, on GitHub and GitLab URLs.
+- **L1:** small repositories built by the tests with fixed names and dates, so their ids are constant; a recorded pointer file and batch answers. No network.
+- **L3 (by hand):** one small GitHub and one GitLab repository synced, carried, cloned, fetched and, with LFS, pulled against `agm serve`. `github.com/BurntSushi/memchr` (12.6 MB) suits. `github.com/Apress/repo-with-large-file-storage` has one pointer, to a 208 MB object: too big, so the LFS check needs another repository.
 
 ## 7. Watch
 
-- Git's release notes (protocol, bundle URIs, `transfer.hideRefs`); git-lfs's releases (the batch API, its transfer adapters).
+- Git's release notes (protocol, bundle URIs, `transfer.hideRefs`, changes to packing, which change bundle bytes); git-lfs's releases (the batch API, its transfer adapters).
 
 ## 8. Open points
 
-The study's questions.
+For the owner:
+
+1. **Which refs?** Proposed: branches and tags, and nothing else.
+2. **Bundle bytes:** proposed: the reproducible pack of §5, kept in the online store and recorded in the history, so that a resend never packs again. Not reproducible, but faster: reuse the mirror's packing and rely on the stored bundle alone.
+3. **What the MVP serves:** proposed: clone and fetch first, then D5; LFS, `raw.githubusercontent.com` and browsing follow as tasks of the same phase, after D5.
+
+Not measured: packing `rust-lang/rust` or another repository of that size (time and memory), which G3 does before it fixes the options; request bodies sent chunked, and clones while a root is activated (G6).
 
 ## 9. Verification log
 
+- 2026-12-19, G1 study: the measurements above, with public unauthenticated requests. No code changed.
 - 2026-12-15: the links of §1 resolve.
