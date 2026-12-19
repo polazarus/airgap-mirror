@@ -715,3 +715,107 @@ fn cargo_builds_a_git_dependency_from_a_site() {
     assert_eq!(run(&["run", "-q"]), "2");
     assert!(locked().contains(&second));
 }
+
+/// A web server over the static tree `current`, as a plain HTTP proxy, so
+/// that the names need no certificate; it logs what it answers as
+/// `web-config` has nginx log.
+fn static_server(current: PathBuf, log: PathBuf) -> SocketAddr {
+    use std::io::{BufRead as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut log = fs::File::create(log).unwrap();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+            let Some(Ok(request)) = lines.next() else {
+                continue;
+            };
+            while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+            let target = request.split(' ').nth(1).unwrap();
+            let (host, path) = target["http://".len()..].split_once('/').unwrap();
+            let path = format!("/{}", path.split('?').next().unwrap());
+            let (status, body, _) = super::serving::file_server(&current, host, &path);
+            writeln!(
+                log,
+                "{host}:443 127.0.0.1 - - [19/Dec/2026:00:00:00 +0000] \"GET {path} HTTP/1.1\" {status} {} \"-\" \"git\"",
+                body.len()
+            )
+            .unwrap();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} x\r\nContent-Type: application/octet-stream\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&body);
+        }
+    });
+    address
+}
+
+/// G7: plain files are enough for git to clone, to follow a force-push and
+/// to take a commit by id, and no ref of agm's own is listed.
+#[test]
+fn git_clones_from_the_static_tree_of_a_site() {
+    use agm_site::static_tree::{Link, write};
+    let mut setup = Setup::new("static");
+    let up = setup.up(ONE);
+    let first = git(&up, &["rev-parse", MAIN]).unwrap();
+    git(&up, &["tag", "-a", "-m", "v1", "v1", MAIN]).unwrap();
+    let lost = setup.commit(ONE, MAIN, "rewritten", &[&first]);
+    let site = setup.site("site");
+    site.apply(&setup.release());
+    let to = setup.dir.join("www");
+    write(&site.path, &to, Link::Hardlink, 2).unwrap();
+
+    let work = setup.dir.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let log = setup.dir.join("access.log");
+    let proxy = format!(
+        "http.proxy=http://{}",
+        static_server(to.join("current"), log.clone())
+    );
+    let run = |args: &[&str]| {
+        let mut all = vec!["-c", &proxy];
+        all.extend(args);
+        git(&work, &all)
+    };
+    let url = format!("http://{ONE}");
+    for (url, name) in [(url.clone(), "plain"), (format!("{url}.git"), "dotgit")] {
+        run(&["clone", "-q", &url, name]).unwrap();
+        let clone = work.join(name);
+        assert_eq!(git(&clone, &["rev-parse", "HEAD"]).unwrap(), lost);
+        assert_eq!(git(&clone, &["symbolic-ref", "HEAD"]).unwrap(), MAIN);
+        assert_eq!(git(&clone, &["rev-parse", "v1^{}"]).unwrap(), first);
+        git(&clone, &["fsck", "--strict"]).unwrap();
+    }
+    // What git says upstream, peeled tags included, is what it says here.
+    assert_eq!(
+        run(&["ls-remote", &url]).unwrap(),
+        git(&up, &["ls-remote", "."]).unwrap()
+    );
+
+    // The next release rewrites main; a new tag is followed by the fetch.
+    let second = setup.commit(ONE, MAIN, "second", &[&first]);
+    git(&up, &["tag", "-a", "-m", "v2", "v2", MAIN]).unwrap();
+    site.apply(&setup.release());
+    write(&site.path, &to, Link::Copy, 1).unwrap();
+    run(&["-C", "plain", "fetch", "-q"]).unwrap();
+    let clone = work.join("plain");
+    assert_eq!(git(&clone, &["rev-parse", "origin/main"]).unwrap(), second);
+    assert_eq!(git(&clone, &["rev-parse", "v2^{}"]).unwrap(), second);
+    run(&["init", "-q", "late"]).unwrap();
+    run(&["-C", "late", "fetch", "-q", &url, &lost]).unwrap();
+
+    // What plain files cannot do, and what is not here.
+    let error = run(&["clone", "-q", "--depth=1", &url, "shallow"]).unwrap_err();
+    assert!(error.contains("does not support shallow"), "{error}");
+    let error = run(&["ls-remote", "http://example.org/team/three"]).unwrap_err();
+    assert!(error.contains("not found"), "{error}");
+    agm_site::site::wishlist_from_log(&site.path, &log, None).unwrap();
+    assert_eq!(
+        fs::read_to_string(site.path.join("logs/wishlist.log")).unwrap(),
+        "https://example.org/team/three\n"
+    );
+}

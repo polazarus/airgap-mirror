@@ -941,7 +941,10 @@ fn index_html(ca: &agm_pki::Ca, hosts: &BTreeSet<String>, sections: &[Section]) 
                      <p>No configuration is needed: with the site CA trusted (step 1), clone \
                      and fetch these from their own URLs, with or without <code>.git</code>. \
                      Every branch and tag is here; pull requests are not, and nothing can be \
-                     pushed.</p>\n<ul>",
+                     pushed. If a shallow clone fails with <q>dumb http transport</q>, the \
+                     site is a static one: clone in full. There, cargo needs \
+                     <code>CARGO_NET_GIT_FETCH_WITH_CLI=true</code> for git dependencies.\
+                     </p>\n<ul>",
                     escape_html(repository)
                 );
                 for repo in repos {

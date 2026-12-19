@@ -72,7 +72,9 @@ print(*(s.getsockname()[1] for s in held))')
   say "serving the site"
   "$AGM_BIN" serve --store "$TMP/site" --listen "127.0.0.1:$tls" \
     --listen-http "127.0.0.1:$http" >"$TMP/serve.log" 2>&1 &
-  PIDS+=($!)
+  SERVE=$!
+  TLS_PORT=$tls
+  PIDS+=("$SERVE")
   wait_port "$tls" "$TMP/serve.log"
   cat >"$TMP/proxy.py" <<'PY'
 import socket, sys, threading
@@ -128,6 +130,27 @@ PY
   PIDS+=($!)
   wait_port "$PROXY_PORT" "$TMP/proxy.log"
   PROXY="http://127.0.0.1:$PROXY_PORT"
+}
+
+# serve_static NGINX: stop `agm serve` and put nginx over the static tree in
+# its place, behind the same proxy.
+serve_static() {
+  kill "$SERVE"
+  wait "$SERVE" 2>/dev/null || true
+  "$AGM_BIN" static --store "$TMP/site" --to "$TMP/www" >&2
+  mkdir -p "$TMP/nginx"
+  "$AGM_BIN" static web-config --nginx --store "$TMP/site" --to "$TMP/www" \
+    --certs "$TMP/nginx/certs" --access-log "$TMP/nginx/access.log" \
+    --listen "127.0.0.1:$TLS_PORT" --no-http >"$TMP/nginx/agm.conf"
+  {
+    printf 'daemon off;\npid %s/pid;\nerror_log %s/error.log;\nevents {}\nhttp {\n' "$TMP/nginx" "$TMP/nginx"
+    local kind
+    for kind in client_body proxy fastcgi uwsgi scgi; do printf '%s_temp_path %s/%s;\n' "$kind" "$TMP/nginx" "$kind"; done
+    printf 'access_log off;\ninclude %s/agm.conf;\n}\n' "$TMP/nginx"
+  } >"$TMP/nginx/nginx.conf"
+  "$1" -c "$TMP/nginx/nginx.conf" -e "$TMP/nginx/error.log" >&2 &
+  PIDS+=($!)
+  wait_port "$TLS_PORT" "$TMP/nginx/error.log"
 }
 
 # wait_port PORT LOG: until the port answers, 10 s at most.

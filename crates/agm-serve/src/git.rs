@@ -173,6 +173,25 @@ impl GitBackend {
         })
     }
 
+    /// What a `404` of a static tree for `path` says is not mirrored: the
+    /// repo for a git client's first request, nothing for a request below a
+    /// mirrored repo, which over "dumb" HTTP asks for loose objects before
+    /// packs, and otherwise the path itself.
+    #[must_use]
+    pub fn missed(&self, host: &str, path: &str) -> Option<String> {
+        match self.call("GET", host, path, Some("service=git-upload-pack")) {
+            Some(Call::Unknown(repo)) => return Some(repo),
+            Some(_) => return None,
+            None => {}
+        }
+        let inside = path.match_indices("/objects/").any(|(at, _)| {
+            let repo = path[..at].strip_suffix(".git").unwrap_or(&path[..at]);
+            self.repos
+                .contains_key(&format!("{host}{repo}").to_ascii_lowercase())
+        });
+        (!inside).then(|| path.to_string())
+    }
+
     /// The `git http-backend` process for `request` on `repo`: its refs, or
     /// its objects when `pack`.
     fn command(&self, repo: &str, pack: bool, request: &Request<Incoming>) -> Command {
@@ -483,6 +502,28 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(slots.available_permits(), 1);
+    }
+
+    #[test]
+    fn a_static_trees_404_names_the_repo_that_is_missing() {
+        let git = GitBackend::new(PathBuf::from("/git"), ["github.com/o/r".to_string()]);
+        for (path, missed) in [
+            ("/o/other.git/info/refs", Some("/o/other")),
+            ("/o/r/info/refs", None),
+            ("/o/r/objects/ab/cd", None),
+            ("/O/r.git/objects/info/http-alternates", None),
+            ("/o/other/objects/ab/cd", Some("/o/other/objects/ab/cd")),
+            (
+                "/o/r/releases/download/1/x",
+                Some("/o/r/releases/download/1/x"),
+            ),
+        ] {
+            assert_eq!(git.missed("github.com", path).as_deref(), missed, "{path}");
+        }
+        assert_eq!(
+            git.missed("other.org", "/a/info/refs").as_deref(),
+            Some("/a/info/refs")
+        );
     }
 
     #[test]

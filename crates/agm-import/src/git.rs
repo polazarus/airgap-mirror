@@ -38,6 +38,16 @@ const KEPT_PREFIX: &str = "refs/agm/kept/";
 /// What follows a repo's name in the path of its ref list (protocol §3.4).
 const REFS_SUFFIX: &str = ".git/.agm-refs";
 
+/// One file of a repository that a plain web server serves to git clients
+/// ("dumb" HTTP).
+#[derive(Debug)]
+pub enum StaticFile {
+    /// Made from the snapshot.
+    Bytes(Vec<u8>),
+    /// A pack or its index, in the bare repository.
+    Path(PathBuf),
+}
+
 /// The ref lists of one git snapshot, by repo.
 type Snapshot = BTreeMap<String, Refs>;
 
@@ -388,6 +398,98 @@ impl ImportStore {
                 .map_err(|message| self.damaged(repo, &message))?;
         }
         Ok(())
+    }
+
+    /// The files that let a plain web server answer git clients for the
+    /// snapshot `root`, by repo and then by path below the repo's URL;
+    /// empty when it is not a git one.
+    ///
+    /// The refs are those of the snapshot, so `refs/agm/` is not among
+    /// them, as it is in the list `git update-server-info` writes. The
+    /// packs hold every kept root's objects.
+    ///
+    /// # Errors
+    /// Returns an error when the snapshot or a repository cannot be read,
+    /// or git fails.
+    pub fn static_git(
+        &self,
+        root: &Hash,
+    ) -> Result<BTreeMap<String, BTreeMap<String, StaticFile>>, Error> {
+        let mut found = BTreeMap::new();
+        for (repo, refs) in self.snapshot_refs(root)?.unwrap_or_default() {
+            let mut files = BTreeMap::new();
+            let mut packs = String::new();
+            let dir = self.git_repository(&repo).join("objects/pack");
+            let mut paths = Vec::new();
+            match std::fs::read_dir(&dir) {
+                Ok(entries) => {
+                    for entry in entries {
+                        paths.push(entry?.path());
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            paths.sort();
+            for index in paths {
+                if index.extension().is_none_or(|extension| extension != "idx") {
+                    continue;
+                }
+                let Some(name) = index.file_stem().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                let _ = writeln!(packs, "P {name}.pack");
+                let pack = index.with_extension("pack");
+                for (extension, path) in [("pack", pack), ("idx", index.clone())] {
+                    files.insert(
+                        format!("objects/pack/{name}.{extension}"),
+                        StaticFile::Path(path),
+                    );
+                }
+            }
+            if packs.is_empty() && !refs.refs.is_empty() {
+                return Err(self.damaged(&repo, "it has no pack; run `agm verify`"));
+            }
+            packs.push('\n');
+            let list = self.info_refs(&repo, &refs)?;
+            let head = refs.head.as_deref().unwrap_or("refs/heads/main");
+            for (path, text) in [
+                ("HEAD", format!("ref: {head}\n")),
+                ("info/refs", list),
+                ("objects/info/packs", packs),
+            ] {
+                files.insert(path.to_string(), StaticFile::Bytes(text.into_bytes()));
+            }
+            found.insert(repo, files);
+        }
+        Ok(found)
+    }
+
+    /// The `info/refs` of `refs`: each ref, and what an annotated tag
+    /// points at, without which a fetch does not follow tags.
+    fn info_refs(&self, repo: &str, refs: &Refs) -> Result<String, Error> {
+        if refs.refs.is_empty() {
+            return Ok(String::new());
+        }
+        let mut ask = String::new();
+        for (id, _) in &refs.refs {
+            let _ = writeln!(ask, "{id}^{{}}");
+        }
+        let mut peel = self.git(repo);
+        peel.args(["cat-file", "--batch-check=%(objectname)"]);
+        let peeled = self.must(repo, peel, ask.as_bytes())?;
+        let peeled: Vec<&str> = peeled.lines().collect();
+        if peeled.len() != refs.refs.len() || peeled.iter().any(|line| line.contains(' ')) {
+            return Err(self.damaged(repo, "an object of a ref is missing; run `agm verify`"));
+        }
+        let mut text = String::new();
+        for ((id, name), peeled) in refs.refs.iter().zip(peeled) {
+            let _ = writeln!(text, "{id}\t{name}");
+            if id != peeled {
+                let _ = writeln!(text, "{peeled}\t{name}^{{}}");
+            }
+        }
+        Ok(text)
     }
 
     /// What is wrong with the bare repositories, one line each: an object

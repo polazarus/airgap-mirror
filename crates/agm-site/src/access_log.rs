@@ -145,14 +145,14 @@ impl Read {
 
 /// Read the log `reader` and pass each miss to `wish`, as `agm serve`
 /// passes its own; `wish` applies the mirrored-host filter and says
-/// whether it recorded the miss.
+/// whether it recorded the miss, or `None` when nothing is missing.
 ///
 /// # Errors
 /// Returns the message for stderr when the log cannot be read.
 pub(crate) fn read(
     reader: impl std::io::BufRead,
     host: Option<&str>,
-    wish: &dyn Fn(&str, &str) -> bool,
+    wish: &dyn Fn(&str, &str) -> Option<bool>,
 ) -> Result<Read, String> {
     let mut read = Read::default();
     let host = host.map(str::to_ascii_lowercase);
@@ -177,10 +177,10 @@ pub(crate) fn read(
             read.hostless += 1;
             continue;
         };
-        if wish(name, &entry.path) {
-            read.recorded += 1;
-        } else {
-            read.foreign += 1;
+        match wish(name, &entry.path) {
+            Some(true) => read.recorded += 1,
+            Some(false) => read.foreign += 1,
+            None => {}
         }
     }
     Ok(read)
@@ -265,6 +265,7 @@ mod tests {
 h.test:443 1.2.3.4 - - [t] \"GET /hit HTTP/1.1\" 200 5
 h.test:443 1.2.3.4 - - [t] \"GET /miss?q HTTP/1.1\" 404 0
 h.test:443 1.2.3.4 - - [t] \"POST /miss HTTP/1.1\" 404 0
+h.test:443 1.2.3.4 - - [t] \"GET /nothing HTTP/1.1\" 404 0
 h.test:443 1.2.3.4 - - [t] \"GET /hole HTTP/1.1\" 410 0
 other.test 1.2.3.4 - - [t] \"HEAD /x HTTP/1.1\" 404 0
 1.2.3.4 - - [t] \"GET /no-host HTTP/1.1\" 404 0
@@ -273,7 +274,7 @@ garbage
         let wishes = RefCell::new(Vec::new());
         let wish = |host: &str, path: &str| {
             wishes.borrow_mut().push(format!("{host}{path}"));
-            host != "other.test"
+            (path != "/nothing").then_some(host != "other.test")
         };
         let result = read(log.as_bytes(), None, &wish).unwrap();
         assert_eq!(
@@ -284,11 +285,14 @@ garbage
                 result.hostless,
                 result.unreadable
             ),
-            (7, 1, 1, 1, 1)
+            (8, 1, 1, 1, 1)
         );
-        assert_eq!(wishes.borrow().as_slice(), ["h.test/miss", "other.test/x"]);
+        assert_eq!(
+            wishes.borrow().as_slice(),
+            ["h.test/miss", "h.test/nothing", "other.test/x"]
+        );
         assert!(
-            result.summary().contains("line 7: no [time]"),
+            result.summary().contains("line 8: no [time]"),
             "{}",
             result.summary()
         );

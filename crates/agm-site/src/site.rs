@@ -289,14 +289,19 @@ fn wishlist_from_log_text(
         .map_err(|error| error.to_string())?
         .into_iter()
         .collect();
-    drop(site);
     let log = FileLog::open(store_dir, hosts.iter().cloned().collect(), true)?;
     let reader = fs::File::open(file)
         .map(std::io::BufReader::new)
         .map_err(|error| format!("{}: {error}", file.display()))?;
     crate::access_log::read(reader, host, &|host: &str, path: &str| {
-        log.wish(host, path);
-        hosts.contains(host)
+        // Over dumb HTTP a git client asks for files that a repository may
+        // lack, and one that is not mirrored is named by its URL.
+        let missed = match agm_serve::Lookup::git(&site) {
+            Some(git) => git.missed(host, path)?,
+            None => path.to_string(),
+        };
+        log.wish(host, &missed);
+        Some(hosts.contains(host))
     })
 }
 
