@@ -151,6 +151,31 @@ impl Refs {
     }
 }
 
+/// The most bytes of a git repo's name.
+const MAX_REPO: usize = 200;
+
+/// Whether `text` names a git repo, `<host>/<path>` without scheme and
+/// without `.git`, as a bare repository's directory and a snapshot's path
+/// carry it (protocol §3.4).
+#[must_use]
+pub fn is_repo(text: &str) -> bool {
+    let segment = |part: &str| {
+        !part.is_empty()
+            && !matches!(part, "." | "..")
+            && !part.starts_with(".agm-")
+            && part.strip_suffix(".git").is_none()
+            && part.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'+' | b'~')
+            })
+    };
+    text.len() <= MAX_REPO
+        && text.split_once('/').is_some_and(|(host, path)| {
+            crate::url::is_plain_host(host)
+                && host.split('.').all(|label| !label.is_empty())
+                && path.split('/').all(segment)
+        })
+}
+
 /// Whether `text` is a git object id: 40 or 64 lowercase hex characters.
 #[must_use]
 fn is_object_id(text: &str) -> bool {

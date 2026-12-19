@@ -19,6 +19,7 @@ agm-src-apt = { path = "../agm-src-apt" }
 agm-src-cargo = { path = "../agm-src-cargo" }
 agm-src-http = { path = "../agm-src-http" }
 agm-src-ghrel = { path = "../agm-src-ghrel" }
+agm-src-git = { path = "../agm-src-git" }
 agm-src-rustup = { path = "../agm-src-rustup" }
 # The apt archive keyring (B4).
 agm-sign = { path = "../agm-sign" }

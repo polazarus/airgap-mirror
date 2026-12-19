@@ -10,6 +10,8 @@
 //! Blobs named by a fetch index can be re-fetched for the kinds whose plans
 //! use that index. Rustup instead repairs only from its authoritative
 //! selection's exact URL, hash, and size, never from a newer index generation.
+//! The bare git repositories are checked too, pack by pack and for every
+//! object the histories and selections need, and reported.
 //! Other damaged blobs and tree nodes are reported for backup restoration.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -180,6 +182,7 @@ pub fn verify(online: &Online, engine: &Engine<impl Fetcher>) -> Result<ScrubRep
         }
     }
     report.problems.extend(size_mismatches.into_values());
+    report.problems.extend(crate::git_bundle::check(online)?);
     Ok(report)
 }
 

@@ -10,13 +10,16 @@
 //! - the bodies the fetch indexes name for kinds whose plans use them, every
 //!   leaf and online input of each authoritative rustup selection, and the
 //!   name and popularity lists of each cargo upstream;
+//! - the ref lists the `git` selections name, and the git bundles the
+//!   recorded transitions list, for a resend;
 //! - the root and tree nodes of a snapshot that left its history, for
 //!   `metadata_retention` after its creation, because recovery (protocol
 //!   §4.5) checks hashes against them.
 //!
 //! A snapshot older than `retention` otherwise leaves its history, with
 //! the transition records that name it, and goes into `retired.json`.
-//! Everything else is removed. A root or node that cannot be read leaves
+//! Everything else is removed, and then what no git snapshot or selection
+//! needs in the bare repositories ([`crate::git_bundle`]). A root or node that cannot be read leaves
 //! the reachable set unknown, so nothing is removed then.
 
 use std::collections::BTreeSet;
@@ -54,7 +57,10 @@ pub struct GcReport {
 pub fn gc(online: &Online, now: Timestamp) -> Result<GcReport, Error> {
     let mut report = GcReport::default();
     let retired = retain(online, now, &mut report)?;
-    let marked = mark(online, &retired)?;
+    let mut marked = mark(online, &retired)?;
+    // The git objects behind the ref lists just marked (DESIGN §8.1).
+    let git = crate::git_bundle::needed(online)?;
+    marked.extend(&git.bundles);
     // One transaction for the sweep, not a commit per blob (check C5).
     let mut txn = online.store.begin_write()?;
     for hash in online.store.list()? {
@@ -68,6 +74,8 @@ pub fn gc(online: &Online, now: Timestamp) -> Result<GcReport, Error> {
         report.bytes_freed += size;
     }
     txn.commit()?;
+    crate::git_bundle::forget_packed(online)?;
+    crate::git_bundle::collect(online, &git)?;
     Ok(report)
 }
 

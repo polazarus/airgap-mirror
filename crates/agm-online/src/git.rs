@@ -13,14 +13,16 @@
 //! `git` sees none of the host's configuration ([`command`]): what it
 //! writes depends on upstream and on its version.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use agm_core::build::SnapshotFile;
 use agm_core::cjson;
 use agm_core::refs::Refs;
+use agm_core::root::{Kind, View};
 use agm_core::store::Hash;
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +30,7 @@ use crate::config::GitRepository;
 use crate::dir::Online;
 use crate::error::Error;
 use crate::kind::{Local, Missing, UpstreamSync};
-use crate::release::Built;
+use crate::release::{Built, Planned};
 use crate::sync::{Fetch, SyncReport};
 
 /// The format tag of [`Selection`].
@@ -71,9 +73,15 @@ pub(crate) struct SelectedRepo {
 }
 
 impl Selection {
-    /// The repos of the group.
-    pub(crate) fn repos(&self) -> &[SelectedRepo] {
-        &self.repos
+    /// The ref list of each repo of the group.
+    ///
+    /// # Errors
+    /// Returns an error when one is not in the store.
+    pub(crate) fn refs(&self, online: &Online) -> Result<BTreeMap<String, Refs>, Error> {
+        self.repos
+            .iter()
+            .map(|repo| Ok((repo.repo.clone(), read_refs(online, &repo.refs)?)))
+            .collect()
     }
 }
 
@@ -128,7 +136,7 @@ pub(crate) fn repo_dir(online: &Online, repo: &str) -> PathBuf {
 
 /// A `git` command that reads no configuration but the repository's own
 /// and what is given here, and asks nobody anything.
-fn command(online: &Online) -> Command {
+pub(crate) fn command(online: &Online) -> Command {
     let mut command = Command::new("git");
     for (name, _) in std::env::vars_os() {
         // `GIT_DIR`, `GIT_CONFIG_PARAMETERS` and the rest would change what
@@ -155,6 +163,8 @@ fn command(online: &Online) -> Command {
         // Objects older selections name have no ref: nothing may prune them.
         ("gc.auto", "0"),
         ("maintenance.auto", "false"),
+        // Every fetch leaves a pack, which `verify --online` can check.
+        ("fetch.unpackLimit", "1"),
         // A transfer under 1 kB/s for a minute is dead.
         ("http.lowSpeedLimit", "1000"),
         ("http.lowSpeedTime", "60"),
@@ -169,23 +179,45 @@ fn command(online: &Online) -> Command {
     command
 }
 
-/// Run `command`, its output bounded: its standard output, at most `limit`
-/// bytes of it, or why git failed.
+/// [`run_with`] without input.
+fn run(command: Command, limit: u64) -> Result<Result<Vec<u8>, String>, Error> {
+    run_with(command, &[], Out::Read(limit))
+}
+
+/// Where the standard output of a `git` command goes.
+pub(crate) enum Out {
+    /// Back to the caller, at most this many bytes.
+    Read(u64),
+    /// To the end of this file.
+    File(fs::File),
+}
+
+/// Run `command` with `input` on its standard input: its standard output,
+/// empty when that goes to a file, or why git failed.
 ///
 /// # Errors
 /// Returns [`Error::Io`] when git cannot be run at all, or says that this
 /// machine's disk failed it.
-fn run(mut command: Command, limit: u64) -> Result<Result<Vec<u8>, String>, Error> {
+pub(crate) fn run_with(
+    mut command: Command,
+    input: &[u8],
+    out: Out,
+) -> Result<Result<Vec<u8>, String>, Error> {
     let io = |error| Error::io("running git, which `git` repositories need", error);
+    let (stdout, limit) = match out {
+        Out::Read(limit) => (Stdio::piped(), limit),
+        Out::File(file) => (Stdio::from(file), 0),
+    };
     let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdin(Stdio::piped())
+        .stdout(stdout)
         .stderr(Stdio::piped())
         .spawn()
         .map_err(io)?;
-    let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+    let (Some(mut stdin), Some(mut stderr)) = (child.stdin.take(), child.stderr.take()) else {
         return Err(io(std::io::Error::other("no pipe")));
     };
+    let stdout = child.stdout.take();
     let mut output = Vec::new();
     let (read, message) = std::thread::scope(|scope| {
         let message = scope.spawn(move || {
@@ -198,9 +230,15 @@ fn run(mut command: Command, limit: u64) -> Result<Result<Vec<u8>, String>, Erro
             let _ = std::io::copy(&mut stderr, &mut std::io::sink());
             kept
         });
-        let read = stdout.by_ref().take(limit + 1).read_to_end(&mut output);
+        scope.spawn(move || {
+            // A git that stops early closes the pipe, and its exit status
+            // says why.
+            let _ = std::io::Write::write_all(&mut stdin, input);
+        });
         // Past the limit, git gets a closed pipe and stops.
-        drop(stdout);
+        let read = stdout.map_or(Ok(0), |stdout| {
+            stdout.take(limit + 1).read_to_end(&mut output)
+        });
         (read, message.join().unwrap_or_default())
     });
     let status = child.wait().map_err(io)?;
@@ -466,12 +504,87 @@ impl UpstreamSync for Adapter<'_> {
         report.failed.extend(self.failed);
     }
 
-    fn plan(&self, _: &Online, _: &str) -> Result<Built, Error> {
-        Ok(Built::Skip(format!(
-            "{}: synced only: git snapshots are not planned yet (phase 5)",
-            self.repository.id
-        )))
+    fn plan(&self, online: &Online, _: &str) -> Result<Built, Error> {
+        plan(online, &self.repository.id)
     }
+}
+
+/// Plan a `git` repository from its selection: one `.agm-refs` per repo
+/// (protocol §3.4).
+fn plan(online: &Online, id: &str) -> Result<Built, Error> {
+    let Some(selection) = read_selection(online, id)? else {
+        return Ok(Built::Skip(format!(
+            "{id}: nothing synced yet; run `agm sync`"
+        )));
+    };
+    let mut files = Vec::new();
+    for repo in &selection.repos {
+        if online.store.size(&repo.refs)? != Some(repo.size) {
+            return Err(Error::plan(
+                id,
+                format!(
+                    "the refs of {} are not in the store; run `agm sync`",
+                    repo.repo
+                ),
+            ));
+        }
+        files.push(SnapshotFile {
+            path: refs_path(&repo.repo),
+            hash: repo.refs,
+            size: repo.size,
+        });
+    }
+    let text = cjson::to_string(&selection.repos).map_err(|error| Error::plan(id, error))?;
+    Ok(Built::Go(Planned {
+        files,
+        upstream_point: format!("git {}", Hash::of(text.as_bytes())),
+        note: format!(" ({} repos)", selection.repos.len()),
+        kind: Kind::Git,
+        view: Some(View {
+            upstream: id.to_string(),
+            suites: Vec::new(),
+            repositories: selection.repos.into_iter().map(|repo| repo.repo).collect(),
+        }),
+        instead: None,
+        recorded: None,
+    }))
+}
+
+/// The served path of the ref list of `repo`.
+fn refs_path(repo: &str) -> String {
+    format!("{repo}{REFS_SUFFIX}")
+}
+
+/// What follows a repo's name in the path of its ref list (protocol §3.4).
+const REFS_SUFFIX: &str = ".git/.agm-refs";
+
+/// The ref lists of the git snapshot `root`, by repo.
+///
+/// # Errors
+/// Returns an error when the snapshot or a ref list cannot be read.
+pub(crate) fn snapshot_refs(online: &Online, root: Hash) -> Result<BTreeMap<String, Refs>, Error> {
+    let damaged = |message: String| Error::state(format!("the git snapshot {root}"), message);
+    let leaves =
+        agm_export::leaves(&online.store, root).map_err(|error| damaged(error.to_string()))?;
+    let mut refs = BTreeMap::new();
+    for (path, hash, _) in leaves {
+        if let Some(repo) = path.strip_suffix(REFS_SUFFIX) {
+            refs.insert(repo.to_string(), read_refs(online, &hash)?);
+        }
+    }
+    Ok(refs)
+}
+
+/// The ref list in the blob `hash`.
+fn read_refs(online: &Online, hash: &Hash) -> Result<Refs, Error> {
+    let damaged =
+        |message: &dyn std::fmt::Display| Error::state(format!("the refs {hash}"), message);
+    let bytes = online
+        .store
+        .get(hash)?
+        .ok_or_else(|| damaged(&"not in the store"))?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| damaged(&error))?;
+    Refs::from_text(text).map_err(|error| damaged(&error))
 }
 
 /// The blobs the selections of the configured `git` repositories name.
@@ -484,14 +597,14 @@ pub(crate) fn selected_blobs(online: &Online) -> Result<BTreeSet<Hash>, Error> {
         if let Some(git) = repository.git()
             && let Some(selection) = read_selection(online, &git.id)?
         {
-            blobs.extend(selection.repos().iter().map(|repo| repo.refs));
+            blobs.extend(selection.repos.iter().map(|repo| repo.refs));
         }
     }
     Ok(blobs)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use agm_testutil::TestDir;
 
     use super::*;
@@ -514,16 +627,16 @@ mod tests {
 
     /// Upstream repositories in a directory, which git reaches for
     /// `https://`, and an online directory that mirrors two of them.
-    struct Setup {
-        dir: TestDir,
-        online: Online,
+    pub(crate) struct Setup {
+        pub(crate) dir: TestDir,
+        pub(crate) online: Online,
     }
 
-    const ONE: &str = "example.org/team/one";
-    const TWO: &str = "example.org/team/two";
+    pub(crate) const ONE: &str = "example.org/team/one";
+    pub(crate) const TWO: &str = "example.org/team/two";
 
     impl Setup {
-        fn new(tag: &str) -> Self {
+        pub(crate) fn new(tag: &str) -> Self {
             let dir = TestDir::new(&format!("online-git-{tag}"));
             let root = dir.join("online");
             fs::create_dir_all(&root).unwrap();
@@ -551,12 +664,12 @@ mod tests {
             setup
         }
 
-        fn upstream(&self, repo: &str) -> PathBuf {
+        pub(crate) fn upstream(&self, repo: &str) -> PathBuf {
             self.dir.join("up").join(format!("{repo}.git"))
         }
 
         /// Run git in the upstream `repo`, with fixed names and dates.
-        fn git(&self, repo: &str, args: &[&str]) -> String {
+        pub(crate) fn git(&self, repo: &str, args: &[&str]) -> String {
             let mut command = command(&self.online);
             for who in ["AUTHOR", "COMMITTER"] {
                 command
@@ -569,15 +682,37 @@ mod tests {
             String::from_utf8(output).unwrap().trim().to_string()
         }
 
+        /// Point `name` at a new commit on `parents` whose one file holds
+        /// `text`.
+        pub(crate) fn write(&self, repo: &str, name: &str, text: &str, parents: &[&str]) -> String {
+            let file = self.dir.join("blob");
+            fs::write(&file, text).unwrap();
+            let blob = self.git(repo, &["hash-object", "-w", &file.display().to_string()]);
+            let mut tree = command(&self.online);
+            tree.arg("-C").arg(self.upstream(repo)).arg("mktree");
+            let line = format!("100644 blob {blob}\tfile\n");
+            let tree = run_with(tree, line.as_bytes(), Out::Read(1 << 10))
+                .unwrap()
+                .unwrap();
+            let tree = String::from_utf8(tree).unwrap();
+            let mut args = vec!["commit-tree", tree.trim(), "-m", "write"];
+            for parent in parents {
+                args.extend(["-p", parent]);
+            }
+            let id = self.git(repo, &args);
+            self.git(repo, &["update-ref", name, &id]);
+            id
+        }
+
         /// Point `name` at a new commit without parent.
-        fn commit(&self, repo: &str, name: &str, message: &str) -> String {
+        pub(crate) fn commit(&self, repo: &str, name: &str, message: &str) -> String {
             let tree = self.git(repo, &["hash-object", "-w", "-t", "tree", "/dev/null"]);
             let id = self.git(repo, &["commit-tree", &tree, "-m", message]);
             self.git(repo, &["update-ref", name, &id]);
             id
         }
 
-        fn sync(&self) -> Result<SyncReport, Error> {
+        pub(crate) fn sync(&self) -> Result<SyncReport, Error> {
             let engine = agm_fetch::Engine::new(&NoFetch).unwrap();
             let now = "2026-12-19T00:00:00Z".parse().unwrap();
             sync_within(&self.online, now, &engine, |_| Ok(u64::MAX))
@@ -586,14 +721,14 @@ mod tests {
         /// The `.agm-refs` text the selection names for `repo`.
         fn refs(&self, repo: &str) -> String {
             let selection = read_selection(&self.online, "g").unwrap().unwrap();
-            let selected = selection.repos().iter().find(|s| s.repo == repo).unwrap();
+            let selected = selection.repos.iter().find(|s| s.repo == repo).unwrap();
             let bytes = self.online.store.get(&selected.refs).unwrap().unwrap();
             assert_eq!(bytes.len() as u64, selected.size);
             String::from_utf8(bytes).unwrap()
         }
 
         /// Whether the bare repository of `repo` has `id`.
-        fn has(&self, repo: &str, id: &str) -> bool {
+        pub(crate) fn has(&self, repo: &str, id: &str) -> bool {
             let mut cat = command(&self.online);
             cat.arg("--git-dir")
                 .arg(repo_dir(&self.online, repo))
@@ -624,8 +759,8 @@ mod tests {
         assert_eq!((report.fetched, report.unchanged), (0, 2));
         assert_eq!(fs::read(&path).unwrap(), first);
         let selection = read_selection(&setup.online, "g").unwrap().unwrap();
-        let hashes: Vec<String> = selection.repos().iter().map(|r| r.refs.to_hex()).collect();
-        let sizes: Vec<u64> = selection.repos().iter().map(|r| r.size).collect();
+        let hashes: Vec<String> = selection.repos.iter().map(|r| r.refs.to_hex()).collect();
+        let sizes: Vec<u64> = selection.repos.iter().map(|r| r.size).collect();
         assert_eq!(
             String::from_utf8(first).unwrap().trim_end(),
             format!(

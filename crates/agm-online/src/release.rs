@@ -246,7 +246,7 @@ fn same_tree(online: &Online, latest: Option<&Snapshot>, root: Hash) -> Result<b
 }
 
 /// The root document `root`.
-fn root_of(online: &Online, root: Hash) -> Result<Root, Error> {
+pub(crate) fn root_of(online: &Online, root: Hash) -> Result<Root, Error> {
     let bytes = online
         .store
         .get(&root)?
@@ -542,8 +542,12 @@ fn transition(
                 .map_err(|error| Error::Export(format!("{id}: {error}")))?,
         );
     }
-    let files = carried_files(&online.store, &keep, &bases, &own)
+    let mut files = carried_files(&online.store, &keep, &bases, &own)
         .map_err(|error| Error::Export(format!("{id}: {error}")))?;
+    if root_of(online, snapshot.root)?.kind == Kind::Git {
+        files.extend(crate::git_bundle::bundles(online, &keep, &bases)?);
+        files.sort_by(|left, right| left.path.cmp(&right.path));
+    }
     declared.extend(own);
     Ok(Transition {
         repository: id.to_string(),

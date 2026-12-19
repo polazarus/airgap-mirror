@@ -1,6 +1,6 @@
 # Git and Git LFS, for `agm`
 
-**Status:** studied 2026-12-19 (G1); `agm sync` is implemented (G2); planning, carrying and serving are not. Used by phase 5 (`git`, DESIGN §8), in the MVP (decision 32). Decisions 56–58 answer the study's questions.
+**Status:** studied 2026-12-19 (G1); `agm sync` (G2), planning and the bundles of an export (G3) are implemented; importing and serving are not. Used by phase 5 (`git`, DESIGN §8), in the MVP (decision 32). Decisions 56–58 answer the study's questions.
 
 Studied with `git` 2.47.3 and `git-lfs` 3.6.1 on Debian 13, against `github.com` and `gitlab.com` and a local `git http-backend`. The template is in [`README.md`](README.md).
 
@@ -54,8 +54,18 @@ Not studied: the MVP serves real bare repositories through git's own backend (de
 
 - **Refs:** fetch `refs/heads/*` and `refs/tags/*`, not `--mirror` (decision 56).
 - **Bundle bytes are not reproducible by default.** `git bundle create` reuses the mirror's own deltas, so the same refs give other bytes from another packing (memchr: `d12d…` and, after a `repack`, `6ee9…`). A full repack with 4 threads gave other bytes on each run. The same bytes came from three packings of tokio only with **all** of: one thread, `--no-reuse-delta --no-reuse-object`, `pack.useBitmaps=false` (a bitmap changes the order of the walk), and the tips in a fixed order. They still depend on git's version. It costs 6.1 s against 0.5 s for tokio (52,914 objects), and the pack is smaller (11.0 MB against 19.4) (decision 57).
+- **Cost of packing this way** (2026-12-19, git 2.47.3, 4 cores, 7.6 GB of memory; every branch and tag, by hand with the options of protocol §5.3). "Reused" is the same pack with the mirror's deltas, for comparison:
+
+  | Repository | Objects | Fetch | Reused | Reproducible | Peak memory | Size, reused → reproducible |
+  |---|---|---|---|---|---|---|
+  | `github.com/git/git` | 426,732 | 34.5 s | 10.5 s | 149.4 s | 685 MiB | 331 MB → 146 MB |
+  | `github.com/rust-lang/rust` | 3,654,672 | 176.3 s | 65.9 s | 933.9 s | 2,550 MiB | 1,111 MB → 819 MB |
+
+  The `rust-lang/rust` run shared the machine with builds and tests, so its times are upper bounds.
+  An increment is cheap: the last 200 merges of `git/git` took 2.7 s and 130 MiB, for 1.3 MB, and those of `rust-lang/rust` 17.2 s and 661 MiB, for 14 MB. The `git/git` increment packed from a second mirror, repacked with other depth and window and with a bitmap and a commit graph, had the same bytes, `--thin` included.
 - **agm writes the bundle's header itself:** `git bundle create` takes none of those options. The header is text (`# v2 git bundle`, `-<id>` per prerequisite, `<id> <ref>` per ref, an empty line) and the pack follows. `git bundle verify` and `git fetch` accept the result.
-- **A transition may need no bundle.** When refs only move to commits the base has, or are deleted, `git bundle create` refuses (`Refusing to create empty bundle`, exit 128). Such a transition lists no bundle for that repo, and protocol §7.1's "its git bundle arrived" must read "every bundle the transition lists arrived".
+- **A transition may need no bundle.** When refs only move to commits the base has, or are deleted, `git bundle create` refuses (`Refusing to create empty bundle`, exit 128). Such a transition lists no bundle for that repo, and protocol §7.1 asks for every bundle the transition lists, not for one.
+- **A prerequisite is a commit every base reaches, not one every base names** (G3). `main` moves between two releases, so with two allowed bases no ref of `main` is named by both, and the bundle would carry the whole history again.
 - **Force-pushes work:** with the old tips as prerequisites, the bundle of a rewritten memchr branch was 31 KB, and verified against the base.
 - **`refs/agm/` hiding is tidiness, not access control.** `transfer.hideRefs` keeps the refs out of the advertisement, but protocol v2 gives a hidden commit to a client that knows its id. A commit upstream removed by force-push stays readable on the site until `keep` drops its root, as it does on GitHub. And the dumb `info/refs` file that `git update-server-info` writes **lists** the hidden refs: `http.getanyfile` must be `false` on the smart server, and a static tree must write its own `info/refs`.
 - **Server settings**, per repository, written by `agm`: `transfer.hideRefs=refs/agm`, `http.getanyfile=false`, `http.receivepack=false`, `uploadpack.allowAnySHA1InWant=true` and `uploadpack.allowFilter=true`, as GitHub does. The last one costs the server CPU.
@@ -77,10 +87,11 @@ Not studied: the MVP serves real bare repositories through git's own backend (de
 
 The study's questions are decided: branches and tags only (56), reproducible bundles that are kept (57), clone and fetch before D5, the rest after (58).
 
-Not measured: packing `rust-lang/rust` or another repository of that size (time and memory), which G3 does before it fixes the options; request bodies sent chunked, and clones while a root is activated (G6).
+Not measured: request bodies sent chunked, and clones while a root is activated (G6).
 
 ## 9. Verification log
 
+- 2026-12-19, G3: sync, plan, seed export, `verify --online` and `gc --online` of `github.com/BurntSushi/memchr` and `github.com/rust-lang/.github` with the real binary; two exports were byte-identical, the first in 4.6 s and the second in 0.3 s, without packing. The packing costs of §5.
 - 2026-12-19, G2: `agm sync` of `github.com/BurntSushi/memchr` and `gitlab.com/gitlab-org/cli`, 7.4 s, and 1.4 s again with nothing to fetch. For a repository it does not show, GitHub asks for an account rather than answer `404`, so git says `could not read Username`.
 - 2026-12-19, G1 study: the measurements above, with public unauthenticated requests. No code changed.
 - 2026-12-15: the links of §1 resolve.

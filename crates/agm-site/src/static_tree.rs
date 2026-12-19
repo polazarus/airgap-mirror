@@ -838,7 +838,7 @@ mod tests {
                 tree,
                 files: 0,
                 bytes: 0,
-                view: (kind == Kind::GithubRelease).then(|| agm_core::root::View {
+                view: kind.names_repositories().then(|| agm_core::root::View {
                     upstream: "r".to_string(),
                     suites: Vec::new(),
                     repositories: vec!["o/r".to_string()],

@@ -14,6 +14,7 @@ pub mod dir;
 mod error;
 pub mod gc;
 mod git;
+mod git_bundle;
 mod github_release;
 mod glob;
 mod http;

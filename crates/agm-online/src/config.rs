@@ -1586,26 +1586,6 @@ fn http(id: &str, table: toml::Table) -> Result<HttpRepository, String> {
     })
 }
 
-/// Whether `repo` is `<host>/<path>`, as a bare repository's directory and
-/// a snapshot's path can carry it (protocol §3.4).
-fn is_git_repo(repo: &str) -> bool {
-    let segment = |part: &str| {
-        !part.is_empty()
-            && !matches!(part, "." | "..")
-            && !part.starts_with(".agm-")
-            && part.strip_suffix(".git").is_none()
-            && part.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'+' | b'~')
-            })
-    };
-    repo.len() <= 200
-        && repo.split_once('/').is_some_and(|(host, path)| {
-            agm_core::url::is_plain_host(host)
-                && host.split('.').all(|label| !label.is_empty())
-                && path.split('/').all(segment)
-        })
-}
-
 /// Parse a `git` repository (G2).
 fn git(id: &str, table: toml::Table) -> Result<GitRepository, String> {
     let fields: GitFields = toml::Value::Table(table)
@@ -1619,7 +1599,7 @@ fn git(id: &str, table: toml::Table) -> Result<GitRepository, String> {
     // The forges ignore case, and so would a case-insensitive disk.
     let mut seen = BTreeSet::new();
     for repo in &fields.repos {
-        if !is_git_repo(repo) {
+        if !agm_core::refs::is_repo(repo) {
             return Err(format!(
                 "repository {id}: {repo:?} is not a git repo: write `github.com/owner/name`, \
                  without `https://` and without `.git`"

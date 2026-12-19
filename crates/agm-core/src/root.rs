@@ -48,6 +48,13 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Whether a root of this kind lists in `repositories` what it serves,
+    /// and overlaps another by it (protocol §3.1).
+    #[must_use]
+    pub fn names_repositories(self) -> bool {
+        matches!(self, Self::Git | Self::GithubRelease)
+    }
+
     /// The name used in the document.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -115,7 +122,8 @@ pub struct View {
     /// `dists/<suite>` directory, sorted and unique; empty for other kinds.
     pub suites: Vec<String>,
     /// For `github-release`, the sorted `owner/repository` names whose
-    /// paths this root serves; empty for other kinds (F2, protocol §3.1).
+    /// paths this root serves (F2); for `git`, its sorted repos,
+    /// `<host>/<path>` (G3); empty for other kinds (protocol §3.1).
     pub repositories: Vec<String>,
 }
 
@@ -247,7 +255,7 @@ impl serde::Serialize for Root {
             if self.kind == Kind::Apt {
                 out.serialize_field("suites", &view.suites)?;
             }
-            if self.kind == Kind::GithubRelease {
+            if self.kind.names_repositories() {
                 out.serialize_field("repositories", &view.repositories)?;
             }
         }
@@ -345,11 +353,11 @@ impl Root {
                 Some(suites) => suites,
             };
             let repositories = match input.repositories {
-                None if kind == Kind::GithubRelease => {
+                None if kind.names_repositories() => {
                     return Err(Error::Missing("repositories"));
                 }
                 None => Vec::new(),
-                Some(_) if kind != Kind::GithubRelease => {
+                Some(_) if !kind.names_repositories() => {
                     return Err(Error::BadView(format!(
                         "repositories in a {} root",
                         kind.as_str()
@@ -415,7 +423,7 @@ impl Root {
                 .filter(|view| !view.suites.is_empty())
                 .map(|view| view.suites.clone())
         };
-        if self.kind == Kind::GithubRelease {
+        if self.kind.names_repositories() {
             let mine = self.view.as_ref().map(|view| &view.repositories);
             let theirs = other.view.as_ref().map(|view| &view.repositories);
             if let (Some(mine), Some(theirs)) = (mine, theirs) {
@@ -456,16 +464,65 @@ impl Root {
         if self.parent.is_some() != (self.seq > 1) {
             return Err(Error::BadParent);
         }
-        if self.kind == Kind::GithubRelease && self.view.is_none() {
-            return Err(Error::BadView(
-                "a github-release root requires a snapshot/2 view with repositories".to_string(),
-            ));
+        if self.kind.names_repositories() && self.view.is_none() {
+            return Err(Error::BadView(format!(
+                "a {} root requires a snapshot/2 view with repositories",
+                self.kind.as_str()
+            )));
         }
         if let Some(view) = &self.view {
             check_view(view, self.kind)?;
         }
         Ok(())
     }
+}
+
+/// Check the `repositories` of a root whose kind names them: 1 to
+/// [`MAX_SUITES`], sorted and distinct, each a GitHub `owner/repository`
+/// or, for `git`, a `<host>/<path>` (protocol §3.1).
+fn check_repositories(view: &View, kind: Kind) -> Result<(), Error> {
+    let what = kind.as_str();
+    if !view.suites.is_empty() {
+        return Err(Error::BadView(format!("suites in a {what} root")));
+    }
+    if view.repositories.is_empty() || view.repositories.len() > MAX_SUITES {
+        return Err(Error::BadView(format!(
+            "{} repositories in a {what} root, want 1 to {MAX_SUITES}",
+            view.repositories.len()
+        )));
+    }
+    for repository in &view.repositories {
+        let valid = if kind == Kind::Git {
+            crate::refs::is_repo(repository)
+        } else {
+            is_github_repository(repository)
+        };
+        if !valid {
+            return Err(Error::BadView(format!("{what} repository {repository:?}")));
+        }
+    }
+    if view.repositories.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(Error::BadView(format!(
+            "{what} repositories not sorted and distinct"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether `text` is an `owner/repository` name of GitHub.
+fn is_github_repository(text: &str) -> bool {
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 100
+            && !part.starts_with(".agm-")
+            && part != "."
+            && part != ".."
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    };
+    text.split_once('/')
+        .is_some_and(|(owner, name)| valid(owner) && valid(name))
 }
 
 /// Whether `view` is valid for a root of `kind`: an upstream id, and for
@@ -478,42 +535,8 @@ fn check_view(view: &View, kind: Kind) -> Result<(), Error> {
     if !is_repository_id(&view.upstream) {
         return Err(Error::BadView(format!("upstream {:?}", view.upstream)));
     }
-    if kind == Kind::GithubRelease {
-        if !view.suites.is_empty() {
-            return Err(Error::BadView(
-                "suites in a github-release root".to_string(),
-            ));
-        }
-        if view.repositories.is_empty() || view.repositories.len() > MAX_SUITES {
-            return Err(Error::BadView(format!(
-                "{} GitHub repositories, want 1 to {MAX_SUITES}",
-                view.repositories.len()
-            )));
-        }
-        for repository in &view.repositories {
-            let Some((owner, name)) = repository.split_once('/') else {
-                return Err(Error::BadView(format!("GitHub repository {repository:?}")));
-            };
-            let valid = |part: &str| {
-                !part.is_empty()
-                    && part.len() <= 100
-                    && !part.starts_with(".agm-")
-                    && part != "."
-                    && part != ".."
-                    && part.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
-                    })
-            };
-            if !valid(owner) || !valid(name) || name.contains('/') {
-                return Err(Error::BadView(format!("GitHub repository {repository:?}")));
-            }
-        }
-        if view.repositories.windows(2).any(|pair| pair[0] >= pair[1]) {
-            return Err(Error::BadView(
-                "GitHub repositories not sorted and distinct".to_string(),
-            ));
-        }
-        return Ok(());
+    if kind.names_repositories() {
+        return check_repositories(view, kind);
     }
     if kind != Kind::Apt {
         return if view.suites.is_empty() && view.repositories.is_empty() {

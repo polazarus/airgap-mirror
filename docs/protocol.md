@@ -136,7 +136,7 @@ A repository that is a **view** of an upstream (decision 38) names it, in `snaps
 |---|---|
 | `upstream` | the upstream id, with the repository id's pattern (§1) |
 | `suites` | apt only, and required there: the suites the snapshot serves, each the URL of its `dists/<suite>` directory (`https://deb.debian.org/debian/dists/trixie`), under the archive's base and under every other name the snapshot serves it at (`also`), 1 to 1024 of them, each 1 to 512 printable ASCII characters without a space, sorted bytewise and distinct. Absent for every other kind. |
-| `repositories` | `github-release` only, and required there: the sorted, distinct `owner/repository` names whose release-asset paths the root serves, 1 to 1024. Owner and repository are 1–100 ASCII alphanumerics, `.`, `-` or `_`, and not `.`/`..` or a hidden `.agm-` prefix. Absent for every other kind. F2 uses this set for the overlap rule below; it contains no credentials or API/storage URLs. |
+| `repositories` | `github-release` and `git` only, and required there, sorted and distinct, 1 to 1024. For `git`, the repos of the group, `<host>/<path>` without `.git`, at most 200 bytes each: a lowercase host name, then segments of ASCII alphanumerics, `.`, `_`, `-`, `+` or `~` that are not `.`/`..`, do not start with `.agm-` and do not end with `.git`. For `github-release`, the `owner/repository` names whose release-asset paths the root serves. Owner and repository are 1–100 ASCII alphanumerics, `.`, `-` or `_`, and not `.`/`..` or a hidden `.agm-` prefix. Absent for every other kind. F2 uses this set for the overlap rule below; it contains no credentials or API/storage URLs. |
 
 ```json
 {
@@ -153,15 +153,15 @@ A repository that is a **view** of an upstream (decision 38) names it, in `snaps
 }
 ```
 
-- A writer uses `snapshot/1` for a root that names no upstream (a repository that is its own) and `snapshot/2` otherwise; apt and `github-release` roots are always `snapshot/2`, the latter with `repositories`; a `github-release` `snapshot/1` or no-view root is invalid on both reading and writing, so overlap cannot fall back to upstream comparison. So roots that existed before stay valid and keep their ids, and a site that reads only `snapshot/1` refuses a view's root (`unsupported-format`) rather than misreading it.
+- A writer uses `snapshot/1` for a root that names no upstream (a repository that is its own) and `snapshot/2` otherwise; apt, `github-release` and `git` roots are always `snapshot/2`, the last two with `repositories`; a `github-release` or `git` `snapshot/1` or no-view root is invalid on both reading and writing, so overlap cannot fall back to upstream comparison. So roots that existed before stay valid and keep their ids, and a site that reads only `snapshot/1` refuses a view's root (`unsupported-format`) rather than misreading it.
 - A `snapshot/1` root is its own upstream, under its repository id.
 - **Overlap.** Two roots of different repositories **overlap** when they would serve the same paths, and the site would answer each path from only one of them (§6.3). Whatever upstreams they name, two roots of one kind overlap when:
   - both list suites and share one;
-  - both are `github-release` roots and their `repositories` sets intersect (one shared `owner/repository` is enough; disjoint sets may share `github.com`);
+  - both are `github-release` roots, or both `git` roots, and their `repositories` sets intersect (one shared name is enough; disjoint sets may share a host);
   - both are `rustup` roots: **every two distinct rustup roots overlap**, whatever their upstream names or selected leaves, because the kind serves the fixed `static.rust-lang.org` and `sh.rustup.rs` hosts (decision 52). Online configuration therefore allows exactly one rustup repository; this root rule also protects sites from hand-edited or older configurations;
   - otherwise, they name the same upstream, or their kind serves one index on a fixed host (`cargo`, `pypi`, §3.3).
 
-  Roots of different kinds never overlap. Golden vectors: `tests/golden_formats.rs`, `ROOT_VIEW_CJSON` and `GITHUB_RELEASE_ROOT_CJSON` (the latter also pins `repositories` field order and its root id).
+  Roots of different kinds never overlap. Golden vectors: `tests/golden_formats.rs`, `ROOT_VIEW_CJSON`, `GIT_ROOT_CJSON` and `GITHUB_RELEASE_ROOT_CJSON` (the last also pins `repositories` field order and its root id).
 
 The **snapshot id** is `H(root bytes)`.
 
@@ -551,7 +551,11 @@ The fields come in the example's order (§1): `transitions` last, and in each tr
 
 **Blobs a transition must carry:**
 - every blob reachable from `keep` that isn't reachable from the root of **every** allowed base (§5.1);
-- for git repositories, git bundles whose prerequisites are tips present in **every** allowed base, e.g. the tips of the oldest base, when history only grows.
+- for git repositories, one git bundle per git repo in which some ref of a `keep` root names an object that some allowed base lacks, and none for the other repos: a ref that only moves to a commit every base has, or goes away, needs no object.
+  - **Present in a base:** a commit that the base's refs reach; any other object (an annotated tag, a tree, a blob) that they name.
+  - **`tips`:** the ids the refs of the `keep` roots name that are not present in every base, sorted.
+  - **`prerequisites`:** the commits the bases' refs name or their tags point at that are present in **every** base, sorted: the tips of the oldest base, when history only grows. Requiring a ref of every base to *name* the commit would not do: a branch that moved between two bases would send its whole history again.
+  - **Format:** a git bundle of version 2, or 3 with `object-format=sha256` for a SHA-256 repo. Each tip `<id>` is named `refs/agm/tips/<id>`, since one refname may have several ids in the `keep` roots; the refs come from `.agm-refs` (§3.4).
 
 Blobs named as **alternatives** in this run's repair input (§4.5) are left out. They join `M` directly offline.
 
@@ -747,7 +751,7 @@ After staging, the importer repeatedly looks for a staged transition `T` of a su
 If several match (from different channels, a seed, or a catch-up), it takes the one with the **highest `result.seq`**; if that one can't complete (step 4), it stays staged and the next candidate is tried. It then **applies** `T`:
 
 1. **Git:** `git bundle verify`, then fetch each bundle that arrived into `git/<host>/<path>.git` under `refs/agm/incoming/<bundle>/…`.
-   - Prerequisites are tips present in every allowed base, so they are present by the invariant. If they are missing anyway, the store is corrupt: stop with `missing-prerequisites` and tell the operator to run `agm verify`.
+   - Prerequisites are commits present in every allowed base, so they are present by the invariant. If they are missing anyway, the store is corrupt: stop with `missing-prerequisites` and tell the operator to run `agm verify`.
 2. **Blobs:** move every blob reachable from `T.keep` from staging into the main store.
 3. **Missing set:** add `T`'s holes to `M`, and remove anything just delivered.
 4. **Usability:** check the `result` root (§7.1).
@@ -780,7 +784,7 @@ If several match (from different channels, a seed, or a catch-up), it takes the 
 A root `R` is **usable** (it can go live) when:
 - every **structural** blob reachable from it is in the main store,
 - its `files` and `bytes` match the totals of its tree (otherwise `totals-mismatch`), and
-- for git, its git bundle arrived and the conditions of §3.4 hold.
+- for git, every git bundle its transition lists arrived (there may be none, §5.3) and the conditions of §3.4 hold.
 
 A usable root is **complete** if no blob it reaches is in `M`, and **partial** otherwise.
 

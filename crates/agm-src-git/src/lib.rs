@@ -92,6 +92,9 @@ pub fn render_refs(refs: &RefsFile) -> Result<String, RefsError> {
 // bundles
 // ---------------------------------------------------------------------------
 
+/// Where a bundle names its tips, each by its own id (protocol §5.3).
+pub const TIP_PREFIX: &str = "refs/agm/tips/";
+
 /// One git bundle to put in a volume: the objects of one repo, up to its
 /// tips, that the receiving site does not have yet (protocol §5.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,6 +222,34 @@ pub fn bundle_file(bundle: &Bundle) -> Result<File, Error> {
     })
 }
 
+/// The header of a git bundle (git's `gitformat-bundle`): the pack follows
+/// it. Version 2 for SHA-1 ids, version 3 with its object format for
+/// SHA-256 ones, as `git bundle create` chooses.
+///
+/// `prerequisites` are commits the reader must have. Each tip is named
+/// [`TIP_PREFIX`] and its id: a tip may have one name in one snapshot and
+/// another in the next, and the `.agm-refs` of each says which
+/// (protocol §3.4). The caller sorts both, so the header is a function of
+/// the two sets.
+#[must_use]
+pub fn bundle_header(prerequisites: &[String], tips: &[String]) -> String {
+    use fmt::Write as _;
+    let mut text = if tips.iter().any(|id| id.len() == 64) {
+        "# v3 git bundle\n@object-format=sha256\n".to_string()
+    } else {
+        "# v2 git bundle\n".to_string()
+    };
+    for id in prerequisites {
+        // The format wants a space, then a comment, here empty.
+        let _ = writeln!(text, "-{id} ");
+    }
+    for id in tips {
+        let _ = writeln!(text, "{id} {TIP_PREFIX}{id}");
+    }
+    text.push('\n');
+    text
+}
+
 /// The `volume.json` entries of a group's bundles (protocol §5.3).
 ///
 /// Every bundle must belong to a repo of `group`. The entries are sorted
@@ -252,6 +283,19 @@ mod tests {
     const TOKIO: &str = "github.com/tokio-rs/tokio";
     const RUST: &str = "github.com/rust-lang/rust";
     const MAIN: &str = "refs/heads/main";
+
+    #[test]
+    fn bundle_header_golden() {
+        let (a, b, c) = ("a".repeat(40), "b".repeat(40), "c".repeat(64));
+        assert_eq!(
+            bundle_header(std::slice::from_ref(&a), std::slice::from_ref(&b)),
+            format!("# v2 git bundle\n-{a} \n{b} refs/agm/tips/{b}\n\n")
+        );
+        assert_eq!(
+            bundle_header(&[], std::slice::from_ref(&c)),
+            format!("# v3 git bundle\n@object-format=sha256\n{c} refs/agm/tips/{c}\n\n")
+        );
+    }
 
     /// A SHA-256 of the given tag, as the bundle's file name is computed
     /// from.

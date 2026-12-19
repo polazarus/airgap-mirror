@@ -373,6 +373,56 @@ fn github_release_snapshot1_and_hidden_repositories_are_rejected() {
     }
 }
 
+const GIT_ROOT_CJSON: &str = concat!(
+    r#"{"agm":"snapshot/2","repository":"git-rust","kind":"git","#,
+    r#""upstream":"git-rust","repositories":["github.com/rust-lang/.github","github.com/tokio-rs/tokio"],"#,
+    r#""seq":1,"created":"2026-12-08T19:47:50Z","upstream_point":"git recorded 2026-12-19","#,
+    r#""parent":null,"tree":"202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f","#,
+    r#""files":2,"bytes":512}"#,
+);
+
+/// Computed independently with Python's `hashlib.sha256` over the text above.
+const GIT_ROOT_SHA256: &str = "3389ce09b033ee5e2d38ea72babd81d5026cf690a88f9f9bd2f3049303cb146d";
+
+#[test]
+fn git_root_protocol_3_1_names_its_repos() {
+    let root = Root::from_cjson(GIT_ROOT_CJSON).expect("the golden root parses");
+    assert_eq!(root.to_cjson().expect("valid"), GIT_ROOT_CJSON);
+    assert_eq!(
+        root.id().expect("the root hashes").to_hex(),
+        GIT_ROOT_SHA256
+    );
+    let repos = |list: &[&str]| {
+        let mut other = root.clone();
+        other.repository = "other".to_string();
+        other.view.as_mut().unwrap().repositories = list.iter().map(ToString::to_string).collect();
+        other
+    };
+    // One shared repo is an overlap; a shared host is not.
+    let shared = repos(&["github.com/tokio-rs/tokio", "gitlab.com/a/b/c"]);
+    assert_eq!(
+        root.shared_with(&shared),
+        Some(vec!["github.com/tokio-rs/tokio".to_string()])
+    );
+    assert_eq!(root.shared_with(&repos(&["github.com/tokio-rs/mio"])), None);
+    for bad in [
+        &[][..],
+        &["tokio-rs/tokio.git"],
+        &["github.com/.agm-x/y"],
+        &["github.com/../y"],
+        &["b.org/x", "a.org/x"],
+        &["a.org/x", "a.org/x"],
+    ] {
+        assert!(matches!(
+            repos(bad).to_cjson(),
+            Err(agm_core::root::Error::BadView(_))
+        ));
+    }
+    let mut plain = root.clone();
+    plain.view = None;
+    assert!(plain.to_cjson().is_err(), "a git root is snapshot/2");
+}
+
 /// A root id whose state-line check is the protocol's `QK`.
 ///
 /// The check binds the line to the root (protocol §4.2.1), so the example

@@ -126,6 +126,7 @@ dependencies = [
  "agm-src-apt",
  "agm-src-cargo",
  "agm-src-ghrel",
+ "agm-src-git",
  "agm-src-http",
  "agm-src-rustup",
  "agm-testutil",

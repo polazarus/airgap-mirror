@@ -108,6 +108,30 @@ pub fn declared_structural(source: &dyn BlobSource, root: Hash) -> Result<BTreeS
     Ok(declared)
 }
 
+/// Every leaf of `root`, as its path (the host first), hash and size, sorted
+/// by path.
+///
+/// # Errors
+/// Returns an error for a root or tree node the source does not hold or
+/// that does not parse.
+pub fn leaves(source: &dyn BlobSource, root: Hash) -> Result<Vec<(String, Hash, u64)>, Error> {
+    let mut found = Vec::new();
+    let mut stack = vec![(read_root(source, root)?.tree, String::new())];
+    while let Some((hash, prefix)) = stack.pop() {
+        for child in children(source, hash)? {
+            match child {
+                Child::Bucket(hash) => stack.push((hash, prefix.clone())),
+                Child::Dir { hash, name } => stack.push((hash, format!("{prefix}{name}/"))),
+                Child::Leaf { hash, name, size } => {
+                    found.push((format!("{prefix}{name}"), hash, size));
+                }
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 /// The blobs every allowed base already reaches: the intersection of
 /// [`reachable`] over the base roots, or nothing when a base is `null`.
 ///

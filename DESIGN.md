@@ -449,7 +449,11 @@ Repositories are mirrored with **full history** (all branches and tags). Upstrea
   - **Isolation:** no system or user configuration, no `GIT_*` variable but `GIT_SSL_CAINFO` and `GIT_SSL_CAPATH`, no hook, no `.netrc`, no credential, no prompt, and no transport but https, after a redirect too. A transfer under 1 kB/s for a minute is given up.
   - **The group's selection** is `selection/<repository>.json`, `git-selection/1`: `agm`, `repository`, `repos`, each with `repo`, `refs` (the blob of its `.agm-refs`, protocol §3.4) and `size`; at most 1 MiB, online only. It is replaced once every repo of the group is in; a repo that fails keeps the previous one. The refs of the bare repositories may be newer than it. `agm gc --online` keeps the blobs it names.
   - **Errors:** a repo without any branch or tag fails, as an upstream that lost its content would look like one. Git's exit status does not tell the disk from the network, so the C library's own words for a local failure (`No space left on device`) stop the sync (R82).
-- **Transfer (decision 57):** a bundle packed so that its bytes are reproducible, as `git bundle create <file> ^<base_tip>… <new_tip>…` would select it, where the base tips are those present in every allowed base of the transition. Only the new objects cross.
+- **Transfer (decision 57, G3):** one bundle per git repo whose refs name an object some allowed base lacks (protocol §5.3), with the commits every base reaches as its prerequisites. Finding them takes one `rev-list` per base.
+  - **Reproducible bytes:** `agm` writes the header, and `git pack-objects` the pack, with the options of `docs/refs/git.md` §5. The bytes depend on the ref lists and on git's version, not on how the mirror is packed.
+  - **Kept:** a bundle is a blob of the online store, so it is written, split, read back and cut into parts like any payload file, and a resend does not pack again. `git-bundles/<key>.json` (`git-bundle/1`: `agm`, `sha256`, `size`) finds it by its repo, header and excluded objects. `agm gc --online` keeps the bundles that recorded transitions list: the online host holds a repo's history in its mirror and again in each seed's bundle.
+  - **Too big for a volume:** a bundle is never split between volumes, so `--volume-size` must hold the largest.
+- **Online collection (G3):** `agm gc --online` points `refs/agm/keep/<id>` at every id the histories and selections name, then runs `git gc --prune=now` in each bare repository whose refs changed since the last time, and removes the repositories nothing names. `agm verify --online` checks every pack and every object those ids reach, and reports damage.
 - **Serving:** smart HTTP through `git http-backend`, at `https://github.com/<owner>/<repo>(.git)` and the GitLab equivalents.
 - **Offline refs:** the refs of every kept root (fallback, rollback target) stay under `refs/agm/kept/`, so `git gc` never prunes them, even after an upstream force-push. `refs/agm/` is hidden from clients with `transfer.hideRefs` (protocol §3.4).
 - **Browsing:** cgit or gitweb on the same bare repositories, on the same URLs (decision 26). `agm` builds no viewer of its own.
@@ -838,6 +842,7 @@ Written ahead of their phases: the parsers of `agm-src-pypi`, `-git`, `-rustup`,
   ages/<repo>.json          the ages of a cargo repository's live snapshot (decision 40)
   names/<upstream>.json     the crates.io name list a cargo upstream read (A7)
   git/<host>/<path>.git     the bare repositories of the git repos (G2)
+  git-bundles/<key>.json    the git bundles packed before (G3)
   selection/<repo>.json     what the sync selected for a repository, but an `http` one
   releases/<channel>.json   the channel's release list (protocol §5.6)
   tmp/                      downloads in progress (§3.5)

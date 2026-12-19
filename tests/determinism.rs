@@ -74,7 +74,11 @@ fn build(
         upstream_point: "db-dump 2026-12-08".to_string(),
         parent,
         files: spec_files,
-        view: None,
+        view: kind.names_repositories().then(|| agm_core::root::View {
+            upstream: repository.to_string(),
+            suites: Vec::new(),
+            repositories: vec!["github.com/tokio-rs/tokio".to_string()],
+        }),
     };
     build_snapshot(store, &spec).expect("build the snapshot")
 }
