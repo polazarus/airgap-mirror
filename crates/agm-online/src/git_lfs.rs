@@ -11,11 +11,11 @@ use agm_core::cjson;
 use agm_core::refs::Refs;
 use agm_core::store::Hash;
 use agm_fetch::Engine;
-use agm_src_git::lfs::{self, BatchObject, BatchRequest, BatchResponse, Object};
+use agm_src_git::lfs::{self, BatchObject, BatchRequest, BatchResponse, Object, Server};
 use agm_src_http::{FetchSpec, Fetcher, LfsRequest, read_body};
 use serde::{Deserialize, Serialize};
 
-use crate::config::Repository;
+use crate::config::{LfsPolicies, Repository};
 use crate::dir::Online;
 use crate::error::Error;
 use crate::git::{command, failed, read_selection, repo_dir};
@@ -64,6 +64,10 @@ impl LfsPolicy {
 pub(crate) struct SelectedLfs {
     /// The policy that chose them.
     pub policy: LfsPolicy,
+    /// The LFS server, `<host>[/<path>]`, when the repo names another than
+    /// its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
     /// What the repo's pointers name, by oid.
     pub objects: Vec<SelectedObject>,
 }
@@ -81,15 +85,22 @@ pub(crate) struct SelectedObject {
 }
 
 impl SelectedLfs {
+    /// The LFS server of these objects of `repo`.
+    pub(crate) fn server(&self, repo: &str) -> String {
+        self.server
+            .clone()
+            .unwrap_or_else(|| lfs::default_server(repo))
+    }
+
     /// The objects that are mirrored.
     pub(crate) fn carried(&self) -> impl Iterator<Item = &SelectedObject> {
         self.objects.iter().filter(|object| !object.absent)
     }
 }
 
-/// What `policy` selects in the bare repository of `repo`, whose refs are
+/// What the policy of `policies` selects in the bare repository of `repo`, whose refs are
 /// `refs`; `previous` is the last selection when those are its refs too. The
-/// message says why a repo that has an LFS server of its own gets nothing.
+/// message says why a repo that names another LFS server gets nothing.
 ///
 /// # Errors
 /// Returns an error when git fails.
@@ -97,9 +108,10 @@ pub(crate) fn select(
     online: &Online,
     repo: &str,
     refs: &Refs,
-    policy: LfsPolicy,
+    policies: &LfsPolicies,
     previous: Option<&SelectedLfs>,
 ) -> Result<(Option<SelectedLfs>, Option<String>), Error> {
+    let policy = policies.of(repo);
     if policy == LfsPolicy::None {
         return Ok((None, None));
     }
@@ -114,25 +126,41 @@ pub(crate) fn select(
         let found = refs.refs.iter().find(|(_, name)| name == head);
         found.map(|(id, _)| id)
     });
-    if let Some(head) = head {
-        let url = lfs::configured_url(&git, head).map_err(failed)?;
-        // A file git cannot read names nothing for git-lfs either.
-        if let Ok(Some(url)) = url
-            && !is_own_server(&url, repo)
-        {
-            let url = url.split(['?', '#']).next().unwrap_or_default();
+    let named = match head {
+        Some(head) => lfs::server(&git, head, repo).map_err(failed)?,
+        None => Server::Default,
+    };
+    let server = match named {
+        Server::Default => None,
+        Server::Other(server) => {
+            let host = server.split('/').next().unwrap_or_default();
+            // Whoever writes to the repo chose it: the host is asked, and
+            // served by the sites, only if the operator knows of it.
+            if repo.split('/').next() != Some(host) && !policies.servers.contains(host) {
+                let note = format!(
+                    "{repo}: its LFS objects are not mirrored: its .lfsconfig names another \
+                     server, https://{server}; add {host:?} to `lfs_servers` to take them there"
+                );
+                return Ok((None, Some(note)));
+            }
+            Some(server)
+        }
+        Server::Unfit(url) => {
             let note = format!(
-                "{repo}: its LFS objects are not mirrored, as its .lfsconfig names \
-                 another server, {}",
-                url.escape_debug()
+                "{repo}: its LFS objects are not mirrored: its .lfsconfig names {url}, and \
+                 a site serves only plain https:// URLs without a port"
             );
             return Ok((None, Some(note)));
         }
-    }
+    };
     if let Some(previous) = previous
         && previous.policy == policy
     {
-        return Ok((Some(previous.clone()), None));
+        let selected = SelectedLfs {
+            server,
+            ..previous.clone()
+        };
+        return Ok((Some(selected), None));
     }
     let tips: BTreeSet<String> = refs
         .refs
@@ -153,17 +181,12 @@ pub(crate) fn select(
             absent: false,
         })
         .collect();
-    Ok((Some(SelectedLfs { policy, objects }), None))
-}
-
-/// Whether the LFS server `url` is the one a client of `repo` uses without
-/// being told.
-fn is_own_server(url: &str, repo: &str) -> bool {
-    let url = url.trim_end_matches('/');
-    url.strip_prefix("https://")
-        .and_then(|url| url.strip_suffix("/info/lfs"))
-        .map(|url| url.strip_suffix(".git").unwrap_or(url))
-        .is_some_and(|url| url.eq_ignore_ascii_case(repo))
+    let selected = SelectedLfs {
+        policy,
+        server,
+        objects,
+    };
+    Ok((Some(selected), None))
 }
 
 /// Download what `selected` names and the store lacks, and mark what
@@ -190,13 +213,14 @@ pub(crate) async fn download(
             Some(size) => object.absent = size != object.size,
         }
     }
+    let server = selected.server(repo);
     let mut absent = BTreeSet::new();
     let mut fetched = 0;
     for batch in batches(&wanted) {
         let mut left: Vec<Object> = batch.to_vec();
         // A URL may expire while the others are read: asked for once more.
         for last in [false, true] {
-            let hrefs = ask(fetch, repo, &left).await?;
+            let hrefs = ask(fetch, &server, &left).await?;
             left.retain(|object| {
                 let here = hrefs.contains_key(&object.oid);
                 if !here {
@@ -206,7 +230,7 @@ pub(crate) async fn download(
             });
             let jobs: Vec<UrlJob> = left
                 .iter()
-                .map(|object| job(repo, *object, &hrefs))
+                .map(|object| job(&server, *object, &hrefs))
                 .collect();
             let mut again = Vec::new();
             for (object, result) in left.iter().zip(fetch.urls(&jobs).await) {
@@ -254,6 +278,7 @@ pub(crate) fn repair(
             };
             let mut one = SelectedLfs {
                 policy: LfsPolicy::All,
+                server: repo.lfs.as_ref().and_then(|lfs| lfs.server.clone()),
                 objects: vec![object.clone()],
             };
             // The damaged copy must go first: the store does not replace it.
@@ -293,7 +318,7 @@ fn batches(objects: &[Object]) -> Vec<&[Object]> {
 type Href = (String, Vec<(String, String)>);
 
 /// The job that downloads `object` from its URL.
-fn job(repo: &str, object: Object, hrefs: &BTreeMap<Hash, Href>) -> UrlJob {
+fn job(server: &str, object: Object, hrefs: &BTreeMap<Hash, Href>) -> UrlJob {
     let (url, headers) = hrefs.get(&object.oid).cloned().unwrap_or_default();
     UrlJob {
         url,
@@ -301,20 +326,20 @@ fn job(repo: &str, object: Object, hrefs: &BTreeMap<Hash, Href>) -> UrlJob {
         expected: Some(object.oid),
         expected_size: Some(object.size),
         signed: Some(SignedUrl {
-            name: format!("https://{repo}.git{}{}", lfs::OBJECTS, object.oid),
+            name: format!("https://{}", lfs::object_path(server, &object.oid)),
             headers,
         }),
     }
 }
 
-/// Ask the LFS server of `repo` for `objects`: where each is, without those
+/// Ask the LFS server `server` for `objects`: where each is, without those
 /// it does not have.
 async fn ask(
     fetch: &Fetch<'_>,
-    repo: &str,
+    server: &str,
     objects: &[Object],
 ) -> Result<BTreeMap<Hash, Href>, Error> {
-    let url = format!("https://{repo}.git{}batch", lfs::OBJECTS);
+    let url = format!("https://{server}/objects/batch");
     let refused = |message: String| Error::upstream(&url, message);
     let request = BatchRequest {
         operation: "download".to_string(),
@@ -432,25 +457,6 @@ mod tests {
             ]),
             [1, 2, 1]
         );
-    }
-
-    #[test]
-    fn a_repos_own_server_is_recognised() {
-        let repo = "github.com/o/r";
-        for url in [
-            "https://github.com/o/r.git/info/lfs",
-            "https://github.com/O/r/info/lfs/",
-        ] {
-            assert!(is_own_server(url, repo), "{url}");
-        }
-        for url in [
-            "https://lfs.example.org/o/r",
-            "http://github.com/o/r.git/info/lfs",
-            "https://github.com/o/other.git/info/lfs",
-            "",
-        ] {
-            assert!(!is_own_server(url, repo), "{url}");
-        }
     }
 
     #[test]

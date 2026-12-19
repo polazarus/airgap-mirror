@@ -33,7 +33,7 @@ impl agm_src_http::Fetcher for LfsUpstream<'_> {
     ) -> Result<(agm_src_http::Headers, agm_src_http::BoxBody<'_>), agm_src_http::FetchError> {
         let lfs = spec.lfs.as_ref().expect("only LFS requests");
         let body = if let Some(body) = &lfs.body {
-            assert!(spec.url.ends_with(".git/info/lfs/objects/batch"));
+            assert!(spec.url.ends_with("/objects/batch"));
             let request: agm_src_git::lfs::BatchRequest = serde_json::from_slice(body).unwrap();
             let objects: Vec<String> = request
                 .objects
@@ -873,8 +873,8 @@ impl Setup {
     }
 }
 
-/// A proxy that sends every `CONNECT` to its port of the loopback.
-fn connect_proxy() -> SocketAddr {
+/// A proxy that sends every `CONNECT` to `port` of the loopback.
+fn connect_proxy(port: u16) -> SocketAddr {
     use std::io::{Read as _, Write as _};
     use std::net::{Shutdown, TcpListener, TcpStream};
     fn copy(mut from: TcpStream, mut to: TcpStream) {
@@ -891,12 +891,10 @@ fn connect_proxy() -> SocketAddr {
             while !head.ends_with(b"\r\n\r\n") && client.read_exact(&mut byte).is_ok() {
                 head.push(byte[0]);
             }
-            let head = String::from_utf8(head).unwrap();
-            let Some(target) = head.strip_prefix("CONNECT ") else {
+            if !head.starts_with(b"CONNECT ") {
                 continue;
-            };
-            let port = target.split([' ', ':']).nth(1).unwrap();
-            let site = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+            }
+            let site = TcpStream::connect(("127.0.0.1", port)).unwrap();
             client
                 .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 .unwrap();
@@ -977,7 +975,7 @@ fn git_lfs_pulls_from_a_site() {
 
     let client = Client::new(&setup, &site, "client");
     // git-lfs takes a proxy, where git has its own way to name an address.
-    let proxy = format!("http.proxy=http://{}", connect_proxy());
+    let proxy = format!("http.proxy=http://{}", connect_proxy(client.address.port()));
     let lfs = |args: &[&str]| {
         let mut all = vec!["-c", &proxy, "-c", "lfs.transfer.maxretries=1"];
         all.extend(args);
@@ -1100,4 +1098,55 @@ fn raw_files_come_from_the_repositories() {
     assert_eq!(raw(&format!("{gone}/file"), &[]).1, "gone");
     let (head, _) = raw(&main, &["-X", "POST"]);
     assert!(head.starts_with("HTTP/2 405"), "{head}");
+}
+
+/// G11: the objects of a repo whose `.lfsconfig` names another server come
+/// from there, and the site answers in that server's name.
+#[test]
+fn git_lfs_follows_a_repo_to_its_lfs_server() {
+    if Command::new("git-lfs").arg("version").output().is_err() {
+        interop_skipped("git-lfs is not installed: the LFS server test is skipped");
+        return;
+    }
+    let mut setup = Setup::new("lfsserver");
+    let text = fs::read_to_string(setup.online.dir.join(CONFIG_FILE)).unwrap();
+    let allowed = "kind = \"git\"\nlfs_servers = [\"lfs.example.net\"]\n";
+    let text = text.replace("kind = \"git\"\n", allowed);
+    setup.online.config = agm_online::Config::parse(&text).unwrap();
+
+    let pointer = setup.lfs_file("from elsewhere");
+    let files = [
+        (
+            ".gitattributes",
+            "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+        ),
+        (
+            ".lfsconfig",
+            "[lfs]\n\turl = https://lfs.example.net/team\n\tlocksverify = false\n",
+        ),
+        ("a.bin", &*pointer),
+    ];
+    // Two repos with one server and one object: a fork and its origin.
+    for repo in [ONE, TWO] {
+        setup.commit_files(repo, MAIN, &files, &[]);
+    }
+    let site = setup.site("site");
+    site.apply(&setup.release());
+    let client = Client::new(&setup, &site, "client");
+    let proxy = format!("http.proxy=http://{}", connect_proxy(client.address.port()));
+    let lfs = |args: &[&str]| {
+        let mut all = vec!["-c", &proxy, "-c", "lfs.transfer.maxretries=1"];
+        all.extend(args);
+        client.git(&all)
+    };
+    for (repo, work) in [(ONE, "one"), (TWO, "two")] {
+        lfs(&["clone", "-q", &client.url(repo), work]).unwrap();
+        lfs(&["-C", work, "lfs", "install", "--local", "--skip-smudge"]).unwrap();
+        lfs(&["-C", work, "lfs", "pull"]).unwrap();
+        let file = client.dir.join(work).join("a.bin");
+        assert_eq!(fs::read_to_string(file).unwrap(), "from elsewhere");
+    }
+    // The raw URL finds it there too.
+    let raw = format!("{}/-/raw/main/a.bin", client.url(ONE));
+    assert!(client.curl(&[&raw]).ends_with("\r\n\r\nfrom elsewhere"));
 }

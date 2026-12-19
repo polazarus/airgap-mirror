@@ -482,7 +482,7 @@ Repositories are mirrored with **full history** (all branches and tags). Upstrea
   The sync finds the pointers in its metadata phase, so their sizes count in the space check before any object is downloaded. `tips` first meant branch and tag tips, which left `tags` nothing to add (changed with G8).
 - **Fetching online:** our own Rust client for the LFS batch API, so no `git-lfs` binary is needed online.
   - It POSTs `<repo>.git/info/lfs/objects/batch` with `operation: download`, then downloads each returned `href`.
-  - The LFS server is the default one, `<repo>.git/info/lfs`. A repo whose `.lfsconfig` (at its HEAD) names another gets no LFS objects, and `agm sync` says so: clients would ask that other host, whose name and URLs no snapshot holds yet (G11).
+  - The LFS server is the default one, `<repo>.git/info/lfs`, or the one that the repo's `.lfsconfig` names at its HEAD (`lfs.url`, else `remote.origin.lfsurl`) (G11). Its objects are then mirrored at that server's own URL, so clients need no setting. Whoever can push to a repo chooses that URL, and following it makes the online host send requests there and every site serve a name of its choice: a server on another host than the repo's counts only when the operator lists its host in `lfs_servers`. Otherwise, and for a URL that a site cannot stand for (not `https://`, a port, a user, a query), the repo has no LFS objects and `agm sync` says why.
   - A returned `href` may be signed, and its `header` may hold a credential: they are used once, sent to that host only, and neither logged nor stored. Messages and partial files name an object by its repo and oid.
   - An object that upstream answers `404`, `410` or `422` for is left out with a note and asked for again at each sync; pointers without an object are common. Any other refusal (a quota, for example) fails the repo, so its group keeps its previous selection.
 - **Storage:** an LFS oid *is* the SHA-256 of the content, so objects go straight into the blob store and are checked on arrival.
@@ -681,6 +681,7 @@ lfs           = "tips"                  # tips | tags | all | none (§8.3)
 kind  = "git"
 repos = ["github.com/example/datasets", "gitlab.com/gitlab-org/gitlab-runner"]
 lfs   = { default = "tips", "github.com/example/datasets" = "all" }
+lfs_servers = ["lfs.example.org"]       # hosts of other LFS servers that a .lfsconfig may name (§8.3)
 
 [repository.release-assets]
 kind   = "github-release"
@@ -1259,7 +1260,7 @@ Whichever phase first brings content a site wants (2a or 2b). These were done fo
 - **Live checks (F7), by hand, 2026-12-19:** `scripts/refcheck-rustup.sh` installed rustup 1.29.4 and Rust 1.100.1 from a site with the real `sh.rustup.rs` script and compiled for two targets: 172.6 MB synced, 174.9 MB to the client, within 200 and 180 MiB. `scripts/refcheck-github-release.sh` used 1 API call, within 3. The lines are in §9 of each reference page.
 - **CI** stays offline (R81): these budgets are the scripts' own, and the ceilings R81 proposes for CI are still proposals.
 - **Not yet:** `uv`, its Python builds and check C3 come after the MVP, with PyPI. `/archive/` tarballs are an open proposal (§8.2), and `rust-toolchain.toml` pins wait for feedback mode (phase 6). A Windows host's files are mirrored and checked, but no Windows client has used them.
-- **Next (decision 32):** git clone and fetch (G1–G6), D5 and static git (G7) are done; Git LFS (G8) and raw files (G9) too; the rest of phase 5 (G10, G11), then phase 4 (PyPI and `uv`).
+- **Next (decision 32):** git clone and fetch (G1–G6), D5, static git (G7), Git LFS (G8, G11) and raw files (G9) are done; next the close of phase 5 (G10), then phase 4 (PyPI and `uv`).
 
 **F3 status (2026-12-19): implemented and verified.** The one-repository rustup configuration, strict typed manifest/config/selection parsing and bounds, explicit/dated/tracking/latest-N alias resolution, alias-aware version checks, sidecar-first verification and per-alias coherence, profile/target/component and compression selection (including gzip fallback and zst refusal), current plus archive installers with real Linux/Windows sidecar forms, authoritative online-only selection commit/planning/GC/verify, distinct-root overlap and adapter-level local-versus-view error propagation are implemented. Independent review corrections cover sidecar ordering, strict served paths, local error propagation, preserving intact blobs on size-only metadata mismatches, and the export walk's leading slash before `sh.rustup.rs/`. R82, done after it, types the local errors of the shared fetch path; L3 passed (F7).
 

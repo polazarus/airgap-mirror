@@ -1,13 +1,15 @@
 //! The Git LFS batch API, for downloads only (protocol §12, DESIGN §8.3).
 //!
 //! A client names the objects it wants, and each answer says where one is:
-//! at its own path in the snapshot, `<repo>.git/info/lfs/objects/<oid>`, as
-//! any file. What is not there is an error of that object alone, so the
+//! at its own path in the snapshot, `<server>/objects/<oid>`, as any file.
+//! The server is the repo's own, `<repo>.git/info/lfs`, or another that its
+//! `.lfsconfig` names (G11), which the site knows by its objects alone. What is not there is an error of that object alone, so the
 //! client still gets the others.
 
 use agm_core::store::Hash;
 use agm_src_git::lfs::{
-    Action, Actions, BatchAnswer, BatchObject, BatchRequest, BatchResponse, OBJECTS, ObjectError,
+    Action, Actions, BatchAnswer, BatchObject, BatchRequest, BatchResponse, ObjectError,
+    object_path,
 };
 
 use crate::http::{Blocked, RequestLog};
@@ -17,9 +19,20 @@ use crate::{Error, Lookup, Response};
 /// hundred at a time.
 pub(crate) const MAX_REQUEST: usize = 1 << 20;
 
-/// Answer the batch request `body` for `repo`, whose URL the client reached
-/// at `authority` (a host, and a port if it is not the usual one): the
-/// status and the JSON.
+/// The LFS server a batch request is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Servers {
+    /// Its names, `<host>[/<path>]`, in the order to look: that of the
+    /// mirrored repo it belongs to, and the one the client used.
+    pub(crate) names: Vec<String>,
+    /// What to put on the wishlist when no mirrored repo has that server
+    /// and none of the objects is here: the path of what is missing.
+    pub(crate) unknown: Option<String>,
+}
+
+/// Answer the batch request `body` for one of `servers`, which the client
+/// reached at `authority` (a host, and a port if it is not the usual one):
+/// the status and the JSON.
 ///
 /// An object that a scanner removed goes to the blocked log, and one that
 /// is not mirrored to the wishlist, as a request for its path would.
@@ -28,7 +41,7 @@ pub(crate) const MAX_REQUEST: usize = 1 << 20;
 /// Returns an error when the store or a tree node is unusable.
 pub(crate) fn batch(
     view: &dyn Lookup,
-    repo: &str,
+    servers: &Servers,
     authority: &str,
     body: &[u8],
     log: &dyn RequestLog,
@@ -46,11 +59,29 @@ pub(crate) fn batch(
     if !known {
         return Ok((422, message("the only transfer here is `basic`")));
     }
+    let mut found = Vec::with_capacity(request.objects.len());
+    for object in &request.objects {
+        found.push(find(view, servers, object)?);
+    }
+    let host = servers
+        .names
+        .first()
+        .and_then(|name| name.split('/').next());
+    let host = host.unwrap_or_default();
+    if let Some(unknown) = &servers.unknown
+        && !found
+            .iter()
+            .any(|found| matches!(found, Found::Here { .. } | Found::Hole { .. }))
+    {
+        log.wish(host, unknown);
+        return Ok((404, message("no LFS server here is mirrored")));
+    }
     let objects = request
         .objects
         .into_iter()
-        .map(|object| answer(view, repo, authority, object, log))
-        .collect::<Result<_, _>>()?;
+        .zip(found)
+        .map(|(object, found)| answer(authority, host, object, found, log))
+        .collect();
     let response = BatchResponse {
         transfer: Some("basic".to_string()),
         objects,
@@ -58,15 +89,71 @@ pub(crate) fn batch(
     Ok((200, json(&response)))
 }
 
-/// The answer for one object.
+/// Where an object is.
+enum Found {
+    Here { path: String, size: u64 },
+    Hole { path: String, hash: Hash },
+    Nowhere { path: String },
+    NoOid,
+}
+
+/// Look for `object`, by each name of its server. The paths are URL paths.
+fn find(view: &dyn Lookup, servers: &Servers, object: &BatchObject) -> Result<Found, Error> {
+    // The oid becomes part of a path.
+    let Ok(oid) = Hash::from_hex(&object.oid) else {
+        return Ok(Found::NoOid);
+    };
+    let mut first = None;
+    for server in &servers.names {
+        let full = object_path(server, &oid);
+        let (host, path) = full.split_once('/').unwrap_or((&full, ""));
+        let path = format!("/{path}");
+        match view.lookup(host, &path)? {
+            Response::File { size, .. } => return Ok(Found::Here { path, size }),
+            Response::Gone(hash) => return Ok(Found::Hole { path, hash }),
+            _ => {
+                first.get_or_insert(path);
+            }
+        }
+    }
+    Ok(Found::Nowhere {
+        path: first.unwrap_or_default(),
+    })
+}
+
+/// The answer for one object of a server on `host`.
 fn answer(
-    view: &dyn Lookup,
-    repo: &str,
     authority: &str,
+    host: &str,
     object: BatchObject,
+    found: Found,
     log: &dyn RequestLog,
-) -> Result<BatchAnswer, Error> {
-    let refuse = |object: BatchObject, code, message: &str| BatchAnswer {
+) -> BatchAnswer {
+    let (code, message) = match found {
+        Found::Here { path, size } => {
+            return BatchAnswer {
+                oid: object.oid,
+                size,
+                actions: Some(Actions {
+                    download: Some(Action {
+                        href: format!("https://{authority}{path}"),
+                        header: None,
+                    }),
+                }),
+                error: None,
+            };
+        }
+        Found::Hole { path, hash } => {
+            log.blocked(host, &path, Blocked::Hole(hash));
+            (404, "blocked in transfer")
+        }
+        Found::Nowhere { path } => {
+            log.wish(host, &path);
+            (404, "this object is not mirrored")
+        }
+        Found::NoOid => (422, "not a SHA-256"),
+    };
+    BatchAnswer {
         oid: object.oid,
         size: object.size,
         actions: None,
@@ -74,34 +161,7 @@ fn answer(
             code,
             message: message.to_string(),
         }),
-    };
-    // The oid becomes part of a path.
-    if Hash::from_hex(&object.oid).is_err() {
-        return Ok(refuse(object, 422, "not a SHA-256"));
     }
-    let (host, name) = repo.split_once('/').unwrap_or((repo, ""));
-    let path = format!("/{name}.git{OBJECTS}{}", object.oid);
-    Ok(match view.lookup(host, &path)? {
-        Response::File { size, .. } => BatchAnswer {
-            oid: object.oid,
-            size,
-            actions: Some(Actions {
-                download: Some(Action {
-                    href: format!("https://{authority}{path}"),
-                    header: None,
-                }),
-            }),
-            error: None,
-        },
-        Response::Gone(hash) => {
-            log.blocked(host, &path, Blocked::Hole(hash));
-            refuse(object, 404, "blocked in transfer")
-        }
-        _ => {
-            log.wish(host, &path);
-            refuse(object, 404, "this object is not mirrored")
-        }
-    })
 }
 
 /// An error of a whole request.
@@ -176,15 +236,13 @@ mod tests {
         let (here, hole, other) = (Hash::of(b"a"), Hash::of(b"b"), Hash::of(b"c"));
         let view = View(here, hole);
         let log = Log::default();
+        let own = Servers {
+            names: vec!["github.com/o/r.git/info/lfs".to_string()],
+            unknown: None,
+        };
         let ask = |body: &str| {
-            let (status, json) = batch(
-                &view,
-                "github.com/o/r",
-                "github.com:8443",
-                body.as_bytes(),
-                &log,
-            )
-            .unwrap();
+            let (status, json) =
+                batch(&view, &own, "github.com:8443", body.as_bytes(), &log).unwrap();
             (status, String::from_utf8(json).unwrap())
         };
         let objects = format!(
@@ -222,5 +280,32 @@ mod tests {
             assert_eq!(status, expected, "{body}");
             assert!(json.starts_with(r#"{"message":"#), "{json}");
         }
+    }
+
+    #[test]
+    fn a_server_is_known_by_its_objects() {
+        let (here, other) = (Hash::of(b"a"), Hash::of(b"c"));
+        let view = View(here, Hash::of(b"b"));
+        let servers = Servers {
+            names: vec!["github.com/o/r.git/info/lfs".to_string()],
+            unknown: Some("/o/r".to_string()),
+        };
+        let log = Log::default();
+        let ask = |oids: &[Hash]| {
+            let objects: Vec<String> = oids
+                .iter()
+                .map(|oid| format!(r#"{{"oid":"{oid}","size":7}}"#))
+                .collect();
+            let body = format!(
+                r#"{{"operation":"download","objects":[{}]}}"#,
+                objects.join(",")
+            );
+            batch(&view, &servers, "github.com", body.as_bytes(), &log)
+                .unwrap()
+                .0
+        };
+        assert_eq!(ask(&[other]), 404);
+        assert_eq!(*log.0.lock().unwrap(), ["wish github.com/o/r"]);
+        assert_eq!(ask(&[other, here]), 200);
     }
 }

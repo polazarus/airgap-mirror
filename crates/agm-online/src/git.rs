@@ -25,6 +25,7 @@ use agm_core::cjson;
 use agm_core::refs::Refs;
 use agm_core::root::{Kind, View};
 use agm_core::store::Hash;
+use agm_src_git::lfs;
 use agm_src_git::process::{self, Out};
 use serde::{Deserialize, Serialize};
 
@@ -330,7 +331,7 @@ impl<'a> Adapter<'a> {
             online,
             repo,
             &read_refs(online, &refs)?,
-            self.repository.lfs.of(repo),
+            &self.repository.lfs,
             previous.and_then(|previous| previous.lfs.as_ref()),
         )?;
         let id = &self.repository.id;
@@ -379,7 +380,10 @@ impl<'a> Adapter<'a> {
             match git_lfs::download(online, fetch, &repo.repo, lfs).await {
                 Ok(fetched) => self.fetched += fetched,
                 Err(error) if error.is_local() => return Err(error),
-                Err(error) => self.failed.push(format!("{}: {error}", repository.id)),
+                Err(error) => self.failed.push(format!(
+                    "{}: the LFS objects of {} (`lfs = \"none\"` leaves them out): {error}",
+                    repository.id, repo.repo
+                )),
             }
             let absent = lfs.objects.len() - lfs.carried().count();
             if absent > 0 {
@@ -505,18 +509,17 @@ fn plan(online: &Online, id: &str) -> Result<Built, Error> {
                     ),
                 ));
             }
+            let server = repo.lfs.as_ref().map(|lfs| lfs.server(&repo.repo));
             files.push(SnapshotFile {
-                path: format!(
-                    "{}.git{}{}",
-                    repo.repo,
-                    agm_src_git::lfs::OBJECTS,
-                    object.oid
-                ),
+                path: lfs::object_path(&server.unwrap_or_default(), &object.oid),
                 hash: object.oid,
                 size: object.size,
             });
         }
     }
+    // Two repos, a fork and its origin, may share a server.
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    files.dedup_by(|left, right| left.path == right.path);
     let text = cjson::to_string(&selection.repos).map_err(|error| Error::plan(id, error))?;
     Ok(Built::Go(Planned {
         files,
@@ -596,6 +599,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::Config;
+    use crate::config::LfsPolicies;
     use crate::gc::gc;
     use crate::git_lfs::LfsPolicy;
     use crate::sync::sync_within;
@@ -958,6 +962,15 @@ pub(crate) mod tests {
         ] {
             assert!(lfs(&format!("lfs = {bad}")).is_err(), "{bad}");
         }
+        assert!(lfs("lfs_servers = [\"lfs.example.org\"]").is_ok());
+        for bad in [
+            "[\"https://lfs.example.org\"]",
+            "[\"lfs.example.org/o\"]",
+            "[\"localhost\"]",
+            "[\"a.org\", \"a.org\"]",
+        ] {
+            assert!(lfs(&format!("lfs_servers = {bad}")).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -985,7 +998,11 @@ pub(crate) mod tests {
         let refs = adapter.repo(&setup.online, ONE, None).unwrap().refs;
         let refs = read_refs(&setup.online, &refs).unwrap();
         let select = |policy, previous: Option<&SelectedLfs>| {
-            git_lfs::select(&setup.online, ONE, &refs, policy, previous).unwrap()
+            let policies = LfsPolicies {
+                default: policy,
+                ..LfsPolicies::default()
+            };
+            git_lfs::select(&setup.online, ONE, &refs, &policies, previous).unwrap()
         };
         let sorted = |mut oids: Vec<Hash>| {
             oids.sort();
@@ -1005,6 +1022,7 @@ pub(crate) mod tests {
         // The last selection stands while nothing moved, for its policy.
         let last = SelectedLfs {
             policy: LfsPolicy::Tips,
+            server: None,
             objects: Vec::new(),
         };
         assert_eq!(select(LfsPolicy::Tips, Some(&last)).0, Some(last.clone()));
@@ -1035,11 +1053,25 @@ pub(crate) mod tests {
         assert_eq!(
             report.notes,
             [
-                "g: example.org/team/one: its LFS objects are not mirrored, as its \
-                 .lfsconfig names another server, https://lfs.example.net/x",
+                "g: example.org/team/one: its LFS objects are not mirrored: its .lfsconfig \
+                 names https://lfs.example.net/x, and a site serves only plain https:// URLs \
+                 without a port",
                 "g: 2 repos selected"
             ]
         );
+        let report = config("[lfs]\n\turl = https://lfs.example.net/x\n");
+        assert_eq!(
+            report.notes[0],
+            "g: example.org/team/one: its LFS objects are not mirrored: its .lfsconfig names \
+             another server, https://lfs.example.net/x; add \"lfs.example.net\" to \
+             `lfs_servers` to take them there"
+        );
+        // One on the repo's own host needs no leave.
+        let fork = "[lfs]\n\turl = https://example.org/team/two.git/info/lfs\n";
+        assert_eq!(config(fork).notes, ["g: 2 repos selected"]);
+        let selection = read_selection(&setup.online, "g").unwrap().unwrap();
+        let server = selection.repos[0].lfs.as_ref().unwrap().server.clone();
+        assert_eq!(server.unwrap(), "example.org/team/two.git/info/lfs");
         let own = format!("[lfs]\n\turl = https://{ONE}.git/info/lfs\n\tlocksverify = false\n");
         assert_eq!(config(&own).notes, ["g: 2 repos selected"]);
         assert_eq!(config("[lfs\n").notes, ["g: 2 repos selected"]);

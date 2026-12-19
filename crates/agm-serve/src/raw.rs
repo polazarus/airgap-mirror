@@ -107,8 +107,8 @@ impl Wanted {
 pub(crate) enum Found {
     /// A blob of the repository.
     Blob(Blob),
-    /// The LFS object that a pointer there names.
-    Object(lfs::Object),
+    /// The LFS object that a pointer there names: its path, host included.
+    Object(String),
     /// A file, whose URL is on this host.
     At(&'static str),
     /// No such ref, or no file there.
@@ -150,19 +150,19 @@ impl Drop for Pipe {
     }
 }
 
-/// Find `names`, a ref and a path, in the repository on which `git` makes a
-/// command, and open it as `form` wants. It blocks.
+/// Find `wanted` in the repository on which `git` makes a command, and open
+/// it as its form wants. It blocks.
 ///
 /// # Errors
 /// Returns why git could not answer.
 pub(crate) fn find(
     git: &dyn Fn() -> Command,
-    names: &[String],
-    form: Form,
+    wanted: &Wanted,
     slot: OwnedSemaphorePermit,
 ) -> Result<Found, String> {
+    let form = wanted.form;
     let text = |error: io::Error| error.to_string();
-    let candidates = candidates(names);
+    let candidates = candidates(&wanted.names);
     let mut input = String::new();
     for (commit, path) in &candidates {
         let _ = writeln!(input, "{commit}^{{commit}}\n{commit}^{{commit}}:{path}");
@@ -187,7 +187,14 @@ pub(crate) fn find(
     Ok(match (form, pointer) {
         (Form::Redirect, Some(_)) => Found::At(MEDIA_HOST),
         (Form::Redirect, None) => Found::At(RAW_HOST),
-        (_, Some(object)) => Found::Object(object),
+        (_, Some(object)) => {
+            let server = match lfs::server(git, "HEAD", &wanted.repo).map_err(text)? {
+                lfs::Server::Other(server) => server,
+                // Its objects are then not here.
+                lfs::Server::Default | lfs::Server::Unfit(_) => lfs::default_server(&wanted.repo),
+            };
+            Found::Object(lfs::object_path(&server, &object.oid))
+        }
         (Form::Media, None) => Found::Nothing,
         (_, None) => Found::Blob(blob),
     })

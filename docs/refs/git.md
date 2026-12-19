@@ -81,13 +81,13 @@ Not studied: the MVP serves real bare repositories through git's own backend (de
 - **Checks:** `git fsck --strict` passed on memchr, tokio and the LFS sample (0.8 s, 2.3 s, 0.03 s). Old histories elsewhere may fail it, so the check that decides is connectivity (protocol §3.4).
 - **Finding LFS pointers:** list the blobs under 1 KiB, then read those. Listing memchr's took 0.03 s.
 - **A pointer may have no object, or no filter** (2026-12-19): `gitlab.com/gitlab-org/gitlab-test` has an `.iso` pointer whose object GitLab answers `404` for, and which no `.gitattributes` line names, so `git lfs pull` never asks for it. A missing object is a note, not a failure.
-- **`.lfsconfig` is the client's too:** its `lfs.fetchexclude` makes `git lfs pull` skip files (`seeraven/lfs-example`), which `agm` mirrors all the same; its `lfs.url` sends clients to another server, which `agm` does not mirror yet (G11).
+- **`.lfsconfig` is the client's too:** its `lfs.fetchexclude` makes `git lfs pull` skip files (`seeraven/lfs-example`), which `agm` mirrors all the same; its `lfs.url` sends clients to another server, which `agm` mirrors at its own name if the operator allows its host (G11). `github.com/Kitware/VTK-m` names `https://gitlab.kitware.com/vtk/vtk-m.git/info/lfs`, with 205 objects of 88.7 MB at its tips (2026-12-19).
 
 ## 6. Checking against the real thing
 
 - **L1:** small repositories built by the tests with fixed names and dates, so their ids are constant; a recorded pointer file and batch answers. No network.
 - **L2:** `tests/e2e/git.rs`, real git and cargo against `agm serve`: seeds, increments, force-pushes, lost bundles, protocols v0 and v2, a git dependency and its update, and `git lfs pull` with a hole and an object that is not mirrored. No network.
-- **L3 (by hand):** `scripts/refcheck-git.sh` (G6): one small GitHub and one GitLab repository synced, carried, listed against upstream, cloned and fetched from `agm serve`, 17 raw URLs compared with the forges' answers (G9), and a cargo git dependency built. With LFS (G8), `github.com/seeraven/lfs-example` is pulled with the real `git-lfs`, and every object of `gitlab.com/gitlab-org/gitlab-test` that upstream has is fetched; no signed URL may be left in any store.
+- **L3 (by hand):** `scripts/refcheck-git.sh` (G6): one small GitHub and one GitLab repository synced, carried, listed against upstream, cloned and fetched from `agm serve`, 17 raw URLs compared with the forges' answers (G9), and a cargo git dependency built. With LFS (G8), `github.com/seeraven/lfs-example` is pulled with the real `git-lfs`, and every object of `gitlab.com/gitlab-org/gitlab-test` that upstream has is fetched; no signed URL may be left in any store. `github.com/Kitware/VTK-m` is pulled through the LFS server it names (G11). The whole check downloads some 150 MB and takes two minutes.
 
 ## 7. Watch
 
@@ -101,6 +101,7 @@ A clone is never served during an activation, since only one process opens the s
 
 ## 9. Verification log
 
+- 2026-12-19, L3 (G11, scripts/refcheck-git.sh): git-lfs 3.6.1 cloned github.com/Kitware/VTK-m from `agm serve` and pulled its 208 LFS files through gitlab.kitware.com, the server its `.lfsconfig` names, answered by the site, with a clean `git lfs fsck`; the checks of G6 to G9 passed again.
 - 2026-12-19, L3 (G9, scripts/refcheck-git.sh): 17 raw URLs of the four repositories, on `raw.githubusercontent.com`, `media.githubusercontent.com`, `github.com/…/raw/` and GitLab's `/-/raw/`, gave the status and the bytes of the forges from `agm serve`, and on the raw host the same content type.
 - 2026-12-19, cgit 1.2.3 (Debian 13's package) behind nginx 1.26.3 and fcgiwrap, over the bare repositories of that site, with the configuration of `docs/operator.md` §6.3: the list, log, tree, file and refs pages work, for a user who does not own the repositories too (`GIT_TEST_ASSUME_DIFFERENT_OWNER`); no page names a ref of `refs/agm/`, and the clone URLs are the forges'.
 - 2026-12-19, L3 (G8, scripts/refcheck-git.sh): git-lfs 3.6.1 pulled the 4 LFS files of github.com/seeraven/lfs-example from `agm serve` with a clean `git lfs fsck`, and fetched the 9 objects of gitlab.com/gitlab-org/gitlab-test that upstream has; the checks of G6 and G7 passed again.

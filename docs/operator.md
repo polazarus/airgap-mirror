@@ -156,7 +156,13 @@ seed    = "quarterly"
     lfs = { default = "tips", "github.com/example/datasets" = "all" }
     ```
 
-    The space check counts them. Their downloads use the bandwidth quota of the repo's owner on GitHub, so choose `"all"` with care. `agm sync` notes the objects that upstream lacks itself, and a repo whose `.lfsconfig` names another LFS server, whose objects are not mirrored. An object lost on the way is a hole, listed by `agm holes`.
+    The space check counts them. Their downloads use the bandwidth quota of the repo's owner on GitHub, so choose `"all"` with care. `agm sync` notes the objects that upstream lacks itself, and leaves them out. A repo may keep its objects on another server, which its `.lfsconfig` names. `agm sync` then says so and takes none, until you allow that host, after a look at whose it is:
+
+    ```toml
+    lfs_servers = ["gitlab.kitware.com"]     # for github.com/Kitware/VTK-m
+    ```
+
+    From the next release on, the sites serve that name too: clients must resolve it, and the setup page lists it. If such a server fails or wants an account, the whole group keeps its previous selection; `lfs = { "<repo>" = "none" }` goes on without its objects. An object lost on the way is a hole, listed by `agm holes`.
   - If one repo of the group fails, the group keeps its previous selection; the next sync fetches only what is missing. The sync cannot know the size of a repo before it fetches it, so the space check does not count it, only its LFS objects.
 - **`[sync] fetch_concurrency`** (default 8, 1 to 64) is how many requests `agm sync` sends at once to one host, for indexes and files alike; over all hosts it sends at most 64 at once. Lower it if an upstream or a proxy in between refuses many connections; 1 sends one at a time to each host.
 - **Check the configuration** with `agm config show --online /srv/agm-online`: it reads `agm.toml` alone, and prints each upstream's suites as its `{release}` templates expand, then what each repository keeps of them.

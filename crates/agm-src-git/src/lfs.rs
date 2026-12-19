@@ -17,9 +17,22 @@ use crate::process::{MAX_LIST_BYTES, Out, run};
 /// The media type of the batch API.
 pub const MEDIA_TYPE: &str = "application/vnd.git-lfs+json";
 
-/// What follows a repo's URL, `.git` included, in that of an object; its
-/// oid comes next.
-pub const OBJECTS: &str = "/info/lfs/objects/";
+/// The LFS server a client of `repo` uses without being told: a URL without
+/// its scheme, as every server is named here.
+#[must_use]
+pub fn default_server(repo: &str) -> String {
+    format!("{repo}.git/info/lfs")
+}
+
+/// Where the object `oid` of `server` is: its URL without the scheme, and
+/// its path in a snapshot (protocol §3.4).
+#[must_use]
+pub fn object_path(server: &str, oid: &Hash) -> String {
+    format!("{server}/objects/{oid}")
+}
+
+/// The most bytes of a server's name.
+const MAX_SERVER: usize = 200;
 
 /// The size a pointer stays below: git-lfs reads no larger blob as one.
 const POINTER_LIMIT: u64 = 1024;
@@ -148,12 +161,86 @@ fn contents(mut output: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
-/// The LFS server that the `.lfsconfig` of the commit `head` names, when it
-/// names one. `git` is as for [`objects`].
+/// The LFS server of a repo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Server {
+    /// The [`default_server`].
+    Default,
+    /// Another one, named by the repo's `.lfsconfig`: `<host>[/<path>]`.
+    Other(String),
+    /// One that a site cannot stand for: what to call it in a message.
+    Unfit(String),
+}
+
+/// The LFS server of `repo`, by the `.lfsconfig` of its commit `head`.
+/// `git` is as for [`objects`]. A file git cannot read names none, as for
+/// git-lfs.
 ///
 /// # Errors
-/// As [`run`]. A file git cannot read is the error inside.
-pub fn configured_url(
+/// As [`run`].
+pub fn server(git: &dyn Fn() -> Command, head: &str, repo: &str) -> io::Result<Server> {
+    Ok(match configured_url(git, head)? {
+        Ok(Some(url)) => named(&url, repo),
+        Ok(None) | Err(_) => Server::Default,
+    })
+}
+
+/// What the URL of an `.lfsconfig` of `repo` names.
+fn named(url: &str, repo: &str) -> Server {
+    let Some(server) = url
+        .strip_prefix("https://")
+        .map(|server| server.trim_end_matches('/'))
+        .filter(|server| is_server(server))
+    else {
+        // It may hold a password.
+        let url = url.split(['?', '#']).next().unwrap_or_default();
+        let shown = match url.split_once("://") {
+            Some((scheme, rest)) => {
+                let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+                let host = host.rsplit('@').next().unwrap_or_default();
+                format!("{scheme}://{host}{path}")
+            }
+            None => "no URL with a host".to_string(),
+        };
+        return Server::Unfit(shown.escape_debug().to_string());
+    };
+    let own = server
+        .strip_suffix("/info/lfs")
+        .map(|own| own.strip_suffix(".git").unwrap_or(own));
+    if own.is_some_and(|own| own.eq_ignore_ascii_case(repo)) {
+        Server::Default
+    } else {
+        Server::Other(server.to_string())
+    }
+}
+
+/// Whether `server` is a host, without a port, and a path that needs no
+/// escape: what the paths of a snapshot can hold.
+fn is_server(server: &str) -> bool {
+    let mut names = server.split('/');
+    server.len() <= MAX_SERVER
+        && names.next().is_some_and(is_host)
+        && names.all(|name| {
+            !name.is_empty()
+                && !matches!(name, "." | "..")
+                && !name.starts_with(".agm-")
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-+~".contains(&byte))
+        })
+}
+
+/// Whether `host` is the name of an LFS server's host, as a repo's.
+#[must_use]
+pub fn is_host(host: &str) -> bool {
+    agm_core::url::is_plain_host(host)
+        && host.contains('.')
+        && host.split('.').all(|label| !label.is_empty())
+}
+
+/// The URL of an LFS server in the `.lfsconfig` of the commit `head`, when
+/// there is one.
+fn configured_url(
     git: &dyn Fn() -> Command,
     head: &str,
 ) -> io::Result<Result<Option<String>, String>> {
@@ -296,6 +383,57 @@ mod tests {
             assert_eq!(pointer(text.as_bytes()), None, "{text:?}");
         }
         assert_eq!(pointer(b"version \xff"), None);
+    }
+
+    #[test]
+    fn a_configured_server_is_named_by_host_and_path() {
+        let repo = "github.com/o/r";
+        for url in [
+            "https://github.com/o/r.git/info/lfs",
+            "https://github.com/O/r/info/lfs/",
+        ] {
+            assert_eq!(named(url, repo), Server::Default, "{url}");
+        }
+        for server in [
+            "lfs.example.org",
+            "lfs.example.org/o/r",
+            "github.com/o/fork.git/info/lfs",
+        ] {
+            let url = format!("https://{server}/");
+            assert_eq!(named(&url, repo), Server::Other(server.to_string()));
+        }
+        for (url, shown) in [
+            ("http://lfs.example.org/o", "http://lfs.example.org/o"),
+            (
+                "https://lfs.example.org:8443/o",
+                "https://lfs.example.org:8443/o",
+            ),
+            (
+                "https://me:pw@lfs.example.org/o",
+                "https://lfs.example.org/o",
+            ),
+            (
+                "https://lfs.example.org/o?token=x",
+                "https://lfs.example.org/o",
+            ),
+            (
+                "https://lfs.example.org/a%20b",
+                "https://lfs.example.org/a%20b",
+            ),
+            (
+                "https://lfs.example.org/../x",
+                "https://lfs.example.org/../x",
+            ),
+            (
+                "https://lfs.example.org/.agm-x",
+                "https://lfs.example.org/.agm-x",
+            ),
+            ("https://localhost/o", "https://localhost/o"),
+            ("git@lfs.example.org:o/r", "no URL with a host"),
+            ("", "no URL with a host"),
+        ] {
+            assert_eq!(named(url, repo), Server::Unfit(shown.to_string()), "{url}");
+        }
     }
 
     #[test]

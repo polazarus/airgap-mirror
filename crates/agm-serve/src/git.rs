@@ -32,6 +32,7 @@ use hyper::{Request, StatusCode};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use crate::RequestedPath;
+use crate::lfs::Servers;
 use crate::raw::{self, Found, Wanted};
 
 /// How many requests run `git` at once: one clone of a large repository
@@ -81,8 +82,8 @@ pub enum Call {
     Pack(String),
     /// A push, or a fetch over dumb HTTP: `403`.
     Refused,
-    /// The LFS objects of this repo (G8): the batch API.
-    Batch(String),
+    /// The LFS objects of one of these servers (G8, G11): the batch API.
+    Batch(Servers),
     /// What the batch API does not do, such as locks: `404`, which tells
     /// git-lfs that the server has no such thing.
     NoSuchApi,
@@ -166,7 +167,7 @@ impl GitBackend {
                 git.args(["-c", "safe.directory=*", "--git-dir"]).arg(&dir);
                 git
             };
-            raw::find(&git, &wanted.names, wanted.form, slot)
+            raw::find(&git, &wanted, slot)
         });
         found
             .await
@@ -188,6 +189,12 @@ impl GitBackend {
     #[must_use]
     pub fn call(&self, method: &str, host: &str, path: &str, query: Option<&str>) -> Option<Call> {
         let host = host.to_ascii_lowercase();
+        // An LFS server may be on any host, and is no repo's (G11).
+        if method == "POST"
+            && let Some(server) = path.strip_suffix("/objects/batch")
+        {
+            return Some(Call::Batch(self.servers(&host, server)));
+        }
         if !self.hosts.contains(&host) {
             return None;
         }
@@ -201,8 +208,7 @@ impl GitBackend {
             return Some(match self.known(&host, repo) {
                 Err(unknown) => unknown,
                 Ok(_) if api != "objects/batch" => Call::NoSuchApi,
-                Ok(_) if method != "POST" => Call::Method("POST"),
-                Ok(found) => Call::Batch(found),
+                Ok(_) => Call::Method("POST"),
             });
         }
         let (repo, wanted) = if let Some(repo) = path.strip_suffix("/info/refs") {
@@ -231,6 +237,33 @@ impl GitBackend {
         } else {
             Call::Pack(found)
         })
+    }
+
+    /// The LFS server whose URL path on `host` is `path`.
+    fn servers(&self, host: &str, path: &str) -> Servers {
+        let asked = format!("{host}{path}");
+        let repo = path.strip_suffix("/info/lfs");
+        match repo.map(|repo| self.known(host, repo.trim_start_matches('/'))) {
+            Some(Ok(repo)) => {
+                let mut names = vec![agm_src_git::lfs::default_server(&repo)];
+                // Another repo may name it in another form.
+                if names[0] != asked {
+                    names.push(asked);
+                }
+                Servers {
+                    names,
+                    unknown: None,
+                }
+            }
+            Some(Err(Call::Unknown(repo))) => Servers {
+                names: vec![asked],
+                unknown: Some(repo),
+            },
+            _ => Servers {
+                names: vec![asked],
+                unknown: Some(format!("{path}/objects/batch")),
+            },
+        }
     }
 
     /// The mirrored repo that a client calls `repo`, with or without `.git`,
@@ -527,17 +560,39 @@ mod tests {
         );
         // Git LFS: an object is a file, not a call.
         let batch = "/burntsushi/MEMCHR/info/lfs/objects/batch";
+        let servers = |names: &[&str], unknown: Option<&str>| {
+            Some(Call::Batch(Servers {
+                names: names.iter().map(ToString::to_string).collect(),
+                unknown: unknown.map(str::to_string),
+            }))
+        };
+        let own = "github.com/BurntSushi/memchr.git/info/lfs";
         assert_eq!(
             post(batch),
-            Some(Call::Batch("github.com/BurntSushi/memchr".to_string()))
+            servers(&[own, "github.com/burntsushi/MEMCHR/info/lfs"], None)
         );
+        assert_eq!(
+            post("/BurntSushi/memchr.git/info/lfs/objects/batch"),
+            servers(&[own], None)
+        );
+        // A server that no repo here has: its objects may be.
+        let elsewhere = |path: &str| backend.call("POST", "lfs.example.org", path, None);
+        assert_eq!(
+            elsewhere("/team/objects/batch"),
+            servers(&["lfs.example.org/team"], Some("/team/objects/batch"))
+        );
+        assert_eq!(
+            elsewhere("/objects/batch"),
+            servers(&["lfs.example.org"], Some("/objects/batch"))
+        );
+        assert_eq!(elsewhere("/team/locks/verify"), None);
         assert_eq!(
             post("/BurntSushi/memchr.git/info/lfs/locks/verify"),
             Some(Call::NoSuchApi)
         );
         assert_eq!(
             post("/o/r.git/info/lfs/objects/batch"),
-            Some(Call::Unknown("/o/r".to_string()))
+            servers(&["github.com/o/r.git/info/lfs"], Some("/o/r"))
         );
         assert_eq!(get("github.com", batch, refs), Some(Call::Method("POST")));
         let object = "/BurntSushi/memchr.git/info/lfs/objects/00";

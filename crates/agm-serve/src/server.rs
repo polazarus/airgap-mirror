@@ -56,6 +56,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::git::{Call, Failure, GitBackend};
 use crate::http::{self, Body, HttpResponse, Method, Request, RequestLog};
+use crate::lfs::Servers;
 use crate::raw::{Blob, Found};
 use crate::{Error as ServeError, Lookup};
 
@@ -367,7 +368,7 @@ async fn handle(
         let uri = request.uri();
         if let Some(call) = git.call(request.method().as_str(), &host, uri.path(), uri.query()) {
             return match call {
-                Call::Batch(repo) => lfs_response(view, &repo, request, sni, log).await,
+                Call::Batch(servers) => lfs_response(view, &servers, request, sni, log).await,
                 call => git_response(git, call, &host, request, log).await,
             };
         }
@@ -386,11 +387,11 @@ async fn handle(
             Ok(Found::Nothing) => {}
             Ok(Found::Blob(blob)) => return blob_response(&request, blob).await,
             Ok(Found::At(host)) => return file_redirect(host, &repo, &request.path),
-            Ok(Found::Object(object)) => {
-                let (host, name) = repo.split_once('/').unwrap_or((&repo, ""));
+            Ok(Found::Object(full)) => {
+                let (host, path) = full.split_once('/').unwrap_or((&full, ""));
                 let request = Request {
                     host: host.to_string(),
-                    path: format!("/{name}.git{}{}", agm_src_git::lfs::OBJECTS, object.oid),
+                    path: format!("/{path}"),
                     ..request
                 };
                 return leaf_response(view, &request, log);
@@ -490,10 +491,11 @@ fn git_failure(repo: &str, failure: &Failure) -> HyperResponse<ServeBody> {
     })
 }
 
-/// The answer to a request of the LFS batch API for `repo` (protocol §12).
+/// The answer to a request of the LFS batch API for one of `servers`
+/// (protocol §12).
 async fn lfs_response(
     view: &dyn Lookup,
-    repo: &str,
+    servers: &Servers,
     request: HyperRequest<Incoming>,
     sni: Option<&str>,
     log: &(dyn RequestLog + Send + Sync),
@@ -528,13 +530,13 @@ async fn lfs_response(
             return status_response(StatusCode::PAYLOAD_TOO_LARGE);
         }
     }
-    match crate::lfs::batch(view, repo, &authority, &received, log) {
+    match crate::lfs::batch(view, servers, &authority, &received, log) {
         Ok((status, json)) => json_response(
             StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             json,
         ),
         Err(error) => {
-            eprintln!("agm-serve: cannot answer for the LFS objects of {repo}: {error}");
+            eprintln!("agm-serve: cannot answer an LFS batch at {authority}: {error}");
             status_response(StatusCode::INTERNAL_SERVER_ERROR)
         }
     }

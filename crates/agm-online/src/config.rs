@@ -46,6 +46,8 @@ pub struct LfsPolicies {
     pub default: LfsPolicy,
     /// For these repos, by the name in `repos`.
     pub repos: BTreeMap<String, LfsPolicy>,
+    /// The hosts of other LFS servers that a repo may name (G11).
+    pub servers: BTreeSet<String>,
 }
 
 impl LfsPolicies {
@@ -570,6 +572,8 @@ struct GitFields {
     repos: Vec<String>,
     #[serde(default)]
     lfs: LfsField,
+    #[serde(default)]
+    lfs_servers: Vec<String>,
 }
 
 /// `lfs = "tags"`, or `lfs = { default = "tips", "<repo>" = "all" }`.
@@ -585,6 +589,9 @@ impl Default for LfsField {
         Self::One(LfsPolicy::default())
     }
 }
+
+/// The most other LFS servers one `git` repository allows.
+const MAX_LFS_SERVERS: usize = 64;
 
 /// The most repos one `git` repository groups.
 const MAX_GIT_REPOS: usize = 1024;
@@ -1647,10 +1654,22 @@ fn git(id: &str, table: toml::Table) -> Result<GitRepository, String> {
     }
     let mut repos = fields.repos;
     repos.sort();
+    let servers: BTreeSet<String> = fields.lfs_servers.iter().cloned().collect();
+    if servers.len() < fields.lfs_servers.len() || servers.len() > MAX_LFS_SERVERS {
+        return Err(format!(
+            "repository {id}: `lfs_servers` must contain at most {MAX_LFS_SERVERS} distinct hosts"
+        ));
+    }
+    if let Some(host) = servers.iter().find(|host| !agm_src_git::lfs::is_host(host)) {
+        return Err(format!(
+            "repository {id}: {host:?} in `lfs_servers` is not a host name, such as `lfs.example.org`"
+        ));
+    }
     let lfs = match fields.lfs {
         LfsField::One(default) => LfsPolicies {
             default,
             repos: BTreeMap::new(),
+            servers,
         },
         LfsField::Each(mut each) => {
             let default = each.remove("default").unwrap_or_default();
@@ -1662,6 +1681,7 @@ fn git(id: &str, table: toml::Table) -> Result<GitRepository, String> {
             LfsPolicies {
                 default,
                 repos: each,
+                servers,
             }
         }
     };
@@ -2094,6 +2114,9 @@ impl Config {
                     );
                     for repo in &git.repos {
                         let _ = writeln!(text, "  {repo} (lfs: {})", git.lfs.of(repo).as_str());
+                    }
+                    for host in &git.lfs.servers {
+                        let _ = writeln!(text, "  LFS server allowed: {host}");
                     }
                 }
                 Repository::Apt(apt) => {

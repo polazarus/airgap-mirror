@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# G6 to G9: the L3 check of the git reference (docs/refs/git.md §9). Syncs one
+# G6 to G11: the L3 check of the git reference (docs/refs/git.md §9). Syncs one
 # small repository of GitHub and one of GitLab as they are today, carries
 # them to a scratch site, and uses them there at their original URLs: real
 # git clones, shallow-clones and fetches by id, and real cargo builds a git
@@ -9,7 +9,7 @@
 # their objects from the site. Single files are compared with the forges',
 # by every form of their raw URLs.
 #
-# It downloads a few MB from two public forges, so it is run by hand, never
+# It downloads some 150 MB from three public forges, so it is run by hand, never
 # in CI; it fails above 100 MiB synced. Progress goes to stderr; the line
 # for the verification log to stdout, only after every check passes.
 #
@@ -31,6 +31,9 @@ LAB=gitlab.com/gitlab-org/release-cli
 # With LFS objects: five small files, and GitLab's own test repository.
 HUB_LFS=github.com/seeraven/lfs-example
 LAB_LFS=gitlab.com/gitlab-org/gitlab-test
+# A repository whose .lfsconfig names the LFS server of another forge.
+HUB_ELSEWHERE=github.com/Kitware/VTK-m
+LFS_HOST=gitlab.kitware.com
 cat >"$TMP/online/agm.toml" <<EOT
 [repository.git]
 kind = "git"
@@ -40,6 +43,11 @@ repos = ["$HUB", "$LAB"]
 kind = "git"
 repos = ["$HUB_LFS", "$LAB_LFS"]
 lfs = { "$LAB_LFS" = "all" }
+
+[repository.elsewhere]
+kind = "git"
+repos = ["$HUB_ELSEWHERE"]
+lfs_servers = ["$LFS_HOST"]
 EOT
 
 # git without the host's configuration: upstream's, or with `client` the site's.
@@ -52,6 +60,7 @@ list "$LAB" >"$TMP/lab.before"
 sync_and_serve
 SYNCED=$(bytes "$TMP/online/git")
 at_most "the online repositories" "$SYNCED" 104857600
+at_most "the online store" "$(bytes "$TMP/online/store")" 314572800
 grep -rqE 'X-Amz-|[?&]actor=' "$TMP/online" "$TMP/site" "$TMP/media" &&
   die "a signed URL was kept"
 export GIT_SSL_CAINFO=$CA
@@ -94,7 +103,16 @@ FETCHED=$(wc -l <"$TMP/carried")
 [ "$FETCHED" -gt 1 ] || die "$LAB_LFS: no LFS objects any more; choose another"
 find "$TMP/lab-lfs/.git/lfs/objects" -type f -printf '%f\n' | sort | cmp - "$TMP/carried" >&2 ||
   die "$LAB_LFS: the client's LFS objects are not those carried: $(cat "$TMP/lab-lfs.log")"
-LFS="$PULLED LFS files of $HUB_LFS and fetched the $FETCHED objects of $LAB_LFS that upstream has"
+say "pulling the LFS objects of $HUB_ELSEWHERE from the site, by way of $LFS_HOST"
+client git clone -q "https://$HUB_ELSEWHERE" "$TMP/elsewhere"
+git -C "$TMP/elsewhere" lfs install --local >/dev/null
+[ "$(git -C "$TMP/elsewhere" config --blob HEAD:.lfsconfig lfs.url)" = "https://$LFS_HOST/vtk/vtk-m.git/info/lfs" ] ||
+  die "$HUB_ELSEWHERE names another LFS server now; choose another"
+client git -C "$TMP/elsewhere" lfs pull >&2 || die "$HUB_ELSEWHERE: git lfs pull failed"
+git -C "$TMP/elsewhere" lfs fsck >&2 || die "$HUB_ELSEWHERE: an LFS object is damaged"
+ELSEWHERE=$(git -C "$TMP/elsewhere" lfs ls-files | grep -c ' \* ') || die "$HUB_ELSEWHERE: no LFS file was pulled"
+
+LFS="$PULLED LFS files of $HUB_LFS and fetched the $FETCHED objects of $LAB_LFS that upstream has, and the $ELSEWHERE LFS files of $HUB_ELSEWHERE through $LFS_HOST (G11)"
 
 say "comparing single files with the forges'"
 BRANCH=$(git -C "$TMP/hub" symbolic-ref --short HEAD)
