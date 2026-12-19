@@ -53,6 +53,7 @@ use rustls::sign::CertifiedKey;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
+use crate::git::{Call, Failure, GitBackend};
 use crate::http::{self, Body, HttpResponse, Method, Request, RequestLog};
 use crate::{Error as ServeError, Lookup};
 
@@ -332,12 +333,7 @@ where
         let log = Arc::clone(&log);
         let sni = sni.clone();
         async move {
-            Ok::<_, Infallible>(handle(
-                &request,
-                sni.as_deref(),
-                view.as_ref(),
-                log.as_ref(),
-            ))
+            Ok::<_, Infallible>(handle(request, sni.as_deref(), view.as_ref(), log.as_ref()).await)
         }
     });
     let io = TokioIo::new(stream);
@@ -356,14 +352,22 @@ where
 /// with a `500` when the view or the store cannot answer it.
 ///
 /// The lookup is a store read and a mapping, so the call is synchronous; a
-/// leaf body is only opened here and streams later (DESIGN §5.3).
-fn handle(
-    request: &HyperRequest<Incoming>,
+/// leaf body is only opened here and streams later (DESIGN §5.3). Only a git
+/// client's request, answered by `git`, waits for anything.
+async fn handle(
+    request: HyperRequest<Incoming>,
     sni: Option<&str>,
     view: &dyn Lookup,
-    log: &dyn RequestLog,
+    log: &(dyn RequestLog + Send + Sync),
 ) -> HyperResponse<ServeBody> {
-    let request = match http_request(request, sni) {
+    if let Some(git) = view.git() {
+        let host = request_host(&request, sni).to_string();
+        let uri = request.uri();
+        if let Some(call) = git.call(request.method().as_str(), &host, uri.path(), uri.query()) {
+            return git_response(git, call, &host, request, log).await;
+        }
+    }
+    let request = match http_request(&request, sni) {
         Ok(request) => request,
         Err(status) => return status_response(status),
     };
@@ -379,6 +383,47 @@ fn handle(
         Err(e) => {
             report_failure(&request, &e);
             status_response(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
+}
+
+/// The answer to a git client (protocol §12).
+async fn git_response(
+    git: &GitBackend,
+    call: Call,
+    host: &str,
+    request: HyperRequest<Incoming>,
+    log: &(dyn RequestLog + Send + Sync),
+) -> HyperResponse<ServeBody> {
+    let (repo, pack) = match call {
+        Call::Refs(repo) => (repo, false),
+        Call::Pack(repo) => (repo, true),
+        Call::Refused => return status_response(StatusCode::FORBIDDEN),
+        Call::Method(allowed) => {
+            let mut response = status_response(StatusCode::METHOD_NOT_ALLOWED);
+            response
+                .headers_mut()
+                .insert(hyper::header::ALLOW, HeaderValue::from_static(allowed));
+            return response;
+        }
+        Call::Unknown(path) => {
+            log.wish(host, &path);
+            return status_response(StatusCode::NOT_FOUND);
+        }
+    };
+    match git.run(&repo, pack, request).await {
+        Ok(answer) => {
+            let mut response = HyperResponse::new(ServeBody::unsized_stream(answer.body));
+            *response.status_mut() = answer.status;
+            set_headers(response.headers_mut(), &answer.headers);
+            response
+        }
+        Err(failure) => {
+            eprintln!("agm-serve: cannot answer a fetch of {repo}: {failure}");
+            status_response(match failure {
+                Failure::Busy => StatusCode::SERVICE_UNAVAILABLE,
+                Failure::Broken(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            })
         }
     }
 }
@@ -402,11 +447,7 @@ fn http_request(
         HyperMethod::HEAD => Method::Head,
         _ => Method::Other,
     };
-    // HTTP/2 names the host in `:authority`, which hyper keeps in the URI.
-    let host = match header_value(request, &hyper::header::HOST) {
-        Some(host) => strip_port(host),
-        None => request.uri().host().or(sni).unwrap_or_default(),
-    };
+    let host = request_host(request, sni);
     let range = match header_value(request, &hyper::header::RANGE) {
         Some(value) => http::parse_range(value).map_err(|_| StatusCode::BAD_REQUEST)?,
         None => None,
@@ -420,6 +461,15 @@ fn http_request(
         if_none_match: header_value(request, &hyper::header::IF_NONE_MATCH)
             .map(ToString::to_string),
     })
+}
+
+/// The host a request names, without a port.
+fn request_host<'a>(request: &'a HyperRequest<Incoming>, sni: Option<&'a str>) -> &'a str {
+    // HTTP/2 names the host in `:authority`, which hyper keeps in the URI.
+    match header_value(request, &hyper::header::HOST) {
+        Some(host) => strip_port(host),
+        None => request.uri().host().or(sni).unwrap_or_default(),
+    }
 }
 
 /// The value of the header `name`, when it is a valid string.
@@ -467,22 +517,24 @@ const CHUNK: usize = 64 * 1024;
 const CHUNKS_IN_FLIGHT: usize = 4;
 
 /// A response body: one buffer, or a stream of chunks read on a blocking
-/// thread. Its exact size is known up front, so `hyper` sends a
-/// `Content-Length` and a reader that comes up short fails the connection
-/// rather than truncating silently.
+/// thread. But for git's answers, its exact size is known up front, so
+/// `hyper` sends a `Content-Length` and a reader that comes up short fails
+/// the connection rather than truncating silently.
 pub(crate) struct ServeBody {
     /// Where the data comes from.
     source: Source,
-    /// How many bytes are still to come.
+    /// How many bytes are still to come; of [`Source::Unsized`], unknown.
     remaining: u64,
 }
 
-/// The two kinds of [`ServeBody`].
+/// The kinds of [`ServeBody`].
 enum Source {
     /// One buffer, taken on the first poll.
     Full(Option<Bytes>),
     /// Chunks from the reader thread.
     Stream(tokio::sync::mpsc::Receiver<io::Result<Bytes>>),
+    /// Chunks until the sender is dropped: what git writes.
+    Unsized(tokio::sync::mpsc::Receiver<io::Result<Bytes>>),
 }
 
 impl ServeBody {
@@ -496,6 +548,14 @@ impl ServeBody {
         Self {
             remaining: bytes.len() as u64,
             source: Source::Full(Some(bytes)),
+        }
+    }
+
+    /// A body of what `chunks` gives.
+    fn unsized_stream(chunks: tokio::sync::mpsc::Receiver<io::Result<Bytes>>) -> Self {
+        Self {
+            source: Source::Unsized(chunks),
+            remaining: 0,
         }
     }
 
@@ -539,6 +599,11 @@ impl hyper::body::Body for ServeBody {
     ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
         let this = &mut *self;
         let next = match &mut this.source {
+            Source::Unsized(receiver) => {
+                return receiver
+                    .poll_recv(cx)
+                    .map(|chunk| chunk.map(|chunk| chunk.map(Frame::data)));
+            }
             Source::Full(bytes) => bytes.take().filter(|bytes| !bytes.is_empty()).map(Ok),
             Source::Stream(receiver) => {
                 if this.remaining == 0 {
@@ -560,11 +625,14 @@ impl hyper::body::Body for ServeBody {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.remaining == 0
+        self.remaining == 0 && !matches!(self.source, Source::Unsized(_))
     }
 
     fn size_hint(&self) -> SizeHint {
-        SizeHint::with_exact(self.remaining)
+        match self.source {
+            Source::Unsized(_) => SizeHint::default(),
+            _ => SizeHint::with_exact(self.remaining),
+        }
     }
 }
 
@@ -573,8 +641,13 @@ fn hyper_response(response: &HttpResponse, body: ServeBody) -> HyperResponse<Ser
     let status = StatusCode::from_u16(response.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut hyper_response = HyperResponse::new(body);
     *hyper_response.status_mut() = status;
-    let headers = hyper_response.headers_mut();
-    for (name, value) in &response.headers {
+    set_headers(hyper_response.headers_mut(), &response.headers);
+    hyper_response
+}
+
+/// Put `pairs` in `headers`.
+fn set_headers(headers: &mut hyper::HeaderMap, pairs: &[(String, String)]) {
+    for (name, value) in pairs {
         // `respond` builds header values from validated tree attributes and
         // its own literals; a pair the HTTP types reject is dropped rather
         // than failing the whole response.
@@ -586,7 +659,6 @@ fn hyper_response(response: &HttpResponse, body: ServeBody) -> HyperResponse<Ser
         };
         headers.insert(name, value);
     }
-    hyper_response
 }
 
 /// A response with a status and no body.

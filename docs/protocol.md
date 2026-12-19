@@ -1058,6 +1058,9 @@ candidate-<id>/
   - Its hash in the missing set → `410 Gone`.
   - Otherwise the server streams the blob from the main or local store.
   - No leaf anywhere → `404`, logged to the wishlist, except an apt index not carried, logged to the blocked log with its kind (§7.1.1).
+- **Git clients (G5):** on the host of a live git snapshot, `<repo>/info/refs?service=git-upload-pack` (`GET`) and `<repo>/git-upload-pack` (`POST`) are answered by `git http-backend` from the bare repository, with or without `.git` and whatever the case of `<repo>`.
+  - Any other service, a push or dumb HTTP among them, is `403`; another method is `405`; a repo no live git snapshot names is `404`, and `https://<host>/<repo>` goes to the wishlist.
+  - `refs/agm/` is hidden (§3.4), and an object is given by its id even if only a hidden ref reaches it. Plain HTTP serves no git.
 - **Handlers before lookup:** git smart HTTP, the LFS batch API and the git browsing URLs (handed to cgit or gitweb) are matched by URL pattern first. The setup page (decision 34) is answered first too: `/.agm/` and its files on every served name, and `/` on any name the site does not serve (its own address); on a served name `/` stays the snapshot's. The files are generated deterministically from the live snapshot trees, their roots and the site CA, with no clock and no randomness; `agm static` writes the same bytes into its generation.
 - **Node cache:** tree nodes, validated once and then read in place (their encoded bytes and an offset per entry), are kept in a bounded in-memory cache keyed by hash, shared by every repository's view and approximately least recently used. Nodes never change, so the cache needs no invalidation, and a new view after an update finds the nodes it shares with the old one.
 

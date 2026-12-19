@@ -16,6 +16,7 @@
 
 pub mod cache;
 pub mod dns;
+pub mod git;
 pub mod http;
 pub mod server;
 pub mod setup;
@@ -830,6 +831,11 @@ pub trait Lookup: Send + Sync {
         offset: u64,
         len: u64,
     ) -> Result<std::io::Take<BlobReader>, Error>;
+
+    /// What answers git clients, when git repositories are served.
+    fn git(&self) -> Option<&git::GitBackend> {
+        None
+    }
 }
 
 impl Lookup for TreeView {
@@ -859,6 +865,7 @@ pub struct SiteView {
     views: Vec<TreeView>,
     grace: Vec<TreeView>,
     setup: setup::Setup,
+    git: Option<git::GitBackend>,
 }
 
 impl SiteView {
@@ -870,6 +877,7 @@ impl SiteView {
             views,
             grace: Vec::new(),
             setup: setup::Setup::default(),
+            git: None,
         }
     }
 
@@ -891,6 +899,21 @@ impl SiteView {
         self
     }
 
+    /// Answer git clients for the repos of the live git snapshots, from the
+    /// bare repositories below `top` (G5).
+    #[must_use]
+    pub fn with_git(mut self, top: std::path::PathBuf) -> Self {
+        let repos: Vec<String> = self
+            .views
+            .iter()
+            .filter(|view| view.root.kind == Kind::Git)
+            .filter_map(|view| view.root.view.as_ref())
+            .flat_map(|view| view.repositories.iter().cloned())
+            .collect();
+        self.git = (!repos.is_empty()).then(|| git::GitBackend::new(top, repos));
+        self
+    }
+
     /// The setup page files of this site.
     #[must_use]
     pub fn setup(&self) -> &setup::Setup {
@@ -899,7 +922,7 @@ impl SiteView {
 
     /// The views of this site whose snapshot is of a kind `keep` accepts,
     /// with their grace views: what `agm serve` answers on plain HTTP,
-    /// apt alone (decision 33). The setup page stays on every served name.
+    /// apt alone (decision 33), and no git. The setup page stays on every served name.
     #[must_use]
     pub fn only(&self, keep: impl Fn(Kind) -> bool) -> Self {
         let pick = |views: &[TreeView]| {
@@ -913,6 +936,7 @@ impl SiteView {
             views: pick(&self.views),
             grace: pick(&self.grace),
             setup: self.setup.clone(),
+            git: None,
         }
     }
 
@@ -1020,6 +1044,10 @@ impl Lookup for SiteView {
             Some(view) => view.open_range(hash, offset, len),
             None => Err(Error::MissingBlob(hash)),
         }
+    }
+
+    fn git(&self) -> Option<&git::GitBackend> {
+        self.git.as_ref()
     }
 }
 

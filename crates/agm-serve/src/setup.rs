@@ -146,6 +146,14 @@ impl Setup {
                 }
                 Kind::Rustup => sections.push(Section::Rustup(rustup_section(view)?)),
                 Kind::GithubRelease => sections.push(assets_section(view, &mut setup)?),
+                Kind::Git => sections.push(Section::Git {
+                    repository,
+                    repos: view
+                        .root()
+                        .view
+                        .as_ref()
+                        .map_or_else(Vec::new, |view| view.repositories.clone()),
+                }),
                 _ => {}
             }
         }
@@ -229,6 +237,11 @@ enum Section {
         repository: String,
         /// `owner/repository` to the number of assets carried.
         counts: BTreeMap<String, usize>,
+    },
+    /// A git repository: the repos to clone.
+    Git {
+        repository: String,
+        repos: Vec<String>,
     },
 }
 
@@ -921,6 +934,22 @@ fn index_html(ca: &agm_pki::Ca, hosts: &BTreeSet<String>, sections: &[Section]) 
                 }
                 html.push_str("</ul>\n");
             }
+            Section::Git { repository, repos } => {
+                let _ = writeln!(
+                    html,
+                    "\n<h3>git: {}</h3>\n\
+                     <p>No configuration is needed: with the site CA trusted (step 1), clone \
+                     and fetch these from their own URLs, with or without <code>.git</code>. \
+                     Every branch and tag is here; pull requests are not, and nothing can be \
+                     pushed.</p>\n<ul>",
+                    escape_html(repository)
+                );
+                for repo in repos {
+                    let repo = escape_html(repo);
+                    let _ = writeln!(html, "<li><code>git clone https://{repo}</code></li>");
+                }
+                html.push_str("</ul>\n");
+            }
             Section::Apt(section) => {
                 let repository = escape_html(&section.repository);
                 let _ = writeln!(html, "\n<h3>apt: {repository}</h3>");
@@ -1530,6 +1559,35 @@ mod tests {
             "<a href=\"/.agm/tools.assets.txt\">",
             "<li><code>BurntSushi/ripgrep</code>: 2 assets</li>",
             "<li><code>o/r</code>: 1 asset</li>",
+        ] {
+            assert!(page.contains(part), "{part}\n{page}");
+        }
+    }
+
+    #[test]
+    fn git_repos_are_listed_to_clone() {
+        let (_dir, git) = view(
+            "git",
+            "git-tools",
+            Kind::Git,
+            Some(View {
+                upstream: "git-tools".to_string(),
+                suites: Vec::new(),
+                repositories: vec![
+                    "github.com/cli/cli".to_string(),
+                    "gitlab.com/a/b".to_string(),
+                ],
+            }),
+            &[
+                ("github.com/cli/cli.git/.agm-refs", b""),
+                ("gitlab.com/a/b.git/.agm-refs", b""),
+            ],
+        );
+        let page = index(&Setup::build(&ca(), &[git]).unwrap());
+        for part in [
+            "<li><code>gitlab.com</code></li>",
+            "<h3>git: git-tools</h3>",
+            "<li><code>git clone https://github.com/cli/cli</code></li>",
         ] {
             assert!(page.contains(part), "{part}\n{page}");
         }

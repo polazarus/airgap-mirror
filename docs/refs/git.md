@@ -1,6 +1,6 @@
 # Git and Git LFS, for `agm`
 
-**Status:** studied 2026-12-19 (G1); `agm sync` (G2), planning and the bundles of an export (G3), and importing them (G4) are implemented; serving is not. Used by phase 5 (`git`, DESIGN §8), in the MVP (decision 32). Decisions 56–58 answer the study's questions.
+**Status:** studied 2026-12-19 (G1); `agm sync` (G2), planning and the bundles of an export (G3), importing them (G4) and serving clones and fetches (G5) are implemented. Used by phase 5 (`git`, DESIGN §8), in the MVP (decision 32). Decisions 56–58 answer the study's questions.
 
 Studied with `git` 2.47.3 and `git-lfs` 3.6.1 on Debian 13, against `github.com` and `gitlab.com` and a local `git http-backend`. The template is in [`README.md`](README.md).
 
@@ -26,7 +26,7 @@ All measured on 2026-12-19.
 
 `git clone --mirror` copies every one of them. For memchr that is 15,660 KiB and 3,134 objects, against 12,588 KiB and 1,911 for branches and tags. Pull-request refs hold commits nobody has reviewed.
 
-**Smart HTTP:** GitHub answers with and without `.git`; GitLab redirects the form without it (`301` to `….git/info/refs`). GitHub's v2 capabilities are `ls-refs=unborn`, `fetch=shallow wait-for-done filter`, `server-option`, `object-format=sha1`. It gives a commit that no ref names when asked by id, with protocol v0 too.
+**Smart HTTP:** GitHub answers with and without `.git`; GitLab redirects the form without it (`301` to `….git/info/refs`). Both ignore the case of owner and repository (`burntsushi/MEMCHR`). Without a `service`, GitHub answers `403`, and for a push `401`. GitHub's v2 capabilities are `ls-refs=unborn`, `fetch=shallow wait-for-done filter`, `server-option`, `object-format=sha1`. It gives a commit that no ref names when asked by id, with protocol v0 too.
 
 **`raw.githubusercontent.com/<o>/<r>/<ref>/<path>`:** `<ref>` can be a branch (also one with a `/`, `ag/ai-policy`), a tag, `refs/heads/<branch>`, `HEAD`, a full commit id or a short one. A file is `200`, `text/plain; charset=utf-8`, `cache-control: max-age=300`, with a 64-hex `ETag`; a directory is `404`. GitLab's form is `/<path>/-/raw/<ref>/<file>`.
 
@@ -64,13 +64,13 @@ Not studied: the MVP serves real bare repositories through git's own backend (de
   The `rust-lang/rust` run shared the machine with builds and tests, so its times are upper bounds.
   An increment is cheap: the last 200 merges of `git/git` took 2.7 s and 130 MiB, for 1.3 MB, and those of `rust-lang/rust` 17.2 s and 661 MiB, for 14 MB. The `git/git` increment packed from a second mirror, repacked with other depth and window and with a bitmap and a commit graph, had the same bytes, `--thin` included.
 - **agm writes the bundle's header itself:** `git bundle create` takes none of those options. The header is text (`# v2 git bundle`, `-<id>` per prerequisite, `<id> <ref>` per ref, an empty line) and the pack follows. `git bundle verify` and `git fetch` accept the result.
-- **A transition may need no bundle.** When refs only move to commits the base has, or are deleted, `git bundle create` refuses (`Refusing to create empty bundle`, exit 128). Such a transition lists no bundle for that repo, and protocol §7.1 asks for every bundle the transition lists, not for one.
+- **A transition may need no bundle.** When refs only move to commits the base has, or are deleted, `git bundle create` refuses (`Refusing to create empty bundle`, exit 128). Such a transition lists no bundle for that repo, and an import checks the objects, not the bundles (protocol §6.3 step 1).
 - **A prerequisite is a commit every base reaches, not one every base names** (G3). `main` moves between two releases, so with two allowed bases no ref of `main` is named by both, and the bundle would carry the whole history again.
 - **Force-pushes work:** with the old tips as prerequisites, the bundle of a rewritten memchr branch was 31 KB, and verified against the base.
 - **Importing a bundle needs no `git bundle`** (G4): `git index-pack --stdin --fix-thin` takes the pack after the header as a stream, so a bundle is never copied to a file of its own. It does not check connectivity: `git rev-list --objects --quiet --stdin` does, with the tips already checked as `^<id>`.
 - **One `update-ref` transaction cannot replace `a` by `a/b`**, or the reverse: `'refs/heads/a' exists; cannot create 'refs/heads/a/b'`, loose or packed (git 2.47.3, 2026-12-19). Two transactions in one `update-ref --stdin`, deletions first, can.
 - **`refs/agm/` hiding is tidiness, not access control.** `transfer.hideRefs` keeps the refs out of the advertisement, but protocol v2 gives a hidden commit to a client that knows its id. A commit upstream removed by force-push stays readable on the site until `keep` drops its root, as it does on GitHub. And the dumb `info/refs` file that `git update-server-info` writes **lists** the hidden refs: `http.getanyfile` must be `false` on the smart server, and a static tree must write its own `info/refs`.
-- **Server settings**, per repository, written by `agm`: `transfer.hideRefs=refs/agm`, `http.getanyfile=false`, `http.receivepack=false`, `uploadpack.allowAnySHA1InWant=true` and `uploadpack.allowFilter=true`, as GitHub does. The last one costs the server CPU.
+- **Server settings**, given by `agm serve` on git's command line: `transfer.hideRefs=refs/agm`, `http.getanyfile=false`, `http.receivepack=false`, `uploadpack.allowAnySHA1InWant=true` and `uploadpack.allowFilter=true`, as GitHub does. The last one costs the server CPU.
 - **`ls-remote`** lists every ref, pull requests included (7.2 MB for `rust-lang/rust`): only `--heads` and `--tags` filter at the server, and they leave HEAD out. It is one request when nothing moved.
 - **Isolation:** git runs with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0` and no hooks, so that no setting of the host changes what it writes.
 - **Checks:** `git fsck --strict` passed on memchr, tokio and the LFS sample (0.8 s, 2.3 s, 0.03 s). Old histories elsewhere may fail it, so the check that decides is connectivity (protocol §3.4).
@@ -93,6 +93,7 @@ Not measured: request bodies sent chunked, and clones while a root is activated 
 
 ## 9. Verification log
 
+- 2026-12-19, G5: `BurntSushi/memchr` and `ripgrep` synced, carried and served by the real binary: one clone of ripgrep in 0.7 s, 24 at once in 6.8 s with none failing and 16 MiB of memory in `agm serve` itself; 12 clones and 12 raw requests killed halfway left no git process.
 - 2026-12-19, G4: `tests/e2e/git.rs` runs sync, plan, export, sign and import with the system's git 2.47.3 on both sides.
 - 2026-12-19, G3: sync, plan, seed export, `verify --online` and `gc --online` of `github.com/BurntSushi/memchr` and `github.com/rust-lang/.github` with the real binary; two exports were byte-identical, the first in 4.6 s and the second in 0.3 s, without packing. The packing costs of §5.
 - 2026-12-19, G2: `agm sync` of `github.com/BurntSushi/memchr` and `gitlab.com/gitlab-org/cli`, 7.4 s, and 1.4 s again with nothing to fetch. For a repository it does not show, GitHub asks for an account rather than answer `404`, so git says `could not read Username`.

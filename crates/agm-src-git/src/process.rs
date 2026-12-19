@@ -161,7 +161,8 @@ fn feed(input: &mut impl Read, stdin: &mut impl Write) -> io::Result<()> {
 
 /// What `git` itself said, on one line: without the server's own words
 /// (`remote: …`) and without control characters.
-fn message_of(stderr: &[u8]) -> String {
+#[must_use]
+pub fn message_of(stderr: &[u8]) -> String {
     String::from_utf8_lossy(stderr)
         .lines()
         .map(str::trim)
@@ -266,7 +267,9 @@ pub fn collect(
         return Ok(Ok(()));
     }
     let mut gc = git();
-    gc.args(["gc", "--quiet", "--prune=now"]);
+    // It writes a commit graph too, which `agm serve` reads.
+    gc.args(["-c", "core.commitGraph=true"])
+        .args(["gc", "--quiet", "--prune=now"]);
     if let Err(message) = run(gc, io::empty(), Out::Read(MAX_LIST_BYTES))? {
         return Ok(Err(message));
     }

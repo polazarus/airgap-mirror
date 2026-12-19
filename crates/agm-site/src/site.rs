@@ -159,7 +159,10 @@ fn open_site_text(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec<Strin
     }
     let setup = agm_serve::setup::Setup::build(&ca, &views)?;
     Ok((
-        SiteView::new(views).with_grace(grace).with_setup(setup),
+        SiteView::new(views)
+            .with_grace(grace)
+            .with_setup(setup)
+            .with_git(store_dir.join(agm_import::git::GIT_DIR)),
         CertResolver::new(ca, LEAF_DAYS),
         names,
     ))

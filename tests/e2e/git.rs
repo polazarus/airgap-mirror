@@ -410,3 +410,189 @@ fn a_damaged_bare_repository_is_reported_and_repaired_by_a_seed() {
         (2, refs(&setup.up(ONE)))
     );
 }
+
+/// A git client of `site`, which answers for the real names on a port of
+/// its own.
+struct Client {
+    ca: PathBuf,
+    dir: PathBuf,
+    address: SocketAddr,
+    /// Keeps the server running.
+    _runtime: tokio::runtime::Runtime,
+}
+
+impl Client {
+    fn new(setup: &Setup, site: &Site, name: &str) -> Self {
+        let (address, _, runtime) = super::setup::serve_site(&site.path);
+        let dir = setup.dir.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        Self {
+            ca: site.path.join(agm_site::site::CA_DIR).join("ca.pem"),
+            dir,
+            address,
+            _runtime: runtime,
+        }
+    }
+
+    fn url(&self, repo: &str) -> String {
+        let (host, path) = repo.split_once('/').unwrap();
+        format!("https://{host}:{}/{path}", self.address.port())
+    }
+
+    fn git(&self, args: &[&str]) -> Result<String, String> {
+        let port = self.address.port();
+        let resolve = format!("http.curloptResolve=example.org:{port}:127.0.0.1");
+        let ca = format!("http.sslCAInfo={}", self.ca.display());
+        let mut all = vec!["-c", &resolve, "-c", &ca, "-c", "http.proxy="];
+        all.extend(args);
+        git(&self.dir, &all)
+    }
+
+    /// A request by hand: its status, its headers and its body.
+    fn curl(&self, args: &[&str]) -> String {
+        let port = self.address.port();
+        let output = Command::new("curl")
+            .args(["-sS", "-i", "-m", "20", "--noproxy", "*", "--cacert"])
+            .arg(&self.ca)
+            .args(["--resolve", &format!("example.org:{port}:127.0.0.1")])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+}
+
+#[test]
+fn git_clients_clone_and_fetch_from_a_site() {
+    let mut setup = Setup::new("serve");
+    let up = setup.up(ONE);
+    let first = git(&up, &["rev-parse", MAIN]).unwrap();
+    git(&up, &["tag", "-a", "-m", "v1", "v1", MAIN]).unwrap();
+    let lost = setup.commit(ONE, MAIN, "rewritten", &[&first]);
+    let site = setup.site("site");
+    site.apply(&setup.release());
+    let second = setup.commit(ONE, MAIN, "second", &[&first]);
+    site.apply(&setup.release());
+
+    let client = Client::new(&setup, &site, "client");
+    let url = client.url(ONE);
+    // With and without `.git`, whatever the case, and shallow.
+    client.git(&["clone", "-q", &url, "plain"]).unwrap();
+    client
+        .git(&["clone", "-q", &format!("{url}.git"), "dotgit"])
+        .unwrap();
+    client
+        .git(&["clone", "-q", &client.url("example.org/Team/ONE"), "case"])
+        .unwrap();
+    client
+        .git(&["clone", "-q", "--depth=1", &url, "shallow"])
+        .unwrap();
+    client
+        .git(&["clone", "-q", "--filter=blob:none", &url, "partial"])
+        .unwrap();
+    let head = |name: &str| git(&client.dir.join(name), &["rev-parse", "HEAD"]).unwrap();
+    for name in ["plain", "dotgit", "case", "shallow", "partial"] {
+        assert_eq!(head(name), second, "{name}");
+        assert_eq!(
+            fs::read(client.dir.join(name).join("file")).unwrap(),
+            b"second"
+        );
+    }
+    let count = git(
+        &client.dir.join("shallow"),
+        &["rev-list", "--count", "HEAD"],
+    );
+    assert_eq!(count.unwrap(), "1");
+    assert!(git(&client.dir.join("plain"), &["cat-file", "-e", "v1"]).is_ok());
+
+    // The kept refs are never listed, with either protocol; a commit that
+    // only they name is given by its id, as GitHub does.
+    for version in ["0", "2"] {
+        let protocol = format!("protocol.version={version}");
+        let listed = client.git(&["-c", &protocol, "ls-remote", &url]).unwrap();
+        assert!(listed.contains(&second) && listed.contains("refs/tags/v1^{}"));
+        assert!(!listed.contains("refs/agm"), "{listed}");
+        let name = format!("by-id-{version}");
+        client.git(&["init", "-q", &name]).unwrap();
+        let fetch = ["-C", &name, "-c", &protocol, "fetch", "-q", &url, &lost];
+        client.git(&fetch).unwrap();
+        assert_eq!(
+            git(&client.dir.join(&name), &["rev-parse", "FETCH_HEAD"]),
+            Ok(lost.clone())
+        );
+    }
+
+    let work = client.dir.join("plain");
+    drop(client);
+
+    // A new release, and the server restarted: clients fetch what is new.
+    let third = setup.commit(ONE, MAIN, "third", &[&second]);
+    site.apply(&setup.release());
+    let client = Client::new(&setup, &site, "client");
+    client
+        .git(&[
+            "-C",
+            "plain",
+            "remote",
+            "set-url",
+            "origin",
+            &client.url(ONE),
+        ])
+        .unwrap();
+    client.git(&["-C", "plain", "fetch", "-q"]).unwrap();
+    assert_eq!(git(&work, &["rev-parse", "origin/main"]), Ok(third));
+}
+
+#[test]
+fn a_site_refuses_pushes_and_what_is_not_mirrored() {
+    let mut setup = Setup::new("refuse");
+    let site = setup.site("site");
+    site.apply(&setup.release());
+    let client = Client::new(&setup, &site, "client");
+    let url = client.url(ONE);
+    client.git(&["clone", "-q", &url, "plain"]).unwrap();
+    let pushed = client.git(&["-C", "plain", "push", "origin", "HEAD:refs/heads/x"]);
+    assert!(
+        pushed
+            .as_ref()
+            .is_err_and(|message| message.contains("403")),
+        "{pushed:?}"
+    );
+    let status = |args: &[&str]| {
+        let answer = client.curl(args);
+        answer.split_whitespace().nth(1).unwrap().to_string()
+    };
+    let refs_url = format!("{url}/info/refs");
+    assert_eq!(
+        status(&["-X", "POST", &format!("{url}.git/git-receive-pack")]),
+        "403"
+    );
+    assert_eq!(status(&[&refs_url]), "403");
+    assert_eq!(
+        status(&["-X", "POST", &format!("{refs_url}?service=git-upload-pack")]),
+        "405"
+    );
+    // Neither the repository's files nor its ref list.
+    for path in [
+        ".git/HEAD",
+        ".git/config",
+        ".git/.agm-refs",
+        ".git/objects/info/packs",
+    ] {
+        assert_eq!(status(&[&format!("{url}{path}")]), "404", "{path}");
+    }
+    let unknown = client.git(&["clone", "-q", &client.url("example.org/team/none"), "none"]);
+    assert!(unknown.is_err_and(|message| message.contains("not found")));
+    // What is not git's protocol is git's to refuse.
+    let bad = format!("{url}.git/git-upload-pack");
+    assert_eq!(status(&["--data", "x", &bad]), "415");
+    let junk = client.curl(&[
+        "-H",
+        "Content-Type: application/x-git-upload-pack-request",
+        "--data",
+        "not a pkt-line",
+        &bad,
+    ]);
+    assert!(junk.starts_with("HTTP/2 200"), "{junk}");
+}

@@ -8,9 +8,8 @@ The plan's next steps, broken into tasks, and other open work. The phases are pl
 
 ### Phase 5, git (DESIGN §8, §11.3, decision 32)
 
-G1 studied it (`docs/refs/git.md`), decisions 56–58 set the scope; G2 syncs it, G3 plans and exports it, G4 imports it. G8 and G9 come after D5 (decision 58).
+G1 studied it (`docs/refs/git.md`), decisions 56–58 set the scope; G2 syncs it, G3 plans and exports it, G4 imports it, G5 serves it. G8 and G9 come after D5 (decision 58).
 
-- [ ] **G5. Serve clone and fetch.** `git http-backend` from `agm serve`, read-only, with and without `.git`, with the settings of `docs/refs/git.md` §5; bounded processes, bodies and time; the wishlist for a repo not mirrored; the setup page lists the repos. *Done when* real git clones, shallow-clones, fetches an update and a commit by id, a push is refused, and `refs/agm/` is never advertised.
 - [ ] **G6. Real clients and the L3 check.** End-to-end over import and update, a cargo git dependency included; a clone during an activation; `scripts/refcheck-git.sh` by hand on a GitHub and a GitLab repository. *Done when* they pass and the line is in `docs/refs/git.md` §9.
 - [ ] **G7. Static serving.** Dumb HTTP from the static tree, with an `info/refs` that leaves `refs/agm/` out; `bundle-uri` if it helps (proposal §5.3). *Done when* git clones from the tree behind a plain web server.
 - [ ] **G8. Git LFS.** Pointers found by policy (`tips`, `tags`, `all`, `none`), the batch client online and the batch API offline (DESIGN §8.3). *Done when* `git lfs pull` works from a site, with holes reported per object.
@@ -57,6 +56,7 @@ Each line is one commit; `git log` has the details.
 - **G2** `git` repositories, synced (2026-12-19): `repos`, branches and tags only (decision 56), one bare repository per git repo fetched by an isolated system `git`, `git-selection/1` replaced when the whole group is in; `plan` says they are not planned yet.
 - **G3** plan and export with git bundles (2026-12-19, decision 57): one reproducible bundle per repo that needs one, starting from the commits every base reaches (protocol §5.3 changed), kept as a blob; git roots name their repos and overlap by them; online GC and `verify` cover the bare repositories; packing measured up to `rust-lang/rust` (`docs/refs/git.md` §5).
 - **G4** git on the site (2026-12-19): bundles streamed into bare repositories by the isolated `git` both sides share (`agm_src_git::process`), refs set from the state documents by import, `activate` and `gc`, `verify` and `backup` covering `git/`; a lost bundle stops its transition instead of holding the live root (protocol §6.3 step 1 changed), so the next bundle always has its base; `tests/e2e/git.rs`.
+- **G5** clone and fetch from `agm serve` (2026-12-19): `agm_serve::git` runs `git http-backend` per request, read-only, with and without `.git` and in any case, bounded in processes, bodies and stalls; misses on the wishlist; the setup page lists the repos; tested with real git, protocols v0 and v2.
 
 ### Phase 2c, the cargo part (E1–E13)
 

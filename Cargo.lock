@@ -168,6 +168,7 @@ dependencies = [
  "agm-core",
  "agm-pki",
  "agm-src-apt",
+ "agm-src-git",
  "agm-src-rustup",
  "agm-testutil",
  "bytes",
