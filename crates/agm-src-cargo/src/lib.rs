@@ -28,7 +28,7 @@ pub mod popularity;
 #[cfg(feature = "online")]
 mod registry;
 
-pub use filter::{IndexFile, closure_problems, filter_index};
+pub use filter::{IndexFile, IndexFilter, closure_problems, filter_index};
 #[cfg(feature = "online")]
 pub use lockfile::{LockedPackage, Lockfile, OtherKind, OtherPackage, parse_lockfile};
 #[cfg(feature = "online")]
