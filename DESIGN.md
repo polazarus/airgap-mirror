@@ -767,7 +767,7 @@ The crates are not published (`publish = false`). They are dual-licensed `MIT OR
 
 [`docs/review-plan.md`](docs/review-plan.md) reviewed the phases after phase 1; its order was adopted as decision 23.
 
-Each phase ends with its tests passing and the docs matching the code. Checks are investigations whose result may change the plan. They run at the start of the phase that needs them, and their outcome is written into this document.
+Each phase ends with its tests passing and the docs matching the code. Each phase closes with the L3 check of its kinds (`docs/refs/README.md`), and between phases each kind in use is checked at L3 every quarter. Checks are investigations whose result may change the plan. They run at the start of the phase that needs them, and their outcome is written into this document.
 
 #### Phase 1a: the core loop, feedback-free, with the generic URL source
 

@@ -8,8 +8,8 @@ Each page here says what an upstream publishes and what its clients fetch, with 
 
 | Kind | Page | Status | Last verified |
 |---|---|---|---|
-| `apt` | [apt.md](apt.md) | studied (B1); in use, phase 2b | 2026-12-14: upstream read live (B1), L1 and L2 with apt itself (B3, B5); snapshots served (B7); L3 waits for R54 |
-| `cargo` | [cargo.md](cargo.md) | in use, phase 2a | 2026-12-14, L1 and L3 (D4) |
+| `apt` | [apt.md](apt.md) | studied (B1); in use, phase 2b | 2026-12-18: L3 with apt 3.0.4 (R54); upstream read live (B1), L1 and L2 with apt itself (B3, B5), snapshots served (B7) |
+| `cargo` | [cargo.md](cargo.md) | in use, phase 2a | 2026-12-18: L3 with cargo 1.100.1 (R54); L1 and L3 (D4) |
 | `http` | [http.md](http.md) | in use, phase 1a; every kind fetches through it | 2026-12-14, L3 through cargo (D4) |
 | OpenPGP | [openpgp.md](openpgp.md) | in use: upstream signatures (check C4) and volume signatures | 2026-12-14, L1 (C4) |
 | `rustup` | [rustup.md](rustup.md) | skeleton; studied when phase 3 starts | references only, 2026-12-15 |
@@ -40,7 +40,7 @@ A fact goes in with its source (a link, a file and function, a command and its o
 
 - **L1, fixtures in the repository.** Real upstream bytes, small, each with its URL and fetch date in a README beside it; tests read them on every run, offline. They stay where their tests are (`tests/fixtures/cargo/`, `crates/agm-src-apt/tests/fixtures/`, `crates/agm-sign/tests/fixtures/upstream/`); the reference links to them. They show that `agm` reads what upstream published on that date.
 - **L2, a pinned real snapshot.** A script fetches a complete real state as of a fixed date from a dated source (`snapshot.debian.org`, `snapshot.ubuntu.com`, `static.rust-lang.org/dist/<date>/`), checked against upstream's own hashes, into a cache. Tests that need it read the cache a variable names (`AGM_APT_FIXTURES`) and skip without it; CI caches it, keyed on the script. Reproducible, but too large for the repository.
-- **L3, today's upstream with real clients.** A script syncs a small real configuration into a scratch directory, serves it, and runs the real client against it (`apt-get update` and `install --simulate`, `cargo fetch`, `rustup toolchain install`, `uv python install`, `git clone`). It needs the network and the clients, so it runs by hand, never in CI (R54 writes the first two). It is the check that catches an upstream change; its result goes into the page's verification log.
+- **L3, today's upstream with real clients.** A script syncs a small real configuration into a scratch directory, serves it, and runs the real client against it (`apt-get update` and `install --simulate`, `cargo fetch`, `rustup toolchain install`, `uv python install`, `git clone`). It needs the network and the clients, so it runs by hand, never in CI (`scripts/refcheck-apt.sh` and `scripts/refcheck-cargo.sh` for apt and cargo, R54). It is the check that catches an upstream change; its result goes into the page's verification log.
 
 The interop tests that run a real client against a fixture upstream (`a_real_cargo_resolves_and_fetches_from_the_site`, the `sqv` tests; `AGM_REQUIRE_INTEROP=1` makes a missing client fail) are L1: real client, recorded upstream.
 
@@ -49,4 +49,4 @@ The interop tests that run a real client against a fixture upstream (`a_real_car
 - **When a phase starts,** its kinds get a study, as B1 was for apt: the page is filled before any code.
 - **When a phase closes,** its kinds are checked at L3, and the log says so.
 - **When the watch shows a change** (a new release, a format version, a key rotation), the facts it touches are checked again.
-- **Every quarter** between phases, each kind in use is checked at L3 (R54 adds this to DESIGN §11.3).
+- **Every quarter** between phases, each kind in use is checked at L3 (DESIGN §11.3).

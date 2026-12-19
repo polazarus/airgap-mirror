@@ -1,6 +1,6 @@
 # crates.io, for `agm`
 
-**Status:** used by phase 2a (A1–A18, done) and phase 2c (decision 36). Last verified 2026-12-14 (§9); cargo 1.100.1. The choices are in DESIGN §7.3 (selection), §9.5 and §11.3 (phase 2a); the formats in protocol §3.3.
+**Status:** used by phase 2a (A1–A18, done) and phase 2c (decision 36). Last verified 2026-12-18 (§9), L3 by `scripts/refcheck-cargo.sh`; cargo 1.100.1. The choices are in DESIGN §7.3 (selection), §9.5 and §11.3 (phase 2a); the formats in protocol §3.3.
 
 ## 1. Official references
 
@@ -36,6 +36,7 @@
 - **Missing crates:** `404`, `410` or `451` on an index file means the crate does not exist (Registry index page, "Nonexistent Crates"). Any other failure is an error. So the offline index answers a crate it does not carry with `404`, and `.agm-names` tells the server which names exist upstream (DESIGN §9.5).
 - **Hosts:** cargo reads crates.io through `sparse+https://index.crates.io/` by default since 1.70 ([the 1.70 announcement](https://blog.rust-lang.org/2023/06/01/Rust-1.70.0/)), so a client needs no configuration once `index.crates.io` and `static.crates.io` resolve to the site server and its CA is trusted (the operator guide, §5). Lockfiles name the source as `registry+https://github.com/rust-lang/crates.io-index`, which cargo maps to the same registry.
 - **HTTP/2:** the sparse protocol makes one request per crate, multiplexed (DESIGN §5.3).
+- **Source replacement:** a client can replace `crates-io` with `sparse+https://index.crates.io:443/` (the explicit default port keeps it a distinct source URL; cargo 1.100.1 refuses `sparse+https://index.crates.io/` as already defined by `crates-io`) and point `http.proxy` and `http.cainfo` at the site (`scripts/refcheck-cargo.sh`). The index's `dl` URL still sends `.crate` downloads to `static.crates.io`, which the site also serves.
 
 ## 4. What other tools do
 
@@ -61,7 +62,7 @@ Both mirror whole registries or explicit lists and serve them under a host of th
 
 - **L1** ([`tests/fixtures/cargo/README.md`](../../tests/fixtures/cargo/README.md)): real index files (yanked versions, `features2`, renames, the four path layouts), `config.json`, four real `.crate` files, two real lockfiles (formats 3 and 4) and a hand-cut slice of the dump, each with its URL and date. Every cargo test reads them. `e2e::a_real_cargo_resolves_and_fetches_from_the_site` runs the installed cargo against a site built from them (skipped without cargo, unless `AGM_REQUIRE_INTEROP=1`).
 - **L2:** none. crates.io has no dated archive; the fixtures are the pinned set, and the dump of a day can serve as one when phase 2c needs more.
-- **L3:** the D4 dry run (2026-12-14): a real lockfile synced from crates.io, carried to a site and built there with `cargo fetch` and `cargo build`, through `agm serve` and through nginx (DESIGN §11.3, "D4"). R54 turns it into a script.
+- **L3, today's upstream (`scripts/refcheck-cargo.sh`, R54):** generates a real `Cargo.lock` for a small `serde` project, syncs it from crates.io into a scratch directory, serves it with `agm serve`, and runs `cargo fetch --locked` with source replacement, a local CONNECT proxy and the site's CA; run by hand, never in CI, and prints the line for §9. The D4 dry run (2026-12-14) took a real lockfile from crates.io to `cargo fetch` and `cargo build` on a site, through `agm serve` and through nginx (DESIGN §11.3, "D4").
 - **To refresh a fact:** fetch the URLs of the fixtures README again (the tests check shapes, not versions), and `curl -s https://index.crates.io/config.json`.
 
 ## 7. Watch
@@ -83,3 +84,4 @@ Both mirror whole registries or explicit lists and serve them under a host of th
 - 2026-12-17, L2 (E1): the dump of the day read whole for its popularity; its layout and columns checked against `dump-db.toml` (§2).
 - 2026-12-17, L2 (E3): a shallow clone of the index (commit `3536881`, 413,612 files) with the dump of the day: every popular root closed by `agm-plan` (`agm-src-cargo`'s `top_n`), table in DESIGN §11.3.
 - 2026-12-17, L2 (E10): the same index and dump, every row of the top-N table with optional dependencies followed, `cover-recent` and the share of 90-day downloads covered (DESIGN §11.3).
+- 2026-12-18, L3 (R54, scripts/refcheck-cargo.sh): crates.io synced for a serde lockfile and served by agm serve over HTTPS; cargo 1.100.1 fetched 7 crates with source replacement through the site: proc-macro2 1.0.107, quote 1.0.47, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, syn 3.0.10, unicode-ident 1.0.27.

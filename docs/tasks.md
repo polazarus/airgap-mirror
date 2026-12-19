@@ -10,17 +10,18 @@ The plan's next steps, broken into tasks, and other open work. The phases are pl
 
 The planner on real popularity, and `mode = "full"`. PyPI's part waits for phase 4.
 
-- [ ] **E9. Close the cargo part of phase 2c.** Read DESIGN §6, §7.3, §10, `docs/refs/cargo.md` and the operator guide against the code, run the L3 check of cargo (R54's script, or its cargo half), and record the phase's status in §11.3. *Done when* §11.3 says the cargo part of phase 2c is done and the L3 line is in `docs/refs/cargo.md`.
+- [ ] **E9. Close the cargo part of phase 2c.** Read DESIGN §6, §7.3, §10, `docs/refs/cargo.md` and the operator guide against the code, run the L3 check of cargo (`scripts/refcheck-cargo.sh`), and record the phase's status in §11.3. *Done when* §11.3 says the cargo part of phase 2c is done and the L3 line is in `docs/refs/cargo.md`.
 
 ### Before the first deployment (DESIGN §11.3)
 
+- [ ] **R78. `agm status` opens the site store twice.** `state::status` opens `ImportStore` and then calls `validity::suites`, which opens it again, so redb answers `InUse` for a site with an imported snapshot (found on the scratch site of R54's apt check, 2026-12-18). Read the validity suites from the open store. *Done when* `agm status` prints a repository's lines and apt suite dates on a site with an imported snapshot.
 - [ ] **D5. The guide and a dry run for the whole MVP** (decision 32). Add apt, rustup and git to `docs/operator.md` as their phases land, then dry-run the guide as D4 did: an apt subset with `apt-get install`, `rustup toolchain install` and `git clone` on the client, beside cargo. *Done when* a second run by the corrected guide goes through without a fix, and DESIGN §11.3 records it.
 - [ ] **R52. The setup page** (decision 34, `docs/refs/apt.md` §7). `agm serve` answers `/.agm/` on every served name, on plain HTTP and HTTPS, and `/` on any name it does not serve: `index.html`, `ca.pem`, `trust-setup.txt`, and per repository its client files (for apt: a deb822 `.sources` with `Signed-By` and `Valid-Until-Min`, and the keyring). Built offline from the live snapshots and the configuration, deterministic, no site state beyond them; `agm static` writes the same files. The cargo part first; each later phase adds its own (apt in B13, rustup, git). Replaces copying `trust-setup.txt` by hand in the guide (§5). *Done when* a client of the D4 lab sets itself up from the page alone: CA installed, fingerprint checked, `cargo build` works.
 - [ ] **R51. A static binary.** The binary needs glibc 2.39, which rules out RHEL 9 (2.34) and Debian 12 (2.36). Build for `x86_64-unknown-linux-musl` (ring builds its C with a musl compiler), check the binary has no dynamic section, make it what `agm bootstrap` ships, and run the e2e tests against it in CI. *Done when* `file` says statically linked, and the bootstrap of a release build carries it.
 
 ### References for each repository kind
 
-- [ ] **R54. L3 checks for apt and cargo.** `scripts/refcheck-apt.sh` and `scripts/refcheck-cargo.sh`, run by hand, never in CI (they need the network and the real clients): sync a small real configuration into a scratch directory, serve it, run `apt-get update` and `install --simulate` / `cargo fetch` with source replacement against it, and print the line for the reference's verification log. Each phase closes with the L3 check of its kinds; between phases each kind is checked every quarter (DESIGN §11.3). *Done when* both scripts pass against today's upstream and their lines are in the logs.
+- [ ] **R79. L3 check with apt's stale lists** (B27, `docs/refs/apt.md` §2.3, §12). `scripts/refcheck-apt.sh` starts apt with empty lists, so the grace-period L3 of B27 — a client whose lists name a `.deb` a later snapshot dropped while the older root is still kept — is still unrun. Add a second snapshot and a stale client to the apt check (or a small companion script) and record its line. *Done when* the stale-lists check passes against today's upstream and its line is in `docs/refs/apt.md` §12.
 
 ### Store at scale
 
@@ -135,6 +136,7 @@ Each line is one commit; `git log` has the details.
 ### References (R53–)
 
 - **R53** `docs/refs/`: a reference per repository kind, on one template (status, official references, upstream, clients, other tools, consequences, checks at three levels, watch, open points, log); `docs/apt.md` moved there with its references, checks, watch and log added; `cargo.md`, `http.md` (validators and ranges measured on every host fetched today) and `openpgp.md` written; skeletons for `rustup`, `uv`, `github-release`, `pypi` and `git`; DESIGN §8–§9 keep the choices and link the pages; AGENTS.md lists them and adds the rule.
+- **R54** the L3 checks of apt and cargo as hand-run scripts (`scripts/refcheck-apt.sh`, `scripts/refcheck-cargo.sh`), never in CI: each syncs a small real configuration into a scratch directory, plans, exports, signs and imports a seed into a scratch site, serves it with `agm serve`, and runs the real client (`apt-get update` and `install --simulate curl` through a plain-HTTP relay; `cargo fetch --locked` with source replacement through a CONNECT proxy) and prints the dated L3 line only after the checks pass; DESIGN §11.3 says each phase closes with the L3 check of its kinds and each kind in use is checked every quarter; both pass on 2026-12-18, lines in `docs/refs/apt.md` §12 and `docs/refs/cargo.md` §9.
 
 ### Phase 1 (P1–P14)
 
