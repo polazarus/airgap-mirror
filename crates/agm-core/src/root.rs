@@ -114,6 +114,9 @@ pub struct View {
     /// For apt, the suites the snapshot serves, each as the URL of its
     /// `dists/<suite>` directory, sorted and unique; empty for other kinds.
     pub suites: Vec<String>,
+    /// For `github-release`, the sorted `owner/repository` names whose
+    /// paths this root serves; empty for other kinds (F2, protocol §3.1).
+    pub repositories: Vec<String>,
 }
 
 /// A root error.
@@ -203,6 +206,8 @@ struct RootIn {
     #[serde(default, deserialize_with = "cjson::some")]
     suites: Option<Vec<String>>,
     #[serde(default, deserialize_with = "cjson::some")]
+    repositories: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "cjson::some")]
     seq: Option<cjson::Int53>,
     #[serde(default, deserialize_with = "cjson::some")]
     created: Option<String>,
@@ -226,7 +231,7 @@ struct RootIn {
 impl serde::Serialize for Root {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct as _;
-        let mut out = serializer.serialize_struct("Root", 12)?;
+        let mut out = serializer.serialize_struct("Root", 13)?;
         out.serialize_field(
             "agm",
             if self.view.is_some() {
@@ -241,6 +246,9 @@ impl serde::Serialize for Root {
             out.serialize_field("upstream", &view.upstream)?;
             if self.kind == Kind::Apt {
                 out.serialize_field("suites", &view.suites)?;
+            }
+            if self.kind == Kind::GithubRelease {
+                out.serialize_field("repositories", &view.repositories)?;
             }
         }
         out.serialize_field("seq", &self.seq)?;
@@ -295,6 +303,9 @@ impl Root {
             if input.suites.is_some() {
                 return Err(Error::UnknownField("suites".to_string()));
             }
+            if input.repositories.is_some() {
+                return Err(Error::UnknownField("repositories".to_string()));
+            }
         }
         let repository = input.repository.ok_or(Error::Missing("repository"))?;
         if !is_repository_id(&repository) {
@@ -333,7 +344,24 @@ impl Root {
                 }
                 Some(suites) => suites,
             };
-            Some(View { upstream, suites })
+            let repositories = match input.repositories {
+                None if kind == Kind::GithubRelease => {
+                    return Err(Error::Missing("repositories"));
+                }
+                None => Vec::new(),
+                Some(_) if kind != Kind::GithubRelease => {
+                    return Err(Error::BadView(format!(
+                        "repositories in a {} root",
+                        kind.as_str()
+                    )));
+                }
+                Some(repositories) => repositories,
+            };
+            Some(View {
+                upstream,
+                suites,
+                repositories,
+            })
         } else {
             None
         };
@@ -383,6 +411,18 @@ impl Root {
                 .filter(|view| !view.suites.is_empty())
                 .map(|view| view.suites.clone())
         };
+        if self.kind == Kind::GithubRelease {
+            let mine = self.view.as_ref().map(|view| &view.repositories);
+            let theirs = other.view.as_ref().map(|view| &view.repositories);
+            if let (Some(mine), Some(theirs)) = (mine, theirs) {
+                let shared: Vec<String> = mine
+                    .iter()
+                    .filter(|repository| theirs.contains(repository))
+                    .cloned()
+                    .collect();
+                return (!shared.is_empty()).then_some(shared);
+            }
+        }
         match (suites(self), suites(other)) {
             (Some(mine), Some(theirs)) => {
                 let shared: Vec<String> = mine
@@ -412,6 +452,11 @@ impl Root {
         if self.parent.is_some() != (self.seq > 1) {
             return Err(Error::BadParent);
         }
+        if self.kind == Kind::GithubRelease && self.view.is_none() {
+            return Err(Error::BadView(
+                "a github-release root requires a snapshot/2 view with repositories".to_string(),
+            ));
+        }
         if let Some(view) = &self.view {
             check_view(view, self.kind)?;
         }
@@ -423,15 +468,55 @@ impl Root {
 /// apt one to [`MAX_SUITES`] suites, sorted and distinct, each 1 to
 /// [`MAX_SUITE`] printable ASCII characters without a space.
 fn check_view(view: &View, kind: Kind) -> Result<(), Error> {
+    if kind == Kind::Apt && !view.repositories.is_empty() {
+        return Err(Error::BadView("repositories in an apt root".to_string()));
+    }
     if !is_repository_id(&view.upstream) {
         return Err(Error::BadView(format!("upstream {:?}", view.upstream)));
     }
+    if kind == Kind::GithubRelease {
+        if !view.suites.is_empty() {
+            return Err(Error::BadView(
+                "suites in a github-release root".to_string(),
+            ));
+        }
+        if view.repositories.is_empty() || view.repositories.len() > MAX_SUITES {
+            return Err(Error::BadView(format!(
+                "{} GitHub repositories, want 1 to {MAX_SUITES}",
+                view.repositories.len()
+            )));
+        }
+        for repository in &view.repositories {
+            let Some((owner, name)) = repository.split_once('/') else {
+                return Err(Error::BadView(format!("GitHub repository {repository:?}")));
+            };
+            let valid = |part: &str| {
+                !part.is_empty()
+                    && part.len() <= 100
+                    && !part.starts_with(".agm-")
+                    && part != "."
+                    && part != ".."
+                    && part.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
+                    })
+            };
+            if !valid(owner) || !valid(name) || name.contains('/') {
+                return Err(Error::BadView(format!("GitHub repository {repository:?}")));
+            }
+        }
+        if view.repositories.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(Error::BadView(
+                "GitHub repositories not sorted and distinct".to_string(),
+            ));
+        }
+        return Ok(());
+    }
     if kind != Kind::Apt {
-        return if view.suites.is_empty() {
+        return if view.suites.is_empty() && view.repositories.is_empty() {
             Ok(())
         } else {
             Err(Error::BadView(format!(
-                "suites in a {} root",
+                "suites or repositories in a {} root",
                 kind.as_str()
             )))
         };
@@ -549,6 +634,7 @@ mod tests {
             view: Some(View {
                 upstream: "debian".to_string(),
                 suites: suites.iter().map(ToString::to_string).collect(),
+                repositories: Vec::new(),
             }),
             ..sample()
         }
@@ -577,6 +663,7 @@ mod tests {
             view: Some(View {
                 upstream: "crates-io".to_string(),
                 suites: Vec::new(),
+                repositories: Vec::new(),
             }),
             ..sample()
         };
@@ -608,6 +695,7 @@ mod tests {
             view: Some(View {
                 upstream: "crates-io".to_string(),
                 suites: vec![TRIXIE.to_string()],
+                repositories: Vec::new(),
             }),
             ..sample()
         };
@@ -654,6 +742,62 @@ mod tests {
             ..sample()
         };
         assert_eq!(rustup("stable").shared_with(&rustup("nightly")), None);
+    }
+
+    #[test]
+    fn github_release_roots_overlap_per_owner_and_repository() {
+        let github = |repository: &str, repos: &[&str]| Root {
+            repository: repository.to_string(),
+            kind: Kind::GithubRelease,
+            view: Some(View {
+                upstream: repository.to_string(),
+                suites: Vec::new(),
+                repositories: repos.iter().map(|repo| (*repo).to_string()).collect(),
+            }),
+            ..sample()
+        };
+        let one = github("one", &["BurntSushi/ripgrep", "cli/cli"]);
+        let same = github("same", &["cli/cli"]);
+        let disjoint = github("disjoint", &["astral-sh/uv"]);
+        assert_eq!(one.shared_with(&same), Some(vec!["cli/cli".to_string()]));
+        assert_eq!(one.shared_with(&disjoint), None);
+        assert_eq!(one.shared_with(&sample()), None, "another kind");
+        let text = one.to_cjson().unwrap();
+        assert!(text.contains(
+            r#""kind":"github-release","upstream":"one","repositories":["BurntSushi/ripgrep","cli/cli"]"#
+        ));
+        assert_eq!(Root::from_cjson(&text).unwrap(), one);
+        let unsorted = github("bad", &["cli/cli", "BurntSushi/ripgrep"]);
+        assert!(matches!(unsorted.to_cjson(), Err(Error::BadView(_))));
+        let wrong_kind = Root {
+            view: Some(View {
+                repositories: vec!["cli/cli".to_string()],
+                ..one.view.clone().unwrap()
+            }),
+            ..sample()
+        };
+        assert!(matches!(wrong_kind.to_cjson(), Err(Error::BadView(_))));
+        for repositories in [[".agm-owner/repo"], ["owner/.agm-repo"]] {
+            assert!(matches!(
+                github("hidden", &repositories).to_cjson(),
+                Err(Error::BadView(_))
+            ));
+        }
+        let no_view = Root {
+            view: None,
+            ..one.clone()
+        };
+        assert!(matches!(no_view.to_cjson(), Err(Error::BadView(_))));
+        let snapshot1 = text
+            .replacen("\"agm\":\"snapshot/2\"", "\"agm\":\"snapshot/1\"", 1)
+            .replace(
+                "\"upstream\":\"one\",\"repositories\":[\"BurntSushi/ripgrep\",\"cli/cli\"],",
+                "",
+            );
+        assert!(matches!(
+            Root::from_cjson(&snapshot1),
+            Err(Error::BadView(_))
+        ));
     }
 
     #[test]

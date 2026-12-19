@@ -121,7 +121,7 @@ pub fn sync(
     now: jiff::Timestamp,
     engine: &Engine<impl Fetcher>,
 ) -> Result<Report, Error> {
-    session(online, engine, async |fetch| {
+    session(online, engine, None, async |fetch| {
         let mut pending = metadata(online, views, now, fetch).await?;
         for view in views {
             pending.data(online, &view.id, fetch).await?;
@@ -987,6 +987,7 @@ async fn prefetch(
                 previous: run.index.get(&url).ok()?,
                 url,
                 expected: None,
+                expected_size: None,
             })
         })
         .collect();
@@ -1372,6 +1373,7 @@ async fn fetch_crates(
                     previous: run.index.get(&url)?,
                     url,
                     expected: Some(want.cksum),
+                    expected_size: None,
                 });
             }
         }
@@ -1605,6 +1607,7 @@ fn plan_files(
         view: (repository.upstream != repository.id).then(|| agm_core::root::View {
             upstream: repository.upstream.clone(),
             suites: Vec::new(),
+            repositories: Vec::new(),
         }),
         instead: None,
         recorded: None,
@@ -2145,6 +2148,7 @@ async fn refresh_names(
         expected_sha256: None,
         range_from: 0,
         if_range: None,
+        github: None,
     };
     let (headers, body) = match fetch.get(&spec).await {
         Ok(response) => response,

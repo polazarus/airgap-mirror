@@ -948,6 +948,7 @@ mod tests {
                 view: Some(agm_core::root::View {
                     upstream: "debian".to_string(),
                     suites: vec![format!("https://{HOST}/debian/dists/stable")],
+                    repositories: Vec::new(),
                 }),
             },
         )

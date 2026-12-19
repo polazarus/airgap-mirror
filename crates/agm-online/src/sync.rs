@@ -47,7 +47,35 @@ pub fn sync(
     now: jiff::Timestamp,
     engine: &Engine<impl Fetcher>,
 ) -> Result<SyncReport, Error> {
-    sync_within(online, now, engine, crate::release::free_space)
+    sync_with_github_token(online, now, engine, github_token_from_environment())
+}
+
+/// [`sync`], with the fetch-host GitHub token supplied by the caller. The
+/// token lives only in this sync's memory; tests use this to avoid changing
+/// the process environment. `None` selects decision 44's unauthenticated cap.
+///
+/// # Errors
+/// As [`sync`].
+pub fn sync_with_github_token(
+    online: &Online,
+    now: jiff::Timestamp,
+    engine: &Engine<impl Fetcher>,
+    github_token: Option<String>,
+) -> Result<SyncReport, Error> {
+    sync_within_github_token(
+        online,
+        now,
+        engine,
+        crate::release::free_space,
+        github_token,
+    )
+}
+
+/// Read `GITHUB_TOKEN` once at sync time. It is never printed or persisted.
+fn github_token_from_environment() -> Option<String> {
+    std::env::var("GITHUB_TOKEN")
+        .ok()
+        .filter(|token| !token.is_empty())
 }
 
 /// [`sync`], with `free` reading the free space of the store's directory
@@ -61,8 +89,19 @@ pub fn sync_within(
     engine: &Engine<impl Fetcher>,
     free: impl FnOnce(&Path) -> Result<u64, Error>,
 ) -> Result<SyncReport, Error> {
+    sync_within_github_token(online, now, engine, free, github_token_from_environment())
+}
+
+/// [`sync_within`], with an explicit GitHub token for offline tests.
+pub(crate) fn sync_within_github_token(
+    online: &Online,
+    now: jiff::Timestamp,
+    engine: &Engine<impl Fetcher>,
+    free: impl FnOnce(&Path) -> Result<u64, Error>,
+    github_token: Option<String>,
+) -> Result<SyncReport, Error> {
     let upstreams = Upstreams::of(&online.config);
-    session(online, engine, async |fetch| {
+    session(online, engine, github_token, async |fetch| {
         run(online, fetch, now, upstreams, free).await
     })
 }
@@ -155,6 +194,7 @@ fn check_space(
 pub(crate) fn session<F: Fetcher, T>(
     online: &Online,
     engine: &Engine<F>,
+    github_token: Option<String>,
     work: impl AsyncFnOnce(&Fetch<'_>) -> T,
 ) -> T {
     std::thread::scope(|scope| {
@@ -170,7 +210,10 @@ pub(crate) fn session<F: Fetcher, T>(
             writer: Writer(sender),
         };
         // The writer thread ends with the session, which holds its channel.
-        engine.block_on(work(&Fetch { via: &session }))
+        engine.block_on(work(&Fetch {
+            via: &session,
+            github_token,
+        }))
     })
 }
 
@@ -185,16 +228,25 @@ pub(crate) fn sync_url(
     previous: Option<&IndexEntry>,
     url: &str,
 ) -> Result<Option<IndexEntry>, Error> {
-    session(online, engine, async |fetch| fetch.url(previous, url).await)
+    session(online, engine, None, async |fetch| {
+        fetch.url(previous, url).await
+    })
 }
 
 /// What the kinds fetch through (R59): one sync's engine and store writer,
 /// behind an object, so that no kind names a fetcher type.
 pub(crate) struct Fetch<'a> {
     via: &'a (dyn Fetching + 'a),
+    /// The optional GitHub token for API requests in this sync only.
+    github_token: Option<String>,
 }
 
 impl Fetch<'_> {
+    /// The token for API requests, never for asset downloads.
+    pub(crate) fn github_token(&self) -> Option<&str> {
+        self.github_token.as_deref()
+    }
+
     /// Each of `jobs` into the store, at most `[sync] fetch_concurrency` at
     /// once per host (B25, DESIGN §3.5) and the engine's cap over all
     /// (decision 39): the results in the order of `jobs`, whose URLs are
@@ -224,6 +276,7 @@ impl Fetch<'_> {
             url: url.to_string(),
             previous: previous.cloned(),
             expected: None,
+            expected_size: None,
         };
         self.urls(std::slice::from_ref(&job))
             .await
@@ -326,6 +379,8 @@ pub(crate) struct UrlJob {
     /// `pool/` file, B6): a body that does not hash to it is refused and
     /// never stored (DESIGN §3.5, "Check on arrival").
     pub expected: Option<Hash>,
+    /// The byte length its complete body must have, when published.
+    pub expected_size: Option<u64>,
 }
 
 /// A failure of `url` that no response caused.
@@ -354,7 +409,7 @@ async fn fetch_url<'w>(
     writer: &Writer<'w>,
     job: &UrlJob,
 ) -> UrlResult {
-    let (url, expected) = (job.url.as_str(), job.expected);
+    let (url, expected, expected_size) = (job.url.as_str(), job.expected, job.expected_size);
     let failure = |status: Option<u16>, message: String| FetchFailure {
         url: url.to_string(),
         status,
@@ -379,6 +434,7 @@ async fn fetch_url<'w>(
         known,
         url,
         expected,
+        expected_size,
     };
     let result = match get.attempt(&partial, resume).await {
         Err(Failure::Fetch(FetchError::RangeIgnored)) => get.attempt(&partial, None).await,
@@ -426,6 +482,8 @@ struct Get<'a, 'w, F> {
     known: Option<&'a IndexEntry>,
     url: &'a str,
     expected: Option<Hash>,
+    /// The published complete byte length, checked before the store write.
+    expected_size: Option<u64>,
 }
 
 impl<F: Fetcher> Get<'_, '_, F> {
@@ -448,6 +506,7 @@ impl<F: Fetcher> Get<'_, '_, F> {
             expected_sha256: self.expected,
             range_from,
             if_range,
+            github: None,
         };
         let mut file = if range_from > 0 {
             fs::OpenOptions::new().append(true).open(&partial.data)
@@ -467,11 +526,37 @@ impl<F: Fetcher> Get<'_, '_, F> {
         drop(file);
         let response = response.map_err(Failure::Fetch)?;
         if response.not_modified {
-            return if known.is_some() {
-                Ok(None)
-            } else {
-                Err(Failure::Local("304 without a validator".to_string()))
+            let Some(known) = known else {
+                return Err(Failure::Local("304 without a validator".to_string()));
             };
+            // A validator proves only that the old bytes are unchanged. If
+            // upstream published a different digest or size, 304 must not
+            // make the new selection appear unchanged.
+            if let Some(expected) = self.expected
+                && expected != known.sha256
+            {
+                return Err(Failure::Local(format!(
+                    "304 but the published SHA-256 changed from {} to {expected}",
+                    known.sha256
+                )));
+            }
+            if let Some(expected) = self.expected_size
+                && expected != known.size
+            {
+                return Err(Failure::Local(format!(
+                    "304 but the published size changed from {} to {expected}",
+                    known.size
+                )));
+            }
+            return Ok(None);
+        }
+        if let Some(expected) = self.expected_size
+            && response.size != expected
+        {
+            return Err(Failure::Local(format!(
+                "the body size {} did not match the published size {expected}",
+                response.size
+            )));
         }
         let store = &self.online.store;
         let (sha256, size, data) = (response.sha256, response.size, partial.data.clone());
@@ -667,6 +752,7 @@ mod tests {
             content_length: Some(body.len() as u64),
             range_start,
             status,
+            extra: BTreeMap::default(),
         };
         (headers, body.to_vec(), None)
     }
@@ -1360,6 +1446,7 @@ mod tests {
                             url: format!("{}/{name}", self.base),
                             previous: None,
                             expected: Some(hash),
+                            expected_size: None,
                         });
                     }
                 }
@@ -1458,7 +1545,7 @@ mod tests {
         };
         let log = RefCell::new(Vec::new());
         let engine = Engine::new(&fetcher).unwrap();
-        let report = session(&online, &engine, async |fetch| {
+        let report = session(&online, &engine, None, async |fetch| {
             super::run(&online, fetch, now(), listed(&online, &log), |_| {
                 Ok(u64::MAX)
             })

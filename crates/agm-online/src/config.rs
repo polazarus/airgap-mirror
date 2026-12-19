@@ -25,6 +25,40 @@ pub struct HttpRepository {
     pub urls: Vec<String>,
 }
 
+/// One `[repository.<id>]` of kind `github-release` (F2, DESIGN §9.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GithubReleaseRepository {
+    /// The repository id.
+    pub id: String,
+    /// The GitHub repositories whose release assets this view carries.
+    pub assets: BTreeMap<String, GithubAssets>,
+}
+
+/// The selectors for one `owner/repository` in a `github-release` view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GithubAssets {
+    /// The parsed owner and repository name.
+    pub repo: agm_src_ghrel::Repo,
+    /// The release selectors, in configuration order.
+    pub tags: Vec<TagSelector>,
+    /// Asset-name globs; every pattern must select at least one asset.
+    pub files: Vec<String>,
+}
+
+/// One release selector (decision 45).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TagSelector {
+    /// GitHub's latest non-draft, non-prerelease release; one API call.
+    Latest,
+    /// The first N non-draft, non-prerelease releases in list order.
+    LatestN(u32),
+    /// An explicit tag, which may name a prerelease. Draft visibility is
+    /// exactly what GitHub's get-by-tag endpoint returns.
+    Exact(String),
+    /// A tag glob over non-draft, non-prerelease releases.
+    Glob(String),
+}
+
 /// One `[repository.<id>]` of kind `cargo` (DESIGN §7.3, §10; phase 2a).
 ///
 /// An explicit selection: `pins` are forced in with their closure, `hold`
@@ -161,6 +195,8 @@ pub enum Repository {
     Cargo(CargoRepository),
     /// An `apt` repository: a Debian or Ubuntu dist set, or a vendor's.
     Apt(AptRepository),
+    /// A `github-release` repository: selected assets of several repos.
+    GithubRelease(GithubReleaseRepository),
 }
 
 impl Repository {
@@ -171,6 +207,7 @@ impl Repository {
             Self::Http(repository) => &repository.id,
             Self::Cargo(repository) => &repository.id,
             Self::Apt(repository) => &repository.id,
+            Self::GithubRelease(repository) => &repository.id,
         }
     }
 
@@ -180,7 +217,7 @@ impl Repository {
     #[must_use]
     pub fn is_subset(&self) -> bool {
         match self {
-            Self::Http(_) => false,
+            Self::Http(_) | Self::GithubRelease(_) => false,
             Self::Cargo(repository) => !repository.full,
             Self::Apt(repository) => repository.mode == AptMode::Subset,
         }
@@ -190,7 +227,7 @@ impl Repository {
     #[must_use]
     pub fn upstream(&self) -> Option<&str> {
         match self {
-            Self::Http(_) => None,
+            Self::Http(_) | Self::GithubRelease(_) => None,
             Self::Cargo(repository) => Some(&repository.upstream),
             Self::Apt(repository) => Some(&repository.upstream),
         }
@@ -201,7 +238,7 @@ impl Repository {
     pub fn http(&self) -> Option<&HttpRepository> {
         match self {
             Self::Http(repository) => Some(repository),
-            Self::Cargo(_) | Self::Apt(_) => None,
+            Self::Cargo(_) | Self::Apt(_) | Self::GithubRelease(_) => None,
         }
     }
 
@@ -210,7 +247,7 @@ impl Repository {
     pub fn apt(&self) -> Option<&AptRepository> {
         match self {
             Self::Apt(repository) => Some(repository),
-            Self::Http(_) | Self::Cargo(_) => None,
+            Self::Http(_) | Self::Cargo(_) | Self::GithubRelease(_) => None,
         }
     }
 
@@ -221,7 +258,16 @@ impl Repository {
     pub fn cargo(&self) -> Option<&CargoRepository> {
         match self {
             Self::Cargo(repository) => Some(repository),
-            Self::Http(_) | Self::Apt(_) => None,
+            Self::Http(_) | Self::Apt(_) | Self::GithubRelease(_) => None,
+        }
+    }
+
+    /// The `github-release` repository, when this is one.
+    #[must_use]
+    pub fn github_release(&self) -> Option<&GithubReleaseRepository> {
+        match self {
+            Self::GithubRelease(repository) => Some(repository),
+            Self::Http(_) | Self::Cargo(_) | Self::Apt(_) => None,
         }
     }
 }
@@ -364,6 +410,34 @@ struct HttpFields {
     )]
     kind: String,
     urls: Vec<String>,
+}
+
+/// The fields of a `github-release` repository (F2).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GithubReleaseFields {
+    #[allow(
+        dead_code,
+        reason = "read to be refused when unknown, and checked by the caller"
+    )]
+    kind: String,
+    assets: BTreeMap<String, GithubAssetFields>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GithubAssetFields {
+    tags: Option<TagsInput>,
+    #[serde(default)]
+    files: Option<Vec<String>>,
+    n: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum TagsInput {
+    One(String),
+    Many(Vec<String>),
 }
 
 /// The fields of a `cargo` repository (phase 2a; DESIGN §7.3, §10).
@@ -1231,6 +1305,132 @@ fn dropped_names(id: &str, names: &[String]) -> Result<Vec<String>, String> {
     Ok(names.to_vec())
 }
 
+/// Whether a tag or asset glob is bounded, closed and cannot name a path
+/// segment the snapshot format refuses. Matching itself is `crate::glob`.
+fn release_glob(id: &str, pattern: &str, what: &str) -> Result<(), String> {
+    let closed = {
+        let mut open = false;
+        let mut valid = true;
+        for byte in pattern.bytes() {
+            match byte {
+                b'[' if open => valid = false,
+                b'[' => open = true,
+                b']' if !open => valid = false,
+                b']' => open = false,
+                _ => {}
+            }
+        }
+        valid && !open
+    };
+    let plain = !pattern.is_empty()
+        && pattern.is_ascii()
+        && !pattern.starts_with(".agm-")
+        && !pattern.contains(['/', '%', '#', ' '])
+        && !pattern.bytes().any(|byte| byte.is_ascii_control());
+    if !plain || !closed {
+        return Err(format!(
+            "repository {id}: {what} {pattern:?} is not a safe, closed glob"
+        ));
+    }
+    Ok(())
+}
+
+/// One tag selector, with `latest-n` taking either `:N` or the sibling `n`.
+fn tag_selector(id: &str, text: &str, n: Option<u32>) -> Result<TagSelector, String> {
+    let count = |value: u32| {
+        (value > 0)
+            .then_some(value)
+            .ok_or_else(|| format!("repository {id}: `latest-n` needs a count of at least 1"))
+    };
+    if text == "latest" {
+        if n.is_some() {
+            return Err(format!("repository {id}: `n` goes only with `latest-n`"));
+        }
+        return Ok(TagSelector::Latest);
+    }
+    if text == "latest-n" {
+        return Ok(TagSelector::LatestN(count(n.ok_or_else(|| {
+            format!("repository {id}: `latest-n` needs `n` or the form `latest-n:N`")
+        })?)?));
+    }
+    if let Some(value) = text.strip_prefix("latest-n:") {
+        if n.is_some() {
+            return Err(format!(
+                "repository {id}: use either `latest-n:N` or `n`, not both"
+            ));
+        }
+        let value = value
+            .parse::<u32>()
+            .map_err(|_| format!("repository {id}: `latest-n:N` needs a positive integer"))?;
+        return Ok(TagSelector::LatestN(count(value)?));
+    }
+    if n.is_some() {
+        return Err(format!("repository {id}: `n` goes only with `latest-n`"));
+    }
+    if text.contains(['*', '?', '[', ']']) {
+        release_glob(id, text, "tag glob")?;
+        return Ok(TagSelector::Glob(text.to_string()));
+    }
+    if !agm_src_ghrel::is_valid_tag(text) {
+        return Err(format!(
+            "repository {id}: explicit tag {text:?} is not a safe snapshot path segment"
+        ));
+    }
+    Ok(TagSelector::Exact(text.to_string()))
+}
+
+/// Parse a `github-release` repository and apply its defaults (F2).
+fn github_release(id: &str, table: toml::Table) -> Result<GithubReleaseRepository, String> {
+    let fields: GithubReleaseFields = toml::Value::Table(table)
+        .try_into()
+        .map_err(|error| format!("repository {id}: {error}"))?;
+    if fields.assets.is_empty() {
+        return Err(format!("repository {id}: `assets` names no repositories"));
+    }
+    let mut assets = BTreeMap::new();
+    for (name, fields) in fields.assets {
+        let repo = agm_src_ghrel::parse_repo(&name)
+            .map_err(|error| format!("repository {id}: assets.{name}: {error}"))?;
+        let tags = match fields.tags {
+            None => vec![TagSelector::Latest],
+            Some(TagsInput::One(tag)) => {
+                vec![tag_selector(id, &tag, fields.n)?]
+            }
+            Some(TagsInput::Many(tags)) => {
+                if tags.is_empty() {
+                    return Err(format!("repository {id}: assets.{name}.tags is empty"));
+                }
+                if fields.n.is_some() && tags.len() != 1 {
+                    return Err(format!(
+                        "repository {id}: assets.{name}.n needs one `latest-n` selector"
+                    ));
+                }
+                tags.iter()
+                    .map(|tag| tag_selector(id, tag, fields.n))
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+        };
+        let files = fields.files.unwrap_or_else(|| vec!["*".to_string()]);
+        if files.is_empty() {
+            return Err(format!("repository {id}: assets.{name}.files is empty"));
+        }
+        for pattern in &files {
+            release_glob(id, pattern, "asset glob")?;
+        }
+        let key = format!("{}/{}", repo.owner, repo.name);
+        if assets.contains_key(&key) {
+            return Err(format!(
+                "repository {id}: asset key {name:?} duplicates normalized repository {key:?}"
+            ));
+        }
+        assets.insert(key, GithubAssets { repo, tags, files });
+    }
+    Ok(GithubReleaseRepository {
+        id: id.to_string(),
+        assets,
+    })
+}
+
 /// A repository with `from`: a view of one of `upstreams`.
 fn view(
     id: &str,
@@ -1299,7 +1499,7 @@ fn parse_upstream(id: &str, table: toml::Table) -> Result<Upstream, String> {
 fn phase_of(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "cargo" => "phase 2a",
-        "rustup" | "uv" | "github-release" => "phase 3",
+        "rustup" | "uv" => "phase 3",
         "pypi" => "phase 4",
         "git" => "phase 5",
         _ => return None,
@@ -1364,6 +1564,7 @@ impl Config {
                     let (upstream, view) = apt_own(&id, table)?;
                     (Some(Upstream::Apt(upstream)), Repository::Apt(view))
                 }
+                "github-release" => (None, Repository::GithubRelease(github_release(&id, table)?)),
                 _ => {
                     return Err(match phase_of(&kind) {
                         Some(phase) => format!(
@@ -1457,6 +1658,21 @@ impl Config {
                         text.push_str("  mode full: every version upstream lists\n");
                     } else {
                         text.push_str(&show_popularity(cargo));
+                    }
+                }
+                Repository::GithubRelease(github) => {
+                    let _ = writeln!(
+                        text,
+                        "repository {id} (github-release), {} repositories",
+                        github.assets.len()
+                    );
+                    for (name, assets) in &github.assets {
+                        let _ = writeln!(
+                            text,
+                            "  {name}: {} tag selectors, files [{}]",
+                            assets.tags.len(),
+                            assets.files.join(", ")
+                        );
                     }
                 }
                 Repository::Apt(apt) => {

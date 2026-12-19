@@ -283,6 +283,7 @@ fn snapshot_root_of_a_view_protocol_3_1_cjson_and_id() {
                 "https://deb.debian.org/debian/dists/trixie".to_string(),
                 "https://deb.debian.org/debian/dists/trixie-updates".to_string(),
             ],
+            repositories: Vec::new(),
         }),
     };
     let text = root.to_cjson().expect("the root is valid");
@@ -298,6 +299,78 @@ fn snapshot_root_of_a_view_protocol_3_1_cjson_and_id() {
         Root::from_cjson(ROOT_VIEW_CJSON).expect("the golden root parses"),
         root
     );
+}
+
+/// The F2 `github-release` view root (protocol §3.1): its sorted
+/// `repositories` set follows `upstream` and precedes `seq`.
+const GITHUB_RELEASE_ROOT_CJSON: &str = concat!(
+    r#"{"agm":"snapshot/2","repository":"release-assets","kind":"github-release","#,
+    r#""upstream":"release-assets","repositories":["BurntSushi/ripgrep","cli/cli"],"#,
+    r#""seq":1,"created":"2026-12-08T19:47:50Z","upstream_point":"github-release recorded 2026-12-18","#,
+    r#""parent":null,"tree":"202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f","#,
+    r#""files":1,"bytes":109}"#,
+);
+
+/// Computed independently with Python's `hashlib.sha256` over the text above.
+const GITHUB_RELEASE_ROOT_SHA256: &str =
+    "590f540b0c2a688137ffbcfb8030be500d3273f391d269d9740799f64ac6a733";
+
+#[test]
+fn github_release_root_protocol_3_1_cjson_and_id() {
+    let root = Root {
+        repository: "release-assets".to_string(),
+        kind: Kind::GithubRelease,
+        seq: 1,
+        created: CREATED.to_string(),
+        upstream_point: "github-release recorded 2026-12-18".to_string(),
+        parent: None,
+        tree: hash(HASH_B),
+        files: 1,
+        bytes: 109,
+        view: Some(View {
+            upstream: "release-assets".to_string(),
+            suites: Vec::new(),
+            repositories: vec!["BurntSushi/ripgrep".to_string(), "cli/cli".to_string()],
+        }),
+    };
+    let text = root.to_cjson().expect("the GitHub release root is valid");
+    assert_eq!(text, GITHUB_RELEASE_ROOT_CJSON);
+    assert_eq!(
+        root.id().expect("the root hashes").to_hex(),
+        GITHUB_RELEASE_ROOT_SHA256
+    );
+    assert_eq!(
+        Root::from_cjson(GITHUB_RELEASE_ROOT_CJSON).expect("the golden root parses"),
+        root
+    );
+}
+
+#[test]
+fn github_release_snapshot1_and_hidden_repositories_are_rejected() {
+    let mut no_view = Root::from_cjson(GITHUB_RELEASE_ROOT_CJSON).unwrap();
+    no_view.view = None;
+    assert!(matches!(
+        no_view.to_cjson(),
+        Err(agm_core::root::Error::BadView(_))
+    ));
+    let snapshot1 = GITHUB_RELEASE_ROOT_CJSON
+        .replacen("\"agm\":\"snapshot/2\"", "\"agm\":\"snapshot/1\"", 1)
+        .replace(
+            "\"upstream\":\"release-assets\",\"repositories\":[\"BurntSushi/ripgrep\",\"cli/cli\"],",
+            "",
+        );
+    assert!(matches!(
+        Root::from_cjson(&snapshot1),
+        Err(agm_core::root::Error::BadView(_))
+    ));
+    for repository in [".agm-owner/repo", "owner/.agm-repo"] {
+        let mut hidden = Root::from_cjson(GITHUB_RELEASE_ROOT_CJSON).unwrap();
+        hidden.view.as_mut().unwrap().repositories = vec![repository.to_string()];
+        assert!(matches!(
+            hidden.to_cjson(),
+            Err(agm_core::root::Error::BadView(_))
+        ));
+    }
 }
 
 /// A root id whose state-line check is the protocol's `QK`.

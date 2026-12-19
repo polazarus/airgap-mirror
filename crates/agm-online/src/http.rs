@@ -50,6 +50,7 @@ impl<'a> Adapter<'a> {
                     url: url.clone(),
                     previous: index.get(url)?,
                     expected: None,
+                    expected_size: None,
                 })
             })
             .collect::<Result<Vec<UrlJob>, Error>>()?;

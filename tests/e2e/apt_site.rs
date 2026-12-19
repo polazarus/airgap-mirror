@@ -57,6 +57,7 @@ fn an_apt_site_serves_a_dropped_deb_while_the_root_that_had_it_is_kept() {
                 view: Some(agm_core::root::View {
                     upstream: "deb".to_string(),
                     suites: vec![format!("https://{host}/{dists}")],
+                    repositories: Vec::new(),
                 }),
                 instead: None,
                 recorded: None,
@@ -196,6 +197,7 @@ fn status_prints_a_repository_and_its_apt_suite_dates() {
             view: Some(agm_core::root::View {
                 upstream: "deb".to_string(),
                 suites: vec![format!("https://{host}/{dists}")],
+                repositories: Vec::new(),
             }),
             instead: None,
             recorded: None,

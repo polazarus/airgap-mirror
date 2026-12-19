@@ -1415,6 +1415,7 @@ mod tests {
             view: Some(agm_core::root::View {
                 upstream: upstream.to_string(),
                 suites: suites.iter().map(ToString::to_string).collect(),
+                repositories: Vec::new(),
             }),
         }
         .to_cjson()

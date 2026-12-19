@@ -766,6 +766,7 @@ fn an_apt_snapshot_is_byte_identical_across_runs() {
             view: Some(agm_core::root::View {
                 upstream: "debian".to_string(),
                 suites: served_suites(suites),
+                repositories: Vec::new(),
             }),
         }
     };

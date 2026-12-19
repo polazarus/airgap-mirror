@@ -985,6 +985,7 @@ mod tests {
                     "https://deb.example.org/debian/dists/stable".to_string(),
                     "https://deb.example.org/debian/dists/stable-updates".to_string(),
                 ],
+                repositories: Vec::new(),
             }),
             &[
                 (
@@ -1077,6 +1078,7 @@ mod tests {
                     "https://archive.ubuntu.com/ubuntu/dists/resolute".to_string(),
                     "https://ports.ubuntu.com/ubuntu-ports/dists/resolute".to_string(),
                 ],
+                repositories: Vec::new(),
             }),
             &[
                 ("archive.ubuntu.com/ubuntu/.agm-keyring", b"ubuntu keyring"),
@@ -1135,6 +1137,7 @@ mod tests {
                     "https://a.example.org/repo/dists/stable".to_string(),
                     "https://b.example.org/repo/dists/stable".to_string(),
                 ],
+                repositories: Vec::new(),
             }),
             &[
                 ("a.example.org/repo/.agm-keyring", b"keyring a"),
@@ -1164,6 +1167,7 @@ mod tests {
             Some(View {
                 upstream: "vendor".to_string(),
                 suites: vec!["https://vendor.example.org/repo/dists/stable".to_string()],
+                repositories: Vec::new(),
             }),
             &[(
                 "vendor.example.org/repo/dists/stable/main/binary-amd64/Packages.xz",
@@ -1215,6 +1219,7 @@ mod tests {
             Some(View {
                 upstream: "debian".to_string(),
                 suites: vec!["https://deb.example.org/debian/dists/stable".to_string()],
+                repositories: Vec::new(),
             }),
             &[(
                 "deb.example.org/debian/dists/stable/main/binary-amd64/Packages.xz",

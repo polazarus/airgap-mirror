@@ -1477,6 +1477,7 @@ mod tests {
                 view: Some(agm_core::root::View {
                     upstream: "debian".to_string(),
                     suites: vec!["https://deb.debian.org/debian/dists/trixie".to_string()],
+                    repositories: Vec::new(),
                 }),
             },
         )

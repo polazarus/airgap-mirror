@@ -838,7 +838,11 @@ mod tests {
                 tree,
                 files: 0,
                 bytes: 0,
-                view: None,
+                view: (kind == Kind::GithubRelease).then(|| agm_core::root::View {
+                    upstream: "r".to_string(),
+                    suites: Vec::new(),
+                    repositories: vec!["o/r".to_string()],
+                }),
             }
             .to_cjson()
             .unwrap();

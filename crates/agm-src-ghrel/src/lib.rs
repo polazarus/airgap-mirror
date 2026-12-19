@@ -129,12 +129,14 @@ impl std::error::Error for Error {
 
 /// Whether `text` is one part of a repository: an owner or a name.
 ///
-/// 1 to 100 ASCII alphanumerics, `.`, `-` and `_`, and not `.` or `..`:
-/// both parts become tree levels of every asset path (protocol §3.2).
+/// 1 to 100 ASCII alphanumerics, `.`, `-` and `_`, and not `.`, `..` or a
+/// hidden `.agm-` prefix: both parts become tree levels of every asset path
+/// (protocol §3.2), and hidden segments would be structural and unservable.
 #[must_use]
 pub fn is_valid_repo_part(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= MAX_PART_LEN
+        && !text.starts_with(".agm-")
         && text.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-' || byte == b'_'
         })
@@ -145,12 +147,14 @@ pub fn is_valid_repo_part(text: &str) -> bool {
 /// Whether `text` is a release tag a snapshot path can carry.
 ///
 /// 1 to 100 ASCII alphanumerics, `.`, `+`, `-` and `_`, and not `.` or
-/// `..`: a tag becomes one tree level of every asset path (protocol
-/// §3.2). The set has no `/`, so a tag cannot add a tree level.
+/// `..` or hidden `.agm-`: a tag becomes one tree level of every asset path
+/// (protocol §3.2). The set has no `/`, non-ASCII or `%`, so it cannot add a
+/// tree level or require an ambiguous percent-decoding (F2).
 #[must_use]
 pub fn is_valid_tag(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= MAX_PART_LEN
+        && !text.starts_with(".agm-")
         && text.bytes().all(|byte| {
             byte.is_ascii_alphanumeric()
                 || byte == b'.'
@@ -162,14 +166,23 @@ pub fn is_valid_tag(text: &str) -> bool {
         && text != ".."
 }
 
-/// Whether `name` is a release asset name that is one tree entry
-/// (protocol §3.2): 1 to 255 bytes, no `/` and no NUL, and not `.` or
-/// `..`.
-fn is_valid_asset_name(name: &str) -> bool {
+/// Whether `name` is a release asset name this source accepts unchanged in
+/// both the URL and one tree entry: 1 to 255 ASCII alphanumerics, `.`, `+`,
+/// `-` and `_`, not `.`/`..` and not hidden `.agm-`. Names needing percent
+/// encoding, spaces, non-ASCII, `/`, `%` and other punctuation are refused
+/// explicitly rather than risking two names for one path (F2).
+#[must_use]
+pub fn is_valid_asset_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_ASSET_NAME_LEN
-        && !name.contains('/')
-        && !name.contains('\0')
+        && !name.starts_with(".agm-")
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'.'
+                || byte == b'+'
+                || byte == b'-'
+                || byte == b'_'
+        })
         && name != "."
         && name != ".."
 }
@@ -179,7 +192,8 @@ fn is_valid_asset_name(name: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 /// A GitHub repository: the owner and the repository name.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Repo {
     /// The user or organisation the repository belongs to.
     pub owner: String,
@@ -227,7 +241,8 @@ pub fn parse_repo(text: &str) -> Result<Repo, Error> {
 // ---------------------------------------------------------------------------
 
 /// One asset of a release.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Asset {
     /// The file name, one tree entry.
     pub name: String,
@@ -241,10 +256,15 @@ pub struct Asset {
 }
 
 /// One release and its assets.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Release {
     /// The tag the release is published under.
     pub tag: String,
+    /// Whether GitHub marks this as a draft.
+    pub draft: bool,
+    /// Whether GitHub marks this as a prerelease.
+    pub prerelease: bool,
     /// The assets, in the release's order.
     pub assets: Vec<Asset>,
 }
@@ -255,9 +275,10 @@ pub struct Release {
 /// one tree entry and a `browser_download_url`; a `digest` that is
 /// present must be `sha256:<64 lowercase hex>`, and a `size` that is
 /// present is the byte length. An absent or `null` `digest` or `size` is
-/// none. The other fields the API writes (`name`, `prerelease`,
-/// `content_type`, …) are ignored, whatever they hold
-/// (`docs/refs/github-release.md`).
+/// none. `draft` and `prerelease` are required booleans used by decision-45
+/// selectors. Other fields the API writes (`name`, `immutable`,
+/// `content_type`, `updated_at`, …) are additive and ignored, whatever they
+/// hold (`docs/refs/github-release.md`).
 ///
 /// # Errors
 /// Returns [`Error::Json`] when the text is not JSON, not an object, or
@@ -268,28 +289,50 @@ pub struct Release {
 /// and [`Error::InvalidAssetName`] when an asset name is not one tree
 /// entry.
 pub fn parse_release(text: &str) -> Result<Release, Error> {
-    #[derive(serde::Deserialize)]
-    struct ReleaseIn {
-        tag_name: String,
-        assets: Vec<AssetIn>,
-    }
-    #[derive(serde::Deserialize)]
-    struct AssetIn {
-        name: String,
-        browser_download_url: String,
-        /// Absent or `null` is none.
-        #[serde(default)]
-        size: Option<u64>,
-        /// Absent or `null` is none.
-        #[serde(default)]
-        digest: Option<String>,
-    }
-    // A derived struct also takes an array, its fields by position.
     if !text.trim_start().starts_with('{') {
         return Err(Error::Json("expected a JSON object".to_string()));
     }
     let release: ReleaseIn =
         serde_json::from_str(text).map_err(|error| Error::Json(error.to_string()))?;
+    convert_release(release)
+}
+
+/// The fields of one release that `agm` reads. Every other upstream field
+/// is additive and ignored (R76).
+#[derive(serde::Deserialize)]
+struct ReleaseIn {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+    assets: Vec<AssetIn>,
+}
+
+#[derive(serde::Deserialize)]
+struct AssetIn {
+    name: String,
+    browser_download_url: String,
+    /// Absent or `null` is none.
+    #[serde(default)]
+    size: Option<u64>,
+    /// Absent or `null` is none.
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+/// Parse one page of the list-releases response.
+///
+/// # Errors
+/// As [`parse_release`], and when the top level is not an array.
+pub fn parse_release_list(text: &str) -> Result<Vec<Release>, Error> {
+    if !text.trim_start().starts_with('[') {
+        return Err(Error::Json("expected a JSON array".to_string()));
+    }
+    let releases: Vec<ReleaseIn> =
+        serde_json::from_str(text).map_err(|error| Error::Json(error.to_string()))?;
+    releases.into_iter().map(convert_release).collect()
+}
+
+fn convert_release(release: ReleaseIn) -> Result<Release, Error> {
     let tag = release.tag_name;
     if !is_valid_tag(&tag) {
         return Err(Error::InvalidTag(tag));
@@ -333,7 +376,12 @@ pub fn parse_release(text: &str) -> Result<Release, Error> {
             size: asset.size,
         });
     }
-    Ok(Release { tag, assets })
+    Ok(Release {
+        tag,
+        draft: release.draft,
+        prerelease: release.prerelease,
+        assets,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -341,7 +389,8 @@ pub fn parse_release(text: &str) -> Result<Release, Error> {
 // ---------------------------------------------------------------------------
 
 /// The snapshot path of one release asset (protocol §3.3).
-fn asset_path(repo: &Repo, tag: &str, asset_name: &str) -> String {
+#[must_use]
+pub fn asset_path(repo: &Repo, tag: &str, asset_name: &str) -> String {
     format!(
         "{HOST}/{}/{}/releases/download/{tag}/{asset_name}",
         repo.owner, repo.name
@@ -542,6 +591,16 @@ mod tests {
         assert!(!is_valid_repo_part("with+plus"));
         assert!(!is_valid_repo_part("with space"));
         assert!(!is_valid_repo_part("wíth-accent"));
+        assert!(!is_valid_repo_part(".agm-owner"));
+        assert!(!is_valid_repo_part(".agm-repo"));
+        assert!(matches!(
+            parse_repo(".agm-owner/repo"),
+            Err(Error::InvalidRepoPart(_))
+        ));
+        assert!(matches!(
+            parse_repo("owner/.agm-repo"),
+            Err(Error::InvalidRepoPart(_))
+        ));
     }
 
     #[test]
@@ -566,7 +625,7 @@ mod tests {
         let digest = Hash::of(b"cli_2.0.0_linux_amd64.tar.gz").to_hex();
         let field = format!("sha256:{digest}");
         let text = format!(
-            "{{\"tag_name\":\"v2.0.0\",\"name\":\"v2.0.0\",\"prerelease\":false,\"assets\":[{},{}]}}",
+            "{{\"tag_name\":\"v2.0.0\",\"draft\":false,\"name\":\"v2.0.0\",\"prerelease\":false,\"assets\":[{},{}]}}",
             asset_json("cli_2.0.0_linux_amd64.tar.gz", "v2.0.0", 1000, Some(&field)),
             asset_json("checksums.txt", "v2.0.0", 42, None),
         );
@@ -596,10 +655,13 @@ mod tests {
 
     #[test]
     fn a_release_without_assets_or_without_a_digest_or_size_parses() {
-        let release = parse_release("{\"tag_name\":\"v1\",\"assets\":[]}").expect("it parses");
+        let release = parse_release(
+            "{\"tag_name\":\"v1\",\"draft\":false,\"prerelease\":false,\"assets\":[]}",
+        )
+        .expect("it parses");
         assert_eq!(release.tag, "v1");
         assert_eq!(release.assets, Vec::new());
-        let text = "{\"tag_name\":\"v1\",\"assets\":[{\"name\":\"a\",\"browser_download_url\":\"https://github.com/cli/cli/releases/download/v1/a\"}]}";
+        let text = "{\"tag_name\":\"v1\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"a\",\"browser_download_url\":\"https://github.com/cli/cli/releases/download/v1/a\"}]}";
         let release = parse_release(text).expect("it parses");
         assert_eq!(release.assets[0].sha256, None);
         assert_eq!(release.assets[0].size, None);
@@ -617,7 +679,7 @@ mod tests {
             good.clone(),
         ] {
             let text = format!(
-                "{{\"tag_name\":\"v1\",\"assets\":[{}]}}",
+                "{{\"tag_name\":\"v1\",\"draft\":false,\"prerelease\":false,\"assets\":[{}]}}",
                 asset_json("a", "v1", 1, Some(&digest))
             );
             assert!(
@@ -642,27 +704,35 @@ mod tests {
     /// the API adds fields, and may give any of them a float.
     #[test]
     fn unknown_fields_are_ignored_floats_included() {
-        let text = "{\"tag_name\":\"v1\",\"id\":18446744073709551616,\"score\":0.5,\"author\":{\"login\":\"x\"},\"assets\":[{\"name\":\"a\",\"browser_download_url\":\"https://github.com/cli/cli/releases/download/v1/a\",\"download_count\":3,\"ratio\":1.5,\"size\":null,\"digest\":null}]}";
+        let text = "{\"tag_name\":\"v1\",\"draft\":false,\"prerelease\":false,\"id\":18446744073709551616,\"score\":0.5,\"author\":{\"login\":\"x\"},\"assets\":[{\"name\":\"a\",\"browser_download_url\":\"https://github.com/cli/cli/releases/download/v1/a\",\"download_count\":3,\"ratio\":1.5,\"size\":null,\"digest\":null}]}";
         let release = parse_release(text).expect("the release parses");
         assert_eq!(release.assets.len(), 1);
         assert_eq!(release.assets[0].size, None);
-        let twice = "{\"tag_name\":\"v1\",\"tag_name\":\"v2\",\"assets\":[]}";
+        let twice = "{\"tag_name\":\"v1\",\"draft\":false,\"prerelease\":false,\"tag_name\":\"v2\",\"assets\":[]}";
         assert!(json_error(parse_release(twice)).contains("duplicate field `tag_name`"));
     }
 
     #[test]
     fn rejects_an_asset_without_a_url_and_the_other_broken_shapes() {
-        let text = "{\"tag_name\":\"v1\",\"assets\":[{\"name\":\"a\",\"size\":1}]}";
+        let text = "{\"tag_name\":\"v1\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"a\",\"size\":1}]}";
         assert!(json_error(parse_release(text)).contains("missing field `browser_download_url`"));
-        let text = "{\"tag_name\":\"v1\",\"assets\":[{\"browser_download_url\":\"https://github.com/cli/cli/releases/download/v1/a\"}]}";
+        let text = "{\"tag_name\":\"v1\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"browser_download_url\":\"https://github.com/cli/cli/releases/download/v1/a\"}]}";
         assert!(json_error(parse_release(text)).contains("missing field `name`"));
-        assert!(json_error(parse_release("{\"assets\":[]}")).contains("missing field `tag_name`"));
         assert!(
-            json_error(parse_release("{\"tag_name\":\"v1\"}")).contains("missing field `assets`")
+            json_error(parse_release(
+                "{\"draft\":false,\"prerelease\":false,\"assets\":[]}"
+            ))
+            .contains("missing field `tag_name`")
+        );
+        assert!(
+            json_error(parse_release(
+                "{\"tag_name\":\"v1\",\"draft\":false,\"prerelease\":false}"
+            ))
+            .contains("missing field `assets`")
         );
         for text in [
-            "{\"tag_name\":\"v1\",\"assets\":{}}",
-            "{\"tag_name\":\"v1\",\"assets\":[1]}",
+            "{\"tag_name\":\"v1\",\"draft\":false,\"prerelease\":false,\"assets\":{}}",
+            "{\"tag_name\":\"v1\",\"draft\":false,\"prerelease\":false,\"assets\":[1]}",
         ] {
             assert!(
                 json_error(parse_release(text)).contains("invalid type"),
@@ -676,12 +746,14 @@ mod tests {
     #[test]
     fn rejects_a_tag_and_an_asset_name_without_a_place_in_the_tree() {
         assert!(matches!(
-            parse_release("{\"tag_name\":\"v1/../2\",\"assets\":[]}"),
+            parse_release(
+                "{\"tag_name\":\"v1/../2\",\"draft\":false,\"prerelease\":false,\"assets\":[]}"
+            ),
             Err(Error::InvalidTag(_))
         ));
         let name = "a/b";
         let text = format!(
-            "{{\"tag_name\":\"v1\",\"assets\":[{{\"name\":\"{name}\",\"browser_download_url\":\"{}\"}}]}}",
+            "{{\"tag_name\":\"v1\",\"draft\":false,\"prerelease\":false,\"assets\":[{{\"name\":\"{name}\",\"browser_download_url\":\"{}\"}}]}}",
             asset_url("v1", name)
         );
         assert!(matches!(
@@ -691,10 +763,58 @@ mod tests {
     }
 
     #[test]
+    fn recorded_ripgrep_releases_cover_new_and_null_digests() {
+        let current = parse_release(include_str!("../tests/fixtures/ripgrep-16.0.0.json"))
+            .expect("the recorded 16.0.0 response");
+        assert_eq!(current.tag, "16.0.0");
+        assert_eq!(current.assets.len(), 34);
+        assert!(current.assets.iter().all(|asset| asset.sha256.is_some()));
+        let recorded = current
+            .assets
+            .iter()
+            .find(|asset| asset.name == "ripgrep-16.0.0-aarch64-apple-darwin.tar.gz.sha256")
+            .expect("the recorded asset");
+        assert_eq!(recorded.size, Some(109));
+        assert_eq!(
+            recorded.sha256.as_deref(),
+            Some("608bc0984b8eccd5093eebaf38ca3407a3447d829f19e0278141bc9b51c13e27")
+        );
+        let old = parse_release(include_str!("../tests/fixtures/ripgrep-11.0.0.json"))
+            .expect("the recorded 11.0.0 response");
+        assert_eq!(old.tag, "11.0.0");
+        assert_eq!(old.assets.len(), 9);
+        assert!(old.assets.iter().all(|asset| asset.sha256.is_none()));
+    }
+
+    #[test]
+    fn visibility_and_list_pages_are_typed() {
+        let text = "[{\"tag_name\":\"v2-rc\",\"draft\":false,\"prerelease\":true,\"assets\":[]},{\"tag_name\":\"v3\",\"draft\":true,\"prerelease\":false,\"assets\":[],\"new_field\":1.5}]";
+        let releases = parse_release_list(text).expect("the page parses");
+        assert_eq!(releases.len(), 2);
+        assert!(releases[0].prerelease && !releases[0].draft);
+        assert!(releases[1].draft && !releases[1].prerelease);
+        assert!(json_error(parse_release_list("{}")).contains("array"));
+        assert!(json_error(parse_release("{\"tag_name\":\"v1\",\"assets\":[]}")).contains("draft"));
+    }
+
+    #[test]
+    fn unsafe_path_names_are_refused_explicitly() {
+        for tag in ["v2/0", "v 2", "v%20", "v2-é", ".agm-tag"] {
+            assert!(!is_valid_tag(tag), "accepted tag {tag:?}");
+        }
+        for name in ["a/b", "a b", "a%b", "caf\u{e9}", ".agm-asset", ".", ".."] {
+            assert!(!is_valid_asset_name(name), "accepted asset {name:?}");
+        }
+        assert!(is_valid_asset_name("ripgrep-16.0.0-x86_64.tar.gz"));
+    }
+
+    #[test]
     fn plan_snapshot_lists_every_asset_at_its_protocol_path() {
         let sha = Hash::of(b"cli_2.0.0_linux_amd64.tar.gz").to_hex();
         let release = Release {
             tag: "v2.0.0".to_string(),
+            draft: false,
+            prerelease: false,
             // Given out of path order, to show that the plan is sorted.
             assets: vec![
                 asset(
@@ -725,6 +845,8 @@ mod tests {
     fn every_plan_path_follows_the_protocol_pattern_and_has_no_colon() {
         let release = Release {
             tag: "v2.0.0".to_string(),
+            draft: false,
+            prerelease: false,
             assets: vec![asset("v2.0.0", "checksums.txt", None, None)],
         };
         let plan = plan_snapshot(&repo(), &release).expect("the plan builds");
@@ -758,6 +880,8 @@ mod tests {
         ] {
             let release = Release {
                 tag: "v2.0.0".to_string(),
+                draft: false,
+                prerelease: false,
                 assets: vec![Asset {
                     name: "checksums.txt".to_string(),
                     url: url.to_string(),
@@ -779,6 +903,8 @@ mod tests {
     fn plan_snapshot_rejects_a_url_without_https() {
         let release = Release {
             tag: "v2.0.0".to_string(),
+            draft: false,
+            prerelease: false,
             assets: vec![Asset {
                 name: "checksums.txt".to_string(),
                 url: "http://github.com/cli/cli/releases/download/v2.0.0/checksums.txt".to_string(),
@@ -796,6 +922,8 @@ mod tests {
     fn plan_snapshot_rejects_parts_a_hand_built_plan_could_not_carry() {
         let release = Release {
             tag: "v2.0.0".to_string(),
+            draft: false,
+            prerelease: false,
             assets: vec![asset("v2.0.0", "checksums.txt", None, None)],
         };
         let bad_repo = Repo {
@@ -808,6 +936,8 @@ mod tests {
         ));
         let bad_tag = Release {
             tag: "v2/0".to_string(),
+            draft: false,
+            prerelease: false,
             assets: release.assets.clone(),
         };
         assert!(matches!(
@@ -816,6 +946,8 @@ mod tests {
         ));
         let bad_asset = Release {
             tag: "v2.0.0".to_string(),
+            draft: false,
+            prerelease: false,
             assets: vec![asset("v2.0.0", "a/b", None, None)],
         };
         assert!(matches!(
@@ -830,6 +962,8 @@ mod tests {
         let second = Hash::of(b"second").to_hex();
         let release = Release {
             tag: "v2.0.0".to_string(),
+            draft: false,
+            prerelease: false,
             assets: vec![
                 asset("v2.0.0", "checksums.txt", Some(&first), Some(1)),
                 asset("v2.0.0", "checksums.txt", Some(&second), Some(2)),

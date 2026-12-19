@@ -360,6 +360,7 @@ fn an_apt_site_serves_its_setup_sources_and_keyring() {
             view: Some(agm_core::root::View {
                 upstream: "deb".to_string(),
                 suites: vec![format!("https://{host}/{dists}")],
+                repositories: Vec::new(),
             }),
             instead: None,
             recorded: None,

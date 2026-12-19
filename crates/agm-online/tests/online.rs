@@ -29,6 +29,7 @@ impl Fetcher for Upstream {
             content_length: body.as_ref().map(|body| body.len() as u64),
             range_start: None,
             status: if body.is_some() { 200 } else { 404 },
+            extra: BTreeMap::default(),
         };
         std::future::ready(Ok((
             headers,

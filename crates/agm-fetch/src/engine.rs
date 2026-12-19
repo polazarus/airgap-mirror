@@ -206,6 +206,7 @@ mod tests {
                     content_length: Some(0),
                     range_start: None,
                     status: 200,
+                    extra: BTreeMap::default(),
                 },
                 Box::pin(ReadBody(Cursor::new(Vec::new()))) as BoxBody<'_>,
             )))

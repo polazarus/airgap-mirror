@@ -1618,6 +1618,7 @@ mod tests {
                     view: Some(agm_core::root::View {
                         upstream: "crates-io".to_string(),
                         suites: Vec::new(),
+                        repositories: Vec::new(),
                     }),
                 },
             )

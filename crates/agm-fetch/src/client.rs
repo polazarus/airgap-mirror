@@ -130,6 +130,7 @@ impl HttpFetcher {
         &self,
         url: &Url,
         spec: &FetchSpec,
+        initial: bool,
     ) -> Result<(Sender, hyper::Response<Incoming>), String> {
         let key = (url.host.clone(), url.port);
         while let Some(mut sender) = self.take(&key) {
@@ -137,17 +138,18 @@ impl HttpFetcher {
                 tokio::time::timeout(READY_TIMEOUT, sender.ready()).await,
                 Ok(Ok(()))
             ) && let Ok(Ok(response)) =
-                tokio::time::timeout(TIMEOUT, sender.send_request(build(url, spec)?)).await
+                tokio::time::timeout(TIMEOUT, sender.send_request(build(url, spec, initial)?)).await
             {
                 return Ok((sender, response));
             }
             // The server closed it meanwhile: the next one.
         }
         let mut sender = connect(&self.tls, self.connect_to, url).await?;
-        let response = tokio::time::timeout(TIMEOUT, sender.send_request(build(url, spec)?))
-            .await
-            .map_err(|_| "the response timed out".to_string())?
-            .map_err(|error| format!("HTTP: {error}"))?;
+        let response =
+            tokio::time::timeout(TIMEOUT, sender.send_request(build(url, spec, initial)?))
+                .await
+                .map_err(|_| "the response timed out".to_string())?
+                .map_err(|error| format!("HTTP: {error}"))?;
         Ok((sender, response))
     }
 }
@@ -193,7 +195,11 @@ async fn connect(
 }
 
 /// The `GET` request for `url`, with the validators and range of `spec`.
-fn build(url: &Url, spec: &FetchSpec) -> Result<Request<http_body_util_empty::Empty>, String> {
+fn build(
+    url: &Url,
+    spec: &FetchSpec,
+    initial: bool,
+) -> Result<Request<http_body_util_empty::Empty>, String> {
     let mut request = Request::get(&url.path)
         .header(header::HOST, &url.host)
         .header(
@@ -201,6 +207,17 @@ fn build(url: &Url, spec: &FetchSpec) -> Result<Request<http_body_util_empty::Em
             concat!("agm/", env!("CARGO_PKG_VERSION")),
         )
         .header(header::ACCEPT_ENCODING, "identity");
+    // API metadata headers stay on the API host. The credential is further
+    // hop-scoped: an asset, any redirect target and a storage host never get it.
+    if url.host == "api.github.com"
+        && let Some(github) = &spec.github
+    {
+        request = request.header(header::ACCEPT, "application/vnd.github+json");
+        request = request.header("X-GitHub-Api-Version", value(&github.api_version)?);
+        if initial && let Some(token) = &github.token {
+            request = request.header(header::AUTHORIZATION, authorization(token)?);
+        }
+    }
     if let Some(etag) = &spec.etag {
         request = request.header(header::IF_NONE_MATCH, value(etag)?);
     }
@@ -228,22 +245,37 @@ pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
+/// A GitHub authorization value. Unlike validator errors, this error must
+/// never quote the credential if the environment supplied an invalid value.
+fn authorization(token: &str) -> Result<HeaderValue, String> {
+    HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| "the GITHUB_TOKEN is not a valid HTTP header value".to_string())
+}
+
 /// A header value from a validator the fetch index recorded.
 fn value(text: &str) -> Result<HeaderValue, String> {
     HeaderValue::from_str(text).map_err(|_| format!("the validator {text:?} is not a header value"))
 }
 
+/// Whether this response may be followed. GitHub API metadata never follows
+/// a redirect: its budget and auth class belong to one initial core call, and
+/// a target's headers or JSON must not be mistaken for API metadata. Asset
+/// downloads (`github: None`) retain their normal HTTPS redirect support.
+fn follows_redirect(spec: &FetchSpec, status: StatusCode) -> bool {
+    spec.github.is_none() && status.is_redirection() && status != StatusCode::NOT_MODIFIED
+}
+
 impl Fetcher for HttpFetcher {
     async fn get(&self, spec: &FetchSpec) -> Result<(Headers, BoxBody<'_>), FetchError> {
         let mut url = Url::parse(&spec.url).map_err(|error| transport(&spec.url, &error))?;
-        for _ in 0..=MAX_REDIRECTS {
+        for redirect in 0..=MAX_REDIRECTS {
             let (sender, response) = self
-                .request(&url, spec)
+                .request(&url, spec, redirect == 0)
                 .await
                 .map_err(|error| transport(&url.text, &error))?;
             let key = (url.host.clone(), url.port);
             let status = response.status();
-            if status.is_redirection() && status != StatusCode::NOT_MODIFIED {
+            if follows_redirect(spec, status) {
                 let location = response
                     .headers()
                     .get(header::LOCATION)
@@ -272,9 +304,10 @@ impl Fetcher for HttpFetcher {
     }
 }
 
-/// Report a transport failure on stderr, where its detail is kept, and
-/// turn it into a [`FetchError`].
+/// Report a transport failure without its query or fragment: a storage
+/// redirect's signed query is short-lived credentials and is never logged.
 fn transport(url: &str, error: &str) -> FetchError {
+    let url = url.split(['?', '#']).next().unwrap_or(url);
     eprintln!("agm: GET {url}: {error}");
     FetchError::Io(io::ErrorKind::Other)
 }
@@ -288,12 +321,19 @@ fn headers(response: &hyper::Response<Incoming>) -> Headers {
             .and_then(|value| value.to_str().ok())
             .map(ToString::to_string)
     };
+    let mut extra = BTreeMap::new();
+    for (name, value) in response.headers() {
+        if let Ok(value) = value.to_str() {
+            extra.insert(name.as_str().to_string(), value.to_string());
+        }
+    }
     Headers {
         etag: text(header::ETAG),
         last_modified: text(header::LAST_MODIFIED),
         content_length: text(header::CONTENT_LENGTH).and_then(|length| length.parse().ok()),
         range_start: text(header::CONTENT_RANGE).and_then(|range| range_start(&range)),
         status: response.status().as_u16(),
+        extra,
     }
 }
 
@@ -484,7 +524,113 @@ mod http_body_util_empty {
 
 #[cfg(test)]
 mod tests {
-    use super::{Url, range_start};
+    use agm_src_http::{FetchSpec, GithubRequest};
+
+    use super::{Url, build, follows_redirect, range_start};
+
+    fn github_spec() -> FetchSpec {
+        FetchSpec {
+            url: "https://api.github.com/repos/o/r/releases/latest".to_string(),
+            etag: None,
+            last_modified: None,
+            expected_sha256: None,
+            range_from: 0,
+            if_range: None,
+            github: Some(GithubRequest {
+                token: Some("test-secret-token".to_string()),
+                api_version: "2022-11-28".to_string(),
+            }),
+        }
+    }
+
+    #[test]
+    fn github_credentials_are_only_on_the_initial_api_hop() {
+        let spec = github_spec();
+        let api = Url::parse(&spec.url).unwrap();
+        let request = build(&api, &spec, true).unwrap();
+        assert_eq!(
+            request.headers().get(hyper::header::AUTHORIZATION).unwrap(),
+            "Bearer test-secret-token"
+        );
+        assert_eq!(
+            request.headers().get("X-GitHub-Api-Version").unwrap(),
+            "2022-11-28"
+        );
+        // A redirect, even back to the API, is a different hop and gets no
+        // credential (the non-secret API version remains). Asset and storage
+        // hosts get neither on any hop.
+        let redirected = build(
+            &Url::parse("https://api.github.com/redirected").unwrap(),
+            &spec,
+            false,
+        )
+        .unwrap();
+        assert!(
+            redirected
+                .headers()
+                .get(hyper::header::AUTHORIZATION)
+                .is_none()
+        );
+        assert_eq!(
+            redirected.headers().get("X-GitHub-Api-Version").unwrap(),
+            "2022-11-28"
+        );
+        for (url, initial) in [
+            ("https://github.com/o/r/releases/download/v1/a", true),
+            ("https://release-assets.githubusercontent.com/signed", true),
+            ("https://storage.example/signed", false),
+        ] {
+            let url = Url::parse(url).unwrap();
+            let request = build(&url, &spec, initial).unwrap();
+            assert!(
+                request
+                    .headers()
+                    .get(hyper::header::AUTHORIZATION)
+                    .is_none(),
+                "{url:?}"
+            );
+            assert!(
+                request.headers().get("X-GitHub-Api-Version").is_none(),
+                "{url:?}"
+            );
+        }
+        let debug = format!("{spec:?}");
+        assert!(!debug.contains("test-secret-token"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
+    }
+
+    #[test]
+    fn api_redirects_are_never_followed_but_asset_redirects_are() {
+        let mut spec = github_spec();
+        for token in [None, Some("test-secret-token".to_string())] {
+            spec.github.as_mut().unwrap().token = token;
+            for status in [
+                hyper::StatusCode::MOVED_PERMANENTLY,
+                hyper::StatusCode::FOUND,
+                hyper::StatusCode::SEE_OTHER,
+                hyper::StatusCode::TEMPORARY_REDIRECT,
+                hyper::StatusCode::PERMANENT_REDIRECT,
+            ] {
+                assert!(!follows_redirect(&spec, status), "{status}");
+            }
+        }
+        spec.github = None;
+        assert!(follows_redirect(&spec, hyper::StatusCode::FOUND));
+        assert!(!follows_redirect(&spec, hyper::StatusCode::NOT_MODIFIED));
+    }
+
+    #[test]
+    fn an_invalid_token_error_does_not_quote_the_token() {
+        let mut spec = github_spec();
+        spec.github.as_mut().unwrap().token = Some("bad\nsecret".to_string());
+        let api = Url::parse(&spec.url).unwrap();
+        let Err(error) = build(&api, &spec, true) else {
+            panic!("an invalid token was accepted");
+        };
+        assert!(!error.contains("bad"), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+        assert!(error.contains("GITHUB_TOKEN"), "{error}");
+    }
 
     #[test]
     fn a_content_range_gives_its_first_byte() {

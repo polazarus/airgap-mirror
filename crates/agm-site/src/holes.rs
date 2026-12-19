@@ -216,6 +216,7 @@ mod tests {
                 view: Some(agm_core::root::View {
                     upstream: "deb".to_string(),
                     suites: vec!["https://deb.example.org/debian/dists/stable".to_string()],
+                    repositories: Vec::new(),
                 }),
             },
         )

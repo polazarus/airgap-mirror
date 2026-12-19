@@ -158,6 +158,7 @@ fn refetch(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::io;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -184,6 +185,7 @@ mod tests {
                 content_length: Some(self.0.len() as u64),
                 range_start: None,
                 status: 200,
+                extra: BTreeMap::default(),
             };
             std::future::ready(Ok((
                 headers,

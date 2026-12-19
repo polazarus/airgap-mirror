@@ -14,7 +14,7 @@ Each page here says what an upstream publishes and what its clients fetch, with 
 | OpenPGP | [openpgp.md](openpgp.md) | in use: upstream signatures (check C4) and volume signatures | 2026-12-14, L1 (C4) |
 | `rustup` | [rustup.md](rustup.md) | studied (F1, 2026-12-18); phase 3 (F3–F8) | 2026-12-19: R81 real rustup 1.29.4 installed a tiny artificial toolchain and target (6 loopback requests); 2026-12-18 live study (manifests, sizes, self-update, installer paths; L1/L3 planned) |
 | `uv` | [uv.md](uv.md) | skeleton; studied when phase 4 starts (deferred with uv, decision 32; F1) | references only, 2026-12-15 |
-| `github-release` | [github-release.md](github-release.md) | studied (F1, 2026-12-18); phase 3 (F2, F5–F8) | 2026-12-18 (UTC 2026-12-19): live study with curl 8.14.1 (API, pagination, core REST 60/h rate limit and 304 anomaly, `digest` rollout, redirect/storage headers, ranges, `/archive/`, uv installer; no code yet; L1/L3 planned) |
+| `github-release` | [github-release.md](github-release.md) | implemented (F2, 2026-12-19); phase 3 (F5–F8 remain) | 2026-12-19: recorded L1 reused from the 2026-12-18 live study (zero new API calls), offline selector/quota/token/sync/plan/export/import/serve tests; no live L3 (F7 remains manual) |
 | `pypi` | [pypi.md](pypi.md) | skeleton; studied when phase 4 starts | references only, 2026-12-15 |
 | `git` | [git.md](git.md) | skeleton; studied when phase 5 starts | references only, 2026-12-15 |
 

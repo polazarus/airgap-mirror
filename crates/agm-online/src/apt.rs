@@ -253,7 +253,7 @@ pub fn sync(
     views: &[&AptRepository],
     engine: &Engine<impl Fetcher>,
 ) -> Result<Report, Error> {
-    session(online, engine, async |fetch| {
+    session(online, engine, None, async |fetch| {
         let mut pending = read_metadata(online, upstream, views, fetch).await?;
         for view in views {
             pending.data(online, &view.id, fetch).await?;
@@ -277,7 +277,7 @@ pub fn metadata(
     views: &[&AptRepository],
     engine: &Engine<impl Fetcher>,
 ) -> Result<Pending, Error> {
-    session(online, engine, async |fetch| {
+    session(online, engine, None, async |fetch| {
         read_metadata(online, upstream, views, fetch).await
     })
 }
@@ -440,6 +440,7 @@ impl Pending {
                         url: format!("{}/{}", suite.archive, file.path),
                         previous: None,
                         expected: Some(expected),
+                        expected_size: None,
                     },
                     file.size,
                 ));
@@ -952,6 +953,7 @@ impl Run<'_> {
                     previous,
                     url,
                     expected: None,
+                    expected_size: None,
                 }),
                 // Recorded as the URL's answer, as a failed fetch is.
                 Err(error) => {
@@ -1415,6 +1417,7 @@ pub(crate) fn plan(
         view: Some(agm_core::root::View {
             upstream: repository.upstream.clone(),
             suites: agm_src_apt::served_suites(&suites),
+            repositories: Vec::new(),
         }),
         instead: None,
         recorded: None,
@@ -1577,6 +1580,7 @@ mod tests {
                 content_length: body.as_ref().map(|body| body.len() as u64),
                 range_start: None,
                 status: if body.is_some() { 200 } else { 404 },
+                extra: BTreeMap::default(),
             };
             std::future::ready(Ok((
                 headers,
@@ -2552,6 +2556,7 @@ mod tests {
             Some(agm_core::root::View {
                 upstream: "deb".to_string(),
                 suites: vec![format!("{BASE}/dists/stable")],
+                repositories: Vec::new(),
             })
         );
         let structural = agm_export::declared_structural(&online.store, root).unwrap();

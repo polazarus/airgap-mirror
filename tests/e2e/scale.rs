@@ -28,6 +28,7 @@
 //! the lookup passes once per node-cache budget. The run reports the
 //! served tree's node count and encoded size, which those budgets hold.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -444,6 +445,7 @@ impl agm_src_http::Fetcher for Files {
             content_length: body.as_ref().map(|body| body.len() as u64),
             range_start: None,
             status: if body.is_some() { 200 } else { 404 },
+            extra: BTreeMap::default(),
         };
         std::future::ready(Ok((
             headers,

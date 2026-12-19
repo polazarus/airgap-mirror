@@ -121,7 +121,7 @@ impl fmt::Display for Error {
                 write!(
                     f,
                     "view-overlap: {repository} and {other} would both serve {what}; a site \
-                     takes one view of a suite: unsubscribe one of them"
+                     takes one view of those paths: unsubscribe one of them"
                 )
             }
             Error::NotStaged(hash) => write!(f, "the blob {hash} is not staged"),

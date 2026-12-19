@@ -8,12 +8,32 @@
 //! then appends the rest. No body is ever held whole in memory, so the
 //! caller picks the sink: a temporary file, then the store.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use agm_core::store::Hash;
+
+/// GitHub-only request headers. The HTTPS client sends these only on the
+/// initial request to `api.github.com`, never on an asset request or redirect.
+#[derive(Clone, PartialEq, Eq)]
+pub struct GithubRequest {
+    /// The token read for this sync, when the operator supplied one.
+    pub token: Option<String>,
+    /// The explicit GitHub REST API version.
+    pub api_version: String,
+}
+
+impl fmt::Debug for GithubRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GithubRequest")
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("api_version", &self.api_version)
+            .finish()
+    }
+}
 
 /// One request: a URL, conditional validators, an expected SHA-256 and the
 /// offset at which a partial body starts.
@@ -35,6 +55,8 @@ pub struct FetchSpec {
     /// object changed since then sends it whole, so a resumed download is
     /// never spliced from two versions (RFC 9110 §13.1.5).
     pub if_range: Option<String>,
+    /// GitHub API headers, absent for every non-API request.
+    pub github: Option<GithubRequest>,
 }
 
 /// The status and headers of one response.
@@ -50,6 +72,9 @@ pub struct Headers {
     pub range_start: Option<u64>,
     /// The HTTP status.
     pub status: u16,
+    /// Other response headers, with lower-case names. API pagination and
+    /// rate-limit headers are read here; this map is never persisted as such.
+    pub extra: BTreeMap<String, String>,
 }
 
 /// The result of a fetch: the hash and size of the complete object, the
@@ -349,6 +374,7 @@ mod tests {
                 ),
                 range_start: None,
                 status,
+                extra: BTreeMap::new(),
             },
             body.to_vec(),
         )
@@ -375,6 +401,7 @@ mod tests {
             expected_sha256: expected,
             range_from,
             if_range: None,
+            github: None,
         }
     }
 

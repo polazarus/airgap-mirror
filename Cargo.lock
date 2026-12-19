@@ -125,6 +125,7 @@ dependencies = [
  "agm-sign",
  "agm-src-apt",
  "agm-src-cargo",
+ "agm-src-ghrel",
  "agm-src-http",
  "agm-testutil",
  "flate2",

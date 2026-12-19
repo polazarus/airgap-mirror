@@ -37,6 +37,7 @@ mod apt_fetch;
 mod apt_site;
 mod bench;
 mod cargo;
+mod github_release;
 mod landing;
 mod popularity;
 mod releases;
@@ -247,6 +248,11 @@ fn files_below(dir: &Path) -> Vec<PathBuf> {
 /// Serve `site` for one request of `https://files.test/<name>`: the body,
 /// or the fetch error.
 fn get(site: &Path, name: &str) -> Result<Vec<u8>, agm_src_http::FetchError> {
+    get_host(site, HOST, name)
+}
+
+/// [`get`] for another served host, used by the GitHub release flow.
+fn get_host(site: &Path, host: &str, name: &str) -> Result<Vec<u8>, agm_src_http::FetchError> {
     let (view, resolver, _) = agm_site::site::open_site(site).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -269,12 +275,13 @@ fn get(site: &Path, name: &str) -> Result<Vec<u8>, agm_src_http::FetchError> {
     )
     .unwrap();
     let spec = FetchSpec {
-        url: format!("https://{HOST}/{name}"),
+        url: format!("https://{host}/{name}"),
         etag: None,
         last_modified: None,
         expected_sha256: None,
         range_from: 0,
         if_range: None,
+        github: None,
     };
     let mut body = Vec::new();
     let result = runtime

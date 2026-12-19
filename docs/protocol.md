@@ -136,6 +136,7 @@ A repository that is a **view** of an upstream (decision 38) names it, in `snaps
 |---|---|
 | `upstream` | the upstream id, with the repository id's pattern (§1) |
 | `suites` | apt only, and required there: the suites the snapshot serves, each the URL of its `dists/<suite>` directory (`https://deb.debian.org/debian/dists/trixie`), under the archive's base and under every other name the snapshot serves it at (`also`), 1 to 1024 of them, each 1 to 512 printable ASCII characters without a space, sorted bytewise and distinct. Absent for every other kind. |
+| `repositories` | `github-release` only, and required there: the sorted, distinct `owner/repository` names whose release-asset paths the root serves, 1 to 1024. Owner and repository are 1–100 ASCII alphanumerics, `.`, `-` or `_`, and not `.`/`..` or a hidden `.agm-` prefix. Absent for every other kind. F2 uses this set for the overlap rule below; it contains no credentials or API/storage URLs. |
 
 ```json
 {
@@ -152,13 +153,14 @@ A repository that is a **view** of an upstream (decision 38) names it, in `snaps
 }
 ```
 
-- A writer uses `snapshot/1` for a root that names no upstream (a repository that is its own) and `snapshot/2` otherwise; apt roots are always `snapshot/2`. So roots that existed before stay valid and keep their ids, and a site that reads only `snapshot/1` refuses a view's root (`unsupported-format`) rather than misreading it.
+- A writer uses `snapshot/1` for a root that names no upstream (a repository that is its own) and `snapshot/2` otherwise; apt and `github-release` roots are always `snapshot/2`, the latter with `repositories`; a `github-release` `snapshot/1` or no-view root is invalid on both reading and writing, so overlap cannot fall back to upstream comparison. So roots that existed before stay valid and keep their ids, and a site that reads only `snapshot/1` refuses a view's root (`unsupported-format`) rather than misreading it.
 - A `snapshot/1` root is its own upstream, under its repository id.
 - **Overlap.** Two roots of different repositories **overlap** when they would serve the same paths, and the site would answer each path from only one of them (§6.3). Whatever upstreams they name, two roots of one kind overlap when:
   - both list suites and share one;
+  - both are `github-release` roots and their `repositories` sets intersect (one shared `owner/repository` is enough; disjoint sets may share `github.com`);
   - otherwise, they name the same upstream, or their kind serves one index on a fixed host (`cargo`, `pypi`, §3.3).
 
-  Roots of different kinds never overlap. Golden vector: `tests/golden_formats.rs`, `ROOT_VIEW_CJSON`.
+  Roots of different kinds never overlap. Golden vectors: `tests/golden_formats.rs`, `ROOT_VIEW_CJSON` and `GITHUB_RELEASE_ROOT_CJSON` (the latter also pins `repositories` field order and its root id).
 
 The **snapshot id** is `H(root bytes)`.
 
@@ -219,7 +221,7 @@ count × entry, sorted by name bytes, strictly increasing:
 | `pypi` | `pypi.org`, `files.pythonhosted.org` | the JSON API pages (`/pypi/<p>/json`) as raw metadata, `simple/<p>/.` pages, distribution files, `.metadata` files, and `pypi.org/.agm-names` |
 | `rustup` | `static.rust-lang.org`, `sh.rustup.rs` | manifests: tracking `dist/channel-rust-<stable|beta|nightly>.toml`, explicit version `dist/channel-rust-<version>.toml`, dated `dist/<date>/channel-rust-<channel>.toml` (and `dist/<date>/channel-rust-<version>.toml` when mirrored), each with `.sha256` and `.asc`; component archives at their manifest URLs; `rustup/release-stable.toml`; `rustup/dist/<triple>/rustup-init[.exe]{,.sha256}` and `rustup/archive/<version>/<triple>/rustup-init[.exe]{,.sha256}` (Windows triples use `rustup-init.exe`/`rustup-init.exe.sha256`); the installer script at `sh.rustup.rs/` (unsuffixed on every platform; the host's `.` entry). `manifests.txt` is an online input only, never a snapshot leaf (`docs/refs/rustup.md` §2–§3) |
 | `uv` | `astral.sh`, `github.com` | installer, uv release assets, python-build-standalone assets |
-| `github-release` | `github.com` | `<o>/<r>/releases/download/<tag>/<asset>`, served directly with no redirect; the API host and the redirect's storage host are never snapshot hosts (`docs/refs/github-release.md` §2–§3) |
+| `github-release` | `github.com` | `<o>/<r>/releases/download/<tag>/<asset>`, served directly with no redirect; the API host and the redirect's storage host are never snapshot hosts. Owner/repository segments and tags/asset names are restricted to `[A-Za-z0-9._+-]` (100/100/255 bytes), so `/`, non-ASCII, `%`, spaces and hidden `.agm-` segments are refused rather than ambiguously encoded or made structural/unservable. Every selected asset's exact canonical URL is validated before download. API `content_type` and `updated_at` are not carried; §12's extension default applies (`docs/refs/github-release.md` §2–§5) |
 | `http` | any host | listed URLs |
 | `git` | the repo's host | see §3.4 |
 
@@ -1047,4 +1049,4 @@ candidate-<id>/
 
 ## 13. Open points
 
-Open points are the F1 study's complete inventories in `docs/refs/github-release.md` §8 and `docs/refs/rustup.md` §8, classified there as true owner decisions (which the listed F2/F3 behavior waits for), implementation choices the implementing task resolves and documents, and decided constraints. Protocol-affecting implementation proposal: when F2 resolves the `github-release` site-overlap rule, §3.1 should treat two `github-release` roots as overlapping when they share an owner/repo (not the whole `github.com` host), if accepted; F2 records the update here. No other protocol point is open.
+F2 is resolved: decisions 44–47 are implemented, and §3.1 now records the accepted per-`owner/repository` site-overlap rule in each `github-release` root's `repositories` field. The former API-version, safe-name, content-type and `updated_at` implementation choices are documented in §3.3 and `docs/refs/github-release.md` §5/§8. No F2 protocol point remains open. F3's owner-open items remain untouched in `docs/refs/rustup.md` §8. The deferred `/archive/` and uv-host proposals are not protocol decisions made by F2. No other protocol point is open.
