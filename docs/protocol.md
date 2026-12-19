@@ -808,6 +808,7 @@ A usable root is **complete** if no blob it reaches is in `M`, and **partial** o
 ### 7.2 Explicit rollback
 
 - `agm activate <repository> <root>` makes any **kept** root of the repository live. Its state (`seq`, root) does not change.
+- It is refused with `view-overlap`, and changes nothing, when that root overlaps the root or the live root of another repository (§3.1, §6.3), which may have taken a suite or a git repo that this one dropped since.
 - The next transition makes its `result` live as usual.
 
 ### 7.3 Atomic switch

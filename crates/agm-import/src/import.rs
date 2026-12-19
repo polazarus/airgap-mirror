@@ -543,7 +543,7 @@ impl ImportStore {
         })
     }
 
-    /// Refuse `result`, the next root of `repository`, when it is a view of
+    /// Refuse `result`, the next root or live root of `repository`, when it is a view of
     /// the same upstream as the root or the live root of another
     /// subscribed repository and would serve one of its suites, or the
     /// same upstream in full (decision 38, protocol §6.3). A root not
@@ -603,13 +603,16 @@ impl ImportStore {
     ///
     /// # Errors
     /// Returns an error if the repository has no state, if `root` is not
-    /// kept, or if the state cannot be read or written.
+    /// kept, [`Error::ViewOverlap`] if it would serve what another
+    /// repository serves (protocol §7.2), or if the state cannot be read or written.
     pub fn activate(&self, repository: &str, root: &Hash) -> Result<(), Error> {
         let mut document = state::load(&self.root.join(STATE_DIR), repository)?
             .ok_or_else(|| Error::UnknownRepository(repository.to_string()))?;
         if !document.keep.contains(root) {
             return Err(Error::NotKept { root: *root });
         }
+        // Another repository may have taken a path this one dropped since.
+        self.check_overlap(repository, root)?;
         // The overlay first, then the switch (protocol §7.3).
         document.overlay = self.overlay(Some(*root), &document.missing)?;
         document.live = Some(*root);
@@ -1430,6 +1433,55 @@ mod tests {
         }
         .to_cjson()
         .expect("a root")
+    }
+
+    /// A rollback to a root whose suite another repository took since.
+    #[test]
+    fn activating_a_root_that_overlaps_another_repository_is_refused() {
+        use agm_core::root::{Kind, Root};
+        const TRIXIE: &str = "https://deb.debian.org/debian/dists/trixie";
+        const BOOKWORM: &str = "https://deb.debian.org/debian/dists/bookworm";
+        let fixture = Fixture::open("activate-views");
+        let store = &fixture.store;
+        let (tree, node) = empty_tree();
+        store.store().insert(&tree, &node).unwrap();
+        let apply = |transition: &Transition, text: &str| {
+            let root = Hash::of(text.as_bytes());
+            store.stage_blob(&root, text.as_bytes()).unwrap();
+            store
+                .apply(&volume(std::slice::from_ref(transition)), transition)
+                .unwrap();
+        };
+        let both = view_root("debian", Kind::Apt, "debian", &[BOOKWORM, TRIXIE]);
+        let (seed, old) = seed_of("debian", &both, 1);
+        apply(&seed, &both);
+        let mut next = Root::from_cjson(&both).unwrap();
+        next.seq = 2;
+        next.parent = Some(old);
+        next.view.as_mut().unwrap().suites = vec![BOOKWORM.to_string()];
+        let next = next.to_cjson().unwrap();
+        let (mut release, new) = seed_of("debian", &next, 2);
+        release.result.seq = 2;
+        release.keep = vec![old, new];
+        apply(&release, &next);
+        // Nobody else serves trixie: back, and forth.
+        store.activate("debian", &old).unwrap();
+        store.activate("debian", &new).unwrap();
+
+        let other = view_root("debian-13", Kind::Apt, "debian", &[TRIXIE]);
+        apply(&seed_of("debian-13", &other, 3).0, &other);
+        let before = store.state("debian").unwrap();
+        let error = store.activate("debian", &old).unwrap_err();
+        assert!(
+            matches!(&error, Error::ViewOverlap { repository, other, suites, .. }
+                if repository == "debian" && other == "debian-13" && suites == &[TRIXIE]),
+            "{error}"
+        );
+        assert_eq!(store.state("debian").unwrap(), before);
+        store.activate("debian", &new).unwrap();
+        // Without the other one, the rollback works again.
+        fs::remove_file(fixture.root.join("state/debian-13.json")).unwrap();
+        store.activate("debian", &old).unwrap();
     }
 
     #[test]
