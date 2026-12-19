@@ -157,5 +157,6 @@ fn adapter<'a>(name: &'a str, views: &[&'a Repository]) -> Box<dyn UpstreamSync 
         Repository::Http(http) => Box::new(crate::http::Adapter::new(http)),
         Repository::GithubRelease(github) => Box::new(crate::github_release::Adapter::new(github)),
         Repository::Rustup(rustup) => Box::new(crate::rustup::Adapter::new(rustup)),
+        Repository::Git(git) => Box::new(crate::git::Adapter::new(git)),
     }
 }

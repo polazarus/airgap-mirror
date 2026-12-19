@@ -25,6 +25,17 @@ pub struct HttpRepository {
     pub urls: Vec<String>,
 }
 
+/// One `[repository.<id>]` of kind `git` (G2): a group of git repos that
+/// update together (protocol §3.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitRepository {
+    /// The repository id.
+    pub id: String,
+    /// The repos, sorted and distinct: `<host>/<path>`, without scheme and
+    /// without `.git`.
+    pub repos: Vec<String>,
+}
+
 /// One independent `[repository.<id>]` of kind `rustup` (F3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RustupRepository {
@@ -236,6 +247,8 @@ pub enum Repository {
     GithubRelease(GithubReleaseRepository),
     /// A `rustup` repository: one independent toolchain selection.
     Rustup(RustupRepository),
+    /// A `git` repository: a group of git repos.
+    Git(GitRepository),
 }
 
 impl Repository {
@@ -248,6 +261,7 @@ impl Repository {
             Self::Apt(repository) => &repository.id,
             Self::GithubRelease(repository) => &repository.id,
             Self::Rustup(repository) => &repository.id,
+            Self::Git(repository) => &repository.id,
         }
     }
 
@@ -257,7 +271,7 @@ impl Repository {
     #[must_use]
     pub fn is_subset(&self) -> bool {
         match self {
-            Self::Http(_) | Self::GithubRelease(_) | Self::Rustup(_) => false,
+            Self::Http(_) | Self::GithubRelease(_) | Self::Rustup(_) | Self::Git(_) => false,
             Self::Cargo(repository) => !repository.full,
             Self::Apt(repository) => repository.mode == AptMode::Subset,
         }
@@ -267,7 +281,7 @@ impl Repository {
     #[must_use]
     pub fn upstream(&self) -> Option<&str> {
         match self {
-            Self::Http(_) | Self::GithubRelease(_) | Self::Rustup(_) => None,
+            Self::Http(_) | Self::GithubRelease(_) | Self::Rustup(_) | Self::Git(_) => None,
             Self::Cargo(repository) => Some(&repository.upstream),
             Self::Apt(repository) => Some(&repository.upstream),
         }
@@ -278,7 +292,11 @@ impl Repository {
     pub fn http(&self) -> Option<&HttpRepository> {
         match self {
             Self::Http(repository) => Some(repository),
-            Self::Cargo(_) | Self::Apt(_) | Self::GithubRelease(_) | Self::Rustup(_) => None,
+            Self::Cargo(_)
+            | Self::Apt(_)
+            | Self::GithubRelease(_)
+            | Self::Rustup(_)
+            | Self::Git(_) => None,
         }
     }
 
@@ -287,7 +305,11 @@ impl Repository {
     pub fn apt(&self) -> Option<&AptRepository> {
         match self {
             Self::Apt(repository) => Some(repository),
-            Self::Http(_) | Self::Cargo(_) | Self::GithubRelease(_) | Self::Rustup(_) => None,
+            Self::Http(_)
+            | Self::Cargo(_)
+            | Self::GithubRelease(_)
+            | Self::Rustup(_)
+            | Self::Git(_) => None,
         }
     }
 
@@ -298,7 +320,11 @@ impl Repository {
     pub fn cargo(&self) -> Option<&CargoRepository> {
         match self {
             Self::Cargo(repository) => Some(repository),
-            Self::Http(_) | Self::Apt(_) | Self::GithubRelease(_) | Self::Rustup(_) => None,
+            Self::Http(_)
+            | Self::Apt(_)
+            | Self::GithubRelease(_)
+            | Self::Rustup(_)
+            | Self::Git(_) => None,
         }
     }
 
@@ -307,7 +333,7 @@ impl Repository {
     pub fn github_release(&self) -> Option<&GithubReleaseRepository> {
         match self {
             Self::GithubRelease(repository) => Some(repository),
-            Self::Http(_) | Self::Cargo(_) | Self::Apt(_) | Self::Rustup(_) => None,
+            Self::Http(_) | Self::Cargo(_) | Self::Apt(_) | Self::Rustup(_) | Self::Git(_) => None,
         }
     }
 
@@ -316,7 +342,24 @@ impl Repository {
     pub fn rustup(&self) -> Option<&RustupRepository> {
         match self {
             Self::Rustup(repository) => Some(repository),
-            Self::Http(_) | Self::Cargo(_) | Self::Apt(_) | Self::GithubRelease(_) => None,
+            Self::Http(_)
+            | Self::Cargo(_)
+            | Self::Apt(_)
+            | Self::GithubRelease(_)
+            | Self::Git(_) => None,
+        }
+    }
+
+    /// The `git` repository, when this is one.
+    #[must_use]
+    pub fn git(&self) -> Option<&GitRepository> {
+        match self {
+            Self::Git(repository) => Some(repository),
+            Self::Http(_)
+            | Self::Cargo(_)
+            | Self::Apt(_)
+            | Self::GithubRelease(_)
+            | Self::Rustup(_) => None,
         }
     }
 }
@@ -494,6 +537,21 @@ enum RustupToolchainField {
 const MAX_RUSTUP_NAMES: usize = 1024;
 /// The most releases one inline latest-N selector may request.
 const MAX_RUSTUP_LATEST_N: i64 = 1024;
+
+/// The fields of a `git` repository (G2).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitFields {
+    #[allow(
+        dead_code,
+        reason = "read to be refused when unknown, and checked by the caller"
+    )]
+    kind: String,
+    repos: Vec<String>,
+}
+
+/// The most repos one `git` repository groups.
+const MAX_GIT_REPOS: usize = 1024;
 
 /// The fields of a `github-release` repository (F2).
 #[derive(Deserialize)]
@@ -1514,6 +1572,71 @@ fn github_release(id: &str, table: toml::Table) -> Result<GithubReleaseRepositor
     })
 }
 
+/// Parse an `http` repository.
+fn http(id: &str, table: toml::Table) -> Result<HttpRepository, String> {
+    let fields: HttpFields = toml::Value::Table(table)
+        .try_into()
+        .map_err(|error| format!("repository {id}: {error}"))?;
+    for url in &fields.urls {
+        check_url(url).map_err(|error| format!("repository {id}: {error}"))?;
+    }
+    Ok(HttpRepository {
+        id: id.to_string(),
+        urls: fields.urls,
+    })
+}
+
+/// Whether `repo` is `<host>/<path>`, as a bare repository's directory and
+/// a snapshot's path can carry it (protocol §3.4).
+fn is_git_repo(repo: &str) -> bool {
+    let segment = |part: &str| {
+        !part.is_empty()
+            && !matches!(part, "." | "..")
+            && !part.starts_with(".agm-")
+            && part.strip_suffix(".git").is_none()
+            && part.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'+' | b'~')
+            })
+    };
+    repo.len() <= 200
+        && repo.split_once('/').is_some_and(|(host, path)| {
+            agm_core::url::is_plain_host(host)
+                && host.split('.').all(|label| !label.is_empty())
+                && path.split('/').all(segment)
+        })
+}
+
+/// Parse a `git` repository (G2).
+fn git(id: &str, table: toml::Table) -> Result<GitRepository, String> {
+    let fields: GitFields = toml::Value::Table(table)
+        .try_into()
+        .map_err(|error| format!("repository {id}: {error}"))?;
+    if fields.repos.is_empty() || fields.repos.len() > MAX_GIT_REPOS {
+        return Err(format!(
+            "repository {id}: `repos` must contain 1 to {MAX_GIT_REPOS} git repos"
+        ));
+    }
+    // The forges ignore case, and so would a case-insensitive disk.
+    let mut seen = BTreeSet::new();
+    for repo in &fields.repos {
+        if !is_git_repo(repo) {
+            return Err(format!(
+                "repository {id}: {repo:?} is not a git repo: write `github.com/owner/name`, \
+                 without `https://` and without `.git`"
+            ));
+        }
+        if !seen.insert(repo.to_ascii_lowercase()) {
+            return Err(format!("repository {id}: {repo:?} is named twice"));
+        }
+    }
+    let mut repos = fields.repos;
+    repos.sort();
+    Ok(GitRepository {
+        id: id.to_string(),
+        repos,
+    })
+}
+
 /// Check a configured list's bound and distinctness before typed parsing.
 fn rustup_names(id: &str, field: &str, names: &[String], required: bool) -> Result<(), String> {
     if names.len() > MAX_RUSTUP_NAMES || (required && names.is_empty()) {
@@ -1751,7 +1874,6 @@ fn phase_of(kind: &str) -> Option<&'static str> {
         "cargo" => "phase 2a",
         "uv" => "phase 3",
         "pypi" => "phase 4",
-        "git" => "phase 5",
         _ => return None,
     })
 }
@@ -1793,19 +1915,7 @@ impl Config {
                 .ok_or_else(|| format!("repository {id}: `kind` is missing"))?
                 .to_string();
             let (upstream, repository) = match kind.as_str() {
-                "http" => {
-                    let fields: HttpFields = toml::Value::Table(table)
-                        .try_into()
-                        .map_err(|error| format!("repository {id}: {error}"))?;
-                    for url in &fields.urls {
-                        check_url(url).map_err(|error| format!("repository {id}: {error}"))?;
-                    }
-                    let repository = Repository::Http(HttpRepository {
-                        id: id.clone(),
-                        urls: fields.urls,
-                    });
-                    (None, repository)
-                }
+                "http" => (None, Repository::Http(http(&id, table)?)),
                 "cargo" => {
                     let (upstream, view) = cargo_own(&id, table)?;
                     (Some(Upstream::Cargo(upstream)), Repository::Cargo(view))
@@ -1816,6 +1926,7 @@ impl Config {
                 }
                 "github-release" => (None, Repository::GithubRelease(github_release(&id, table)?)),
                 "rustup" => (None, Repository::Rustup(rustup(&id, table)?)),
+                "git" => (None, Repository::Git(git(&id, table)?)),
                 _ => {
                     return Err(match phase_of(&kind) {
                         Some(phase) => format!(
@@ -1939,6 +2050,16 @@ impl Config {
                 }
                 Repository::Rustup(rustup) => {
                     text.push_str(&show_rustup(rustup));
+                }
+                Repository::Git(git) => {
+                    let _ = writeln!(
+                        text,
+                        "repository {id} (git), {} repos: branches and tags",
+                        git.repos.len()
+                    );
+                    for repo in &git.repos {
+                        let _ = writeln!(text, "  {repo}");
+                    }
                 }
                 Repository::Apt(apt) => {
                     let mode = match apt.mode {

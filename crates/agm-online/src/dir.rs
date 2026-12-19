@@ -22,6 +22,10 @@ pub struct Online {
     pub config: Config,
     /// Its blob store.
     pub store: Store,
+    /// More settings for the `git` this directory's syncs run (G2), after
+    /// their own: none, but for the tests, which point git at a local
+    /// upstream.
+    pub git_settings: Vec<(String, String)>,
 }
 
 /// The directory that held a fetch index document per upstream before
@@ -82,7 +86,7 @@ impl Online {
             .map_err(|error| Error::io(format!("reading {}", path.display()), error))?;
         let config = Config::parse(&text)
             .map_err(|error| Error::Config(format!("{}: {error}", path.display())))?;
-        for sub in ["ages", "names", "releases", "selection", "tmp"] {
+        for sub in ["ages", "git", "names", "releases", "selection", "tmp"] {
             fs::create_dir_all(dir.join(sub)).map_err(|error| {
                 Error::io(format!("creating {}", dir.join(sub).display()), error)
             })?;
@@ -93,6 +97,7 @@ impl Online {
             dir: dir.to_path_buf(),
             config,
             store,
+            git_settings: Vec::new(),
         })
     }
 
@@ -132,8 +137,8 @@ impl Online {
         self.dir.join("names").join(format!("{upstream}.json"))
     }
 
-    /// The path of the selection document of a `cargo`, `apt`, `rustup`, or
-    /// `github-release` repository (A5, B4, F2, F3): keyed by the view, not
+    /// The path of the selection document of a `cargo`, `apt`, `rustup`,
+    /// `github-release` or `git` repository (A5, B4, F2, F3, G2): keyed by the view, not
     /// the upstream (decision 38). Rustup's document is authoritative.
     ///
     /// `agm plan` reads it to plan the snapshot (A6); it is online state,

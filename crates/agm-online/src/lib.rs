@@ -13,6 +13,7 @@ mod db_dump;
 pub mod dir;
 mod error;
 pub mod gc;
+mod git;
 mod github_release;
 mod glob;
 mod http;

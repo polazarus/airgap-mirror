@@ -444,8 +444,12 @@ Repositories are mirrored with **full history** (all branches and tags). Upstrea
 
 ### 8.1 Repositories
 
-- **Fetching online:** `git clone --mirror` / `git fetch`.
-- **Transfer:** `git bundle create <file> ^<base_tip>… <new_tip>…`, where the base tips are those present in every allowed base of the transition. Only the new objects cross.
+- **What is mirrored (decision 56):** every branch and tag, and nothing else. `git clone --mirror` would also copy pull-request refs (`docs/refs/git.md` §2).
+- **Fetching online (G2):** the system `git` (2.29 or later) fetches each repo into one bare repository, `git/<host>/<path>.git` in the online directory, which every group naming it shares. One `ls-remote` says whether anything moved; only then does a `fetch --prune` run. It accepts rewritten and deleted refs. Objects no ref names stay, since older snapshots name them: git's own collection is off.
+  - **Isolation:** no system or user configuration, no `GIT_*` variable but `GIT_SSL_CAINFO` and `GIT_SSL_CAPATH`, no hook, no `.netrc`, no credential, no prompt, and no transport but https, after a redirect too. A transfer under 1 kB/s for a minute is given up.
+  - **The group's selection** is `selection/<repository>.json`, `git-selection/1`: `agm`, `repository`, `repos`, each with `repo`, `refs` (the blob of its `.agm-refs`, protocol §3.4) and `size`; at most 1 MiB, online only. It is replaced once every repo of the group is in; a repo that fails keeps the previous one. The refs of the bare repositories may be newer than it. `agm gc --online` keeps the blobs it names.
+  - **Errors:** a repo without any branch or tag fails, as an upstream that lost its content would look like one. Git's exit status does not tell the disk from the network, so the C library's own words for a local failure (`No space left on device`) stop the sync (R82).
+- **Transfer (decision 57):** a bundle packed so that its bytes are reproducible, as `git bundle create <file> ^<base_tip>… <new_tip>…` would select it, where the base tips are those present in every allowed base of the transition. Only the new objects cross.
 - **Serving:** smart HTTP through `git http-backend`, at `https://github.com/<owner>/<repo>(.git)` and the GitLab equivalents.
 - **Offline refs:** the refs of every kept root (fallback, rollback target) stay under `refs/agm/kept/`, so `git gc` never prunes them, even after an upstream force-push. `refs/agm/` is hidden from clients with `transfer.hideRefs` (protocol §3.4).
 - **Browsing:** cgit or gitweb on the same bare repositories, on the same URLs (decision 26). `agm` builds no viewer of its own.
@@ -655,8 +659,8 @@ flavors  = ["install_only_stripped"]
 [repository.git-rust]
 kind          = "git"
 repos         = ["github.com/rust-lang/rust", "github.com/tokio-rs/tokio"]
-from_packages = "crates-top5000"        # also the source repos of crates in that repository
-lfs           = "tips"                  # tips | tags | all | none
+from_packages = "crates-top5000"        # later: also the source repos of crates in that repository
+lfs           = "tips"                  # later (G8): tips | tags | all | none
 
 [repository.git-data]
 kind  = "git"
@@ -833,7 +837,8 @@ Written ahead of their phases: the parsers of `agm-src-pypi`, `-git`, `-rustup`,
   store/                    the blob store (§3.1): blobs, histories, and the fetch index of each upstream or http repository (§3.5)
   ages/<repo>.json          the ages of a cargo repository's live snapshot (decision 40)
   names/<upstream>.json     the crates.io name list a cargo upstream read (A7)
-  selection/<repo>.json     what the sync selected for an apt or cargo repository (a view)
+  git/<host>/<path>.git     the bare repositories of the git repos (G2)
+  selection/<repo>.json     what the sync selected for a repository, but an `http` one
   releases/<channel>.json   the channel's release list (protocol §5.6)
   tmp/                      downloads in progress (§3.5)
   tmp/partial/<url-sha256>  an interrupted download, with `.json` beside it: URL and validator
@@ -1258,7 +1263,7 @@ Current evidence, rerun on 2026-12-19: **40 `agm-src-rustup` tests passed** with
 
 #### Phase 5: git
 
-**Study (G1, 2026-12-19):** [`docs/refs/git.md`](docs/refs/git.md). It changes four things assumed in §8.1: `git clone --mirror` also copies every pull-request ref (115,000 for `rust-lang/rust`), bundles are reproducible only when packed with fixed options, a transition may need no bundle, and hidden refs are not access control. Tasks G2–G10 are in `docs/tasks.md`; three questions wait for the owner (§13).
+**Study (G1, 2026-12-19):** [`docs/refs/git.md`](docs/refs/git.md). It changes four things assumed in §8.1: `git clone --mirror` also copies every pull-request ref (115,000 for `rust-lang/rust`), bundles are reproducible only when packed with fixed options, a transition may need no bundle, and hidden refs are not access control. Tasks G2–G10 are in `docs/tasks.md`; decisions 56–58 answer its three questions.
 
 - repository groups, bundles, kept refs (`refs/agm/kept/`), hidden refs, smart HTTP through `git http-backend`, browsing through cgit or gitweb (§8.1), `raw.githubusercontent.com`, then LFS (batch API client and server, `media.githubusercontent.com`);
 - dumb HTTP and `bundle-uri` for static serving (proposal §5.3);
@@ -1367,10 +1372,13 @@ Decided 2026-12-14:
 53. **Required distinct hosts and aggregated availability failures** (approved 2026-12-19, the owner's decision): `hosts` is required, non-empty and distinct, with no native-host default. Every unavailable explicit or applicable component or target fails the view before payload download, and the error names all of them; inapplicable global profile entries are not errors (§9.2, §10).
 54. **Selected zst fails closed** (approved 2026-12-19, the owner's decision): when a selected component/target advertises zst, the view fails rather than silently choosing a lower-preference archive, because rustup prefers zst and F3 does not carry it (§9.2).
 55. **Every required manifest alias and sidecar is mandatory** (approved 2026-12-19, the owner's decision): every alias required by decision 48 and its own `.sha256` and `.asc` must be present and coherent, or the view fails and keeps its previous selection. Verification is sidecar-first per alias, and aliases of one release must carry identical manifest bytes/hash (§9.2, protocol §9.5).
+56. **Git mirrors carry branches and tags** (2026-12-19, the owner's decision, on G1): every `refs/heads/` and `refs/tags/` ref, and no pull-request or other ref, which for `rust-lang/rust` are 115,000 against 344 (§8.1).
+57. **Git bundles are reproducible** (2026-12-19, the owner's decision, on G1): packed with one thread, without reusing the mirror's deltas or bitmaps, and from sorted tips, so that the same refs and git version give the same bytes. It takes about 12 times as long (6.1 s against 0.5 s for tokio). The bundle is kept and recorded, so a resend does not pack again (§8.1).
+58. **The first git is clone and fetch** (2026-12-19, the owner's decision, on G1): then the dry run of the whole MVP (D5). LFS, `raw.githubusercontent.com` and browsing (G8, G9) follow it.
 
 ## 13. Open questions
 
-**Open for the owner, before G2 and G3** (`docs/refs/git.md` §8): which refs of a git repository are mirrored (proposed: branches and tags only); whether bundles must be reproducible, at about 12 times the packing time on tokio (proposed: yes, and kept for resends); and whether the MVP's git is clone and fetch first, with LFS, raw files and browsing after D5 (proposed: yes).
+**Git:** the three questions of G1 are decided (decisions 56–58).
 
 No design decision is open for F2: owner decisions 44–47 are implemented and its former implementation choices are resolved in §9.4 and `docs/refs/github-release.md` §8. F3 implements owner decisions 48–55 and its former implementation choices are resolved in §9.2/§10 and `docs/refs/rustup.md` §5/§8; independent-review corrections are applied. **F3 is done.** R82, the one F3 follow-up, is done. The `/archive/` on-demand path and uv's `releases.astral.sh` first URL remain deferred proposals, excluded from F2. R81 records the proposed CI size/RAM/scratch/request budgets without measuring the heavyweight ones, and validates the artificial rustup fixture feasibility and small-client ceilings; those budgets are proposals, not owner decisions. Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1, C2 and C5 are done, C5 except its large half (R40):
 

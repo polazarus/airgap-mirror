@@ -14,7 +14,7 @@ How to run `agm`: what to run on which machine, and in what order. It covers wha
 - **Small deployment:** one online host, which also signs and writes media, and one offline machine that is the site and the server. `agm` is the site's CA.
 - **Larger deployment:** the server is its own machine, run by whoever runs web servers, serving the static tree (§6.2). A media station and a scanner can sit between the media and the site (`docs/modes.md` §3.3). Splitting signing from fetching (protocol §9.5) comes in phase 7.
 
-Every machine runs the same `agm` binary: one static file for x86_64 Linux, with no dynamic libraries, so it runs on any Linux distribution, including RHEL 9 and Debian 12. Nothing else is installed, apart from `git` (phase 5) and, for ISO images, `xorriso`. Every command below runs as root, or as the user that owns `/srv/agm-*`.
+Every machine runs the same `agm` binary: one static file for x86_64 Linux, with no dynamic libraries, so it runs on any Linux distribution, including RHEL 9 and Debian 12. Nothing else is installed, apart from `git` (2.29 or later) on the online host when it mirrors git repositories and, for ISO images, `xorriso`. Every command below runs as root, or as the user that owns `/srv/agm-*`.
 
 ## 2. The online host
 
@@ -138,6 +138,17 @@ seed    = "quarterly"
   - **Profiles, components and failures:** `profile` defaults to `default` and accepts `minimal`/`default`/`complete`; `formats` defaults to `["xz"]`. Extra components use rustup names, with manifest renames and wildcard targets applied; `targets` add `rust-std`. Global profile entries inapplicable to a host are skipped, but **every unavailable explicit or applicable component/target fails before payload download with all names reported** (decision 53). Rustup deprecates `complete` and it commonly fails (on the studied stable host, `miri` and `rustc-codegen-cranelift`); there is no force-like override (decision 51). A selected target advertising zst is refused rather than silently downgraded (decision 54).
   - **Compression:** `["xz", "gz"]` carries xz and also gzip when that pair is advertised (both when both exist). `["gz"]` is refused when xz exists because rustup prefers xz. When xz is absent, gzip's `else url` fallback is carried even with the default `["xz"]`, so the raw manifest remains installable (decision 49).
   - **Installers and preflight:** every host always carries both current and `release-stable.toml`-named archive `rustup-init[.exe]` binaries and their mandatory verified sidecars, plus `release-stable.toml` and `sh.rustup.rs/`; no older archive is selected (decision 50). Real Linux sidecars use named `*./`; the recorded current/archive Windows sidecars are identical bare 64-hex hashes plus LF. Manifests publish no component byte sizes, so there is **no byte-size preflight guarantee**: unknown-length payloads are counted as files, and actual hashes/sizes are checked on arrival and recorded in the authoritative online selection.
+- **`git` repositories** (phase 5, in progress): **`agm sync` fetches them, but they are not planned or exported yet.** A repository is a group of git repos that update together:
+
+  ```toml
+  [repository.git-rust]
+  kind  = "git"
+  repos = ["github.com/tokio-rs/tokio", "gitlab.com/gitlab-org/cli"]
+  ```
+
+  - Write each repo without `https://` and without `.git`; 1 to 1,024 of them. Every branch and tag is mirrored with its full history, and pull requests are not (decision 56).
+  - `agm` uses the host's `git` (2.29 or later), without its configuration and without credentials: public repositories only. Behind a proxy that has its own CA, set `GIT_SSL_CAINFO`.
+  - If one repo of the group fails, the group keeps its previous selection; the next sync fetches only what is missing. The sync cannot know the size of a repo before it fetches it, so the space check does not count it.
 - **`[sync] fetch_concurrency`** (default 8, 1 to 64) is how many requests `agm sync` sends at once to one host, for indexes and files alike; over all hosts it sends at most 64 at once. Lower it if an upstream or a proxy in between refuses many connections; 1 sends one at a time to each host.
 - **Check the configuration** with `agm config show --online /srv/agm-online`: it reads `agm.toml` alone, and prints each upstream's suites as its `{release}` templates expand, then what each repository keeps of them.
 

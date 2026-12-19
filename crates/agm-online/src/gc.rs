@@ -202,6 +202,8 @@ fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, Error> {
             marked.extend(selection.online_inputs().iter().map(|input| input.sha256));
         }
     }
+    // The ref lists the next git plan reads.
+    marked.extend(crate::git::selected_blobs(online)?);
     // The name and popularity lists of each cargo upstream, which the next
     // plan reads (E5).
     let upstreams: BTreeSet<&str> = online

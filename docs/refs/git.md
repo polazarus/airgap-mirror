@@ -1,6 +1,6 @@
 # Git and Git LFS, for `agm`
 
-**Status:** studied 2026-12-19 (G1); nothing is implemented beyond the parsers of `agm-src-git`. Used by phase 5 (`git`, DESIGN §8), in the MVP (decision 32). Three questions wait for the owner (§8).
+**Status:** studied 2026-12-19 (G1); `agm sync` is implemented (G2); planning, carrying and serving are not. Used by phase 5 (`git`, DESIGN §8), in the MVP (decision 32). Decisions 56–58 answer the study's questions.
 
 Studied with `git` 2.47.3 and `git-lfs` 3.6.1 on Debian 13, against `github.com` and `gitlab.com` and a local `git http-backend`. The template is in [`README.md`](README.md).
 
@@ -52,13 +52,14 @@ Not studied: the MVP serves real bare repositories through git's own backend (de
 
 ## 5. Consequences for `agm`
 
-- **Refs:** fetch `refs/heads/*` and `refs/tags/*`, not `--mirror` (§8, question 1).
-- **Bundle bytes are not reproducible by default.** `git bundle create` reuses the mirror's own deltas, so the same refs give other bytes from another packing (memchr: `d12d…` and, after a `repack`, `6ee9…`). A full repack with 4 threads gave other bytes on each run. The same bytes came from three packings of tokio only with **all** of: one thread, `--no-reuse-delta --no-reuse-object`, `pack.useBitmaps=false` (a bitmap changes the order of the walk), and the tips in a fixed order. They still depend on git's version. It costs 6.1 s against 0.5 s for tokio (52,914 objects), and the pack is smaller (11.0 MB against 19.4) (§8, question 2).
+- **Refs:** fetch `refs/heads/*` and `refs/tags/*`, not `--mirror` (decision 56).
+- **Bundle bytes are not reproducible by default.** `git bundle create` reuses the mirror's own deltas, so the same refs give other bytes from another packing (memchr: `d12d…` and, after a `repack`, `6ee9…`). A full repack with 4 threads gave other bytes on each run. The same bytes came from three packings of tokio only with **all** of: one thread, `--no-reuse-delta --no-reuse-object`, `pack.useBitmaps=false` (a bitmap changes the order of the walk), and the tips in a fixed order. They still depend on git's version. It costs 6.1 s against 0.5 s for tokio (52,914 objects), and the pack is smaller (11.0 MB against 19.4) (decision 57).
 - **agm writes the bundle's header itself:** `git bundle create` takes none of those options. The header is text (`# v2 git bundle`, `-<id>` per prerequisite, `<id> <ref>` per ref, an empty line) and the pack follows. `git bundle verify` and `git fetch` accept the result.
 - **A transition may need no bundle.** When refs only move to commits the base has, or are deleted, `git bundle create` refuses (`Refusing to create empty bundle`, exit 128). Such a transition lists no bundle for that repo, and protocol §7.1's "its git bundle arrived" must read "every bundle the transition lists arrived".
 - **Force-pushes work:** with the old tips as prerequisites, the bundle of a rewritten memchr branch was 31 KB, and verified against the base.
 - **`refs/agm/` hiding is tidiness, not access control.** `transfer.hideRefs` keeps the refs out of the advertisement, but protocol v2 gives a hidden commit to a client that knows its id. A commit upstream removed by force-push stays readable on the site until `keep` drops its root, as it does on GitHub. And the dumb `info/refs` file that `git update-server-info` writes **lists** the hidden refs: `http.getanyfile` must be `false` on the smart server, and a static tree must write its own `info/refs`.
 - **Server settings**, per repository, written by `agm`: `transfer.hideRefs=refs/agm`, `http.getanyfile=false`, `http.receivepack=false`, `uploadpack.allowAnySHA1InWant=true` and `uploadpack.allowFilter=true`, as GitHub does. The last one costs the server CPU.
+- **`ls-remote`** lists every ref, pull requests included (7.2 MB for `rust-lang/rust`): only `--heads` and `--tags` filter at the server, and they leave HEAD out. It is one request when nothing moved.
 - **Isolation:** git runs with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0` and no hooks, so that no setting of the host changes what it writes.
 - **Checks:** `git fsck --strict` passed on memchr, tokio and the LFS sample (0.8 s, 2.3 s, 0.03 s). Old histories elsewhere may fail it, so the check that decides is connectivity (protocol §3.4).
 - **Finding LFS pointers:** list the blobs under 1 KiB, then read those. Listing memchr's took 0.03 s.
@@ -74,15 +75,12 @@ Not studied: the MVP serves real bare repositories through git's own backend (de
 
 ## 8. Open points
 
-For the owner:
-
-1. **Which refs?** Proposed: branches and tags, and nothing else.
-2. **Bundle bytes:** proposed: the reproducible pack of §5, kept in the online store and recorded in the history, so that a resend never packs again. Not reproducible, but faster: reuse the mirror's packing and rely on the stored bundle alone.
-3. **What the MVP serves:** proposed: clone and fetch first, then D5; LFS, `raw.githubusercontent.com` and browsing follow as tasks of the same phase, after D5.
+The study's questions are decided: branches and tags only (56), reproducible bundles that are kept (57), clone and fetch before D5, the rest after (58).
 
 Not measured: packing `rust-lang/rust` or another repository of that size (time and memory), which G3 does before it fixes the options; request bodies sent chunked, and clones while a root is activated (G6).
 
 ## 9. Verification log
 
+- 2026-12-19, G2: `agm sync` of `github.com/BurntSushi/memchr` and `gitlab.com/gitlab-org/cli`, 7.4 s, and 1.4 s again with nothing to fetch. For a repository it does not show, GitHub asks for an account rather than answer `404`, so git says `could not read Username`.
 - 2026-12-19, G1 study: the measurements above, with public unauthenticated requests. No code changed.
 - 2026-12-15: the links of §1 resolve.
