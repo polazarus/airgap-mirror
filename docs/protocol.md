@@ -217,9 +217,9 @@ count × entry, sorted by name bytes, strictly increasing:
 | `apt` | the hosts of its archives and the other names each is served under, e.g. `deb.debian.org` and `security.debian.org` | `dists/<suite>/…`: `InRelease`, `Release`, `Release.gpg`, one compressed variant of each configured index kind (`docs/refs/apt.md` §4), and their `by-hash/<Hash>/<hex>` names; `pool/…`; and `.agm-keyring` at each archive's base, the keyring its suites were verified against (B16) |
 | `cargo` | `index.crates.io`, `static.crates.io` | sparse index files (`config.json` included), `.crate` files, and `index.crates.io/.agm-names` |
 | `pypi` | `pypi.org`, `files.pythonhosted.org` | the JSON API pages (`/pypi/<p>/json`) as raw metadata, `simple/<p>/.` pages, distribution files, `.metadata` files, and `pypi.org/.agm-names` |
-| `rustup` | `static.rust-lang.org`, `sh.rustup.rs` | manifests with `.sha256` and `.asc`, components, rustup binaries |
+| `rustup` | `static.rust-lang.org`, `sh.rustup.rs` | manifests: tracking `dist/channel-rust-<stable|beta|nightly>.toml`, explicit version `dist/channel-rust-<version>.toml`, dated `dist/<date>/channel-rust-<channel>.toml` (and `dist/<date>/channel-rust-<version>.toml` when mirrored), each with `.sha256` and `.asc`; component archives at their manifest URLs; `rustup/release-stable.toml`; `rustup/dist/<triple>/rustup-init[.exe]{,.sha256}` and `rustup/archive/<version>/<triple>/rustup-init[.exe]{,.sha256}` (Windows triples use `rustup-init.exe`/`rustup-init.exe.sha256`); the installer script at `sh.rustup.rs/` (unsuffixed on every platform; the host's `.` entry). `manifests.txt` is an online input only, never a snapshot leaf (`docs/refs/rustup.md` §2–§3) |
 | `uv` | `astral.sh`, `github.com` | installer, uv release assets, python-build-standalone assets |
-| `github-release` | `github.com` | `<o>/<r>/releases/download/<tag>/<asset>` |
+| `github-release` | `github.com` | `<o>/<r>/releases/download/<tag>/<asset>`, served directly with no redirect; the API host and the redirect's storage host are never snapshot hosts (`docs/refs/github-release.md` §2–§3) |
 | `http` | any host | listed URLs |
 | `git` | the repo's host | see §3.4 |
 
@@ -228,10 +228,13 @@ count × entry, sorted by name bytes, strictly increasing:
   - `cargo`: every leaf under `index.crates.io` (`config.json` and the index files). The `.crate` files are payload, on whichever host `base_url` names;
   - `http`: none;
   - `apt`: every leaf under `dists/` (`InRelease`, `Release`, `Release.gpg`, the indexes and their `by-hash/` names); the `pool/` files are payload, also a `pool/` below `dists/`, where Docker keeps its `.deb` files (`docs/refs/apt.md` §6);
+  - `rustup`: channel manifests and their channel-manifest `.sha256` and `.asc` sidecars, and `rustup/release-stable.toml`, are structural; component archives, `rustup-init[.exe]` binaries, their `rustup-init[.exe].sha256` sidecars, and the `sh.rustup.rs/` installer script are payload (`docs/refs/rustup.md` §5);
+  - `github-release`: none (assets are payload);
   - the other source types declare theirs with their phase.
 - **Filtered paths:** a source declares the paths whose served content is derived offline. Only the overlay answers there; the raw upstream file is never served (§12).
   - `cargo`: everything under `index.crates.io` except `config.json`;
-  - `pypi`: `pypi.org/simple/` and `pypi.org/pypi/`.
+  - `pypi`: `pypi.org/simple/` and `pypi.org/pypi/`;
+  - `rustup` and `github-release`: none; manifests and assets are served raw.
 - **Entry names starting with `.agm-`** are metadata for `agm` and are never served.
 
 ### 3.4 Git snapshots
@@ -1044,4 +1047,4 @@ candidate-<id>/
 
 ## 13. Open points
 
-None at the moment.
+Open points are the F1 study's complete inventories in `docs/refs/github-release.md` §8 and `docs/refs/rustup.md` §8, classified there as true owner decisions (which the listed F2/F3 behavior waits for), implementation choices the implementing task resolves and documents, and decided constraints. Protocol-affecting implementation proposal: when F2 resolves the `github-release` site-overlap rule, §3.1 should treat two `github-release` roots as overlapping when they share an owner/repo (not the whole `github.com` host), if accepted; F2 records the update here. No other protocol point is open.
