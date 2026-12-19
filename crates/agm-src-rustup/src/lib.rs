@@ -15,9 +15,11 @@
 //!
 //! Profile/component resolution and compression-format choice are exposed by
 //! [`select_components`], with the approved host, availability and fallback
-//! rules. Online configuration, fetching and persistent state live in
+//! rules; [`affected`] says what the holes of a snapshot break. Online
+//! configuration, fetching and persistent state live in
 //! `agm-online`.
 
+mod affected;
 mod channel;
 mod checksum;
 mod error;
@@ -29,6 +31,7 @@ mod select;
 pub mod testing;
 mod version;
 
+pub use affected::{Affected, Installer, Leaf, affected, installer, manifest_toolchain};
 pub use channel::{
     Channel, DIST_HOST, DatedChannel, INSTALLER_SCRIPT_HOST, LatestN, ManifestList,
     ManifestListEntry, ManifestRelease, ManifestSelection, Toolchain, dated_manifest_path,

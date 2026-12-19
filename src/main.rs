@@ -369,8 +369,10 @@ enum OfflineSubcommands {
         /// Repository to list holes for.
         #[arg(value_name = "REPOSITORY")]
         repository: Option<String>,
-        /// List, for an apt repository, the packages the holes remove and
-        /// every package that needs one (protocol §7.1.1).
+        /// List what the holes break (protocol §7.1.1): for an apt
+        /// repository, the packages removed and every package that needs
+        /// one; for rustup, the toolchains, components, targets and
+        /// installers concerned.
         #[arg(long, requires = "repository")]
         affected: bool,
         /// Offline store directory.
@@ -1284,7 +1286,7 @@ fn run_activate(repository: &str, root: &str, store_dir: &Path) -> ExitCode {
 }
 
 /// Print one line per hole in `repository`, or in every repository of the
-/// store; with `affected`, what the holes of apt `repository` break.
+/// store; with `affected`, what the holes of `repository` break.
 fn run_holes(repository: Option<&str>, affected: bool, store_dir: &Path) -> ExitCode {
     let lines = match (affected, repository) {
         (true, Some(repository)) => agm_site::holes::affected_lines(store_dir, repository),
