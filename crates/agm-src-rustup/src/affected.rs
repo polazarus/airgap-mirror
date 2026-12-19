@@ -85,8 +85,78 @@ pub fn affected(
         .collect();
     let name = |package: &str| (*names.get(package).unwrap_or(&package)).to_string();
 
+    let leaves = archives(manifest, leaf)?;
     let mut result = BTreeSet::new();
-    let mut leaves: BTreeMap<(&str, &str), Leaf> = BTreeMap::new();
+    for ((package, target), state) in &leaves {
+        if *state != Leaf::Hole {
+            continue;
+        }
+        result.insert(if *package == "rust-std" {
+            Affected::Target {
+                target: (*target).to_string(),
+            }
+        } else {
+            Affected::Component {
+                name: name(package),
+                target: (*target).to_string(),
+            }
+        });
+    }
+    for (host, profile, parts) in mirrored_profiles(manifest, &leaves) {
+        let components: BTreeSet<String> = parts
+            .iter()
+            .filter(|part| state(&leaves, part) == Leaf::Hole)
+            .map(|part| name(&part.pkg))
+            .collect();
+        if !components.is_empty() {
+            result.insert(Affected::Profile {
+                host: host.to_string(),
+                profile,
+                components: components.into_iter().collect(),
+            });
+        }
+    }
+    Ok(result)
+}
+
+/// What a snapshot carries of one channel manifest, holes included.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Mirrored {
+    /// The profiles that install, by host triple, smallest first.
+    pub profiles: BTreeMap<String, Vec<&'static str>>,
+    /// The targets whose `rust-std` is there, the hosts' own included.
+    pub targets: BTreeSet<String>,
+}
+
+/// What the snapshot carries of `manifest`: the same rule as [`affected`],
+/// for the setup page (F5).
+///
+/// # Errors
+/// Returns an error when an archive URL of the manifest has no served path.
+pub fn mirrored(manifest: &Manifest, leaf: impl Fn(&str) -> Leaf) -> Result<Mirrored, Error> {
+    let leaves = archives(manifest, leaf)?;
+    let mut result = Mirrored::default();
+    for ((package, target), state) in &leaves {
+        if *package == "rust-std" && *state != Leaf::Absent {
+            result.targets.insert((*target).to_string());
+        }
+    }
+    for (host, profile, _) in mirrored_profiles(manifest, &leaves) {
+        result
+            .profiles
+            .entry(host.to_string())
+            .or_default()
+            .push(profile);
+    }
+    Ok(result)
+}
+
+/// The archive rustup requests for each package and target, as the snapshot
+/// has it.
+type Archives<'a> = BTreeMap<(&'a str, &'a str), Leaf>;
+
+fn archives(manifest: &Manifest, leaf: impl Fn(&str) -> Leaf) -> Result<Archives<'_>, Error> {
+    let mut leaves = BTreeMap::new();
     for (package, target, entry) in manifest.target_entries() {
         // `rust` is the combined installer, which rustup never requests.
         if package == "rust" || !entry.available {
@@ -95,28 +165,31 @@ pub fn affected(
         let Some(url) = entry.xz_url.as_ref().or(entry.url.as_ref()) else {
             continue;
         };
-        let state = leaf(&PlanFile::new(url.as_str(), None)?.path);
-        leaves.insert((package, target), state);
-        if state == Leaf::Hole {
-            result.insert(if package == "rust-std" {
-                Affected::Target {
-                    target: target.to_string(),
-                }
-            } else {
-                Affected::Component {
-                    name: name(package),
-                    target: target.to_string(),
-                }
-            });
-        }
+        let path = PlanFile::new(url.as_str(), None)?.path;
+        leaves.insert((package, target), leaf(&path));
     }
+    Ok(leaves)
+}
 
-    let Some(rust) = manifest.package("rust") else {
-        return Ok(result);
-    };
-    for (host, entry) in &rust.target {
+/// How the snapshot has the archive of `part`.
+fn state(leaves: &Archives<'_>, part: &Component) -> Leaf {
+    leaves
+        .get(&(part.pkg.as_str(), part.target.as_str()))
+        .copied()
+        .unwrap_or(Leaf::Absent)
+}
+
+/// Every host and profile whose archives the snapshot all has, holes
+/// included, with the components of that profile on that host.
+fn mirrored_profiles<'a>(
+    manifest: &'a Manifest,
+    leaves: &Archives<'_>,
+) -> Vec<(&'a str, &'static str, Vec<&'a Component>)> {
+    let mut found = Vec::new();
+    let hosts = manifest.package("rust").map(|rust| &rust.target);
+    for (host, entry) in hosts.into_iter().flatten() {
         for (profile, packages) in manifest.profiles.iter() {
-            let wanted: Vec<&Component> = entry
+            let parts: Vec<&Component> = entry
                 .components
                 .iter()
                 .chain(&entry.extensions)
@@ -124,30 +197,13 @@ pub fn affected(
                     packages.contains(&part.pkg) && (part.target == *host || part.target == "*")
                 })
                 .collect();
-            let state = |part: &Component| {
-                leaves
-                    .get(&(part.pkg.as_str(), part.target.as_str()))
-                    .copied()
-                    .unwrap_or(Leaf::Absent)
-            };
-            if wanted.iter().any(|part| state(part) == Leaf::Absent) {
-                continue;
-            }
-            let components: BTreeSet<String> = wanted
-                .iter()
-                .filter(|part| state(part) == Leaf::Hole)
-                .map(|part| name(&part.pkg))
-                .collect();
-            if !components.is_empty() {
-                result.insert(Affected::Profile {
-                    host: host.clone(),
-                    profile,
-                    components: components.into_iter().collect(),
-                });
+            let complete = parts.iter().all(|part| state(leaves, part) != Leaf::Absent);
+            if complete && !parts.is_empty() {
+                found.push((host.as_str(), profile, parts));
             }
         }
     }
-    Ok(result)
+    found
 }
 
 /// The toolchain a user names to reach the channel manifest served at
@@ -273,6 +329,41 @@ mod tests {
                 profile("minimal", "rust-std"),
                 target(HOST),
             ]
+        );
+    }
+
+    #[test]
+    fn the_mirrored_part_is_what_the_snapshot_has() {
+        let manifest = parse_manifest(REAL).expect("real manifest");
+        // Everything but the archives only `complete` needs, for one host.
+        let found = mirrored(&manifest, |path| {
+            if path.contains("rust-std-1.100.1-wasm32-unknown-unknown") {
+                Leaf::Hole
+            } else if path.contains(&format!("-{HOST}.tar"))
+                && [
+                    "cargo",
+                    "clippy",
+                    "rust-docs",
+                    "rust-std",
+                    "rustc",
+                    "rustfmt",
+                ]
+                .iter()
+                .any(|name| path.contains(&format!("/{name}-1.100.1")))
+            {
+                Leaf::Present
+            } else {
+                Leaf::Absent
+            }
+        })
+        .expect("mirrored");
+        assert_eq!(
+            found.profiles,
+            BTreeMap::from([(HOST.to_string(), vec!["minimal", "default"])])
+        );
+        assert_eq!(
+            found.targets,
+            BTreeSet::from(["wasm32-unknown-unknown".to_string(), HOST.to_string()])
         );
     }
 

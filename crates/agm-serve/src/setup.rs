@@ -6,7 +6,10 @@
 //! a deb822 `.sources` file, the keyring its suites were verified against
 //! (`<archive>/.agm-keyring`, B16) and, when the snapshot carries only some
 //! `Translation-*` languages, an `Acquire::Languages` snippet. Cargo needs
-//! no configuration file: the page names its hosts and the CA. A name the
+//! no configuration file: the page names its hosts and the CA. rustup needs
+//! none either: the page lists the toolchains, profiles and targets the
+//! snapshot carries. For GitHub release assets, `<repository>.assets.txt`
+//! lists every URL. A name the
 //! site does not serve answers `/` with the same index page.
 //!
 //! The files are generated offline from the live snapshot trees, their
@@ -141,6 +144,8 @@ impl Setup {
                         hosts: cargo_hosts,
                     });
                 }
+                Kind::Rustup => sections.push(Section::Rustup(rustup_section(view)?)),
+                Kind::GithubRelease => sections.push(assets_section(view, &mut setup)?),
                 _ => {}
             }
         }
@@ -217,6 +222,158 @@ enum Section {
     },
     /// An apt repository: the files the setup page published for it.
     Apt(AptSection),
+    /// A rustup repository: what it installs, and no configuration file.
+    Rustup(RustupSection),
+    /// A GitHub release repository: its list of asset URLs.
+    Assets {
+        repository: String,
+        /// `owner/repository` to the number of assets carried.
+        counts: BTreeMap<String, usize>,
+    },
+}
+
+/// What the index page says of one rustup repository.
+struct RustupSection {
+    repository: String,
+    /// Whether the snapshot has the script at `https://sh.rustup.rs/`.
+    script: bool,
+    /// The paths of the current `rustup-init[.exe]`, by host triple.
+    installers: BTreeMap<String, String>,
+    /// One entry per distinct manifest, by its first toolchain name.
+    toolchains: BTreeMap<String, Toolchain>,
+}
+
+/// One channel manifest: every name that reaches it, and what it installs.
+struct Toolchain {
+    names: Vec<String>,
+    mirrored: agm_src_rustup::Mirrored,
+}
+
+impl Toolchain {
+    /// The profile to ask for: `default`, rustup's own default, when every
+    /// host has it, else the first one every host has.
+    fn profile(&self) -> Option<&'static str> {
+        let mut hosts = self.mirrored.profiles.values();
+        let first = hosts.next()?;
+        let common: Vec<&'static str> = first
+            .iter()
+            .copied()
+            .filter(|profile| hosts.clone().all(|of_host| of_host.contains(profile)))
+            .collect();
+        if common.contains(&"default") {
+            return Some("default");
+        }
+        common.first().copied()
+    }
+}
+
+/// Read the toolchains and installers of a rustup snapshot.
+fn rustup_section(view: &TreeView) -> Result<RustupSection, String> {
+    let repository = view.root().repository.clone();
+    let host = agm_src_rustup::DIST_HOST;
+    let mut paths = BTreeSet::new();
+    for dir in ["dist", "rustup"] {
+        for names in files_below(view, host, vec![dir.to_string()])? {
+            paths.insert(format!("{host}/{}", names.join("/")));
+        }
+    }
+    let mut installers = BTreeMap::new();
+    // Aliases of one release are the same bytes: each is parsed once.
+    let mut manifests: BTreeMap<Vec<u8>, Vec<String>> = BTreeMap::new();
+    for path in &paths {
+        if let Some(agm_src_rustup::Installer::Current { host }) = agm_src_rustup::installer(path) {
+            installers.insert(host, path.clone());
+        }
+        let Some(name) = agm_src_rustup::manifest_toolchain(path) else {
+            continue;
+        };
+        let names: Vec<String> = path.split('/').skip(1).map(str::to_string).collect();
+        if let Some(bytes) = view
+            .leaf_bytes(host, &names)
+            .map_err(|error| format!("{repository}: {error}"))?
+        {
+            manifests.entry(bytes).or_default().push(name);
+        }
+    }
+    let mut toolchains = BTreeMap::new();
+    for (bytes, mut names) in manifests {
+        // `stable` before its dated and numbered names.
+        names.sort_by_key(|name| (name.contains(|c: char| c.is_ascii_digit()), name.clone()));
+        let error = |error: String| format!("{repository}: toolchain {}: {error}", names[0]);
+        let text = std::str::from_utf8(&bytes).map_err(|why| error(why.to_string()))?;
+        let manifest =
+            agm_src_rustup::parse_manifest(text).map_err(|why| error(why.to_string()))?;
+        let mirrored = agm_src_rustup::mirrored(&manifest, |path| {
+            if paths.contains(path) {
+                agm_src_rustup::Leaf::Present
+            } else {
+                agm_src_rustup::Leaf::Absent
+            }
+        })
+        .map_err(|why| error(why.to_string()))?;
+        toolchains.insert(names[0].clone(), Toolchain { names, mirrored });
+    }
+    let script = view
+        .serves_host(agm_src_rustup::INSTALLER_SCRIPT_HOST)
+        .map_err(|error| format!("{repository}: {error}"))?;
+    Ok(RustupSection {
+        repository,
+        script,
+        installers,
+        toolchains,
+    })
+}
+
+/// Publish `<repository>.assets.txt`, the URL of every asset the snapshot
+/// carries, sorted, one a line, and count them for the index page.
+fn assets_section(view: &TreeView, setup: &mut Setup) -> Result<Section, String> {
+    let repository = view.root().repository.clone();
+    let mut list = String::new();
+    let mut counts = BTreeMap::new();
+    for host in view
+        .hosts()
+        .map_err(|error| format!("{repository}: {error}"))?
+    {
+        for names in files_below(view, &host, Vec::new())? {
+            // Names are plain URL characters (docs/refs/github-release.md
+            // §8): no escaping.
+            let _ = writeln!(list, "https://{host}/{}", names.join("/"));
+            if let [owner, name, ..] = &names[..] {
+                *counts.entry(format!("{owner}/{name}")).or_default() += 1;
+            }
+        }
+    }
+    setup.insert(
+        format!("{repository}.assets.txt"),
+        list.into_bytes(),
+        CONTENT_TYPE_TEXT,
+    );
+    Ok(Section::Assets { repository, counts })
+}
+
+/// The names below `host` of every file under the directory `dir`, sorted.
+fn files_below(
+    view: &TreeView,
+    host: &str,
+    dir: Vec<String>,
+) -> Result<BTreeSet<Vec<String>>, String> {
+    let mut files = BTreeSet::new();
+    let mut stack = vec![dir];
+    while let Some(dir) = stack.pop() {
+        let entries = view
+            .directory_entries(host, &dir)
+            .map_err(|error| format!("{}: {error}", view.root().repository))?;
+        for (name, kind) in entries.unwrap_or_default() {
+            let mut names = dir.clone();
+            names.push(name);
+            if kind == EntryKind::Tree {
+                stack.push(names);
+            } else {
+                files.insert(names);
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// What the index page says of one apt repository.
@@ -721,7 +878,7 @@ fn index_html(ca: &agm_pki::Ca, hosts: &BTreeSet<String>, sections: &[Section]) 
     }
     html.push_str("</ul>\n\n<h2>3. Set up each repository</h2>\n");
     if sections.is_empty() {
-        html.push_str("<p>This site has no cargo or apt repository to configure.</p>\n");
+        html.push_str("<p>This site has no repository to configure.</p>\n");
     }
     for section in sections {
         match section {
@@ -740,6 +897,29 @@ fn index_html(ca: &agm_pki::Ca, hosts: &BTreeSet<String>, sections: &[Section]) 
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
+            }
+            Section::Rustup(section) => rustup_html(&mut html, section),
+            Section::Assets { repository, counts } => {
+                let repository = escape_html(repository);
+                let _ = writeln!(
+                    html,
+                    "\n<h3>GitHub release assets: {repository}</h3>\n\
+                     <p>No configuration is needed: with the site CA trusted (step 1), \
+                     download an asset from its own <code>https://github.com/</code> URL. \
+                     GitHub's web pages and API are not mirrored, so take the URL from the \
+                     list. An asset that is not in it is a <code>404</code>.</p>\n<ul>\n\
+                     <li><a href=\"/.agm/{repository}.assets.txt\">{repository}.assets.txt</a> \
+                     &mdash; every asset URL, one a line</li>"
+                );
+                for (name, count) in counts {
+                    let _ = writeln!(
+                        html,
+                        "<li><code>{}</code>: {count} {}</li>",
+                        escape_html(name),
+                        if *count == 1 { "asset" } else { "assets" }
+                    );
+                }
+                html.push_str("</ul>\n");
             }
             Section::Apt(section) => {
                 let repository = escape_html(&section.repository);
@@ -816,6 +996,85 @@ fn index_html(ca: &agm_pki::Ca, hosts: &BTreeSet<String>, sections: &[Section]) 
     }
     html.push_str("</body>\n</html>\n");
     html
+}
+
+/// The index page's part for one rustup repository.
+fn rustup_html(html: &mut String, section: &RustupSection) {
+    let _ = writeln!(
+        html,
+        "\n<h3>rustup: {}</h3>\n\
+         <p>No configuration is needed: with the site CA trusted (step 1), rustup uses its \
+         default addresses. Do not set <code>RUSTUP_DIST_SERVER</code> or \
+         <code>RUSTUP_UPDATE_ROOT</code>.</p>",
+        escape_html(&section.repository)
+    );
+    // The example: `stable` when it is there, else the first toolchain.
+    let example = section
+        .toolchains
+        .get("stable")
+        .or_else(|| section.toolchains.values().next());
+    if let Some((toolchain, profile)) =
+        example.and_then(|toolchain| Some((toolchain, toolchain.profile()?)))
+    {
+        let name = escape_html(&toolchain.names[0]);
+        if section.script {
+            let _ = writeln!(
+                html,
+                "<p>Without rustup yet, on Linux or macOS:</p>\n\
+                 <pre>curl --proto '=https' --tlsv1.2 -sSf https://{}/ | sh -s -- \
+                 --default-toolchain {name} --profile {profile}</pre>",
+                agm_src_rustup::INSTALLER_SCRIPT_HOST
+            );
+        }
+        let _ = writeln!(
+            html,
+            "<p>With rustup:</p>\n\
+             <pre>rustup toolchain install {name} --profile {profile}</pre>"
+        );
+    }
+    if !section.installers.is_empty() {
+        html.push_str("<p>Installers, by host:</p>\n<ul>\n");
+        for (host, path) in &section.installers {
+            let path = escape_html(path);
+            let _ = writeln!(
+                html,
+                "<li><code>{}</code>: <a href=\"https://{path}\">https://{path}</a></li>",
+                escape_html(host)
+            );
+        }
+        html.push_str("</ul>\n");
+    }
+    html.push_str(
+        "<p>The toolchains carried, by every name that installs them. A profile or a target \
+         that is not listed fails.</p>\n<ul>\n",
+    );
+    for toolchain in section.toolchains.values() {
+        let code = |names: &mut dyn Iterator<Item = &str>| {
+            names
+                .map(|name| format!("<code>{}</code>", escape_html(name)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = writeln!(
+            html,
+            "<li>{}\n<ul>",
+            code(&mut toolchain.names.iter().map(String::as_str))
+        );
+        for (host, profiles) in &toolchain.mirrored.profiles {
+            let _ = writeln!(
+                html,
+                "<li>host <code>{}</code>: profiles {}</li>",
+                escape_html(host),
+                code(&mut profiles.iter().copied())
+            );
+        }
+        let _ = writeln!(
+            html,
+            "<li><code>rustup target add</code>: {}</li>\n</ul></li>",
+            code(&mut toolchain.mirrored.targets.iter().map(String::as_str))
+        );
+    }
+    html.push_str("</ul>\n");
 }
 
 /// HTML-escape a dynamic value for text and quoted attributes.
@@ -1186,6 +1445,94 @@ mod tests {
         );
         assert!(setup.get("vendor.keyring").is_none());
         assert!(setup.get("vendor.apt.conf").is_none());
+    }
+
+    /// The text of the setup page's index file.
+    fn index(setup: &Setup) -> String {
+        String::from_utf8(setup.get(INDEX_FILE).unwrap().bytes.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn a_rustup_repository_lists_what_it_installs_and_needs_no_file() {
+        let fixture = agm_src_rustup::testing::pipeline_fixture();
+        // 1.1.0 loses `rustc`'s archive: no profile of it installs.
+        let files: Vec<(&str, &[u8])> = fixture
+            .files
+            .iter()
+            .filter(|(path, _)| !path.ends_with("/manifests.txt"))
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+            .collect();
+        let without: Vec<(&str, &[u8])> = files
+            .iter()
+            .copied()
+            .filter(|(path, _)| !path.contains("/rustc-1.1.0"))
+            .collect();
+        let (_dir, rustup) = view("rustup", "rust", Kind::Rustup, None, &files);
+        let setup = Setup::build(&ca(), &[rustup]).unwrap();
+        let names: Vec<&str> = setup.files().map(|file| file.name.as_str()).collect();
+        assert_eq!(names, ["ca.pem", "index.html", "trust-setup.txt"]);
+        let page = index(&setup);
+        for part in [
+            "<li><code>sh.rustup.rs</code></li>",
+            "<li><code>static.rust-lang.org</code></li>",
+            "<h3>rustup: rust</h3>",
+            "https://sh.rustup.rs/ | sh -s -- --default-toolchain stable --profile default</pre>",
+            "<pre>rustup toolchain install stable --profile default</pre>",
+            "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe",
+            "<li><code>stable</code>, <code>1.1.0</code>, <code>stable-2026-02-03</code>\n",
+            "<li><code>1.0.0</code>, <code>stable-2026-01-02</code>\n",
+            "<li>host <code>x86_64-unknown-linux-gnu</code>: profiles <code>minimal</code>, \
+             <code>default</code>, <code>complete</code></li>",
+            "<li><code>rustup target add</code>: <code>wasm32-unknown-unknown</code>, \
+             <code>x86_64-unknown-linux-gnu</code></li>",
+        ] {
+            assert!(page.contains(part), "{part}\n{page}");
+        }
+
+        let (_dir, partial) = view("rustup-partial", "rust", Kind::Rustup, None, &without);
+        let page = index(&Setup::build(&ca(), &[partial]).unwrap());
+        assert_eq!(page.matches("<li>host <code>").count(), 1, "{page}");
+        assert!(!page.contains("toolchain install"), "{page}");
+    }
+
+    #[test]
+    fn github_release_assets_are_listed_by_url() {
+        let base = "github.com/BurntSushi/ripgrep/releases/download";
+        let (_dir, assets) = view(
+            "assets",
+            "tools",
+            Kind::GithubRelease,
+            Some(View {
+                upstream: "tools".to_string(),
+                suites: Vec::new(),
+                repositories: vec!["BurntSushi/ripgrep".to_string(), "o/r".to_string()],
+            }),
+            &[
+                (&format!("{base}/16.0.0/b.tar.gz"), b"b"),
+                (&format!("{base}/15.0.0/a+1.tar.gz"), b"a"),
+                ("github.com/o/r/releases/download/v1/x", b"x"),
+            ],
+        );
+        let setup = Setup::build(&ca(), &[assets]).unwrap();
+        let list = setup.get("tools.assets.txt").unwrap();
+        assert_eq!(list.content_type, CONTENT_TYPE_TEXT);
+        assert_eq!(
+            std::str::from_utf8(&list.bytes).unwrap(),
+            format!(
+                "https://{base}/15.0.0/a+1.tar.gz\nhttps://{base}/16.0.0/b.tar.gz\n\
+                 https://github.com/o/r/releases/download/v1/x\n"
+            )
+        );
+        let page = index(&setup);
+        for part in [
+            "<li><code>github.com</code></li>",
+            "<h3>GitHub release assets: tools</h3>",
+            "<a href=\"/.agm/tools.assets.txt\">",
+            "<li><code>BurntSushi/ripgrep</code>: 2 assets</li>",
+            "<li><code>o/r</code>: 1 asset</li>",
+        ] {
+            assert!(page.contains(part), "{part}\n{page}");
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! R52: the setup page on `agm serve` (HTTPS and plain HTTP), the static
-//! tree and a cargo client set up from the page alone.
+//! tree and a cargo client set up from the page alone. F5: the same for
+//! rustup and GitHub release assets.
 
 use super::serving::*;
 use super::*;
@@ -446,4 +447,109 @@ fn an_apt_site_serves_its_setup_sources_and_keyring() {
         (200, Some("text/html; charset=utf-8"))
     );
     assert_eq!(body, index.as_bytes());
+}
+
+/// F5: a site with a rustup and a `github-release` repository publishes the
+/// commands, the toolchains and the asset URLs on its setup page, the same
+/// over HTTPS, plain HTTP and the static tree, and what the page names is
+/// what the site serves.
+#[test]
+fn a_rustup_and_release_asset_site_serves_its_setup_page() {
+    let dir = agm_testutil::TestDir::new("e2e-setup-toolchains");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.rust]\nkind = \"rustup\"\ntoolchains = [\"1.1.0\"]\n\
+         hosts = [\"x86_64-unknown-linux-gnu\"]\n\n\
+         [repository.tools]\nkind = \"github-release\"\n\
+         assets = { \"o/r\" = { tags = \"v1\" } }\n\n\
+         [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n",
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let (site, _) = site_with_fingerprint(&dir, "site");
+    let toolchains: Vec<(String, Vec<u8>)> = agm_src_rustup::testing::pipeline_fixture()
+        .files
+        .into_iter()
+        .filter(|(path, _)| !path.ends_with("/manifests.txt"))
+        .collect();
+    let asset = "o/r/releases/download/v1/tool.tar.gz";
+    let assets = vec![(format!("github.com/{asset}"), b"asset bytes".to_vec())];
+    let time = "2026-12-19T00:00:00Z";
+    for (repository, kind, files, view) in [
+        ("rust", Kind::Rustup, &toolchains, None),
+        (
+            "tools",
+            Kind::GithubRelease,
+            &assets,
+            Some(agm_core::root::View {
+                upstream: "tools".to_string(),
+                suites: Vec::new(),
+                repositories: vec!["o/r".to_string()],
+            }),
+        ),
+    ] {
+        let files = files
+            .iter()
+            .map(|(path, bytes)| SnapshotFile {
+                path: path.clone(),
+                hash: online.store.insert(&Hash::of(bytes), bytes).unwrap(),
+                size: bytes.len() as u64,
+            })
+            .collect();
+        let planned = agm_online::release::Planned {
+            files,
+            upstream_point: "test".to_string(),
+            note: String::new(),
+            kind,
+            view,
+            instead: None,
+            recorded: None,
+        };
+        agm_online::release::record(&online, time, repository, planned).unwrap();
+    }
+    import_run(&release(&online, &dir, 1, time), &site);
+
+    let (https, http, runtime) = serve_site(&site);
+    let tls = tls_client(&site.join(agm_site::site::CA_DIR).join("ca.pem"));
+    let (status, page, _) = https_get(&tls, https, "static.rust-lang.org", ".agm/").unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(plain_get(http, "github.com", ".agm/").1, page);
+    let text = String::from_utf8(page.clone()).unwrap();
+    assert!(
+        text.contains("<pre>rustup toolchain install stable --profile default</pre>"),
+        "{text}"
+    );
+    // Every installer link of the page is a file the site serves.
+    let links: Vec<&str> = text
+        .split("<a href=\"https://static.rust-lang.org/")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    assert_eq!(links.len(), 2, "{text}");
+    for link in links {
+        let (status, _, _) = https_get(&tls, https, "static.rust-lang.org", link).unwrap();
+        assert_eq!(status, 200, "{link}");
+    }
+    let (status, script, _) = https_get(&tls, https, "sh.rustup.rs", "").unwrap();
+    assert_eq!((status, script.starts_with(b"#!/bin/sh")), (200, true));
+    // So is the asset of the list, at the URL as written.
+    let (status, list, content_type) =
+        https_get(&tls, https, "github.com", ".agm/tools.assets.txt").unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(content_type.as_deref(), Some("text/plain; charset=utf-8"));
+    assert_eq!(list, format!("https://github.com/{asset}\n").as_bytes());
+    let (status, body, _) = https_get(&tls, https, "github.com", asset).unwrap();
+    assert_eq!((status, body), (200, b"asset bytes".to_vec()));
+
+    drop(runtime);
+    let to = dir.join("static");
+    agm_site::static_tree::write(&site, &to, agm_site::static_tree::Link::Hardlink, 1).unwrap();
+    let current = to.join("current");
+    assert_eq!(file_server(&current, "sh.rustup.rs", "/.agm/").1, page);
+    assert_eq!(
+        file_server(&current, "github.com", "/.agm/tools.assets.txt").1,
+        list
+    );
 }
