@@ -366,12 +366,13 @@ impl UpstreamSync for Adapter<'_> {
 }
 
 /// The planner's report of a cargo view, or why `package` is in or out,
-/// for the plan that makes a new snapshot (DESIGN §6, E6).
+/// for the next plan (DESIGN §6, E6).
 ///
 /// It plans again from what the last sync read: the index files its
 /// selection names, from the store, the popularity list, the lockfiles and
 /// the live snapshot's ages, so it is the sync's plan when nothing changed
-/// in between.
+/// in between. A full view's plan is its selection document's own (E7), not
+/// a planner run.
 ///
 /// # Errors
 /// Returns an error when the selection, an index file, the popularity list
@@ -381,12 +382,15 @@ fn explain(
     repository: &CargoRepository,
     package: Option<&str>,
 ) -> Result<String, Error> {
-    let Some(SelectionDocument { index, .. }) = read_selection(online, &repository.id)? else {
+    let Some(document) = read_selection(online, &repository.id)? else {
         return Ok("nothing synced yet; run `agm sync`\n".to_string());
     };
+    if repository.full {
+        return explain_full(online, repository, &document.selected, package);
+    }
     let fetched = online.fetch_index(&repository.upstream);
     let mut entries = BTreeMap::new();
-    for name in index {
+    for name in document.index {
         let layout = index_path(&name).map_err(|error| Error::selection(&repository.id, error))?;
         let url = format!("https://{CARGO_INDEX_HOST}/{layout}");
         let text = stored(online, &fetched, &url)?;
@@ -422,6 +426,9 @@ fn explain(
             kept.insert(ver);
         }
     }
+    if kept.is_empty() {
+        return Ok("the selection is empty; nothing to plan\n".to_string());
+    }
     let selected = kept
         .into_iter()
         .map(|ver| {
@@ -435,24 +442,151 @@ fn explain(
         })
         .collect::<Result<Vec<_>, Error>>()?;
     let selected: Vec<&Selected> = selected.iter().collect();
-    let unchanged = !selected.is_empty()
-        && crate::release::is_live(
-            online,
-            "1970-01-01T00:00:00Z",
-            &repository.id,
-            plan_files(online, repository, &selected)?,
-        )?;
-    let (outcome, line) = if unchanged {
-        view.input.new_snapshot = false;
-        (now, "next plan: unchanged, nothing ages\n")
+    let unchanged = crate::release::is_live(
+        online,
+        "1970-01-01T00:00:00Z",
+        &repository.id,
+        plan_files(online, repository, &selected)?,
+    )?;
+    let (mut outcome, line, new_snapshot) = if unchanged {
+        (now, "next plan: unchanged, nothing ages\n", false)
     } else {
-        (new, "next plan: a new snapshot\n")
+        (new, "next plan: a new snapshot\n", true)
     };
+    add_locked(&mut outcome, &mut view, new_snapshot);
+    outcome.unresolved.extend(view.missing.iter().cloned());
     let text = match package {
-        Some(package) => agm_plan::explain::explain(&view.input, &outcome, package),
+        Some(package) => {
+            agm_plan::explain::explain_with_locked(&view.input, &outcome, &view.locked, package)
+        }
         None => agm_plan::explain::report(&view.input, &outcome),
     };
     Ok(format!("{line}{text}"))
+}
+
+/// Add the lockfile entries to a planner outcome: those a lockfile names
+/// now at age 0, and those of the live snapshot it no longer names when
+/// they stay by the sticky rule (decision 30, DESIGN §6.3).
+fn add_locked(
+    outcome: &mut agm_plan::PlanOutcome<Cargo>,
+    view: &mut ViewInput,
+    new_snapshot: bool,
+) {
+    view.input.new_snapshot = new_snapshot;
+    for ver in &view.locked {
+        outcome.selected.insert(ver.clone(), 0);
+    }
+    for (ver, age) in &view.locked_before {
+        if locked_stays(&view.input, ver, *age) {
+            outcome
+                .selected
+                .insert(ver.clone(), age.saturating_add(u32::from(new_snapshot)));
+        }
+    }
+}
+
+/// The report of a full cargo view (`mode = "full"`, E7): its selection is
+/// every version upstream lists, less `drop`, so the plan is the selection
+/// document's own and not a planner run (DESIGN §6).
+fn explain_full(
+    online: &Online,
+    repository: &CargoRepository,
+    selected: &[Selected],
+    package: Option<&str>,
+) -> Result<String, Error> {
+    let with_age: Vec<&Selected> = selected
+        .iter()
+        .filter(|selected| selected.ages.new.is_some())
+        .collect();
+    if with_age.is_empty() {
+        return Ok("the selection is empty; nothing to plan\n".to_string());
+    }
+    let as_is: Vec<&Selected> = selected
+        .iter()
+        .filter(|selected| selected.ages.now.is_some())
+        .collect();
+    let same = as_is.len() == with_age.len()
+        && as_is
+            .iter()
+            .zip(&with_age)
+            .all(|(left, right)| left.name == right.name && left.version == right.version);
+    // `cargo::plan` builds the new plan when both name the same versions,
+    // and the unaged plan otherwise, recording the new one only when the
+    // unaged plan differs from the live snapshot.
+    let first: &[&Selected] = if as_is.is_empty() || same {
+        &with_age
+    } else {
+        &as_is
+    };
+    let unchanged = crate::release::is_live(
+        online,
+        "1970-01-01T00:00:00Z",
+        &repository.id,
+        plan_files(online, repository, first)?,
+    )?;
+    let active: &[&Selected] = if unchanged { first } else { &with_age };
+    let uses_now = unchanged && !as_is.is_empty() && !same;
+    let line = if unchanged {
+        "next plan: unchanged, nothing ages\n"
+    } else {
+        "next plan: a new snapshot\n"
+    };
+    let list = popularity_list(online, repository)?;
+    let size = |selected: &Selected| {
+        popularity_size(&list, &selected.name, &selected.version).unwrap_or(0)
+    };
+    let text = match package {
+        None => {
+            let bytes: u64 = active.iter().map(|selected| size(selected)).sum();
+            format!("selected: {} versions, {bytes} bytes\n", active.len())
+        }
+        Some(package) => {
+            let mut lines: Vec<String> = Vec::new();
+            let versions: Vec<&Selected> = active
+                .iter()
+                .copied()
+                .filter(|selected| selected.name == package)
+                .collect();
+            if versions.is_empty() {
+                lines.push(format!("{package}: not selected"));
+                if repository.drop.iter().any(|name| name == package) {
+                    lines.push(format!("dropped: {package}"));
+                }
+            } else {
+                for selected in versions {
+                    let ages = selected.ages;
+                    let age = if uses_now {
+                        ages.now.unwrap_or(0)
+                    } else {
+                        ages.new.unwrap_or(0)
+                    };
+                    lines.push(format!(
+                        "{} {} (age {age}, {} bytes) - full",
+                        selected.name,
+                        selected.version,
+                        size(selected)
+                    ));
+                }
+            }
+            format!("{}\n", lines.join("\n"))
+        }
+    };
+    Ok(format!("{line}{text}"))
+}
+
+/// The size of `name` `version` in the popularity list, or `None` when the
+/// dump did not list it (published after the dump).
+fn popularity_size(list: &Popularity, name: &str, version: &str) -> Option<u64> {
+    let at = list
+        .crates
+        .binary_search_by(|krate| krate.name.as_bytes().cmp(name.as_bytes()))
+        .ok()?;
+    let krate = &list.crates[at];
+    let at = krate
+        .versions
+        .binary_search_by(|entry| entry.num.as_bytes().cmp(version.as_bytes()))
+        .ok()?;
+    Some(krate.versions[at].size)
 }
 
 /// A `.crate` file a view needs: its version, whose URL comes from the
@@ -805,7 +939,7 @@ fn popularity_list(online: &Online, repository: &CargoRepository) -> Result<Popu
         .ok_or_else(|| {
             Error::selection(
                 &repository.id,
-                "its roots need the popularity list, and the db dump has not been read",
+                "the popularity list is missing, and the db dump has not been read",
             )
         })?;
     let hash = Hash::from_hex(&state.sha256)
@@ -1144,12 +1278,9 @@ fn select(
     let mut wants = Vec::with_capacity(aged.len());
     for (ver, ages) in aged {
         let version = ver.version_text();
-        let size = popularity.1.and(
-            view.input
-                .registry
-                .get(&ver.name, &ver.version)
-                .map(|info| info.size),
-        );
+        let size = popularity
+            .1
+            .and_then(|list| popularity_size(list, &ver.name, &version));
         crate_url(&ver.name, &version, &repository.base_url)
             .map_err(|error| Error::Config(format!("{}: {error}", repository.id)))?;
         wants.push(Want {
@@ -1320,13 +1451,15 @@ fn first_few(lines: &[String]) -> String {
 /// The files are the ones `plan_snapshot` gives for the selected versions:
 /// `index.crates.io/config.json`, one raw index file per crate, the
 /// `.agm-names` leaf, and the `.crate` file of every selected version under
-/// `static.crates.io`. Their blobs are the ones `agm sync` fetched, so their
+/// the base URL's host (by default `static.crates.io`). Their blobs are the
+/// ones `agm sync` fetched, so their
 /// hashes and sizes come from the fetch index; a file the sync did not
 /// fetch is an error rather than a missing leaf.
 ///
-/// The upstream point is the hash of the selection document: the snapshot
-/// says exactly which selection it is of, and two runs over the same store
-/// give the same root (A6's determinism test).
+/// The upstream point is the hash of the snapshot's file list (paths and
+/// hashes), so it names the exact upstream state mirrored and moves when an
+/// index file gains a version (DESIGN §11.3, A6); two runs over the same
+/// store give the same root (A6's determinism test).
 ///
 /// # Errors
 /// Returns [`Error::Plan`] when the selection does not make a snapshot or
@@ -1974,7 +2107,8 @@ struct NamesDocument {
 }
 
 /// Read the crates.io database dump for the name list, when it is due,
-/// and for the popularity list when a view has popularity roots (E5).
+/// and for the popularity list when a view has popularity roots or is
+/// `mode = "full"` (E5, E7).
 ///
 /// The dump is fetched at most once per `names_refresh` (`agm sync` passes
 /// the time), and at once when a view needs the popularity list and the
@@ -2475,6 +2609,19 @@ mod tests {
     /// An ages document's bytes (golden, decision 43), written as it goes:
     /// the tag, the repository, the root, then the versions sorted; read
     /// back as written.
+    /// A version the dump lacks has no size, not zero bytes.
+    #[test]
+    fn a_version_the_dump_lacks_has_no_size() {
+        let list = Popularity::parse(
+            b"agm cargo-popularity/1\ndump 2026-12-17T02:00:08Z\n\
+              window 2026-09-19 2026-12-17\ncrate alpha 10 5\nversion 1.0.0 100 5\n",
+        )
+        .unwrap();
+        assert_eq!(popularity_size(&list, "alpha", "1.0.0"), Some(100));
+        assert_eq!(popularity_size(&list, "alpha", "2.0.0"), None);
+        assert_eq!(popularity_size(&list, "beta", "1.0.0"), None);
+    }
+
     /// `cargo-names/1`, in its declared order (DESIGN §3.3), with and
     /// without its popularity list.
     #[test]
@@ -2511,6 +2658,9 @@ mod tests {
         );
     }
 
+    /// An ages document's bytes (golden, decision 43), written as it goes:
+    /// the tag, the repository, the root, then the versions sorted; read
+    /// back as written.
     #[test]
     fn an_ages_document_is_written_in_its_declared_order() {
         let aged = |name: &str, age, locked| Aged {

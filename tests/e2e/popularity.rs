@@ -274,6 +274,10 @@ fn a_popularity_view_is_planned_with_its_ages() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one full view, its space check, its plan and its report"
+)]
 fn a_full_cargo_view_mirrors_every_version_and_is_checked_for_space() {
     // E7: `mode = "full"` takes every version the index lists, yanked ones
     // included; their sizes come from the dump, so a view that does not fit
@@ -315,7 +319,29 @@ fn a_full_cargo_view_mirrors_every_version_and_is_checked_for_space() {
             yanked: &[],
         },
     ];
-    let files = registry(&crates, dump("2026-12-17", &crates));
+    let mut files = registry(&crates, dump("2026-12-17", &crates));
+    // beta 0.2.0 is published after the dump: it has no size there and
+    // counts as a file of unknown size, not as zero bytes.
+    let beta_path = format!(
+        "index.crates.io/{}",
+        agm_src_cargo::index_path("beta").unwrap()
+    );
+    let beta = files
+        .iter_mut()
+        .find(|(path, _)| *path == beta_path)
+        .expect("beta's index file");
+    let mut text = String::from_utf8(std::mem::take(&mut beta.1)).unwrap();
+    writeln!(
+        text,
+        "{{\"name\":\"beta\",\"vers\":\"0.2.0\",\"deps\":[],\"cksum\":\"{}\",\"features\":{{}},\"yanked\":false}}",
+        Hash::of(&krate("beta", "0.2.0")).to_hex()
+    )
+    .unwrap();
+    beta.1 = text.into_bytes();
+    files.push((
+        "static.crates.io/crates/beta/0.2.0/download".to_string(),
+        krate("beta", "0.2.0"),
+    ));
     let upstream = Upstream::start_paths(&dir, 1, &files);
     let online = Online::open(&online_dir).unwrap();
     let now: jiff::Timestamp = "2026-12-17T03:00:00Z".parse().unwrap();
@@ -352,13 +378,51 @@ fn a_full_cargo_view_mirrors_every_version_and_is_checked_for_space() {
         "{:?}",
         report.notes
     );
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note == "data phase: 1 files whose size the metadata does not give"),
+        "{:?}",
+        report.notes
+    );
     let selection = fs::read_to_string(online.selection_path("crates-all")).unwrap();
     assert_eq!(
         super::cargo::selected_in(&selection),
-        [("alpha", "1.0.0"), ("alpha", "1.1.0"), ("beta", "0.1.0")]
-            .map(|(name, version)| (name.to_string(), version.to_string()))
+        [
+            ("alpha", "1.0.0"),
+            ("alpha", "1.1.0"),
+            ("beta", "0.1.0"),
+            ("beta", "0.2.0")
+        ]
+        .map(|(name, version)| (name.to_string(), version.to_string()))
+    );
+    let dry_run = |package: Option<&str>| {
+        agm_online::release::dry_run(&online, package)
+            .unwrap()
+            .join("\n")
+    };
+    assert_eq!(
+        dry_run(None),
+        "crates-all:\n  next plan: a new snapshot\n  selected: 4 versions, 500 bytes"
+    );
+    assert_eq!(
+        dry_run(Some("alpha")),
+        "crates-all:\n  next plan: a new snapshot\n  alpha 1.0.0 (age 0, 100 bytes) - full\n  alpha 1.1.0 (age 0, 100 bytes) - full"
+    );
+    assert_eq!(
+        dry_run(Some("beta")),
+        "crates-all:\n  next plan: a new snapshot\n  beta 0.1.0 (age 0, 300 bytes) - full\n  beta 0.2.0 (age 0, 0 bytes) - full"
+    );
+    assert_eq!(
+        dry_run(Some("gone")),
+        "crates-all:\n  next plan: a new snapshot\n  gone: not selected\n  dropped: gone"
     );
     let lines = agm_online::release::plan(&online, "2026-12-17T04:00:00Z").unwrap();
+    assert_eq!(
+        dry_run(None),
+        "crates-all:\n  next plan: unchanged, nothing ages\n  selected: 4 versions, 500 bytes"
+    );
     assert!(lines[0].starts_with("crates-all: #1 "), "{lines:?}");
     let root = online
         .store
@@ -371,6 +435,10 @@ fn a_full_cargo_view_mirrors_every_version_and_is_checked_for_space() {
     let paths = snapshot_paths(&online.store, root);
     assert!(
         paths.contains(&"static.crates.io/crates/alpha/1.1.0/download".to_string()),
+        "{paths:?}"
+    );
+    assert!(
+        paths.contains(&"static.crates.io/crates/beta/0.2.0/download".to_string()),
         "{paths:?}"
     );
     assert!(!paths.iter().any(|path| path.contains("gone")), "{paths:?}");

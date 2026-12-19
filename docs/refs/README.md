@@ -9,7 +9,7 @@ Each page here says what an upstream publishes and what its clients fetch, with 
 | Kind | Page | Status | Last verified |
 |---|---|---|---|
 | `apt` | [apt.md](apt.md) | studied (B1); in use, phase 2b | 2026-12-18: L3 with apt 3.0.4 (R54); upstream read live (B1), L1 and L2 with apt itself (B3, B5), snapshots served (B7) |
-| `cargo` | [cargo.md](cargo.md) | in use, phase 2a | 2026-12-18: L3 with cargo 1.100.1 (R54); L1 and L3 (D4) |
+| `cargo` | [cargo.md](cargo.md) | in use, phases 2a and 2c (cargo part done) | 2026-12-18: L3 with cargo 1.100.1 (R54, E9); L1 and L3 (D4) |
 | `http` | [http.md](http.md) | in use, phase 1a; every kind fetches through it | 2026-12-14, L3 through cargo (D4) |
 | OpenPGP | [openpgp.md](openpgp.md) | in use: upstream signatures (check C4) and volume signatures | 2026-12-14, L1 (C4) |
 | `rustup` | [rustup.md](rustup.md) | skeleton; studied when phase 3 starts | references only, 2026-12-15 |

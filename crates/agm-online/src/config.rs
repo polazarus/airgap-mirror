@@ -31,8 +31,8 @@ pub struct HttpRepository {
 /// allows exactly one version of a crate, `lockfiles` name the operator's
 /// `Cargo.lock` files, `drop` removes crates at once, and `dev_deps`
 /// decides whether development dependencies are followed. A popularity
-/// view adds `roots`, `versions` and `exclude` (phase 2c, E5), and any
-/// view may set `budget` and `stick`.
+/// view adds `roots`, `versions` and `exclude` (E5), a full view sets
+/// `mode = "full"` (E7), and a selecting view may set `budget` and `stick`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CargoRepository {
     /// The repository id.
@@ -175,8 +175,8 @@ impl Repository {
     }
 
     /// Whether the repository is a subset of its upstream, whose data
-    /// phase comes before the full ones' (B23): an apt subset, and every
-    /// cargo repository until phase 2c brings a full one.
+    /// phase comes before the full ones' (B23): an apt subset, and a cargo
+    /// repository without `mode = "full"`.
     #[must_use]
     pub fn is_subset(&self) -> bool {
         match self {
@@ -368,8 +368,8 @@ struct HttpFields {
 
 /// The fields of a `cargo` repository (phase 2a; DESIGN §7.3, §10).
 ///
-/// The phase 2c fields are checked for before this is read, so the operator
-/// gets the phase in the message rather than an unknown-field error.
+/// The popularity and full-mode fields are taken out before this is read,
+/// so the rest is parsed strictly.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CargoFields {
@@ -487,8 +487,8 @@ fn apt_mode(id: &str, mode: Option<&str>, versions: Option<u32>) -> Result<AptMo
 }
 
 /// The `versions` of an apt repository, taken out of `table`: a positive
-/// integer, for mode `newest` (B16). Cargo's `versions`, a policy, is a
-/// phase 2c field.
+/// integer, for mode `newest` (B16). Cargo's `versions`, a policy, is
+/// parsed by [`popularity_fields`].
 fn apt_versions(id: &str, table: &mut toml::Table) -> Result<Option<u32>, String> {
     match table.remove("versions") {
         None => Ok(None),
@@ -501,21 +501,21 @@ fn apt_versions(id: &str, table: &mut toml::Table) -> Result<Option<u32>, String
     }
 }
 
-/// Refuse the phase 2c selection fields by name.
-fn refuse_phase_2c(id: &str, table: &toml::Table, what: &str) -> Result<(), String> {
-    match PHASE_2C_FIELDS
+/// Refuse the selection fields a popularity view brings by name.
+fn refuse_apt_selection(id: &str, table: &toml::Table, what: &str) -> Result<(), String> {
+    match APT_SELECTION_FIELDS
         .iter()
         .find(|field| table.contains_key(**field))
     {
         Some(field) => Err(format!(
-            "repository {id}: `{field}` comes in phase 2c; {what}"
+            "repository {id}: `{field}` is not supported for apt yet; {what}"
         )),
         None => Ok(()),
     }
 }
 
-/// The phase 2c message for an apt repository.
-const APT_2C: &str = "phase 2b mirrors suites in full or from pins";
+/// The message for an apt repository's unsupported selection field.
+const APT_SELECTION_WHAT: &str = "phase 2b mirrors suites in full or from pins";
 
 /// An apt view of `upstream`: its mode, pins and dist sets.
 fn apt_view(
@@ -564,7 +564,7 @@ fn apt_view(
 /// all of it.
 fn apt_own(id: &str, mut table: toml::Table) -> Result<(AptUpstream, AptRepository), String> {
     let versions = apt_versions(id, &mut table)?;
-    refuse_phase_2c(id, &table, APT_2C)?;
+    refuse_apt_selection(id, &table, APT_SELECTION_WHAT)?;
     let mode = match table.remove("mode") {
         None => None,
         Some(toml::Value::String(mode)) => Some(mode),
@@ -604,7 +604,7 @@ fn apt_from(
     mut table: toml::Table,
 ) -> Result<AptRepository, String> {
     let versions = apt_versions(id, &mut table)?;
-    refuse_phase_2c(id, &table, APT_2C)?;
+    refuse_apt_selection(id, &table, APT_SELECTION_WHAT)?;
     let who = format!("repository {id}");
     let fields: crate::upstream::AptViewFields = toml::Value::Table(table)
         .try_into()
@@ -655,15 +655,15 @@ pub(crate) fn is_path_word(word: &str, slash: bool) -> bool {
         })
 }
 
-/// The selection fields phase 2c brings, refused by name in an apt
-/// repository (DESIGN §11.3); a cargo one takes them since E5.
-const PHASE_2C_FIELDS: [&str; 5] = ["roots", "budget", "versions", "stick", "exclude"];
+/// The selection fields a popularity view brings, refused by name in an
+/// apt repository (DESIGN §11.3); a cargo repository takes them.
+const APT_SELECTION_FIELDS: [&str; 5] = ["roots", "budget", "versions", "stick", "exclude"];
 
 /// A `cargo` repository without `from` (phase 2a; DESIGN §7.3, §10): its
 /// own upstream, and a view of it.
 ///
-/// The phase 2c selection fields are refused by name first, so the message
-/// names the phase rather than reporting an unknown field.
+/// The popularity and full-mode fields are taken out first, so the rest is
+/// parsed strictly.
 fn cargo_own(id: &str, mut table: toml::Table) -> Result<(CargoUpstream, CargoRepository), String> {
     let popularity = popularity_fields(id, &mut table)?;
     let fields: CargoFields = toml::Value::Table(table)
@@ -756,7 +756,7 @@ fn show_popularity(cargo: &CargoRepository) -> String {
     text
 }
 
-/// The phase 2c fields of a cargo view, as parsed (E5, E7).
+/// The popularity and full-mode fields of a cargo view, as parsed (E5, E7).
 struct PopularityFields {
     view: Option<PopularityView>,
     budget: Option<u64>,
@@ -784,9 +784,10 @@ const MAX_TOP: u32 = 1_000_000;
 /// The most new snapshots `stick` may count.
 const MAX_STICK: u32 = 10_000;
 
-/// Take the phase 2c fields out of a cargo view's `table` and check them
-/// (DESIGN §6, §10; E5): `roots`, `versions`, `exclude`, `budget` and
-/// `stick`. `versions` and `exclude` act on roots, so they need `roots`.
+/// Take the popularity and full-mode fields out of a cargo view's `table`
+/// and check them (DESIGN §6, §10; E5, E7): `mode`, `roots`, `versions`,
+/// `exclude`, `budget` and `stick`. `versions` and `exclude` act on roots,
+/// so they need `roots`.
 fn popularity_fields(id: &str, table: &mut toml::Table) -> Result<PopularityFields, String> {
     let full = match table.remove("mode") {
         None => false,
@@ -1629,7 +1630,7 @@ retention = "180d"
 "#;
 
     /// A cargo repository as phase 2a accepts it (DESIGN §10, without the
-    /// phase 2c selection fields).
+    /// popularity fields).
     const CARGO: &str = r#"
 [repository.crates-top5000]
 kind      = "cargo"
@@ -2115,7 +2116,7 @@ base_url  = "https://static.crates.io"
             (
                 "mode = \"full\"",
                 "mode = \"full\"\nbudget = \"1GiB\"",
-                "phase 2c",
+                "not supported",
             ),
             (
                 "mode = \"full\"",
@@ -2235,7 +2236,7 @@ base_url  = "https://static.crates.io"
 
     /// The apt part of DESIGN §10's example, as written there: every
     /// `[upstream.*]`, and every repository with `from` less its `roots`
-    /// line (phase 2c).
+    /// line (not supported for apt).
     fn design_example() -> String {
         let design = include_str!("../../../DESIGN.md");
         let start = design.find("## 10. Configuration").expect("§10");
@@ -2389,7 +2390,7 @@ base_url  = "https://static.crates.io"
             (
                 "from     = \"vscode\"",
                 "from = \"ubuntu\"\nreleases = [\"noble\"]\nbudget = \"1GiB\"",
-                "phase 2c",
+                "not supported",
             ),
         ] {
             assert_eq!(base.matches(from).count().min(1), 1, "{from}");

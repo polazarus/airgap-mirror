@@ -60,9 +60,9 @@ pub(crate) fn plan_upstreams(
 }
 
 /// `agm plan --dry-run` and `--explain`: the planner's report of each
-/// view, or why `package` is in or out of each, for the plan that makes a
-/// new snapshot; nothing is recorded (DESIGN §6). A view whose kind has no
-/// planner says so.
+/// view, or why `package` is in or out of each, for the next plan, saying
+/// whether it is unchanged or a new snapshot; nothing is recorded (DESIGN
+/// §6). A view whose kind has no planner says so.
 ///
 /// # Errors
 /// As [`plan`].

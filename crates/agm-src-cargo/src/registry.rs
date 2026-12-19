@@ -13,8 +13,9 @@
 //! larger than a real build's. Development dependencies are followed only
 //! when the repository says `dev_deps`.
 //!
-//! The sparse index gives no sizes, so every version's `size` is zero; the
-//! size budget is phase 2c and does not use it yet.
+//! The sparse index gives no sizes, so every version's `size` is zero here;
+//! a popularity or full view fills the sizes in from the popularity list
+//! (E6, E7).
 
 use agm_plan::{Cargo, Dep, Ecosystem, PkgVer, PkgVersionInfo, Registry};
 

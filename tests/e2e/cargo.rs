@@ -201,6 +201,31 @@ fn a_cargo_sync_leaves_out_what_a_yanked_dependency_breaks() {
     assert_eq!((report.index_files, report.selected), (3, 2), "{report:?}");
     let selection = selection.unwrap();
     assert!(!selection.contains("big"), "{selection}");
+    // The report and the explanations include the lockfile entries, which
+    // the planner itself never sees (decision 30).
+    let online = Online::open(&dir.join("lock")).unwrap();
+    let dry_run = |package: Option<&str>| {
+        agm_online::release::dry_run(&online, package)
+            .unwrap()
+            .join("\n")
+    };
+    assert_eq!(
+        dry_run(None),
+        "crates-io:\n  next plan: a new snapshot\n  selected: 2 versions, 0 bytes"
+    );
+    assert_eq!(
+        dry_run(Some("a")),
+        "crates-io:\n  next plan: a new snapshot\n  a 1.0.0 (age 0, 0 bytes) - locked"
+    );
+    agm_online::release::plan(&online, "2026-12-08T19:47:50Z").unwrap();
+    assert_eq!(
+        dry_run(None),
+        "crates-io:\n  next plan: unchanged, nothing ages\n  selected: 2 versions, 0 bytes"
+    );
+    assert_eq!(
+        dry_run(Some("a")),
+        "crates-io:\n  next plan: unchanged, nothing ages\n  a 1.0.0 (age 0, 0 bytes) - locked"
+    );
 
     // B19: both as views of one upstream, synced together. The lockfile
     // view's index files and crates are the pin view's, so nothing is asked

@@ -39,22 +39,33 @@ fn pinned_versions<E: Ecosystem>(input: &PlanInput<E>) -> BTreeSet<PkgVer<E>> {
     pinned
 }
 
-/// The closure of every root, ordered by root name.
+/// The closure of every root the plan took, ordered by root name.
 ///
-/// A root that cannot be resolved, or whose closure is incomplete, is
-/// skipped: it cannot contain a selected version by construction.
+/// A root's closure covers every version its policy keeps (DESIGN §6.1),
+/// as the planner's own budget loop uses it. A root that was cut, cannot
+/// be resolved or whose closure is incomplete is skipped: its versions in
+/// the outcome were kept by stickiness, not by the root.
 #[must_use]
-fn root_closures<E: Ecosystem>(input: &PlanInput<E>) -> Vec<(String, BTreeSet<PkgVer<E>>)> {
+fn root_closures<E: Ecosystem>(
+    input: &PlanInput<E>,
+    outcome: &PlanOutcome<E>,
+) -> Vec<(String, BTreeSet<PkgVer<E>>)> {
     let mut roots: Vec<(String, BTreeSet<PkgVer<E>>)> = Vec::new();
     let mut graph = Graph::new(input);
     for root in &input.roots {
-        let Some(seed) = input.registry.resolve_dep_skipping(&root.dep, &input.drop) else {
+        if outcome.cut.iter().any(|cut| cut.name == root.dep.name) {
+            continue;
+        }
+        let Some(closure) = graph.root_closure(root) else {
             continue;
         };
-        let Some(closure) = graph.closure_of(&seed) else {
-            continue;
-        };
-        roots.push((root.dep.name.clone(), closure));
+        roots.push((
+            root.dep.name.clone(),
+            closure
+                .into_iter()
+                .map(|id| graph.ver(id).clone())
+                .collect(),
+        ));
     }
     roots.sort_by(|left, right| left.0.cmp(&right.0));
     roots
@@ -75,11 +86,15 @@ fn dropped_versions<E: Ecosystem>(input: &PlanInput<E>, package: &str) -> BTreeS
 #[must_use]
 fn why_selected<E: Ecosystem>(
     pinned: &BTreeSet<PkgVer<E>>,
+    locked: &BTreeSet<PkgVer<E>>,
     roots: &[(String, BTreeSet<PkgVer<E>>)],
     selected: &PkgVer<E>,
 ) -> String {
     if pinned.contains(selected) {
         return "pinned".to_owned();
+    }
+    if locked.contains(selected) {
+        return "locked".to_owned();
     }
     for (name, closure) in roots {
         if closure.contains(selected) {
@@ -95,18 +110,33 @@ fn why_selected<E: Ecosystem>(
 /// selected.
 ///
 /// A selected version is `pinned` when it is in the closure of a mandatory
-/// entry, `root <name>` for the first root by name whose closure contains
-/// it, and `sticky` otherwise. An unselected package lists its dropped
-/// versions, its cut roots, its unresolved entries and its conflicts, each
-/// in that order and sorted within a category.
+/// entry, `locked` when the caller names it as a lockfile entry (see
+/// [`explain_with_locked`]), `root <name>` for the first root by name the
+/// plan took whose closure contains it, and `sticky` otherwise. An
+/// unselected package lists its dropped versions, its cut roots, its
+/// unresolved entries and its conflicts, each in that order and sorted
+/// within a category.
 #[must_use]
 pub fn explain<E: Ecosystem>(
     input: &PlanInput<E>,
     outcome: &PlanOutcome<E>,
     package: &str,
 ) -> String {
+    explain_with_locked(input, outcome, &BTreeSet::new(), package)
+}
+
+/// [`explain`] for a view whose lockfile entries are taken exactly, outside
+/// the planner (decision 30): a version in `locked` says `locked` rather
+/// than `root <name>` or `sticky`.
+#[must_use]
+pub fn explain_with_locked<E: Ecosystem>(
+    input: &PlanInput<E>,
+    outcome: &PlanOutcome<E>,
+    locked: &BTreeSet<PkgVer<E>>,
+    package: &str,
+) -> String {
     let pinned = pinned_versions(input);
-    let roots = root_closures(input);
+    let roots = root_closures(input, outcome);
     let mut selected: Vec<(&PkgVer<E>, u32)> = outcome
         .selected
         .iter()
@@ -146,7 +176,7 @@ pub fn explain<E: Ecosystem>(
             let name = &version.name;
             let text = version.version_text();
             let size = size_of(input, version);
-            let why = why_selected(&pinned, &roots, version);
+            let why = why_selected(&pinned, locked, &roots, version);
             lines.push(format!("{name} {text} (age {age}, {size} bytes) - {why}"));
         }
     }
@@ -292,6 +322,86 @@ mod tests {
         assert_eq!(
             explain(&input, &outcome, "app"),
             "app 1.0.0 (age 0, 10 bytes) - root app\n"
+        );
+    }
+
+    #[test]
+    fn explain_marks_every_version_a_root_policy_keeps() {
+        let mut registry = Registry::new();
+        registry.insert(entry(pkg("app", "1.0.0"), vec![dep("lib", "^1")], 10));
+        registry.insert(entry(pkg("app", "1.1.0"), vec![dep("lib", "^2")], 11));
+        registry.insert(entry(pkg("lib", "1.0.0"), vec![], 5));
+        registry.insert(entry(pkg("lib", "2.0.0"), vec![], 6));
+        let input = PlanInput {
+            registry,
+            roots: vec![Root {
+                dep: dep("app", "*"),
+                policy: crate::VersionPolicy::LatestN(2),
+                score: 100,
+            }],
+            mandatory: vec![],
+            previous: vec![],
+            drop: vec![],
+            config: PlanConfig::default(),
+            new_snapshot: false,
+        };
+        let outcome = plan(&input);
+        assert_eq!(
+            explain(&input, &outcome, "app"),
+            "app 1.0.0 (age 0, 10 bytes) - root app\n\
+             app 1.1.0 (age 0, 11 bytes) - root app\n"
+        );
+        assert_eq!(
+            explain(&input, &outcome, "lib"),
+            "lib 1.0.0 (age 0, 5 bytes) - root app\n\
+             lib 2.0.0 (age 0, 6 bytes) - root app\n"
+        );
+    }
+
+    #[test]
+    fn explain_does_not_attribute_a_sticky_version_to_a_cut_root() {
+        let mut registry = Registry::new();
+        registry.insert(entry(pkg("app", "1.0.0"), vec![], 10));
+        registry.insert(entry(pkg("app", "2.0.0"), vec![], 10));
+        let input = PlanInput {
+            registry,
+            roots: vec![Root {
+                dep: dep("app", "*"),
+                policy: crate::VersionPolicy::LatestPerMajor { max: Some(2) },
+                score: 100,
+            }],
+            mandatory: vec![],
+            previous: vec![PrevVer {
+                ver: pkg("app", "1.0.0"),
+                age: 3,
+            }],
+            drop: vec![],
+            config: PlanConfig {
+                stick: DEFAULT_STICK,
+                budget: Some(10),
+            },
+            new_snapshot: false,
+        };
+        let outcome = plan(&input);
+        assert_eq!(
+            explain(&input, &outcome, "app"),
+            "app 1.0.0 (age 3, 10 bytes) - sticky\n"
+        );
+    }
+
+    #[test]
+    fn explain_labels_lockfile_entries_as_locked() {
+        let input = sample();
+        let mut outcome = plan(&input);
+        let locked = pkg("extra", "1.0.0");
+        let mut registry = input.registry;
+        registry.insert(entry(locked.clone(), vec![], 4));
+        let input = PlanInput { registry, ..input };
+        outcome.selected.insert(locked.clone(), 0);
+        let locked: BTreeSet<PkgVer> = [locked].into();
+        assert_eq!(
+            explain_with_locked(&input, &outcome, &locked, "extra"),
+            "extra 1.0.0 (age 0, 4 bytes) - locked\n"
         );
     }
 

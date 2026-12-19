@@ -3,8 +3,9 @@
 //! The planner is a pure function of its inputs: the registry of upstream
 //! metadata, the roots ranked by popularity, the mandatory entries (pins,
 //! lockfile entries, this run's requests), the previous snapshot, the
-//! configured drops and the reference time. The only time input is the
-//! declared reference time.
+//! configured drops and whether this run makes a new snapshot. It reads no
+//! clock: aging follows from the previous ages and `new_snapshot`
+//! (DESIGN §6.3, decision 40).
 //!
 //! Version syntax belongs to the ecosystem, not to the planner: an
 //! [`Ecosystem`] supplies version and requirement parsing, matching and
@@ -275,7 +276,7 @@ impl<E: Ecosystem> Registry<E> {
     }
 
     /// Keep only the versions of `dep.name` that match `dep.req`
-    /// (DESIGN §7.3: a `hold` allows one version of a package).
+    /// (DESIGN §10: a `hold` allows only versions matching the requirement).
     ///
     /// Returns whether any version is left, so a caller can report a hold
     /// that matches nothing. Yanked versions stay; resolution skips them on
