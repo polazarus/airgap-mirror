@@ -79,7 +79,8 @@ Not studied: the MVP serves real bare repositories through git's own backend (de
 ## 6. Checking against the real thing
 
 - **L1:** small repositories built by the tests with fixed names and dates, so their ids are constant; a recorded pointer file and batch answers. No network.
-- **L3 (by hand):** one small GitHub and one GitLab repository synced, carried, cloned, fetched and, with LFS, pulled against `agm serve`. `github.com/BurntSushi/memchr` (12.6 MB) suits. `github.com/Apress/repo-with-large-file-storage` has one pointer, to a 208 MB object: too big, so the LFS check needs another repository.
+- **L2:** `tests/e2e/git.rs`, real git and cargo against `agm serve`: seeds, increments, force-pushes, lost bundles, protocols v0 and v2, a git dependency and its update. No network.
+- **L3 (by hand):** `scripts/refcheck-git.sh` (G6): one small GitHub and one GitLab repository synced, carried, listed against upstream, cloned and fetched from `agm serve`, and a cargo git dependency built. LFS is for G8. `github.com/Apress/repo-with-large-file-storage` has one pointer, to a 208 MB object: too big, so the LFS check needs another repository.
 
 ## 7. Watch
 
@@ -89,10 +90,11 @@ Not studied: the MVP serves real bare repositories through git's own backend (de
 
 The study's questions are decided: branches and tags only (56), reproducible bundles that are kept (57), clone and fetch before D5, the rest after (58).
 
-Not measured: request bodies sent chunked, and clones while a root is activated (G6).
+A clone is never served during an activation, since only one process opens the store. A client that read the refs before an import still gets them after it (tested, G6): the fallback root keeps them. Request bodies go to git without a length, whether the client sent one or a chunked body.
 
 ## 9. Verification log
 
+- 2026-12-19, L3 (G6, scripts/refcheck-git.sh): github.com/SergioBenitez/version_check and gitlab.com/gitlab-org/release-cli synced (1997584 bytes of bare repositories), carried and served; git 2.47.3 listed the same 54 branches and tags as upstream, cloned both, shallow too, with a clean fsck, and fetched their first commits by id; a push is 403 and an unmirrored repository 404; cargo 1.100.1 built a git dependency at d77ef9f27cc3.
 - 2026-12-19, G5: `BurntSushi/memchr` and `ripgrep` synced, carried and served by the real binary: one clone of ripgrep in 0.7 s, 24 at once in 6.8 s with none failing and 16 MiB of memory in `agm serve` itself; 12 clones and 12 raw requests killed halfway left no git process.
 - 2026-12-19, G4: `tests/e2e/git.rs` runs sync, plan, export, sign and import with the system's git 2.47.3 on both sides.
 - 2026-12-19, G3: sync, plan, seed export, `verify --online` and `gc --online` of `github.com/BurntSushi/memchr` and `github.com/rust-lang/.github` with the real binary; two exports were byte-identical, the first in 4.6 s and the second in 0.3 s, without packing. The packing costs of §5.

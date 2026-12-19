@@ -92,15 +92,28 @@ impl Setup {
 
     /// Point `name` at a new commit on `parents`, whose file is its own.
     fn commit(&self, repo: &str, name: &str, text: &str, parents: &[&str]) -> String {
+        self.commit_files(repo, name, &[("file", text)], parents)
+    }
+
+    /// Point `name` at a new commit on `parents` of these files.
+    fn commit_files(
+        &self,
+        repo: &str,
+        name: &str,
+        files: &[(&str, &str)],
+        parents: &[&str],
+    ) -> String {
         let up = self.up(repo);
-        let file = self.dir.join("blob");
-        fs::write(&file, text).unwrap();
-        let blob = git(&up, &["hash-object", "-w", file.to_str().unwrap()]).unwrap();
-        let index = format!("100644,{blob},file");
         let _ = fs::remove_file(up.join("index"));
-        git(&up, &["update-index", "--add", "--cacheinfo", &index]).unwrap();
+        for (path, text) in files {
+            let file = self.dir.join("blob");
+            fs::write(&file, text).unwrap();
+            let blob = git(&up, &["hash-object", "-w", file.to_str().unwrap()]).unwrap();
+            let entry = format!("100644,{blob},{path}");
+            git(&up, &["update-index", "--add", "--cacheinfo", &entry]).unwrap();
+        }
         let tree = git(&up, &["write-tree"]).unwrap();
-        let mut args = vec!["commit-tree", &tree, "-m", text];
+        let mut args = vec!["commit-tree", &tree, "-m", "a commit"];
         for parent in parents {
             args.extend(["-p", parent]);
         }
@@ -595,4 +608,110 @@ fn a_site_refuses_pushes_and_what_is_not_mirrored() {
         &bad,
     ]);
     assert!(junk.starts_with("HTTP/2 200"), "{junk}");
+}
+
+/// A client that read the refs before an import asks for them after it: the
+/// force-pushed tip is still there, as the fallback root names it.
+#[test]
+fn a_fetch_that_spans_an_import_gets_the_refs_it_read() {
+    let mut setup = Setup::new("span");
+    let site = setup.site("site");
+    let old = setup.commit(ONE, MAIN, "old", &[]);
+    site.apply(&setup.release());
+    let client = Client::new(&setup, &site, "client");
+    let listed = client.git(&["ls-remote", &client.url(ONE), MAIN]).unwrap();
+    assert!(listed.starts_with(&old));
+    drop(client);
+
+    let new = setup.commit(ONE, MAIN, "new", &[]);
+    site.apply(&setup.release());
+    let client = Client::new(&setup, &site, "client");
+    client.git(&["init", "-q", "late"]).unwrap();
+    for version in ["0", "2"] {
+        let protocol = format!("protocol.version={version}");
+        let url = client.url(ONE);
+        for id in [&old, &new] {
+            client
+                .git(&["-C", "late", "-c", &protocol, "fetch", "-q", &url, id])
+                .unwrap();
+        }
+    }
+}
+
+/// Real cargo takes a git dependency from a site, then its update.
+#[test]
+fn cargo_builds_a_git_dependency_from_a_site() {
+    let Some(cargo) = std::env::var_os("CARGO") else {
+        interop_skipped("cargo is not at hand ($CARGO is unset): the git dependency is skipped");
+        return;
+    };
+    let mut setup = Setup::new("cargo");
+    let manifest = "[package]\nname = \"one\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let library = |n: u32| format!("pub fn n() -> u32 {{ {n} }}\n");
+    let release = |setup: &mut Setup, site: &Site, n: u32, parents: &[&str]| {
+        let files = [("Cargo.toml", manifest), ("src/lib.rs", &library(n))];
+        let id = setup.commit_files(ONE, MAIN, &files, parents);
+        site.apply(&setup.release());
+        id
+    };
+    let site = setup.site("site");
+    let first = release(&mut setup, &site, 1, &[]);
+
+    let work = setup.dir.join("work");
+    fs::create_dir_all(work.join("src")).unwrap();
+    fs::write(
+        work.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [dependencies]\none = {{ git = \"https://{ONE}\", branch = \"main\" }}\n\n[workspace]\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        work.join("src/main.rs"),
+        "fn main() { println!(\"{}\", one::n()) }\n",
+    )
+    .unwrap();
+    let home = setup.dir.join("cargo-home");
+    fs::create_dir_all(&home).unwrap();
+    let run = |args: &[&str]| {
+        let (address, _, _runtime) = super::setup::serve_site(&site.path);
+        let proxy = super::serving::connect_proxy(address);
+        fs::write(
+            home.join("config.toml"),
+            format!(
+                "[http]\nproxy = \"http://{proxy}\"\ncainfo = {:?}\n",
+                site.path.join(agm_site::site::CA_DIR).join("ca.pem")
+            ),
+        )
+        .unwrap();
+        let mut command = Command::new(&cargo);
+        command
+            .args(args)
+            .current_dir(&work)
+            .env("CARGO_HOME", &home);
+        for name in [
+            "CARGO_NET_OFFLINE",
+            "CARGO_HTTP_PROXY",
+            "CARGO_TARGET_DIR",
+            "RUSTFLAGS",
+        ] {
+            command.env_remove(name);
+        }
+        for name in ["https_proxy", "http_proxy", "all_proxy"] {
+            command.env_remove(name).env_remove(name.to_uppercase());
+        }
+        let output = command.output().unwrap();
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{args:?}: {error}");
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    assert_eq!(run(&["run", "-q"]), "1");
+    let locked = || fs::read_to_string(work.join("Cargo.lock")).unwrap();
+    assert!(locked().contains(&first));
+    let second = release(&mut setup, &site, 2, &[&first]);
+    assert_eq!(run(&["run", "-q", "--locked"]), "1", "the lock holds");
+    run(&["update", "-q"]);
+    assert_eq!(run(&["run", "-q"]), "2");
+    assert!(locked().contains(&second));
 }
