@@ -317,6 +317,7 @@ pub(super) fn serve_and_fetch(site_b: &Path) {
             range_from: 0,
             if_range: None,
             github: None,
+            lfs: None,
         };
         client
             .block_on(fetch(client.fetcher(), &spec, &mut body))
@@ -334,6 +335,7 @@ pub(super) fn serve_and_fetch(site_b: &Path) {
         range_from: 1000,
         if_range: None,
         github: None,
+        lfs: None,
     };
     let mut body = held.to_vec();
     let resumed = client
@@ -358,6 +360,7 @@ pub(super) fn serve_and_fetch(site_b: &Path) {
         range_from: 0,
         if_range: None,
         github: None,
+        lfs: None,
     };
     let error = client
         .block_on(fetch(client.fetcher(), &spec, &mut Vec::new()))

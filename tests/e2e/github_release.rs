@@ -281,6 +281,7 @@ fn real_client_rejects_api_redirects_but_follows_asset_redirects() {
             token,
             api_version: "2022-11-28".to_string(),
         }),
+        lfs: None,
     };
 
     for token in [None, Some("test-secret-token".to_string())] {

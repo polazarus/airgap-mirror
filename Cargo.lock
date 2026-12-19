@@ -176,6 +176,8 @@ dependencies = [
  "hyper-util",
  "jiff",
  "rustls",
+ "serde",
+ "serde_json",
  "tokio",
  "tokio-rustls",
 ]
@@ -252,6 +254,8 @@ name = "agm-src-git"
 version = "0.1.0"
 dependencies = [
  "agm-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -316,6 +320,7 @@ dependencies = [
  "agm-site",
  "agm-src-apt",
  "agm-src-cargo",
+ "agm-src-git",
  "agm-src-http",
  "agm-src-rustup",
  "agm-testutil",

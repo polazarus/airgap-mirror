@@ -86,6 +86,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 tar = { version = "0.4", default-features = false }
 agm-plan = { path = "crates/agm-plan" }
 agm-src-cargo = { path = "crates/agm-src-cargo" }
+agm-src-git = { path = "crates/agm-src-git" }
 agm-src-rustup = { path = "crates/agm-src-rustup", features = ["testing"] }
 agm-testutil = { path = "crates/agm-testutil" }
 # B10: the shrunk suite's archive key, which apt's `sqv` verifies.

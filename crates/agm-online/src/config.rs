@@ -8,6 +8,7 @@ use agm_plan::{Cargo, DEFAULT_STICK, DEFAULT_TOP, Dep, VersionPolicy};
 use serde::Deserialize;
 
 use crate::Error;
+use crate::git_lfs::LfsPolicy;
 use crate::upstream::{AptUpstream, CargoUpstream, Upstream};
 
 /// The online directory when `--online` is not given.
@@ -34,6 +35,25 @@ pub struct GitRepository {
     /// The repos, sorted and distinct: `<host>/<path>`, without scheme and
     /// without `.git`.
     pub repos: Vec<String>,
+    /// Which Git LFS objects are mirrored with them.
+    pub lfs: LfsPolicies,
+}
+
+/// The `lfs` of a `git` repository (G8).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LfsPolicies {
+    /// For the repos not named below.
+    pub default: LfsPolicy,
+    /// For these repos, by the name in `repos`.
+    pub repos: BTreeMap<String, LfsPolicy>,
+}
+
+impl LfsPolicies {
+    /// The policy of `repo`.
+    #[must_use]
+    pub fn of(&self, repo: &str) -> LfsPolicy {
+        self.repos.get(repo).copied().unwrap_or(self.default)
+    }
 }
 
 /// One independent `[repository.<id>]` of kind `rustup` (F3).
@@ -548,6 +568,22 @@ struct GitFields {
     )]
     kind: String,
     repos: Vec<String>,
+    #[serde(default)]
+    lfs: LfsField,
+}
+
+/// `lfs = "tags"`, or `lfs = { default = "tips", "<repo>" = "all" }`.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LfsField {
+    One(LfsPolicy),
+    Each(BTreeMap<String, LfsPolicy>),
+}
+
+impl Default for LfsField {
+    fn default() -> Self {
+        Self::One(LfsPolicy::default())
+    }
 }
 
 /// The most repos one `git` repository groups.
@@ -1611,9 +1647,28 @@ fn git(id: &str, table: toml::Table) -> Result<GitRepository, String> {
     }
     let mut repos = fields.repos;
     repos.sort();
+    let lfs = match fields.lfs {
+        LfsField::One(default) => LfsPolicies {
+            default,
+            repos: BTreeMap::new(),
+        },
+        LfsField::Each(mut each) => {
+            let default = each.remove("default").unwrap_or_default();
+            if let Some(repo) = each.keys().find(|repo| !repos.contains(repo)) {
+                return Err(format!(
+                    "repository {id}: `lfs` names {repo:?}, which is not in `repos`"
+                ));
+            }
+            LfsPolicies {
+                default,
+                repos: each,
+            }
+        }
+    };
     Ok(GitRepository {
         id: id.to_string(),
         repos,
+        lfs,
     })
 }
 
@@ -2038,7 +2093,7 @@ impl Config {
                         git.repos.len()
                     );
                     for repo in &git.repos {
-                        let _ = writeln!(text, "  {repo}");
+                        let _ = writeln!(text, "  {repo} (lfs: {})", git.lfs.of(repo).as_str());
                     }
                 }
                 Repository::Apt(apt) => {

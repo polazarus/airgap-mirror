@@ -35,9 +35,29 @@ impl fmt::Debug for GithubRequest {
     }
 }
 
+/// What an LFS server wants of a request (G8): a body, and headers it gave
+/// for this URL alone.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct LfsRequest {
+    /// The JSON to `POST`, a redirect included; `None` for a `GET`.
+    pub body: Option<Vec<u8>>,
+    /// Headers for the first request only, never a redirect's target: they
+    /// may be credentials.
+    pub headers: Vec<(String, String)>,
+}
+
+impl fmt::Debug for LfsRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LfsRequest")
+            .field("body", &self.body.as_deref().map(String::from_utf8_lossy))
+            .field("headers", &format!("<{} redacted>", self.headers.len()))
+            .finish()
+    }
+}
+
 /// One request: a URL, conditional validators, an expected SHA-256 and the
 /// offset at which a partial body starts.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FetchSpec {
     /// The URL to fetch.
     pub url: String,
@@ -57,6 +77,8 @@ pub struct FetchSpec {
     pub if_range: Option<String>,
     /// GitHub API headers, absent for every non-API request.
     pub github: Option<GithubRequest>,
+    /// What an LFS server asks for, absent for every other request.
+    pub lfs: Option<LfsRequest>,
 }
 
 /// The status and headers of one response.
@@ -402,6 +424,7 @@ mod tests {
             range_from,
             if_range: None,
             github: None,
+            lfs: None,
         }
     }
 

@@ -30,7 +30,7 @@ All measured on 2026-12-19.
 
 **`raw.githubusercontent.com/<o>/<r>/<ref>/<path>`:** `<ref>` can be a branch (also one with a `/`, `ag/ai-policy`), a tag, `refs/heads/<branch>`, `HEAD`, a full commit id or a short one. A file is `200`, `text/plain; charset=utf-8`, `cache-control: max-age=300`, with a 64-hex `ETag`; a directory is `404`. GitLab's form is `/<path>/-/raw/<ref>/<file>`.
 
-**LFS:** `POST <repo>.git/info/lfs/objects/batch` works with no account on both. An unknown object is a per-object `404` inside a `200`. GitHub's `href` is a signed URL on `github-cloud.githubusercontent.com`, valid one hour (`expires_in` 3600), whose query names a key and an actor: never log or store it, as for release assets. The downloads count against the bandwidth quota of the repository's owner.
+**LFS:** `POST <repo>.git/info/lfs/objects/batch` works with no account on both. An unknown object is a per-object `404` inside a `200`. GitHub's `href` is a signed URL on `github-cloud.githubusercontent.com`, valid one hour (`expires_in` 3600), whose query names a key and an actor: never log or store it, as for release assets. GitLab's is `https://gitlab.com/<repo>.git/gitlab-lfs/objects/<oid>`, unsigned. GitHub answers as `application/json`, GitLab as `application/vnd.git-lfs+json`; a repository GitHub does not show is `401`, and an empty list of objects `422` (2026-12-19). The downloads count against the bandwidth quota of the repository's owner.
 
 ## 3. What clients fetch
 
@@ -75,12 +75,14 @@ Not studied: the MVP serves real bare repositories through git's own backend (de
 - **Isolation:** git runs with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_TERMINAL_PROMPT=0` and no hooks, so that no setting of the host changes what it writes.
 - **Checks:** `git fsck --strict` passed on memchr, tokio and the LFS sample (0.8 s, 2.3 s, 0.03 s). Old histories elsewhere may fail it, so the check that decides is connectivity (protocol §3.4).
 - **Finding LFS pointers:** list the blobs under 1 KiB, then read those. Listing memchr's took 0.03 s.
+- **A pointer may have no object, or no filter** (2026-12-19): `gitlab.com/gitlab-org/gitlab-test` has an `.iso` pointer whose object GitLab answers `404` for, and which no `.gitattributes` line names, so `git lfs pull` never asks for it. A missing object is a note, not a failure.
+- **`.lfsconfig` is the client's too:** its `lfs.fetchexclude` makes `git lfs pull` skip files (`seeraven/lfs-example`), which `agm` mirrors all the same; its `lfs.url` sends clients to another server, which `agm` does not mirror yet (G11).
 
 ## 6. Checking against the real thing
 
 - **L1:** small repositories built by the tests with fixed names and dates, so their ids are constant; a recorded pointer file and batch answers. No network.
-- **L2:** `tests/e2e/git.rs`, real git and cargo against `agm serve`: seeds, increments, force-pushes, lost bundles, protocols v0 and v2, a git dependency and its update. No network.
-- **L3 (by hand):** `scripts/refcheck-git.sh` (G6): one small GitHub and one GitLab repository synced, carried, listed against upstream, cloned and fetched from `agm serve`, and a cargo git dependency built. LFS is for G8. `github.com/Apress/repo-with-large-file-storage` has one pointer, to a 208 MB object: too big, so the LFS check needs another repository.
+- **L2:** `tests/e2e/git.rs`, real git and cargo against `agm serve`: seeds, increments, force-pushes, lost bundles, protocols v0 and v2, a git dependency and its update, and `git lfs pull` with a hole and an object that is not mirrored. No network.
+- **L3 (by hand):** `scripts/refcheck-git.sh` (G6): one small GitHub and one GitLab repository synced, carried, listed against upstream, cloned and fetched from `agm serve`, and a cargo git dependency built. With LFS (G8), `github.com/seeraven/lfs-example` is pulled with the real `git-lfs`, and every object of `gitlab.com/gitlab-org/gitlab-test` that upstream has is fetched; no signed URL may be left in any store.
 
 ## 7. Watch
 
@@ -94,6 +96,7 @@ A clone is never served during an activation, since only one process opens the s
 
 ## 9. Verification log
 
+- 2026-12-19, L3 (G8, scripts/refcheck-git.sh): git-lfs 3.6.1 pulled the 4 LFS files of github.com/seeraven/lfs-example from `agm serve` with a clean `git lfs fsck`, and fetched the 9 objects of gitlab.com/gitlab-org/gitlab-test that upstream has; the checks of G6 and G7 passed again.
 - 2026-12-19, L3 (G7, scripts/refcheck-git.sh): the same two repositories behind nginx 1.26.3 over the static tree: the same 54 branches and tags, the same clones with a clean fsck, and the same cargo build with `net.git-fetch-with-cli`.
 - 2026-12-19, "dumb" HTTP measured (G7) with git 2.47.3 and cargo 1.100.1 against a plain file server: clone, `--single-branch`, `-b <tag>`, `--filter` (ignored), submodules and a fetch by id work; `--depth` is refused (`dumb http transport does not support shallow capabilities`); cargo fails with `invalid content-type` (libgit2) unless `net.git-fetch-with-cli` is set. git asks for each object loose before it looks in the packs: a few `404`s a clone, which `agm wishlist --from-log` leaves out.
 - 2026-12-19, L3 (G6, scripts/refcheck-git.sh): github.com/SergioBenitez/version_check and gitlab.com/gitlab-org/release-cli synced (1997584 bytes of bare repositories), carried and served; git 2.47.3 listed the same 54 branches and tags as upstream, cloned both, shallow too, with a clean fsck, and fetched their first commits by id; a push is 403 and an unmirrored repository 404; cargo 1.100.1 built a git dependency at d77ef9f27cc3.

@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use agm_core::store::Hash;
 use agm_fetch::Engine;
-use agm_src_http::{BoxBody, FetchError, FetchSpec, Fetcher, Headers, IndexEntry, fetch_resumable};
+use agm_src_http::{
+    BoxBody, FetchError, FetchSpec, Fetcher, Headers, IndexEntry, LfsRequest, fetch_resumable,
+};
 
 use crate::dir::Online;
 use crate::error::{Error, FetchFailure};
@@ -318,6 +320,7 @@ impl Fetch<'_> {
             previous: previous.cloned(),
             expected: None,
             expected_size: None,
+            signed: None,
         };
         self.urls(std::slice::from_ref(&job))
             .await
@@ -398,7 +401,11 @@ impl<F: Fetcher> Fetching for Session<'_, F> {
             jobs,
             self.online.config.fetch_concurrency,
             |job| agm_fetch::host_of(&job.url),
-            |job| fetch_url(self.online, self.engine.fetcher(), &self.writer, job),
+            |job| {
+                // A server that signs its URLs may be anyone's.
+                let limit = job.signed.as_ref().and(job.expected_size);
+                fetch_url_limited(self.online, self.engine.fetcher(), &self.writer, job, limit)
+            },
         ))
     }
 
@@ -416,6 +423,7 @@ impl<F: Fetcher> Fetching for Session<'_, F> {
                 previous: previous.cloned(),
                 expected,
                 expected_size,
+                signed: None,
             };
             fetch_url_limited(
                 self.online,
@@ -474,6 +482,27 @@ pub(crate) struct UrlJob {
     pub expected: Option<Hash>,
     /// The byte length its complete body must have, when published.
     pub expected_size: Option<u64>,
+    /// Set when the URL may hold a credential (G8).
+    pub signed: Option<SignedUrl>,
+}
+
+/// What stands for a URL that is used once, and neither logged nor stored.
+pub(crate) struct SignedUrl {
+    /// The name of the file in messages, partial files and results: the
+    /// same at each sync, so a download is resumed under another URL.
+    pub name: String,
+    /// The headers to send with the first request.
+    pub headers: Vec<(String, String)>,
+}
+
+impl SignedUrl {
+    /// What the request for it needs.
+    fn request(&self) -> LfsRequest {
+        LfsRequest {
+            body: None,
+            headers: self.headers.clone(),
+        }
+    }
 }
 
 /// A failure of `url` that no response caused.
@@ -493,20 +522,12 @@ pub(crate) fn not_fetched(url: &str, message: &str) -> FetchFailure {
 /// ignores ranges, the download starts over at once. The body is hashed as
 /// it streams in; the store write goes through `writer`.
 ///
+/// A body above `max_size` is refused while it streams, rather than after an
+/// unbounded response has reached the disk.
+///
 /// # Errors
 /// As [`UrlResult`]: an [`Error::Fetch`] has the HTTP status when a response
 /// had one, and none for a body that does not hash to the job's `expected`.
-async fn fetch_url<'w>(
-    online: &'w Online,
-    fetcher: &impl Fetcher,
-    writer: &Writer<'w>,
-    job: &UrlJob,
-) -> UrlResult {
-    fetch_url_limited(online, fetcher, writer, job, None).await
-}
-
-/// [`fetch_url`], additionally refusing a body above `max_size` while it
-/// streams rather than after an unbounded response has reached the disk.
 async fn fetch_url_limited<'w>(
     online: &'w Online,
     fetcher: &impl Fetcher,
@@ -514,7 +535,11 @@ async fn fetch_url_limited<'w>(
     job: &UrlJob,
     max_size: Option<u64>,
 ) -> UrlResult {
-    let (url, expected, expected_size) = (job.url.as_str(), job.expected, job.expected_size);
+    let url = job
+        .signed
+        .as_ref()
+        .map_or(job.url.as_str(), |signed| signed.name.as_str());
+    let (expected, expected_size) = (job.expected, job.expected_size);
     let failure = |status: Option<u16>, message: String| {
         Error::Fetch(FetchFailure {
             url: url.to_string(),
@@ -556,6 +581,7 @@ async fn fetch_url_limited<'w>(
         writer,
         known,
         url,
+        job,
         expected,
         expected_size,
         max_size,
@@ -683,7 +709,10 @@ struct Get<'a, 'w, F> {
     writer: &'a Writer<'w>,
     /// The fetch index entry whose validators are sent.
     known: Option<&'a IndexEntry>,
+    /// What the file is called: its URL, unless that is a signed one.
     url: &'a str,
+    /// The job, for the URL to ask.
+    job: &'a UrlJob,
     expected: Option<Hash>,
     /// The published complete byte length, checked before the store write.
     expected_size: Option<u64>,
@@ -755,13 +784,14 @@ impl<F: Fetcher> Get<'_, '_, F> {
             )));
         }
         let spec = FetchSpec {
-            url: url.to_string(),
+            url: self.job.url.clone(),
             etag: known.and_then(|entry| entry.etag.clone()),
             last_modified: known.and_then(|entry| entry.last_modified.clone()),
             expected_sha256: self.expected,
             range_from,
             if_range,
             github: None,
+            lfs: self.job.signed.as_ref().map(SignedUrl::request),
         };
         let path = partial.data.as_path();
         let local = |what: &str, error: std::io::Error| {
@@ -1704,6 +1734,7 @@ mod tests {
                             previous: None,
                             expected: Some(hash),
                             expected_size: None,
+                            signed: None,
                         });
                     }
                 }
@@ -2044,9 +2075,16 @@ mod tests {
             previous: None,
             expected: None,
             expected_size: None,
+            signed: None,
         };
         let error = engine
-            .block_on(fetch_url(&online, engine.fetcher(), &Writer(sender), &job))
+            .block_on(fetch_url_limited(
+                &online,
+                engine.fetcher(),
+                &Writer(sender),
+                &job,
+                None,
+            ))
             .unwrap_err();
         assert!(error.is_local(), "{error:?}");
         assert!(error.to_string().contains("writer stopped"), "{error}");

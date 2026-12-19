@@ -18,6 +18,7 @@ pub mod cache;
 pub mod dns;
 pub mod git;
 pub mod http;
+mod lfs;
 pub mod server;
 pub mod setup;
 

@@ -32,8 +32,13 @@ use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
+use request_body::Whole;
+
 /// How long a connection, a handshake or one body read may take.
 const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The media type of the LFS batch API, in both directions.
+const LFS_MEDIA_TYPE: &str = "application/vnd.git-lfs+json";
 
 /// How many redirects one request follows.
 const MAX_REDIRECTS: usize = 10;
@@ -43,7 +48,7 @@ const MAX_REDIRECTS: usize = 10;
 const READY_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The sending half of an HTTP/1.1 connection.
-type Sender = hyper::client::conn::http1::SendRequest<http_body_util_empty::Empty>;
+type Sender = hyper::client::conn::http1::SendRequest<Whole>;
 
 /// A host and port.
 type Key = (String, u16);
@@ -123,7 +128,7 @@ impl HttpFetcher {
             .push(sender);
     }
 
-    /// Send one `GET` for `url` with the validators and range of `spec`: on
+    /// Send one request for `url` with the validators and range of `spec`: on
     /// an idle connection to its host when one is ready, else on a new one.
     /// The connection is the caller's until the response is read.
     async fn request(
@@ -182,10 +187,9 @@ async fn connect(
         .await
         .map_err(|_| "the TLS handshake timed out".to_string())?
         .map_err(|error| format!("TLS: {error}"))?;
-    let (sender, connection) =
-        hyper::client::conn::http1::handshake::<_, http_body_util_empty::Empty>(TokioIo::new(tls))
-            .await
-            .map_err(|error| format!("HTTP: {error}"))?;
+    let (sender, connection) = hyper::client::conn::http1::handshake::<_, Whole>(TokioIo::new(tls))
+        .await
+        .map_err(|error| format!("HTTP: {error}"))?;
     tokio::spawn(async move {
         // The connection lives while it is kept; its error, if any,
         // reaches the body reader.
@@ -194,12 +198,9 @@ async fn connect(
     Ok(sender)
 }
 
-/// The `GET` request for `url`, with the validators and range of `spec`.
-fn build(
-    url: &Url,
-    spec: &FetchSpec,
-    initial: bool,
-) -> Result<Request<http_body_util_empty::Empty>, String> {
+/// The request for `url`, with the validators and range of `spec`: a `GET`,
+/// or a `POST` of its LFS body.
+fn build(url: &Url, spec: &FetchSpec, initial: bool) -> Result<Request<Whole>, String> {
     let mut request = Request::get(&url.path)
         .header(header::HOST, &url.host)
         .header(
@@ -230,8 +231,23 @@ fn build(
             request = request.header(header::IF_RANGE, value(validator)?);
         }
     }
+    let mut body = None;
+    if let Some(lfs) = &spec.lfs {
+        if let Some(json) = &lfs.body {
+            request = request
+                .method(hyper::Method::POST)
+                .header(header::CONTENT_TYPE, LFS_MEDIA_TYPE);
+            body = Some(Bytes::from(json.clone()));
+            request = request.header(header::ACCEPT, LFS_MEDIA_TYPE);
+        }
+        if initial {
+            for (name, value) in &lfs.headers {
+                request = request.header(name, value);
+            }
+        }
+    }
     request
-        .body(http_body_util_empty::Empty)
+        .body(Whole(body))
         .map_err(|error| format!("building the request: {error}"))
 }
 
@@ -490,7 +506,7 @@ impl Url {
 }
 
 /// An empty request body, so no body crate is needed for a `GET`.
-mod http_body_util_empty {
+mod request_body {
     use std::convert::Infallible;
     use std::pin::Pin;
     use std::task::{Context, Poll};
@@ -498,49 +514,77 @@ mod http_body_util_empty {
     use bytes::Bytes;
     use hyper::body::{Frame, SizeHint};
 
-    /// No bytes.
-    pub(super) struct Empty;
+    /// The whole body of a request, until it is sent; none for a `GET`.
+    pub(super) struct Whole(pub(super) Option<Bytes>);
 
-    impl hyper::body::Body for Empty {
+    impl hyper::body::Body for Whole {
         type Data = Bytes;
         type Error = Infallible;
 
         fn poll_frame(
-            self: Pin<&mut Self>,
+            mut self: Pin<&mut Self>,
             _: &mut Context<'_>,
         ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-            Poll::Ready(None)
+            Poll::Ready(self.0.take().map(|bytes| Ok(Frame::data(bytes))))
         }
 
         fn is_end_stream(&self) -> bool {
-            true
+            self.0.is_none()
         }
 
         fn size_hint(&self) -> SizeHint {
-            SizeHint::with_exact(0)
+            SizeHint::with_exact(self.0.as_ref().map_or(0, |bytes| bytes.len() as u64))
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use agm_src_http::{FetchSpec, GithubRequest};
+    use agm_src_http::{FetchSpec, GithubRequest, LfsRequest};
 
     use super::{Url, build, follows_redirect, range_start};
 
     fn github_spec() -> FetchSpec {
         FetchSpec {
             url: "https://api.github.com/repos/o/r/releases/latest".to_string(),
-            etag: None,
-            last_modified: None,
-            expected_sha256: None,
-            range_from: 0,
-            if_range: None,
             github: Some(GithubRequest {
                 token: Some("test-secret-token".to_string()),
                 api_version: "2022-11-28".to_string(),
             }),
+            ..FetchSpec::default()
         }
+    }
+
+    #[test]
+    fn an_lfs_request_keeps_its_headers_from_a_redirects_target() {
+        let batch = FetchSpec {
+            url: "https://example.org/o/r.git/info/lfs/objects/batch".to_string(),
+            lfs: Some(LfsRequest {
+                body: Some(b"{}".to_vec()),
+                headers: Vec::new(),
+            }),
+            ..FetchSpec::default()
+        };
+        let request = build(&Url::parse(&batch.url).unwrap(), &batch, true).unwrap();
+        assert_eq!(request.method(), hyper::Method::POST);
+        for name in [hyper::header::CONTENT_TYPE, hyper::header::ACCEPT] {
+            assert_eq!(request.headers()[name], "application/vnd.git-lfs+json");
+        }
+        let object = FetchSpec {
+            url: "https://example.org/object".to_string(),
+            lfs: Some(LfsRequest {
+                body: None,
+                headers: vec![("Authorization".to_string(), "secret".to_string())],
+            }),
+            ..FetchSpec::default()
+        };
+        let url = Url::parse(&object.url).unwrap();
+        let request = build(&url, &object, true).unwrap();
+        assert_eq!(request.method(), hyper::Method::GET);
+        assert_eq!(request.headers()["authorization"], "secret");
+        let request = build(&url, &object, false).unwrap();
+        assert!(!request.headers().contains_key("authorization"));
+        assert!(!format!("{object:?}").contains("secret"));
     }
 
     #[test]

@@ -12,6 +12,7 @@
 //! There is no network here. [`process`] runs the system's `git` for both
 //! sides; what to fetch, pack or apply is the caller's part.
 
+pub mod lfs;
 pub mod process;
 
 use std::fmt;

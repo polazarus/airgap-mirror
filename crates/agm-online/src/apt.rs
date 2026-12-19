@@ -450,6 +450,7 @@ impl Pending {
                         previous: None,
                         expected: Some(expected),
                         expected_size: None,
+                        signed: None,
                     },
                     file.size,
                 ));
@@ -974,6 +975,7 @@ impl Run<'_> {
                     url,
                     expected: None,
                     expected_size: None,
+                    signed: None,
                 }),
                 // Recorded as the URL's answer, as a failed fetch is.
                 Err(error) => {

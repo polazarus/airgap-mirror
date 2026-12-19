@@ -285,6 +285,7 @@ fn get_host(site: &Path, host: &str, name: &str) -> Result<Vec<u8>, agm_src_http
         range_from: 0,
         if_range: None,
         github: None,
+        lfs: None,
     };
     let mut body = Vec::new();
     let result = runtime

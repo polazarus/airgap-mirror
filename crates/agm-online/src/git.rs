@@ -14,6 +14,7 @@
 //! writes depends on upstream and on its version.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -30,14 +31,17 @@ use serde::{Deserialize, Serialize};
 use crate::config::GitRepository;
 use crate::dir::Online;
 use crate::error::Error;
+use crate::git_lfs::{self, SelectedLfs};
 use crate::kind::{Local, Missing, UpstreamSync};
 use crate::release::{Built, Planned};
 use crate::sync::{Fetch, SyncReport};
 
 /// The format tag of [`Selection`].
-const FORMAT: &str = "git-selection/1";
-/// The bytes of a selection document: 1,024 repos take under 400 KiB.
-const MAX_SELECTION_BYTES: u64 = 1024 * 1024;
+const FORMAT: &str = "git-selection/2";
+/// The one before Git LFS (G8): not read, the next sync writes it again.
+const OLD_FORMAT: &str = "git-selection/1";
+/// The bytes of a selection document: half a million LFS objects.
+const MAX_SELECTION_BYTES: u64 = 64 * 1024 * 1024;
 /// The bytes of one repo's ref list: about a million refs, 8 times what
 /// `rust-lang/rust` lists with its pull requests (`docs/refs/git.md` §2).
 const MAX_REFS_BYTES: u64 = 64 * 1024 * 1024;
@@ -54,7 +58,7 @@ pub(crate) struct Selection {
     /// The repository id.
     repository: String,
     /// The repos of the group, sorted by name.
-    repos: Vec<SelectedRepo>,
+    pub(crate) repos: Vec<SelectedRepo>,
 }
 
 /// One git repo of a [`Selection`].
@@ -68,6 +72,9 @@ pub(crate) struct SelectedRepo {
     /// The size of that list.
     #[serde(deserialize_with = "cjson::int53")]
     pub size: u64,
+    /// Its Git LFS objects; `None` when they are not mirrored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lfs: Option<SelectedLfs>,
 }
 
 impl Selection {
@@ -81,6 +88,12 @@ impl Selection {
             .map(|repo| Ok((repo.repo.clone(), read_refs(online, &repo.refs)?)))
             .collect()
     }
+}
+
+/// The format of a selection alone, whatever else is there.
+#[derive(Deserialize)]
+struct Tag {
+    agm: String,
 }
 
 /// The selection of `repository`, `None` before its first complete sync.
@@ -104,6 +117,9 @@ pub(crate) fn read_selection(
         .map_err(|error| Error::io(format!("reading {}", path.display()), error))?;
     if text.len() as u64 > MAX_SELECTION_BYTES {
         return Err(state(&format!("more than {MAX_SELECTION_BYTES} bytes")));
+    }
+    if serde_json::from_slice::<Tag>(&text).is_ok_and(|tag| tag.agm == OLD_FORMAT) {
+        return Ok(None);
     }
     let selection: Selection =
         cjson::from_reader(text.as_slice()).map_err(|error| state(&error))?;
@@ -241,6 +257,10 @@ pub(crate) struct Adapter<'a> {
     unchanged: u64,
     /// One message per repo that failed.
     failed: Vec<String>,
+    notes: Vec<String>,
+    /// What the metadata phase selected, when no repo failed: the LFS
+    /// objects are still to come.
+    pending: Option<Vec<SelectedRepo>>,
 }
 
 impl<'a> Adapter<'a> {
@@ -251,12 +271,20 @@ impl<'a> Adapter<'a> {
             fetched: 0,
             unchanged: 0,
             failed: Vec::new(),
+            notes: Vec::new(),
+            pending: None,
         }
     }
 
     /// Bring the bare repository of `repo` to what upstream has, and put
-    /// its ref list in the store.
-    fn repo(&mut self, online: &Online, repo: &str) -> Result<SelectedRepo, Error> {
+    /// its ref list in the store. Its LFS objects are found, not fetched;
+    /// `previous` is what the last sync selected.
+    fn repo(
+        &mut self,
+        online: &Online,
+        repo: &str,
+        previous: Option<&SelectedRepo>,
+    ) -> Result<SelectedRepo, Error> {
         let url = format!("https://{repo}.git");
         let dir = repo_dir(online, repo);
         let mut list = command(online);
@@ -297,20 +325,33 @@ impl<'a> Adapter<'a> {
         let refs = online
             .store
             .insert(&Hash::of(have.as_bytes()), have.as_bytes())?;
+        let previous = previous.filter(|previous| previous.refs == refs);
+        let (lfs, note) = git_lfs::select(
+            online,
+            repo,
+            &read_refs(online, &refs)?,
+            self.repository.lfs.of(repo),
+            previous.and_then(|previous| previous.lfs.as_ref()),
+        )?;
+        let id = &self.repository.id;
+        self.notes.extend(note.map(|note| format!("{id}: {note}")));
         Ok(SelectedRepo {
             repo: repo.to_string(),
             refs,
             size: have.len() as u64,
+            lfs,
         })
     }
 
-    /// Sync every repo of the group, then replace its selection when none
-    /// failed.
+    /// Fetch every repo of the group, and find its LFS objects.
     fn group(&mut self, online: &Online) -> Result<(), Error> {
         let repository = self.repository;
+        let previous = read_selection(online, &repository.id)?;
+        let previous = previous.map_or_else(Vec::new, |selection| selection.repos);
         let mut repos = Vec::new();
         for repo in &repository.repos {
-            match self.repo(online, repo) {
+            let before = previous.iter().find(|previous| previous.repo == *repo);
+            match self.repo(online, repo, before) {
                 Ok(selected) => repos.push(selected),
                 Err(error) if error.is_view() => {
                     self.failed.push(format!("{}: {error}", repository.id));
@@ -318,9 +359,47 @@ impl<'a> Adapter<'a> {
                 Err(error) => return Err(error),
             }
         }
-        if repos.len() < repository.repos.len() {
+        if repos.len() == repository.repos.len() {
+            self.pending = Some(repos);
+        }
+        Ok(())
+    }
+
+    /// Download the LFS objects of every repo, then replace the selection
+    /// of the group when none failed.
+    async fn objects(&mut self, online: &Online, fetch: &Fetch<'_>) -> Result<(), Error> {
+        let Some(mut repos) = self.pending.take() else {
+            return Ok(());
+        };
+        let repository = self.repository;
+        for repo in &mut repos {
+            let Some(lfs) = &mut repo.lfs else {
+                continue;
+            };
+            match git_lfs::download(online, fetch, &repo.repo, lfs).await {
+                Ok(fetched) => self.fetched += fetched,
+                Err(error) if error.is_local() => return Err(error),
+                Err(error) => self.failed.push(format!("{}: {error}", repository.id)),
+            }
+            let absent = lfs.objects.len() - lfs.carried().count();
+            if absent > 0 {
+                self.notes.push(format!(
+                    "{}: {}: {absent} LFS objects left out, upstream does not have them",
+                    repository.id, repo.repo
+                ));
+            }
+        }
+        if !self.failed.is_empty() {
             return Ok(());
         }
+        let objects = || repos.iter().filter_map(|repo| repo.lfs.as_ref());
+        let carried = || objects().flat_map(SelectedLfs::carried);
+        let mut note = format!("{}: {} repos selected", repository.id, repos.len());
+        if carried().next().is_some() {
+            let bytes: u64 = carried().map(|object| object.size).sum();
+            let _ = write!(note, ", {} LFS objects ({bytes} bytes)", carried().count());
+        }
+        self.notes.push(note);
         write_selection(
             online,
             &Selection {
@@ -342,41 +421,48 @@ fn init(online: &Online, dir: &Path, upstream: &Refs) -> Result<(), Error> {
 }
 
 impl UpstreamSync for Adapter<'_> {
+    /// The git objects, whose size git says only by sending them, and the
+    /// list of LFS objects that they name. One repo at a time, blocking:
+    /// the upstreams run one after the other, so no download waits for it.
     fn metadata<'a>(
-        &'a mut self,
-        _: &'a Online,
-        _: &'a Fetch<'a>,
-        _: jiff::Timestamp,
-    ) -> Local<'a, Result<(), Error>> {
-        Box::pin(std::future::ready(Ok(())))
-    }
-
-    /// Nothing: git says the size of a pack only by sending it.
-    fn missing(&self, _: &Online) -> Result<Missing, Error> {
-        Ok(Missing::default())
-    }
-
-    /// One repo at a time, blocking: the views run one after the other, so
-    /// no other download waits for it.
-    fn data<'a>(
         &'a mut self,
         online: &'a Online,
         _: &'a Fetch<'a>,
-        _: &'a str,
+        _: jiff::Timestamp,
     ) -> Local<'a, Result<(), Error>> {
         Box::pin(std::future::ready(self.group(online)))
+    }
+
+    /// The LFS objects, but for those upstream did not have last time.
+    fn missing(&self, online: &Online) -> Result<Missing, Error> {
+        let mut sizes = BTreeMap::new();
+        for repo in self.pending.iter().flatten() {
+            for object in repo.lfs.iter().flat_map(SelectedLfs::carried) {
+                if !online.store.contains(&object.oid)? {
+                    sizes.insert(object.oid, object.size);
+                }
+            }
+        }
+        let bytes = sizes
+            .values()
+            .fold(0, |sum: u64, size| sum.saturating_add(*size));
+        Ok(Missing { bytes, unknown: 0 })
+    }
+
+    /// The LFS objects.
+    fn data<'a>(
+        &'a mut self,
+        online: &'a Online,
+        fetch: &'a Fetch<'a>,
+        _: &'a str,
+    ) -> Local<'a, Result<(), Error>> {
+        Box::pin(self.objects(online, fetch))
     }
 
     fn finish(self: Box<Self>, report: &mut SyncReport) {
         report.fetched += self.fetched;
         report.unchanged += self.unchanged;
-        if self.failed.is_empty() {
-            report.notes.push(format!(
-                "{}: {} repos selected",
-                self.repository.id,
-                self.repository.repos.len()
-            ));
-        }
+        report.notes.extend(self.notes);
         report.failed.extend(self.failed);
     }
 
@@ -409,6 +495,27 @@ fn plan(online: &Online, id: &str) -> Result<Built, Error> {
             hash: repo.refs,
             size: repo.size,
         });
+        for object in repo.lfs.iter().flat_map(SelectedLfs::carried) {
+            if online.store.size(&object.oid)? != Some(object.size) {
+                return Err(Error::plan(
+                    id,
+                    format!(
+                        "the LFS object {} of {} is not in the store; run `agm sync`",
+                        object.oid, repo.repo
+                    ),
+                ));
+            }
+            files.push(SnapshotFile {
+                path: format!(
+                    "{}.git{}{}",
+                    repo.repo,
+                    agm_src_git::lfs::OBJECTS,
+                    object.oid
+                ),
+                hash: object.oid,
+                size: object.size,
+            });
+        }
     }
     let text = cjson::to_string(&selection.repos).map_err(|error| Error::plan(id, error))?;
     Ok(Built::Go(Planned {
@@ -473,7 +580,11 @@ pub(crate) fn selected_blobs(online: &Online) -> Result<BTreeSet<Hash>, Error> {
         if let Some(git) = repository.git()
             && let Some(selection) = read_selection(online, &git.id)?
         {
-            blobs.extend(selection.repos.iter().map(|repo| repo.refs));
+            for repo in &selection.repos {
+                blobs.insert(repo.refs);
+                let objects = repo.lfs.iter().flat_map(SelectedLfs::carried);
+                blobs.extend(objects.map(|object| object.oid));
+            }
         }
     }
     Ok(blobs)
@@ -486,6 +597,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::Config;
     use crate::gc::gc;
+    use crate::git_lfs::LfsPolicy;
     use crate::sync::sync_within;
 
     /// No test here fetches through agm's own client.
@@ -638,12 +750,13 @@ pub(crate) mod tests {
         let selection = read_selection(&setup.online, "g").unwrap().unwrap();
         let hashes: Vec<String> = selection.repos.iter().map(|r| r.refs.to_hex()).collect();
         let sizes: Vec<u64> = selection.repos.iter().map(|r| r.size).collect();
+        let lfs = r#""lfs":{"policy":"tips","objects":[]}"#;
         assert_eq!(
             String::from_utf8(first).unwrap().trim_end(),
             format!(
-                "{{\"agm\":\"git-selection/1\",\"repository\":\"g\",\"repos\":[\
-                 {{\"repo\":\"{ONE}\",\"refs\":\"{}\",\"size\":{}}},\
-                 {{\"repo\":\"{TWO}\",\"refs\":\"{}\",\"size\":{}}}]}}",
+                "{{\"agm\":\"git-selection/2\",\"repository\":\"g\",\"repos\":[\
+                 {{\"repo\":\"{ONE}\",\"refs\":\"{}\",\"size\":{},{lfs}}},\
+                 {{\"repo\":\"{TWO}\",\"refs\":\"{}\",\"size\":{},{lfs}}}]}}",
                 hashes[0], sizes[0], hashes[1], sizes[1]
             )
         );
@@ -762,17 +875,21 @@ pub(crate) mod tests {
         let zero = "0".repeat(64);
         let entry = |repo: &str| format!("{{\"repo\":\"{repo}\",\"refs\":\"{zero}\",\"size\":1}}");
         let document = |name: &str, repos: &str| {
-            format!("{{\"agm\":\"git-selection/1\",\"repository\":\"{name}\",\"repos\":[{repos}]}}")
+            format!("{{\"agm\":\"git-selection/2\",\"repository\":\"{name}\",\"repos\":[{repos}]}}")
         };
         let sorted = format!("{},{}", entry("a/b"), entry("a/c"));
         fs::write(&path, document("g", &sorted)).unwrap();
         assert!(read_selection(&setup.online, "g").unwrap().is_some());
+        // The format before Git LFS counts as no sync yet.
+        let old = document("g", &sorted).replace("selection/2", "selection/1");
+        fs::write(&path, old).unwrap();
+        assert_eq!(read_selection(&setup.online, "g").unwrap(), None);
         for bad in [
             document("h", &sorted),
             document("g", &format!("{},{}", entry("a/c"), entry("a/b"))),
-            document("g", &sorted).replace("selection/1", "selection/2"),
+            document("g", &sorted).replace("selection/2", "selection/3"),
             document("g", &sorted).replace("\"size\":1}]", "\"size\":1,\"x\":1}]"),
-            " ".repeat(1024 * 1024 + 1),
+            " ".repeat(64 * 1024 * 1024 + 1),
         ] {
             fs::write(&path, bad).unwrap();
             assert!(read_selection(&setup.online, "g").unwrap_err().is_local());
@@ -783,6 +900,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_configuration_is_strict() {
+        use LfsPolicy::{All, None, Tags, Tips};
         let config = |repos: &str| {
             Config::parse(&format!(
                 "[repository.g]\nkind = \"git\"\nrepos = [{repos}]\n"
@@ -818,7 +936,112 @@ pub(crate) mod tests {
         ] {
             assert!(config(bad).is_err(), "{bad}");
         }
-        let lfs = "[repository.g]\nkind = \"git\"\nrepos = [\"a.org/b\"]\nlfs = \"tips\"\n";
-        assert!(Config::parse(lfs).is_err(), "LFS comes with G8");
+        let lfs = |value: &str| {
+            Config::parse(&format!(
+                "[repository.g]\nkind = \"git\"\nrepos = [\"a.org/b\", \"a.org/c\"]\n{value}\n"
+            ))
+            .map(|config| {
+                let policies = &config.repositories["g"].git().unwrap().lfs;
+                [policies.of("a.org/b"), policies.of("a.org/c")]
+            })
+        };
+        assert_eq!(lfs("").unwrap(), [Tips, Tips]);
+        assert_eq!(lfs("lfs = \"tags\"").unwrap(), [Tags, Tags]);
+        let table = "lfs = { default = \"none\", \"a.org/c\" = \"all\" }";
+        assert_eq!(lfs(table).unwrap(), [None, All]);
+        assert_eq!(lfs("lfs = { \"a.org/c\" = \"all\" }").unwrap(), [Tips, All]);
+        for bad in [
+            "\"every\"",
+            "true",
+            "{ \"a.org/d\" = \"all\" }",
+            "{ default = 1 }",
+        ] {
+            assert!(lfs(&format!("lfs = {bad}")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_policy_says_which_pointers_count() {
+        let setup = Setup::new("lfs");
+        let file = |text: &str| {
+            let oid = Hash::of(text.as_bytes());
+            let pointer = format!(
+                "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {}\n",
+                text.len()
+            );
+            (oid, pointer)
+        };
+        let main = "refs/heads/main";
+        let (old, pointer) = file("old");
+        let first = setup.write(ONE, main, &pointer, &[]);
+        let (tagged, pointer) = file("tagged");
+        let second = setup.write(ONE, main, &pointer, &[&first]);
+        setup.git(ONE, &["tag", "-a", "-m", "v1", "v1", &second]);
+        let (now, pointer) = file("now");
+        setup.write(ONE, main, &pointer, &[&second]);
+        // Other small files are none.
+        setup.write(ONE, "refs/heads/text", &"prose\n".repeat(30), &[]);
+        let mut adapter = Adapter::new(setup.online.config.repositories["g"].git().unwrap());
+        let refs = adapter.repo(&setup.online, ONE, None).unwrap().refs;
+        let refs = read_refs(&setup.online, &refs).unwrap();
+        let select = |policy, previous: Option<&SelectedLfs>| {
+            git_lfs::select(&setup.online, ONE, &refs, policy, previous).unwrap()
+        };
+        let sorted = |mut oids: Vec<Hash>| {
+            oids.sort();
+            Some(oids)
+        };
+        for (policy, expected) in [
+            (LfsPolicy::None, None),
+            (LfsPolicy::Tips, sorted(vec![now])),
+            (LfsPolicy::Tags, sorted(vec![now, tagged])),
+            (LfsPolicy::All, sorted(vec![now, tagged, old])),
+        ] {
+            let (selected, note) = select(policy, None);
+            assert_eq!(note, None);
+            let oids = selected.map(|s| s.objects.iter().map(|o| o.oid).collect::<Vec<_>>());
+            assert_eq!(oids, expected, "{policy:?}");
+        }
+        // The last selection stands while nothing moved, for its policy.
+        let last = SelectedLfs {
+            policy: LfsPolicy::Tips,
+            objects: Vec::new(),
+        };
+        assert_eq!(select(LfsPolicy::Tips, Some(&last)).0, Some(last.clone()));
+        assert_ne!(select(LfsPolicy::All, Some(&last)).0, Some(last));
+    }
+
+    #[test]
+    fn a_repo_with_another_lfs_server_is_left_out_and_said() {
+        let setup = Setup::new("lfsconfig");
+        // A commit of `.lfsconfig` on main.
+        let config = |text: &str| {
+            let file = setup.dir.join("config");
+            fs::write(&file, text).unwrap();
+            let file = file.display().to_string();
+            let blob = setup.git(ONE, &["hash-object", "-w", &file]);
+            let mut tree = command(&setup.online);
+            tree.arg("-C").arg(setup.upstream(ONE)).arg("mktree");
+            let line = format!("100644 blob {blob}\t.lfsconfig\n");
+            let tree = run_with(tree, line.as_bytes(), Out::Read(1 << 10))
+                .unwrap()
+                .unwrap();
+            let tree = String::from_utf8(tree).unwrap();
+            let id = setup.git(ONE, &["commit-tree", tree.trim(), "-m", "c"]);
+            setup.git(ONE, &["update-ref", "refs/heads/main", &id]);
+            setup.sync().unwrap()
+        };
+        let report = config("[lfs]\n\turl = https://lfs.example.net/x?token=secret\n");
+        assert_eq!(
+            report.notes,
+            [
+                "g: example.org/team/one: its LFS objects are not mirrored, as its \
+                 .lfsconfig names another server, https://lfs.example.net/x",
+                "g: 2 repos selected"
+            ]
+        );
+        let own = format!("[lfs]\n\turl = https://{ONE}.git/info/lfs\n\tlocksverify = false\n");
+        assert_eq!(config(&own).notes, ["g: 2 repos selected"]);
+        assert_eq!(config("[lfs\n").notes, ["g: 2 repos selected"]);
     }
 }

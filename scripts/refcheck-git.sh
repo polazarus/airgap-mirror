@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# G6, G7: the L3 check of the git reference (docs/refs/git.md §9). Syncs one
+# G6 to G8: the L3 check of the git reference (docs/refs/git.md §9). Syncs one
 # small repository of GitHub and one of GitLab as they are today, carries
 # them to a scratch site, and uses them there at their original URLs: real
 # git clones, shallow-clones and fetches by id, and real cargo builds a git
 # dependency; then the same from the static tree behind nginx, when nginx is
-# installed. What the site lists is compared with what upstream lists.
+# installed. What the site lists is compared with what upstream lists. Two
+# small repositories with Git LFS are synced with them, and git lfs pulls
+# their objects from the site.
 #
 # It downloads a few MB from two public forges, so it is run by hand, never
 # in CI; it fails above 100 MiB synced. Progress goes to stderr; the line
@@ -18,17 +20,25 @@ NAME=git
 # shellcheck source=scripts/refcheck-lib.sh
 . "$(dirname -- "$0")/refcheck-lib.sh"
 start "$@"
-for tool in git cargo; do
+for tool in git git-lfs cargo; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
 done
 
 # A crate without any dependency, and a small project of GitLab's own.
 HUB=github.com/SergioBenitez/version_check
 LAB=gitlab.com/gitlab-org/release-cli
+# With LFS objects: five small files, and GitLab's own test repository.
+HUB_LFS=github.com/seeraven/lfs-example
+LAB_LFS=gitlab.com/gitlab-org/gitlab-test
 cat >"$TMP/online/agm.toml" <<EOT
 [repository.git]
 kind = "git"
 repos = ["$HUB", "$LAB"]
+
+[repository.lfs]
+kind = "git"
+repos = ["$HUB_LFS", "$LAB_LFS"]
+lfs = { "$LAB_LFS" = "all" }
 EOT
 
 # git without the host's configuration: upstream's, or with `client` the site's.
@@ -41,6 +51,8 @@ list "$LAB" >"$TMP/lab.before"
 sync_and_serve
 SYNCED=$(bytes "$TMP/online/git")
 at_most "the online repositories" "$SYNCED" 104857600
+grep -rqE 'X-Amz-|[?&]actor=' "$TMP/online" "$TMP/site" "$TMP/media" &&
+  die "a signed URL was kept"
 export GIT_SSL_CAINFO=$CA
 
 for side in hub lab; do
@@ -57,6 +69,31 @@ for side in hub lab; do
   client git -C "$TMP/$side.shallow" fetch -q origin "$ID" || die "$repo: no fetch by id"
 done
 REFS=$(($(grep -vc '\^{}$' "$TMP/hub.site") + $(grep -vc '\^{}$' "$TMP/lab.site")))
+
+say "pulling the LFS objects of $HUB_LFS from the site"
+client git clone -q "https://$HUB_LFS" "$TMP/hub-lfs"
+git -C "$TMP/hub-lfs" lfs install --local >/dev/null
+# Everything, whatever the repository's .lfsconfig leaves out.
+client git -C "$TMP/hub-lfs" lfs pull --include='*' --exclude='' >&2 || die "$HUB_LFS: git lfs pull failed"
+git -C "$TMP/hub-lfs" lfs fsck >&2 || die "$HUB_LFS: an LFS object is damaged"
+PULLED=$(git -C "$TMP/hub-lfs" lfs ls-files | grep -c ' \* ') || die "$HUB_LFS: no LFS file was pulled"
+[ "$PULLED" = "$(git -C "$TMP/hub-lfs" lfs ls-files | wc -l)" ] || die "$HUB_LFS: a pointer is left"
+
+say "fetching every LFS object of $LAB_LFS from the site"
+client git clone -q "https://$LAB_LFS" "$TMP/lab-lfs"
+# It fails for the objects GitLab lacks too; those it has must all come.
+client git -C "$TMP/lab-lfs" lfs fetch --all >"$TMP/lab-lfs.log" 2>&1 || true
+python3 -I - "$TMP/online/selection/lfs.json" "$LAB_LFS" >"$TMP/carried" <<'PY'
+import json, sys
+repos = json.load(open(sys.argv[1]))["repos"]
+lfs = next(repo["lfs"] for repo in repos if repo["repo"] == sys.argv[2])
+print(*sorted(o["oid"] for o in lfs["objects"] if not o["absent"]), sep="\n")
+PY
+FETCHED=$(wc -l <"$TMP/carried")
+[ "$FETCHED" -gt 1 ] || die "$LAB_LFS: no LFS objects any more; choose another"
+find "$TMP/lab-lfs/.git/lfs/objects" -type f -printf '%f\n' | sort | cmp - "$TMP/carried" >&2 ||
+  die "$LAB_LFS: the client's LFS objects are not those carried: $(cat "$TMP/lab-lfs.log")"
+LFS="$PULLED LFS files of $HUB_LFS and fetched the $FETCHED objects of $LAB_LFS that upstream has"
 
 say "refusing a push and an unmirrored repository"
 if client git -C "$TMP/hub" push -q origin HEAD:refs/heads/agm-refcheck 2>"$TMP/push"; then
@@ -116,6 +153,7 @@ if [ -n "$NGINX" ]; then
   STATIC="$("$NGINX" -v 2>&1 | sed 's/.*: //') over the static tree (G7) listed the same refs, gave the same clones, and the same build with cargo's net.git-fetch-with-cli"
 fi
 
-printf '%s, L3 (G6, scripts/refcheck-git.sh): %s and %s synced (%s bytes of bare repositories), carried and served; git %s listed the same %s branches and tags as upstream, cloned both, shallow too, with a clean fsck, and fetched their first commits by id; a push is 403 and an unmirrored repository 404; %s built a git dependency at %s; %s.\n' \
+printf '%s, L3 (G6, scripts/refcheck-git.sh): %s and %s synced (%s bytes of bare repositories), carried and served; git %s listed the same %s branches and tags as upstream, cloned both, shallow too, with a clean fsck, and fetched their first commits by id; a push is 403 and an unmirrored repository 404; git-lfs %s pulled %s; %s built a git dependency at %s; %s.\n' \
   "$DATE" "$HUB" "$LAB" "$SYNCED" "$(git --version | awk '{ print $3 }')" "$REFS" \
+  "$(git lfs version | sed 's,git-lfs/\([^ ]*\).*,\1,')" "$LFS" \
   "$(cargo --version | cut -d' ' -f1,2)" "${COMMIT:0:12}" "$STATIC"

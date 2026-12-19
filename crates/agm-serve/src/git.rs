@@ -39,7 +39,7 @@ const MAX_RUNNING: usize = 16;
 const WAIT_FOR_SLOT: Duration = Duration::from_secs(30);
 
 /// How long a client may send or take nothing.
-const STALL: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 120 });
+pub(crate) const STALL: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 120 });
 
 /// The largest request body: what a client wants and has, about 50 bytes a
 /// commit, compressed by git beyond 1 KiB.
@@ -78,6 +78,11 @@ pub enum Call {
     Pack(String),
     /// A push, or a fetch over dumb HTTP: `403`.
     Refused,
+    /// The LFS objects of this repo (G8): the batch API.
+    Batch(String),
+    /// What the batch API does not do, such as locks: `404`, which tells
+    /// git-lfs that the server has no such thing.
+    NoSuchApi,
     /// A git client's request with another method: `405`, allowing this one.
     Method(&'static str),
     /// A repo of a mirrored host that is not mirrored: the path to put on
@@ -142,6 +147,18 @@ impl GitBackend {
         }
         // A mirrored name has no character to escape (protocol §3.4).
         let path = path.strip_prefix('/')?;
+        if let Some((repo, api)) = path.split_once("/info/lfs/") {
+            // An object is a file of the snapshot.
+            if api.starts_with("objects/") && api != "objects/batch" {
+                return None;
+            }
+            return Some(match self.known(&host, repo) {
+                Err(unknown) => unknown,
+                Ok(_) if api != "objects/batch" => Call::NoSuchApi,
+                Ok(_) if method != "POST" => Call::Method("POST"),
+                Ok(found) => Call::Batch(found),
+            });
+        }
         let (repo, wanted) = if let Some(repo) = path.strip_suffix("/info/refs") {
             let service = query
                 .unwrap_or_default()
@@ -153,12 +170,9 @@ impl GitBackend {
         } else {
             (path.strip_suffix("/git-receive-pack")?, false)
         };
-        let repo = repo.strip_suffix(".git").unwrap_or(repo);
-        let Some(found) = self
-            .repos
-            .get(&format!("{host}/{repo}").to_ascii_lowercase())
-        else {
-            return Some(Call::Unknown(format!("/{repo}")));
+        let found = match self.known(&host, repo) {
+            Ok(found) => found,
+            Err(unknown) => return Some(unknown),
         };
         let refs = path.ends_with("/info/refs");
         let allowed = if refs { "GET" } else { "POST" };
@@ -167,10 +181,20 @@ impl GitBackend {
         } else if method != allowed {
             Call::Method(allowed)
         } else if refs {
-            Call::Refs(found.clone())
+            Call::Refs(found)
         } else {
-            Call::Pack(found.clone())
+            Call::Pack(found)
         })
+    }
+
+    /// The mirrored repo that a client calls `repo`, with or without `.git`,
+    /// or the answer when there is none.
+    fn known(&self, host: &str, repo: &str) -> Result<String, Call> {
+        let repo = repo.strip_suffix(".git").unwrap_or(repo);
+        self.repos
+            .get(&format!("{host}/{repo}").to_ascii_lowercase())
+            .cloned()
+            .ok_or_else(|| Call::Unknown(format!("/{repo}")))
     }
 
     /// What a `404` of a static tree for `path` says is not mirrored: the
@@ -459,6 +483,23 @@ mod tests {
             post("/BurntSushi/memchr/git-receive-pack"),
             Some(Call::Refused)
         );
+        // Git LFS: an object is a file, not a call.
+        let batch = "/burntsushi/MEMCHR/info/lfs/objects/batch";
+        assert_eq!(
+            post(batch),
+            Some(Call::Batch("github.com/BurntSushi/memchr".to_string()))
+        );
+        assert_eq!(
+            post("/BurntSushi/memchr.git/info/lfs/locks/verify"),
+            Some(Call::NoSuchApi)
+        );
+        assert_eq!(
+            post("/o/r.git/info/lfs/objects/batch"),
+            Some(Call::Unknown("/o/r".to_string()))
+        );
+        assert_eq!(get("github.com", batch, refs), Some(Call::Method("POST")));
+        let object = "/BurntSushi/memchr.git/info/lfs/objects/00";
+        assert_eq!(get("github.com", object, refs), None);
         // Not mirrored, wherever the name leads.
         for (path, wish) in [
             ("/o/r.git/info/refs", "/o/r"),

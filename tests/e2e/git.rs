@@ -10,25 +10,65 @@ const ONE: &str = "example.org/team/one";
 const TWO: &str = "example.org/team/two";
 const MAIN: &str = "refs/heads/main";
 
-/// `agm`'s own client is not asked for anything: git fetches.
-struct NoFetch;
-
-impl agm_src_http::Fetcher for NoFetch {
-    #[allow(clippy::unused_async_trait_impl, reason = "it never gets to answer")]
-    async fn get(
-        &self,
-        spec: &FetchSpec,
-    ) -> Result<(agm_src_http::Headers, agm_src_http::BoxBody<'_>), agm_src_http::FetchError> {
-        panic!("fetched {}", spec.url)
-    }
-}
-
 /// Two upstream repositories, an online directory that mirrors them as the
 /// group `g`, and the volumes exported from it.
 struct Setup {
     online: Online,
     dir: agm_testutil::TestDir,
     day: u32,
+    /// What its LFS servers have, by oid.
+    lfs: BTreeMap<String, Vec<u8>>,
+}
+
+/// LFS servers that sign their URLs, as GitHub does: a batch request gives
+/// each object a URL of another host, which works with its query only, and
+/// `404` for one they do not have.
+struct LfsUpstream<'a>(&'a BTreeMap<String, Vec<u8>>);
+
+impl agm_src_http::Fetcher for LfsUpstream<'_> {
+    #[allow(clippy::unused_async_trait_impl, reason = "nothing to wait for")]
+    async fn get(
+        &self,
+        spec: &FetchSpec,
+    ) -> Result<(agm_src_http::Headers, agm_src_http::BoxBody<'_>), agm_src_http::FetchError> {
+        let lfs = spec.lfs.as_ref().expect("only LFS requests");
+        let body = if let Some(body) = &lfs.body {
+            assert!(spec.url.ends_with(".git/info/lfs/objects/batch"));
+            let request: agm_src_git::lfs::BatchRequest = serde_json::from_slice(body).unwrap();
+            let objects: Vec<String> = request
+                .objects
+                .iter()
+                .map(|object| {
+                    let (oid, size) = (&object.oid, object.size);
+                    if self.0.contains_key(oid) {
+                        format!(
+                            r#"{{"oid":"{oid}","size":{size},"actions":{{"download":{{"href":"https://storage.example.net/{oid}?signature=secret","header":{{"X-Key":"secret"}}}}}}}}"#
+                        )
+                    } else {
+                        format!(r#"{{"oid":"{oid}","size":{size},"error":{{"code":404}}}}"#)
+                    }
+                })
+                .collect();
+            format!(r#"{{"objects":[{}]}}"#, objects.join(",")).into_bytes()
+        } else {
+            assert_eq!(lfs.headers, [("X-Key".to_string(), "secret".to_string())]);
+            let url = spec
+                .url
+                .strip_prefix("https://storage.example.net/")
+                .unwrap();
+            self.0[url.strip_suffix("?signature=secret").unwrap()].clone()
+        };
+        let headers = agm_src_http::Headers {
+            etag: None,
+            last_modified: None,
+            content_length: Some(body.len() as u64),
+            range_start: None,
+            status: 200,
+            extra: BTreeMap::new(),
+        };
+        let body = agm_src_http::ReadBody(std::io::Cursor::new(body));
+        Ok((headers, Box::pin(body)))
+    }
 }
 
 /// Run git in the bare repository `dir`: its output, or its message.
@@ -76,6 +116,7 @@ impl Setup {
             online,
             dir,
             day: 0,
+            lfs: BTreeMap::new(),
         };
         for repo in [ONE, TWO] {
             let up = setup.up(repo);
@@ -128,7 +169,7 @@ impl Setup {
         let report = sync(
             &self.online,
             SYNC_TIME.parse().unwrap(),
-            &Engine::new(NoFetch).unwrap(),
+            &Engine::new(LfsUpstream(&self.lfs)).unwrap(),
         )
         .unwrap();
         assert_eq!(report.failed, Vec::<String>::new());
@@ -818,4 +859,153 @@ fn git_clones_from_the_static_tree_of_a_site() {
         fs::read_to_string(site.path.join("logs/wishlist.log")).unwrap(),
         "https://example.org/team/three\n"
     );
+}
+
+impl Setup {
+    /// A file of the LFS servers: its pointer.
+    fn lfs_file(&mut self, content: &str) -> String {
+        let oid = Hash::of(content.as_bytes()).to_hex();
+        self.lfs.insert(oid.clone(), content.into());
+        format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {}\n",
+            content.len()
+        )
+    }
+}
+
+/// A proxy that sends every `CONNECT` to its port of the loopback.
+fn connect_proxy() -> SocketAddr {
+    use std::io::{Read as _, Write as _};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    fn copy(mut from: TcpStream, mut to: TcpStream) {
+        let _ = std::io::copy(&mut from, &mut to);
+        let _ = to.shutdown(Shutdown::Write);
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0];
+            while !head.ends_with(b"\r\n\r\n") && client.read_exact(&mut byte).is_ok() {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            let Some(target) = head.strip_prefix("CONNECT ") else {
+                continue;
+            };
+            let port = target.split([' ', ':']).nth(1).unwrap();
+            let site = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+            client
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .unwrap();
+            let (up, down) = (client.try_clone().unwrap(), site.try_clone().unwrap());
+            std::thread::spawn(move || copy(up, site));
+            std::thread::spawn(move || copy(down, client));
+        }
+    });
+    address
+}
+
+/// G8: the objects of the branches' files cross the gap, a real git-lfs
+/// takes them, and what is not there is said object by object.
+#[test]
+fn git_lfs_pulls_from_a_site() {
+    let has_lfs = Command::new("git-lfs").arg("version").output();
+    if has_lfs.is_err() {
+        interop_skipped("git-lfs is not installed: the LFS client test is skipped");
+        return;
+    }
+    let mut setup = Setup::new("lfs");
+    let old = setup.lfs_file("the old content");
+    let first = setup.commit_files(ONE, MAIN, &[("big.bin", &old)], &[]);
+    let up = setup.up(ONE);
+    git(&up, &["tag", "v1", MAIN]).unwrap();
+    let content = "stopped";
+    let pointers = ["kept", content].map(|text| setup.lfs_file(text));
+    let nowhere = setup.lfs_file("nobody has it");
+    setup.lfs.remove(&Hash::of(b"nobody has it").to_hex());
+    let attributes = "*.bin filter=lfs diff=lfs merge=lfs -text\n";
+    setup.commit_files(
+        ONE,
+        MAIN,
+        &[
+            (".gitattributes", attributes),
+            ("kept.bin", &pointers[0]),
+            ("stopped.bin", &pointers[1]),
+            ("nowhere.bin", &nowhere),
+        ],
+        &[&first],
+    );
+    let site = setup.site("site");
+    let volume = setup.release();
+
+    // One of them is damaged on the way, so the import leaves it out.
+    let stopped = Hash::of(content.as_bytes());
+    let mut damaged = 0;
+    for path in files_below(&volume) {
+        let mut bytes = fs::read(&path).unwrap();
+        let at = bytes
+            .windows(content.len())
+            .position(|part| part == content.as_bytes());
+        if let Some(at) = at {
+            bytes[at] ^= 1;
+            fs::write(&path, bytes).unwrap();
+            damaged += 1;
+        }
+    }
+    assert_eq!(damaged, 1, "the object travels as it is");
+    let (status, _) = site.import(&volume);
+    assert_eq!(status, "applied");
+    assert_eq!(site.state().missing, [stopped]);
+
+    // The online store repairs one, and the collector keeps them.
+    let kept = Hash::of(b"kept");
+    setup.online.store.remove(&kept).unwrap();
+    let engine = Engine::new(LfsUpstream(&setup.lfs)).unwrap();
+    let report = agm_online::verify::verify(&setup.online, &engine).unwrap();
+    assert_eq!((report.repaired, report.problems), (vec![kept], vec![]));
+    agm_online::gc::gc(&setup.online, "2027-12-20T00:00:00Z".parse().unwrap()).unwrap();
+    assert!(setup.online.store.contains(&kept).unwrap());
+    // Neither the signed URLs nor their headers are kept anywhere.
+    for path in files_below(&setup.online.dir) {
+        let bytes = fs::read(&path).unwrap();
+        let leaked = bytes.windows(6).any(|part| part == b"secret");
+        assert!(!leaked, "{}", path.display());
+    }
+
+    let client = Client::new(&setup, &site, "client");
+    // git-lfs takes a proxy, where git has its own way to name an address.
+    let proxy = format!("http.proxy=http://{}", connect_proxy());
+    let lfs = |args: &[&str]| {
+        let mut all = vec!["-c", &proxy, "-c", "lfs.transfer.maxretries=1"];
+        all.extend(args);
+        client.git(&all)
+    };
+    lfs(&["clone", "-q", &client.url(ONE), "work"]).unwrap();
+    let file = |name: &str| fs::read_to_string(client.dir.join("work").join(name)).unwrap();
+    assert!(file("kept.bin").starts_with("version "));
+    lfs(&["-C", "work", "lfs", "install", "--local", "--skip-smudge"]).unwrap();
+    lfs(&["-C", "work", "lfs", "pull", "--include=kept.bin"]).unwrap();
+    assert_eq!(file("kept.bin"), "kept");
+    // The others fail, each with its reason, and do not stop the rest.
+    let error = lfs(&["-C", "work", "lfs", "pull"]).unwrap_err();
+    assert!(error.contains("blocked in transfer"), "{error}");
+    assert!(error.contains("not mirrored"), "{error}");
+    // `tips` leaves the history out, the tag here included.
+    let old = format!(
+        "{}/info/lfs/objects/{}",
+        client.url(&format!("{ONE}.git")),
+        Hash::of(b"the old content")
+    );
+    assert!(client.curl(&[&old]).starts_with("HTTP/2 404"));
+    let gone = old.replace(&Hash::of(b"the old content").to_hex(), &stopped.to_hex());
+    assert!(client.curl(&[&gone]).starts_with("HTTP/2 410"));
+    drop(client);
+    site.healthy();
+
+    // An intact copy of the volume fills the hole.
+    fs::remove_dir_all(&volume).unwrap();
+    site.import(&setup.seed());
 }

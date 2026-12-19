@@ -51,6 +51,7 @@ impl<'a> Adapter<'a> {
                     previous: index.get(url)?,
                     expected: None,
                     expected_size: None,
+                    signed: None,
                 })
             })
             .collect::<Result<Vec<UrlJob>, Error>>()?;

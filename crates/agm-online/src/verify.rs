@@ -10,6 +10,7 @@
 //! Blobs named by a fetch index can be re-fetched for the kinds whose plans
 //! use that index. Rustup instead repairs only from its authoritative
 //! selection's exact URL, hash, and size, never from a newer index generation.
+//! A Git LFS object is asked for again through its repo's batch API.
 //! The bare git repositories are checked too, pack by pack and for every
 //! object the histories and selections need, and reported.
 //! Other damaged blobs and tree nodes are reported for backup restoration.
@@ -207,6 +208,12 @@ fn refetch(
             )),
             Err(error) if error.is_view() => tried.push(format!("{}: {error}", file.url)),
             Err(error) => return Err(error),
+        }
+    }
+    if let Some(result) = crate::git_lfs::repair(online, engine, hash)? {
+        match result {
+            Ok(()) => return Ok(Ok(())),
+            Err(problem) => tried.push(problem),
         }
     }
     for repository in online

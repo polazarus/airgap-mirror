@@ -291,14 +291,11 @@ impl Api<'_> {
         let spec = FetchSpec {
             url: url.to_string(),
             etag: previous.and_then(|entry| entry.etag.clone()),
-            last_modified: None,
-            expected_sha256: None,
-            range_from: 0,
-            if_range: None,
             github: Some(GithubRequest {
                 token,
                 api_version: API_VERSION.to_string(),
             }),
+            ..FetchSpec::default()
         };
         let (headers, mut body) = self.fetch.get(&spec).await.map_err(|error| {
             Error::Fetch(FetchFailure {
@@ -590,6 +587,7 @@ impl<'a> Adapter<'a> {
                 previous,
                 expected,
                 expected_size: asset.size,
+                signed: None,
             });
         }
         let results = fetch.urls(&jobs).await;

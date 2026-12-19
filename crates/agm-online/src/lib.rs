@@ -15,6 +15,7 @@ mod error;
 pub mod gc;
 mod git;
 mod git_bundle;
+pub mod git_lfs;
 mod github_release;
 mod glob;
 mod http;

@@ -475,18 +475,22 @@ Repositories are mirrored with **full history** (all branches and tags). Upstrea
 
 - **Finding LFS objects:** scan the repo for LFS pointer blobs (small blobs starting with `version https://git-lfs.github.com/spec/v1`). Each pointer gives an `oid sha256:<hex>` and a size.
 - **Which objects:** set by a per-repo policy (§10):
-  - `tips`: pointers reachable from branch and tag tips (default);
-  - `tags`: as `tips`, plus every tag in history;
-  - `all`: every pointer in history.
-  The planner counts LFS sizes against the budget.
+  - `tips`: pointers in the files at the tip of each branch (default);
+  - `tags`: as `tips`, plus the files of each tag;
+  - `all`: every pointer in the history of branches and tags;
+  - `none`: no objects, so clients get the pointers alone.
+  The sync finds the pointers in its metadata phase, so their sizes count in the space check before any object is downloaded. `tips` first meant branch and tag tips, which left `tags` nothing to add (changed with G8).
 - **Fetching online:** our own Rust client for the LFS batch API, so no `git-lfs` binary is needed online.
   - It POSTs `<repo>.git/info/lfs/objects/batch` with `operation: download`, then downloads each returned `href`.
-  - The LFS URL comes from `.lfsconfig` when the repo sets one (that host is mirrored too); otherwise the default `<repo>.git/info/lfs` is used.
+  - The LFS server is the default one, `<repo>.git/info/lfs`. A repo whose `.lfsconfig` (at its HEAD) names another gets no LFS objects, and `agm sync` says so: clients would ask that other host, whose name and URLs no snapshot holds yet (G11).
+  - A returned `href` may be signed, and its `header` may hold a credential: they are used once, sent to that host only, and neither logged nor stored. Messages and partial files name an object by its repo and oid.
+  - An object that upstream answers `404`, `410` or `422` for is left out with a note and asked for again at each sync; pointers without an object are common. Any other refusal (a quota, for example) fails the repo, so its group keeps its previous selection.
 - **Storage:** an LFS oid *is* the SHA-256 of the content, so objects go straight into the blob store and are checked on arrival.
 - **Serving offline:**
   - `agm-serve` implements the batch API at the same URL. For download requests it answers with `href`s pointing back to itself (`…/info/lfs/objects/<oid>`).
-  - Objects that are missing are reported as `404` errors in the batch response and logged to the wishlist.
-  - `media.githubusercontent.com/media/<o>/<r>/<ref>/<path>` serves the resolved LFS content.
+  - An object that is not there is a `404` of its own in the answer, and the others still download: "blocked in transfer" for a hole (on the blocked log), "this object is not mirrored" otherwise (on the wishlist).
+  - A static tree holds the objects as files, but plain files cannot answer the batch API's `POST`: `git lfs` needs `agm serve`.
+  - `media.githubusercontent.com/media/<o>/<r>/<ref>/<path>` serves the resolved LFS content (with G9).
   - Upload and locking endpoints answer "not supported": the mirror is read-only.
 - **Clients:** they need the `git-lfs` client installed. Its binaries are mirrored through `github-release` (`git-lfs/git-lfs`) and apt.
 
@@ -671,7 +675,7 @@ flavors  = ["install_only_stripped"]
 kind          = "git"
 repos         = ["github.com/rust-lang/rust", "github.com/tokio-rs/tokio"]
 from_packages = "crates-top5000"        # later: also the source repos of crates in that repository
-lfs           = "tips"                  # later (G8): tips | tags | all | none
+lfs           = "tips"                  # tips | tags | all | none (§8.3)
 
 [repository.git-data]
 kind  = "git"

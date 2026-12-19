@@ -992,6 +992,7 @@ async fn prefetch(
                 url,
                 expected: None,
                 expected_size: None,
+                signed: None,
             })
         })
         .collect();
@@ -1378,6 +1379,7 @@ async fn fetch_crates(
                     url,
                     expected: Some(want.cksum),
                     expected_size: None,
+                    signed: None,
                 });
             }
         }
@@ -2165,6 +2167,7 @@ async fn refresh_names(
         range_from: 0,
         if_range: None,
         github: None,
+        lfs: None,
     };
     let (headers, body) = match fetch.get(&spec).await {
         Ok(response) => response,

@@ -364,7 +364,10 @@ async fn handle(
         let host = request_host(&request, sni).to_string();
         let uri = request.uri();
         if let Some(call) = git.call(request.method().as_str(), &host, uri.path(), uri.query()) {
-            return git_response(git, call, &host, request, log).await;
+            return match call {
+                Call::Batch(repo) => lfs_response(view, &repo, request, sni, log).await,
+                call => git_response(git, call, &host, request, log).await,
+            };
         }
     }
     let request = match http_request(&request, sni) {
@@ -387,6 +390,67 @@ async fn handle(
     }
 }
 
+/// The answer to a request of the LFS batch API for `repo` (protocol §12).
+async fn lfs_response(
+    view: &dyn Lookup,
+    repo: &str,
+    request: HyperRequest<Incoming>,
+    sni: Option<&str>,
+    log: &(dyn RequestLog + Send + Sync),
+) -> HyperResponse<ServeBody> {
+    // The client reaches the objects where it reached this: a port stays.
+    let authority = header_value(&request, &hyper::header::HOST)
+        .or_else(|| {
+            request
+                .uri()
+                .authority()
+                .map(hyper::http::uri::Authority::as_str)
+        })
+        .or(sni)
+        .unwrap_or_default()
+        .to_string();
+    let mut body = request.into_body();
+    let mut received = Vec::new();
+    loop {
+        let frame =
+            std::future::poll_fn(|cx| hyper::body::Body::poll_frame(Pin::new(&mut body), cx));
+        match tokio::time::timeout(crate::git::STALL, frame).await {
+            Ok(None) => break,
+            Ok(Some(Ok(frame))) => {
+                if let Ok(data) = frame.into_data() {
+                    received.extend_from_slice(&data);
+                }
+            }
+            Ok(Some(Err(_))) => return status_response(StatusCode::BAD_REQUEST),
+            Err(_) => return status_response(StatusCode::REQUEST_TIMEOUT),
+        }
+        if received.len() > crate::lfs::MAX_REQUEST {
+            return status_response(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+    }
+    match crate::lfs::batch(view, repo, &authority, &received, log) {
+        Ok((status, json)) => json_response(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            json,
+        ),
+        Err(error) => {
+            eprintln!("agm-serve: cannot answer for the LFS objects of {repo}: {error}");
+            status_response(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
+}
+
+/// An answer of the LFS API.
+fn json_response(status: StatusCode, json: Vec<u8>) -> HyperResponse<ServeBody> {
+    let mut response = HyperResponse::new(ServeBody::full(Bytes::from(json)));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        hyper::header::CONTENT_TYPE,
+        HeaderValue::from_static(agm_src_git::lfs::MEDIA_TYPE),
+    );
+    response
+}
+
 /// The answer to a git client (protocol §12).
 async fn git_response(
     git: &GitBackend,
@@ -399,6 +463,12 @@ async fn git_response(
         Call::Refs(repo) => (repo, false),
         Call::Pack(repo) => (repo, true),
         Call::Refused => return status_response(StatusCode::FORBIDDEN),
+        Call::Batch(_) | Call::NoSuchApi => {
+            return json_response(
+                StatusCode::NOT_FOUND,
+                crate::lfs::message("this mirror serves downloads only"),
+            );
+        }
         Call::Method(allowed) => {
             let mut response = status_response(StatusCode::METHOD_NOT_ALLOWED);
             response
