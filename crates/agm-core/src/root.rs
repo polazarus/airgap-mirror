@@ -395,15 +395,19 @@ impl Root {
     /// when nothing; else the suites they share, empty when they share a
     /// whole index.
     ///
-    /// Two apt roots that list suites share the suite URLs both list. Other
-    /// roots of one kind share everything when they name the same upstream,
-    /// or when the kind serves one index on a fixed host (cargo, `PyPI`,
-    /// protocol §3.3), whatever their upstreams. Roots of different kinds
-    /// serve different paths.
+    /// Two apt roots that list suites share the suite URLs both list. Two
+    /// distinct rustup repositories always share the fixed upstream hosts,
+    /// whatever their upstreams or leaves. Other roots of one kind share
+    /// everything when they name the same upstream, or when the kind serves
+    /// one index on a fixed host (cargo, `PyPI`, protocol §3.3). Roots of
+    /// different kinds serve different paths.
     #[must_use]
     pub fn shared_with(&self, other: &Root) -> Option<Vec<String>> {
         if self.repository == other.repository || self.kind != other.kind {
             return None;
+        }
+        if self.kind == Kind::Rustup {
+            return Some(Vec::new());
         }
         let suites = |root: &Root| {
             root.view
@@ -735,13 +739,22 @@ mod tests {
         };
         assert_eq!(sample().shared_with(&top), Some(Vec::new()));
         assert_eq!(sample().shared_with(&thirteen), None);
-        // Kinds that serve several indexes overlap only within one upstream.
-        let rustup = |repository: &str| Root {
+        // Every distinct rustup repository overlaps on the fixed hosts,
+        // regardless of upstream names, views, or disjoint selected leaves.
+        let rustup = |repository: &str, upstream: &str| Root {
             repository: repository.to_string(),
             kind: Kind::Rustup,
+            view: Some(View {
+                upstream: upstream.to_string(),
+                suites: Vec::new(),
+                repositories: Vec::new(),
+            }),
             ..sample()
         };
-        assert_eq!(rustup("stable").shared_with(&rustup("nightly")), None);
+        assert_eq!(
+            rustup("stable", "one").shared_with(&rustup("nightly", "two")),
+            Some(Vec::new())
+        );
     }
 
     #[test]

@@ -88,6 +88,10 @@ impl Kind {
                 .iter()
                 .position(|name| name.as_ref() == "dists")
                 .is_some_and(|at| !names[at..].iter().any(|name| name.as_ref() == "pool")),
+            Kind::Rustup => {
+                let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+                host == "static.rust-lang.org" && rustup_structural_path(&names)
+            }
             _ => false,
         }
     }
@@ -128,6 +132,11 @@ impl Kind {
     /// as crates.io names the file.
     #[must_use]
     pub fn payload_name(self, path: &str) -> String {
+        // Export walks present root-relative paths with a leading slash.
+        let path = path.strip_prefix('/').unwrap_or(path);
+        if self == Kind::Rustup && matches!(path, "sh.rustup.rs/" | "sh.rustup.rs/.") {
+            return "rustup-init.sh".to_string();
+        }
         let segments: Vec<&str> = path.split('/').collect();
         if self == Kind::Cargo
             && let [.., "crates", name, version, "download"] = segments.as_slice()
@@ -150,6 +159,80 @@ impl Kind {
             _ => "txt",
         }
     }
+}
+
+/// Whether a static.rust-lang.org path is exactly a channel manifest or one
+/// of its two sidecars, or the rustup release-stable document. Component
+/// archives, installers and their sidecars, artifacts, and manifests.txt are
+/// deliberately not structural (protocol §3.3).
+fn rustup_structural_path(names: &[&str]) -> bool {
+    if names == ["rustup", "release-stable.toml"] {
+        return true;
+    }
+    let (date, leaf) = match names {
+        ["dist", leaf] => (None, *leaf),
+        ["dist", date, leaf] => (Some(*date), *leaf),
+        _ => return false,
+    };
+    if let Some(date) = date {
+        let Ok(parsed) = date.parse::<jiff::civil::Date>() else {
+            return false;
+        };
+        if parsed.to_string() != date {
+            return false;
+        }
+    }
+    let manifest = leaf
+        .strip_suffix(".sha256")
+        .or_else(|| leaf.strip_suffix(".asc"))
+        .unwrap_or(leaf);
+    let Some(name) = manifest
+        .strip_prefix("channel-rust-")
+        .and_then(|name| name.strip_suffix(".toml"))
+    else {
+        return false;
+    };
+    name.len() <= 64 && (matches!(name, "stable" | "beta" | "nightly") || rustup_version(name))
+}
+
+/// The release-version grammar accepted in rustup channel filenames. This is
+/// kept here rather than adding a core -> source-crate dependency.
+fn rustup_version(version: &str) -> bool {
+    if let Some(base) = version.strip_suffix("-nightly") {
+        return rustup_base_version(base);
+    }
+    if let Some((base, suffix)) = version.split_once("-beta") {
+        return rustup_base_version(base)
+            && version.matches("-beta").count() == 1
+            && (suffix.is_empty()
+                || suffix.strip_prefix('.').is_some_and(|digits| {
+                    !digits.is_empty()
+                        && digits.len() <= 2
+                        && digits.bytes().all(|byte| byte.is_ascii_digit())
+                }));
+    }
+    rustup_base_version(version)
+}
+
+/// The numeric major.minor[.patch] core of a rustup release version.
+fn rustup_base_version(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let (Some(major), Some(minor), patch, None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    rustup_number(major, 1)
+        && rustup_number(minor, 3)
+        && patch.is_none_or(|part| rustup_number(part, 2))
+}
+
+/// One bounded decimal version component without a leading zero.
+fn rustup_number(part: &str, maximum_digits: usize) -> bool {
+    !part.is_empty()
+        && part.len() <= maximum_digits
+        && part.bytes().all(|byte| byte.is_ascii_digit())
+        && (part == "0" || !part.starts_with('0'))
 }
 
 #[cfg(test)]
@@ -276,6 +359,72 @@ mod tests {
             "linux", "debian", "dists", "trixie", "pool", "stable", "d.deb"
         ]));
         assert!(!Kind::Http.is_structural("deb.debian.org", &["debian", "dists", "x"]));
+    }
+
+    #[test]
+    fn rustup_structure_is_exact_and_script_naming_preserves_the_served_path() {
+        let structural = |names: &[&str]| Kind::Rustup.is_structural("static.rust-lang.org", names);
+        for names in [
+            &["dist", "channel-rust-stable.toml"][..],
+            &["dist", "channel-rust-beta.toml.sha256"][..],
+            &["dist", "channel-rust-nightly.toml.asc"][..],
+            &["dist", "channel-rust-1.100.1.toml"][..],
+            &["dist", "channel-rust-1.101.0-beta.7.toml.sha256"][..],
+            &["dist", "channel-rust-1.103.0-nightly.toml"][..],
+            &["dist", "2026-12-19", "channel-rust-nightly.toml"][..],
+            &["dist", "2026-12-19", "channel-rust-stable.toml.asc"][..],
+            &["rustup", "release-stable.toml"][..],
+        ] {
+            assert!(structural(names), "{names:?}");
+        }
+        for names in [
+            &["manifests.txt"][..],
+            &["dist", "channel-rust-stable.toml.extra"][..],
+            &["dist", "channel-rust-not-a-version.toml"][..],
+            &["dist", "2026-02-30", "channel-rust-stable.toml"][..],
+            &["dist", "2026-12-19", "extra", "channel-rust-stable.toml"][..],
+            &[
+                "dist",
+                "2026-12-19",
+                "rustc-1.0.0-x86_64-unknown-linux-gnu.tar.xz",
+            ][..],
+            &[
+                "dist",
+                "2026-12-19",
+                "artifacts",
+                "channel-rust-stable.toml",
+            ][..],
+            &["rustup", "dist", "x86_64-unknown-linux-gnu", "rustup-init"][..],
+            &[
+                "rustup",
+                "dist",
+                "x86_64-unknown-linux-gnu",
+                "rustup-init.sha256",
+            ][..],
+            &["rustup", "archive", "1.29.4", "x", "rustup-init.exe.sha256"][..],
+            &["rustup", "release-stable.toml.sha256"][..],
+        ] {
+            assert!(!structural(names), "{names:?}");
+        }
+        assert!(!Kind::Rustup.is_structural("sh.rustup.rs", &["."]));
+        assert!(!Kind::Http.is_structural(
+            "static.rust-lang.org",
+            &["dist", "channel-rust-stable.toml"]
+        ));
+        for path in [
+            "sh.rustup.rs/",
+            "sh.rustup.rs/.",
+            "/sh.rustup.rs/",
+            "/sh.rustup.rs/.",
+        ] {
+            assert_eq!(Kind::Rustup.payload_name(path), "rustup-init.sh");
+            assert_eq!(
+                Kind::Http.payload_name(path),
+                if path.ends_with("/.") { "." } else { "" }
+            );
+        }
+        assert_eq!(Kind::Rustup.payload_name("sh.rustup.rs"), "sh.rustup.rs");
+        assert_eq!(Kind::Rustup.payload_name("sh.rustup.rs/other"), "other");
     }
 
     #[test]

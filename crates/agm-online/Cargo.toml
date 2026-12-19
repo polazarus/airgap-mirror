@@ -19,6 +19,7 @@ agm-src-apt = { path = "../agm-src-apt" }
 agm-src-cargo = { path = "../agm-src-cargo" }
 agm-src-http = { path = "../agm-src-http" }
 agm-src-ghrel = { path = "../agm-src-ghrel" }
+agm-src-rustup = { path = "../agm-src-rustup" }
 # The apt archive keyring (B4).
 agm-sign = { path = "../agm-sign" }
 # The crates.io db dump is a `.tar.gz` (A7, DESIGN §11.1).
@@ -32,6 +33,7 @@ toml = "0.9"
 tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
+agm-src-rustup = { path = "../agm-src-rustup", features = ["testing"] }
 # The apt plan test serves its snapshot (B7).
 agm-serve = { path = "../agm-serve" }
 agm-testutil = { path = "../agm-testutil" }

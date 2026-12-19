@@ -127,6 +127,7 @@ dependencies = [
  "agm-src-cargo",
  "agm-src-ghrel",
  "agm-src-http",
+ "agm-src-rustup",
  "agm-testutil",
  "flate2",
  "jiff",
@@ -272,6 +273,12 @@ name = "agm-src-rustup"
 version = "0.1.0"
 dependencies = [
  "agm-core",
+ "flate2",
+ "jiff",
+ "lzma-rust2",
+ "serde",
+ "tar",
+ "toml",
 ]
 
 [[package]]
@@ -305,6 +312,7 @@ dependencies = [
  "agm-src-apt",
  "agm-src-cargo",
  "agm-src-http",
+ "agm-src-rustup",
  "agm-testutil",
  "clap",
  "clap_complete",

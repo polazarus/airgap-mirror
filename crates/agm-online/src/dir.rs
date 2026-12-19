@@ -132,8 +132,9 @@ impl Online {
         self.dir.join("names").join(format!("{upstream}.json"))
     }
 
-    /// The path of the selection document of a `cargo` or `apt` repository
-    /// (A5, B4): keyed by the view, not the upstream (decision 38).
+    /// The path of the selection document of a `cargo`, `apt`, `rustup`, or
+    /// `github-release` repository (A5, B4, F2, F3): keyed by the view, not
+    /// the upstream (decision 38). Rustup's document is authoritative.
     ///
     /// `agm plan` reads it to plan the snapshot (A6); it is online state,
     /// not something that crosses the gap.

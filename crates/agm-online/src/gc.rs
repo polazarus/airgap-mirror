@@ -7,8 +7,9 @@
 //! - the latest snapshot of each repository, and the snapshots the last
 //!   `overlap` releases of a channel name, whatever their age, since the
 //!   next release lists them as bases;
-//! - the bodies the fetch indexes name, which the next `agm plan` reads,
-//!   and the name and popularity lists of each cargo upstream;
+//! - the bodies the fetch indexes name for kinds whose plans use them, every
+//!   leaf and online input of each authoritative rustup selection, and the
+//!   name and popularity lists of each cargo upstream;
 //! - the root and tree nodes of a snapshot that left its history, for
 //!   `metadata_retention` after its creation, because recovery (protocol
 //!   §4.5) checks hashes against them.
@@ -185,6 +186,20 @@ fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, Error> {
             if let Some(entry) = index.get(url)? {
                 marked.insert(entry.sha256);
             }
+        }
+    }
+    // Rustup plans use this generation, not a possibly newer fetch index.
+    // Reading every selection before the sweep also makes an unreadable one
+    // stop GC before any blob is removed.
+    for repository in online
+        .config
+        .repositories
+        .values()
+        .filter_map(crate::config::Repository::rustup)
+    {
+        if let Some(selection) = crate::rustup::read_selection(online, repository)? {
+            marked.extend(selection.leaves().iter().map(|leaf| leaf.sha256));
+            marked.extend(selection.online_inputs().iter().map(|input| input.sha256));
         }
     }
     // The name and popularity lists of each cargo upstream, which the next
@@ -368,6 +383,88 @@ mod tests {
             (report.retired, report.forgotten, report.removed),
             (0, 0, 0)
         );
+    }
+
+    fn rustup_online(tag: &str) -> (agm_testutil::TestDir, Online) {
+        let dir = agm_testutil::TestDir::new(&format!("online-gc-{tag}"));
+        fs::write(
+            dir.join(crate::config::CONFIG_FILE),
+            "[repository.r]\nkind = \"rustup\"\ntoolchains = [\"stable\"]\n\
+             hosts = [\"x86_64-unknown-linux-gnu\"]\n",
+        )
+        .unwrap();
+        let online = Online::open(&dir).unwrap();
+        (dir, online)
+    }
+
+    fn rustup_selection(online: &Online, leaf_body: &[u8], input_body: &[u8]) -> (Hash, Hash) {
+        let leaf_hash = online
+            .store
+            .insert(&Hash::of(leaf_body), leaf_body)
+            .unwrap();
+        let input_hash = online
+            .store
+            .insert(&Hash::of(input_body), input_body)
+            .unwrap();
+        let path =
+            "static.rust-lang.org/dist/2026-01-02/rustc-1.0.0-x86_64-unknown-linux-gnu.tar.xz"
+                .to_string();
+        let selection = crate::rustup::Selection::new(
+            "r",
+            vec![crate::rustup::SelectedLeaf {
+                url: format!("https://{path}"),
+                path,
+                sha256: leaf_hash,
+                size: leaf_body.len() as u64,
+            }],
+            vec![crate::rustup::OnlineInput {
+                url: "https://static.rust-lang.org/manifests.txt".to_string(),
+                sha256: input_hash,
+                size: input_body.len() as u64,
+            }],
+        );
+        crate::rustup::write_selection(online, &selection).unwrap();
+        (leaf_hash, input_hash)
+    }
+
+    #[test]
+    fn gc_marks_the_old_authoritative_generation_not_a_newer_index() {
+        let (_dir, online) = rustup_online("rustup-crash-window");
+        let (old_leaf, old_input) = rustup_selection(&online, b"old leaf", b"old input");
+        let new = online
+            .store
+            .insert(&Hash::of(b"new leaf"), b"new leaf")
+            .unwrap();
+        let url = "https://static.rust-lang.org/dist/2026-01-02/rustc-1.0.0-x86_64-unknown-linux-gnu.tar.xz";
+        let mut index = online.fetch_index("r");
+        index.insert(IndexEntry {
+            url: url.to_string(),
+            etag: Some("\"new\"".to_string()),
+            last_modified: None,
+            sha256: new,
+            size: 8,
+        });
+        online.save_fetch_index(&mut index).unwrap();
+
+        gc(&online, day(1)).unwrap();
+        assert!(
+            has(&online, &old_leaf),
+            "the old selection leaf was removed"
+        );
+        assert!(has(&online, &old_input), "the old online input was removed");
+        assert!(
+            !has(&online, &new),
+            "the unselected new orphan may be collected"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_rustup_selection_stops_gc_before_removal() {
+        let (_dir, online) = rustup_online("rustup-unreadable");
+        fs::write(online.selection_path("r"), b"not CJSON").unwrap();
+        let stray = online.store.insert(&Hash::of(b"stray"), b"stray").unwrap();
+        assert!(gc(&online, day(1)).is_err());
+        assert!(has(&online, &stray));
     }
 
     #[test]

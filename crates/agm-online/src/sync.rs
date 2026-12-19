@@ -130,6 +130,9 @@ pub(crate) async fn run(
         if let Some(upstream) = slot
             && let Err(error) = upstream.metadata(online, fetch, now).await
         {
+            if !error.is_view() {
+                return Err(error);
+            }
             report.failed.push(error.to_string());
             *slot = None;
         }
@@ -233,6 +236,43 @@ pub(crate) fn sync_url(
     })
 }
 
+/// Fetch one exact generation for online verification, without consulting or
+/// changing a newer fetch-index generation. Both identity and length are
+/// checked on arrival and the response is bounded while it streams.
+///
+/// # Errors
+/// Returns an error when the fetch, store, hash, or size check fails.
+pub(crate) fn sync_url_expected(
+    online: &Online,
+    engine: &Engine<impl Fetcher>,
+    url: &str,
+    expected: Hash,
+    expected_size: u64,
+) -> Result<IndexEntry, Error> {
+    session(online, engine, None, async |fetch| {
+        let entry = fetch
+            .url_bounded(
+                None,
+                url,
+                Some(expected),
+                Some(expected_size),
+                expected_size,
+            )
+            .await?
+            .ok_or_else(|| Error::upstream(url, "304 without a validator"))?;
+        if entry.sha256 != expected || entry.size != expected_size {
+            return Err(Error::upstream(
+                url,
+                format!(
+                    "expected {expected}/{expected_size} bytes, got {}/{}",
+                    entry.sha256, entry.size
+                ),
+            ));
+        }
+        Ok(entry)
+    })
+}
+
 /// What the kinds fetch through (R59): one sync's engine and store writer,
 /// behind an object, so that no kind names a fetcher type.
 pub(crate) struct Fetch<'a> {
@@ -297,6 +337,21 @@ impl Fetch<'_> {
         Ok(self.url_status(previous, url).await?)
     }
 
+    /// One URL with expected identity/length and a hard streaming byte bound.
+    /// `None` means a validated 304; the caller supplies the previous entry.
+    pub(crate) async fn url_bounded(
+        &self,
+        previous: Option<&IndexEntry>,
+        url: &str,
+        expected: Option<Hash>,
+        expected_size: Option<u64>,
+        max_size: u64,
+    ) -> UrlResult {
+        self.via
+            .url_bounded(previous, url, expected, expected_size, max_size)
+            .await
+    }
+
     /// One request outside the fetch path, its body read by the caller:
     /// the crates.io dump, which is streamed and never stored.
     ///
@@ -314,6 +369,15 @@ impl Fetch<'_> {
 trait Fetching {
     /// [`Fetch::urls`].
     fn urls<'s>(&'s self, jobs: &'s [UrlJob]) -> Local<'s, Vec<UrlResult>>;
+    /// [`Fetch::url_bounded`].
+    fn url_bounded<'s>(
+        &'s self,
+        previous: Option<&'s IndexEntry>,
+        url: &'s str,
+        expected: Option<Hash>,
+        expected_size: Option<u64>,
+        max_size: u64,
+    ) -> Local<'s, UrlResult>;
     /// [`Fetch::get`].
     fn get<'s>(
         &'s self,
@@ -336,6 +400,32 @@ impl<F: Fetcher> Fetching for Session<'_, F> {
             |job| agm_fetch::host_of(&job.url),
             |job| fetch_url(self.online, self.engine.fetcher(), &self.writer, job),
         ))
+    }
+
+    fn url_bounded<'s>(
+        &'s self,
+        previous: Option<&'s IndexEntry>,
+        url: &'s str,
+        expected: Option<Hash>,
+        expected_size: Option<u64>,
+        max_size: u64,
+    ) -> Local<'s, UrlResult> {
+        Box::pin(async move {
+            let job = UrlJob {
+                url: url.to_string(),
+                previous: previous.cloned(),
+                expected,
+                expected_size,
+            };
+            fetch_url_limited(
+                self.online,
+                self.engine.fetcher(),
+                &self.writer,
+                &job,
+                Some(max_size),
+            )
+            .await
+        })
     }
 
     fn get<'s>(
@@ -409,6 +499,18 @@ async fn fetch_url<'w>(
     writer: &Writer<'w>,
     job: &UrlJob,
 ) -> UrlResult {
+    fetch_url_limited(online, fetcher, writer, job, None).await
+}
+
+/// [`fetch_url`], additionally refusing a body above `max_size` while it
+/// streams rather than after an unbounded response has reached the disk.
+async fn fetch_url_limited<'w>(
+    online: &'w Online,
+    fetcher: &impl Fetcher,
+    writer: &Writer<'w>,
+    job: &UrlJob,
+    max_size: Option<u64>,
+) -> UrlResult {
     let (url, expected, expected_size) = (job.url.as_str(), job.expected, job.expected_size);
     let failure = |status: Option<u16>, message: String| FetchFailure {
         url: url.to_string(),
@@ -418,12 +520,34 @@ async fn fetch_url<'w>(
     // The validators are only worth sending when the blob they stand for
     // is still in the store.
     let known = match &job.previous {
-        Some(entry) => online
-            .store
-            .contains(&entry.sha256)
-            .map_err(|error| failure(None, error.to_string()))?
-            .then_some(entry),
-        None => None,
+        Some(entry)
+            if online
+                .store
+                .contains(&entry.sha256)
+                .map_err(|error| failure(None, error.to_string()))? =>
+        {
+            let actual = online
+                .store
+                .size(&entry.sha256)
+                .map_err(|error| failure(None, error.to_string()))?
+                .ok_or_else(|| failure(None, "the indexed blob disappeared".to_string()))?;
+            if actual != entry.size {
+                return Err(failure(
+                    None,
+                    format!(
+                        "the indexed blob size {actual} did not match its cache entry {}",
+                        entry.size
+                    ),
+                ));
+            }
+            if let Some(limit) = max_size
+                && actual > limit
+            {
+                return Err(failure(None, size_limit(limit).to_string()));
+            }
+            Some(entry)
+        }
+        _ => None,
     };
     let partial = Partial::of(online, url).map_err(|error| failure(None, error.to_string()))?;
     let resume = partial.held();
@@ -435,6 +559,7 @@ async fn fetch_url<'w>(
         url,
         expected,
         expected_size,
+        max_size,
     };
     let result = match get.attempt(&partial, resume).await {
         Err(Failure::Fetch(FetchError::RangeIgnored)) => get.attempt(&partial, None).await,
@@ -473,6 +598,40 @@ fn local(error: impl std::fmt::Display) -> Failure {
     Failure::Local(error.to_string())
 }
 
+/// The error a hard response-size bound produces.
+fn size_limit(limit: u64) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("the body exceeds the {limit} byte limit"),
+    )
+}
+
+/// A sink that counts the complete object, including a resumed prefix, and
+/// refuses the write that would cross its bound.
+struct BoundedSink<'a> {
+    inner: &'a mut fs::File,
+    size: u64,
+    limit: u64,
+}
+
+impl std::io::Write for BoundedSink<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let offered = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if self.size.saturating_add(offered) > self.limit {
+            return Err(size_limit(self.limit));
+        }
+        let written = self.inner.write(bytes)?;
+        self.size = self
+            .size
+            .saturating_add(u64::try_from(written).unwrap_or(u64::MAX));
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// What one attempt at a URL needs.
 struct Get<'a, 'w, F> {
     online: &'w Online,
@@ -484,9 +643,55 @@ struct Get<'a, 'w, F> {
     expected: Option<Hash>,
     /// The published complete byte length, checked before the store write.
     expected_size: Option<u64>,
+    /// A hard complete-body bound, enforced by the streaming sink.
+    max_size: Option<u64>,
 }
 
 impl<F: Fetcher> Get<'_, '_, F> {
+    /// A 304 is valid only for the same published identity and length.
+    fn check_not_modified(&self, known: Option<&IndexEntry>) -> Result<(), Failure> {
+        let Some(known) = known else {
+            return Err(Failure::Local("304 without a validator".to_string()));
+        };
+        // A validator proves only that the old bytes are unchanged. If
+        // upstream published a different digest or size, 304 must not make
+        // the new selection appear unchanged.
+        if let Some(expected) = self.expected
+            && expected != known.sha256
+        {
+            return Err(Failure::Local(format!(
+                "304 but the published SHA-256 changed from {} to {expected}",
+                known.sha256
+            )));
+        }
+        if let Some(expected) = self.expected_size
+            && expected != known.size
+        {
+            return Err(Failure::Local(format!(
+                "304 but the published size changed from {} to {expected}",
+                known.size
+            )));
+        }
+        Ok(())
+    }
+
+    /// Check the complete body's published and hard-bounded lengths.
+    fn check_size(&self, size: u64) -> Result<(), Failure> {
+        if let Some(expected) = self.expected_size
+            && size != expected
+        {
+            return Err(Failure::Local(format!(
+                "the body size {size} did not match the published size {expected}"
+            )));
+        }
+        if let Some(limit) = self.max_size
+            && size > limit
+        {
+            return Err(Failure::Local(size_limit(limit).to_string()));
+        }
+        Ok(())
+    }
+
     /// Fetch the URL once into the partial file, from offset `resume.held`
     /// when resuming, and store it when complete.
     async fn attempt(
@@ -499,6 +704,12 @@ impl<F: Fetcher> Get<'_, '_, F> {
             Some(resume) => (resume.held, Some(resume.validator)),
             None => (0, None),
         };
+        if self.max_size.is_some_and(|limit| range_from > limit) {
+            return Err(Failure::Local(format!(
+                "the partial body exceeds the {} byte limit",
+                self.max_size.unwrap_or(0)
+            )));
+        }
         let spec = FetchSpec {
             url: url.to_string(),
             etag: known.and_then(|entry| entry.etag.clone()),
@@ -517,47 +728,39 @@ impl<F: Fetcher> Get<'_, '_, F> {
         let existing = fs::File::open(&partial.data)
             .map_err(local)?
             .take(range_from);
-        let response = fetch_resumable(self.fetcher, &spec, existing, &mut file, |headers| {
-            partial.record(url, headers)
-        })
-        .await;
+        let response = {
+            let mut sink = BoundedSink {
+                inner: &mut file,
+                size: range_from,
+                limit: self.max_size.unwrap_or(u64::MAX),
+            };
+            fetch_resumable(self.fetcher, &spec, existing, &mut sink, |headers| {
+                if let Some(limit) = self.max_size
+                    && let Some(length) = headers.content_length
+                    && range_from.saturating_add(length) > limit
+                {
+                    return Err(size_limit(limit));
+                }
+                partial.record(url, headers)
+            })
+            .await
+        };
         // Whatever arrived stays on disk for the next attempt.
         file.sync_all().map_err(local)?;
         drop(file);
-        let response = response.map_err(Failure::Fetch)?;
+        let response = response.map_err(|error| match error {
+            FetchError::Io(kind)
+                if self.max_size.is_some() && kind == std::io::ErrorKind::InvalidData =>
+            {
+                Failure::Local(size_limit(self.max_size.unwrap_or(0)).to_string())
+            }
+            other => Failure::Fetch(other),
+        })?;
         if response.not_modified {
-            let Some(known) = known else {
-                return Err(Failure::Local("304 without a validator".to_string()));
-            };
-            // A validator proves only that the old bytes are unchanged. If
-            // upstream published a different digest or size, 304 must not
-            // make the new selection appear unchanged.
-            if let Some(expected) = self.expected
-                && expected != known.sha256
-            {
-                return Err(Failure::Local(format!(
-                    "304 but the published SHA-256 changed from {} to {expected}",
-                    known.sha256
-                )));
-            }
-            if let Some(expected) = self.expected_size
-                && expected != known.size
-            {
-                return Err(Failure::Local(format!(
-                    "304 but the published size changed from {} to {expected}",
-                    known.size
-                )));
-            }
+            self.check_not_modified(known)?;
             return Ok(None);
         }
-        if let Some(expected) = self.expected_size
-            && response.size != expected
-        {
-            return Err(Failure::Local(format!(
-                "the body size {} did not match the published size {expected}",
-                response.size
-            )));
-        }
+        self.check_size(response.size)?;
         let store = &self.online.store;
         let (sha256, size, data) = (response.sha256, response.size, partial.data.clone());
         self.writer

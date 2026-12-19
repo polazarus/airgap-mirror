@@ -9,5 +9,14 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+testing = ["dep:flate2", "dep:lzma-rust2", "dep:tar"]
+
 [dependencies]
 agm-core = { path = "../agm-core" }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"], optional = true }
+jiff = { version = "1", default-features = false, features = ["std"] }
+lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "encoder"], optional = true }
+serde = { version = "1", features = ["derive"] }
+tar = { version = "0.4", default-features = false, optional = true }
+toml = "0.9"

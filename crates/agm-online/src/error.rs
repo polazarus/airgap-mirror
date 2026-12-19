@@ -133,6 +133,16 @@ impl Error {
         }
     }
 
+    /// Whether this is an upstream/view failure that a sync may report and
+    /// contain, rather than a local configuration, store, or state failure
+    /// that must reach the operator.
+    pub(crate) fn is_view(&self) -> bool {
+        matches!(
+            self,
+            Self::Fetch(_) | Self::Upstream { .. } | Self::Selection { .. }
+        )
+    }
+
     /// The HTTP status of a fetch that got one; `None` for anything else.
     #[must_use]
     pub fn status(&self) -> Option<u16> {

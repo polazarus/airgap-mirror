@@ -25,6 +25,43 @@ pub struct HttpRepository {
     pub urls: Vec<String>,
 }
 
+/// One independent `[repository.<id>]` of kind `rustup` (F3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RustupRepository {
+    /// The repository id.
+    pub id: String,
+    /// The explicit, dated, tracking, and latest-N toolchain selectors.
+    pub toolchains: Vec<agm_src_rustup::Toolchain>,
+    /// Host triples whose profile components and installers are mirrored.
+    pub hosts: Vec<String>,
+    /// Cross targets whose `rust-std` archives are mirrored.
+    pub targets: Vec<String>,
+    /// The profile resolved independently for every host.
+    pub profile: agm_src_rustup::Profile,
+    /// Extra rustup component names, with manifest renames applied at sync.
+    pub components: Vec<String>,
+    /// The compression forms the operator permits.
+    pub formats: Vec<agm_src_rustup::Format>,
+}
+
+impl RustupRepository {
+    /// The typed component dimensions shared by every selected manifest.
+    ///
+    /// # Errors
+    /// Returns an error if a hand-built repository violates the selector's
+    /// invariants. [`Config::parse`] has already checked these fields.
+    pub fn component_selection(&self) -> Result<agm_src_rustup::ComponentSelection, String> {
+        agm_src_rustup::ComponentSelection::new(
+            self.hosts.clone(),
+            self.targets.clone(),
+            self.profile,
+            self.components.clone(),
+            self.formats.iter().copied().collect(),
+        )
+        .map_err(|error| error.to_string())
+    }
+}
+
 /// One `[repository.<id>]` of kind `github-release` (F2, DESIGN §9.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GithubReleaseRepository {
@@ -197,6 +234,8 @@ pub enum Repository {
     Apt(AptRepository),
     /// A `github-release` repository: selected assets of several repos.
     GithubRelease(GithubReleaseRepository),
+    /// A `rustup` repository: one independent toolchain selection.
+    Rustup(RustupRepository),
 }
 
 impl Repository {
@@ -208,6 +247,7 @@ impl Repository {
             Self::Cargo(repository) => &repository.id,
             Self::Apt(repository) => &repository.id,
             Self::GithubRelease(repository) => &repository.id,
+            Self::Rustup(repository) => &repository.id,
         }
     }
 
@@ -217,7 +257,7 @@ impl Repository {
     #[must_use]
     pub fn is_subset(&self) -> bool {
         match self {
-            Self::Http(_) | Self::GithubRelease(_) => false,
+            Self::Http(_) | Self::GithubRelease(_) | Self::Rustup(_) => false,
             Self::Cargo(repository) => !repository.full,
             Self::Apt(repository) => repository.mode == AptMode::Subset,
         }
@@ -227,7 +267,7 @@ impl Repository {
     #[must_use]
     pub fn upstream(&self) -> Option<&str> {
         match self {
-            Self::Http(_) | Self::GithubRelease(_) => None,
+            Self::Http(_) | Self::GithubRelease(_) | Self::Rustup(_) => None,
             Self::Cargo(repository) => Some(&repository.upstream),
             Self::Apt(repository) => Some(&repository.upstream),
         }
@@ -238,7 +278,7 @@ impl Repository {
     pub fn http(&self) -> Option<&HttpRepository> {
         match self {
             Self::Http(repository) => Some(repository),
-            Self::Cargo(_) | Self::Apt(_) | Self::GithubRelease(_) => None,
+            Self::Cargo(_) | Self::Apt(_) | Self::GithubRelease(_) | Self::Rustup(_) => None,
         }
     }
 
@@ -247,7 +287,7 @@ impl Repository {
     pub fn apt(&self) -> Option<&AptRepository> {
         match self {
             Self::Apt(repository) => Some(repository),
-            Self::Http(_) | Self::Cargo(_) | Self::GithubRelease(_) => None,
+            Self::Http(_) | Self::Cargo(_) | Self::GithubRelease(_) | Self::Rustup(_) => None,
         }
     }
 
@@ -258,7 +298,7 @@ impl Repository {
     pub fn cargo(&self) -> Option<&CargoRepository> {
         match self {
             Self::Cargo(repository) => Some(repository),
-            Self::Http(_) | Self::Apt(_) | Self::GithubRelease(_) => None,
+            Self::Http(_) | Self::Apt(_) | Self::GithubRelease(_) | Self::Rustup(_) => None,
         }
     }
 
@@ -267,7 +307,16 @@ impl Repository {
     pub fn github_release(&self) -> Option<&GithubReleaseRepository> {
         match self {
             Self::GithubRelease(repository) => Some(repository),
-            Self::Http(_) | Self::Cargo(_) | Self::Apt(_) => None,
+            Self::Http(_) | Self::Cargo(_) | Self::Apt(_) | Self::Rustup(_) => None,
+        }
+    }
+
+    /// The `rustup` repository, when this is one.
+    #[must_use]
+    pub fn rustup(&self) -> Option<&RustupRepository> {
+        match self {
+            Self::Rustup(repository) => Some(repository),
+            Self::Http(_) | Self::Cargo(_) | Self::Apt(_) | Self::GithubRelease(_) => None,
         }
     }
 }
@@ -411,6 +460,40 @@ struct HttpFields {
     kind: String,
     urls: Vec<String>,
 }
+
+/// The fields of an independent `rustup` repository (F3).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RustupFields {
+    #[allow(
+        dead_code,
+        reason = "read to be refused when unknown, and checked by the caller"
+    )]
+    kind: String,
+    toolchains: Vec<RustupToolchainField>,
+    hosts: Vec<String>,
+    #[serde(default)]
+    targets: Option<Vec<String>>,
+    #[serde(default)]
+    components: Option<Vec<String>>,
+    #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
+    formats: Option<Vec<String>>,
+}
+
+/// A string toolchain selector or one inline latest-N channel table.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RustupToolchainField {
+    Name(String),
+    LatestN(toml::Table),
+}
+
+/// The most selectors or names in one rustup dimension.
+const MAX_RUSTUP_NAMES: usize = 1024;
+/// The most releases one inline latest-N selector may request.
+const MAX_RUSTUP_LATEST_N: i64 = 1024;
 
 /// The fields of a `github-release` repository (F2).
 #[derive(Deserialize)]
@@ -1431,6 +1514,173 @@ fn github_release(id: &str, table: toml::Table) -> Result<GithubReleaseRepositor
     })
 }
 
+/// Check a configured list's bound and distinctness before typed parsing.
+fn rustup_names(id: &str, field: &str, names: &[String], required: bool) -> Result<(), String> {
+    if names.len() > MAX_RUSTUP_NAMES || (required && names.is_empty()) {
+        let expected = if required {
+            format!("1 to {MAX_RUSTUP_NAMES}")
+        } else {
+            format!("at most {MAX_RUSTUP_NAMES}")
+        };
+        return Err(format!(
+            "repository {id}: `{field}` must contain {expected} names"
+        ));
+    }
+    let distinct: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    if distinct.len() != names.len() {
+        return Err(format!(
+            "repository {id}: `{field}` contains a duplicate name"
+        ));
+    }
+    Ok(())
+}
+
+/// Parse one string or inline latest-N toolchain selector.
+fn rustup_toolchain(
+    id: &str,
+    input: RustupToolchainField,
+) -> Result<agm_src_rustup::Toolchain, String> {
+    match input {
+        RustupToolchainField::Name(name) => agm_src_rustup::parse_toolchain(&name)
+            .map_err(|error| format!("repository {id}: toolchain {name:?}: {error}")),
+        RustupToolchainField::LatestN(mut table) => {
+            let invalid = || {
+                format!(
+                    "repository {id}: an inline toolchain needs exactly one stable, beta or nightly channel set to \"latest-n\", plus positive `n`"
+                )
+            };
+            if table.len() != 2 {
+                return Err(invalid());
+            }
+            let n = table
+                .remove("n")
+                .and_then(|value| value.as_integer())
+                .filter(|n| *n > 0 && *n <= MAX_RUSTUP_LATEST_N)
+                .ok_or_else(invalid)?;
+            let channels: Vec<&str> = table.keys().map(String::as_str).collect();
+            if channels.len() != 1
+                || !matches!(channels[0], "stable" | "beta" | "nightly")
+                || table[channels[0]].as_str() != Some("latest-n")
+            {
+                return Err(invalid());
+            }
+            let channel = channels[0].parse().map_err(|_| invalid())?;
+            let n = usize::try_from(n).map_err(|_| invalid())?;
+            agm_src_rustup::Toolchain::latest_n(channel, n)
+                .map_err(|error| format!("repository {id}: {error}"))
+        }
+    }
+}
+
+/// Parse an independent `rustup` repository and apply its defaults (F3).
+fn rustup(id: &str, table: toml::Table) -> Result<RustupRepository, String> {
+    let fields: RustupFields = toml::Value::Table(table)
+        .try_into()
+        .map_err(|error| format!("repository {id}: {error}"))?;
+    if fields.toolchains.is_empty() || fields.toolchains.len() > MAX_RUSTUP_NAMES {
+        return Err(format!(
+            "repository {id}: `toolchains` must contain 1 to {MAX_RUSTUP_NAMES} selectors"
+        ));
+    }
+    let mut toolchains = Vec::with_capacity(fields.toolchains.len());
+    for input in fields.toolchains {
+        let toolchain = rustup_toolchain(id, input)?;
+        if toolchains.contains(&toolchain) {
+            return Err(format!(
+                "repository {id}: `toolchains` contains a duplicate selector"
+            ));
+        }
+        toolchains.push(toolchain);
+    }
+    rustup_names(id, "hosts", &fields.hosts, true)?;
+    let targets = fields.targets.unwrap_or_default();
+    let components = fields.components.unwrap_or_default();
+    rustup_names(id, "targets", &targets, false)?;
+    rustup_names(id, "components", &components, false)?;
+    let profile = fields
+        .profile
+        .as_deref()
+        .unwrap_or("default")
+        .parse()
+        .map_err(|error: agm_src_rustup::Error| format!("repository {id}: {error}"))?;
+    let format_names = fields.formats.unwrap_or_else(|| vec!["xz".to_string()]);
+    if format_names.is_empty() || format_names.len() > 2 {
+        return Err(format!(
+            "repository {id}: `formats` must contain xz, gz, or both"
+        ));
+    }
+    let mut formats = Vec::with_capacity(format_names.len());
+    for name in format_names {
+        let format = name
+            .parse()
+            .map_err(|error: agm_src_rustup::Error| format!("repository {id}: {error}"))?;
+        if formats.contains(&format) {
+            return Err(format!(
+                "repository {id}: `formats` contains duplicate {name:?}"
+            ));
+        }
+        formats.push(format);
+    }
+    let repository = RustupRepository {
+        id: id.to_string(),
+        toolchains,
+        hosts: fields.hosts,
+        targets,
+        profile,
+        components,
+        formats,
+    };
+    repository
+        .component_selection()
+        .map_err(|error| format!("repository {id}: {error}"))?;
+    Ok(repository)
+}
+
+/// The configuration spelling of one toolchain selector, for `config show`.
+fn show_rustup_toolchain(toolchain: &agm_src_rustup::Toolchain) -> String {
+    use agm_src_rustup::Toolchain;
+    match toolchain {
+        Toolchain::ExplicitVersion(version) => version.clone(),
+        Toolchain::Dated(dated) => format!("{}-{}", dated.channel, dated.date),
+        Toolchain::Tracking(channel) => channel.to_string(),
+        Toolchain::LatestN(latest) => {
+            format!("{{ {} = \"latest-n\", n = {} }}", latest.channel, latest.n)
+        }
+    }
+}
+
+/// The `config show` lines of one rustup repository.
+fn show_rustup(repository: &RustupRepository) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    let toolchains = repository
+        .toolchains
+        .iter()
+        .map(show_rustup_toolchain)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let formats = repository
+        .formats
+        .iter()
+        .map(|format| format.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let _ = writeln!(
+        text,
+        "repository {} (rustup), toolchains [{toolchains}]",
+        repository.id
+    );
+    let _ = writeln!(
+        text,
+        "  hosts [{}]; targets [{}]; profile {}; components [{}]; formats [{formats}]",
+        repository.hosts.join(", "),
+        repository.targets.join(", "),
+        repository.profile.as_str(),
+        repository.components.join(", ")
+    );
+    text
+}
+
 /// A repository with `from`: a view of one of `upstreams`.
 fn view(
     id: &str,
@@ -1499,7 +1749,7 @@ fn parse_upstream(id: &str, table: toml::Table) -> Result<Upstream, String> {
 fn phase_of(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "cargo" => "phase 2a",
-        "rustup" | "uv" => "phase 3",
+        "uv" => "phase 3",
         "pypi" => "phase 4",
         "git" => "phase 5",
         _ => return None,
@@ -1565,6 +1815,7 @@ impl Config {
                     (Some(Upstream::Apt(upstream)), Repository::Apt(view))
                 }
                 "github-release" => (None, Repository::GithubRelease(github_release(&id, table)?)),
+                "rustup" => (None, Repository::Rustup(rustup(&id, table)?)),
                 _ => {
                     return Err(match phase_of(&kind) {
                         Some(phase) => format!(
@@ -1588,6 +1839,17 @@ impl Config {
         for (id, table) in views {
             let repository = view(&id, table, &upstreams)?;
             repositories.insert(id, repository);
+        }
+        let rustups: Vec<&str> = repositories
+            .values()
+            .filter_map(Repository::rustup)
+            .map(|repository| repository.id.as_str())
+            .collect();
+        if rustups.len() > 1 {
+            return Err(format!(
+                "exactly one online rustup repository is allowed; found {}",
+                rustups.join(", ")
+            ));
         }
         for (name, channel) in &file.channel {
             if !agm_core::root::is_repository_id(name) {
@@ -1674,6 +1936,9 @@ impl Config {
                             assets.files.join(", ")
                         );
                     }
+                }
+                Repository::Rustup(rustup) => {
+                    text.push_str(&show_rustup(rustup));
                 }
                 Repository::Apt(apt) => {
                     let mode = match apt.mode {
@@ -2690,15 +2955,137 @@ base_url  = "https://static.crates.io"
 
     #[test]
     fn other_kinds_name_their_phase() {
-        // cargo (A2) and apt (B4) parse now; the kinds after them name
-        // their phase. An apt table without its fields names the first.
-        let error = Config::parse_text("[repository.c]\nkind = \"rustup\"\n").expect_err("rustup");
+        // The implemented kinds parse now; the kinds after them name their
+        // phase. An apt table without its fields names the first missing one.
+        let error = Config::parse_text("[repository.c]\nkind = \"uv\"\n").expect_err("uv");
         assert!(error.contains("phase 3"), "{error}");
         let error = Config::parse_text("[repository.c]\nkind = \"apt\"\n").expect_err("apt");
         assert!(error.contains("missing field"), "{error}");
         let error =
             Config::parse_text("[repository.c]\nkind = \"ftp\"\n").expect_err("unknown kind");
         assert!(error.contains("unknown kind"), "{error}");
+    }
+
+    const RUSTUP: &str = r#"
+[repository.toolchains]
+kind = "rustup"
+toolchains = ["1.100.1", "nightly-2026-12-17", "stable", { beta = "latest-n", n = 2 }]
+hosts = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+targets = ["wasm32-unknown-unknown"]
+components = ["rust-src", "clippy"]
+formats = ["xz", "gz"]
+"#;
+
+    #[test]
+    fn rustup_configuration_is_strict_and_has_approved_defaults() {
+        let config = Config::parse_text(RUSTUP).expect("valid rustup");
+        let repository = config.repositories["toolchains"].rustup().expect("rustup");
+        assert_eq!(repository.toolchains.len(), 4);
+        assert_eq!(repository.profile, agm_src_rustup::Profile::Default);
+        assert_eq!(repository.targets, ["wasm32-unknown-unknown"]);
+        assert_eq!(repository.component_selection().unwrap().formats.len(), 2);
+        assert_eq!(config.repositories["toolchains"].upstream(), None);
+        assert!(!config.repositories["toolchains"].is_subset());
+        let shown = config.show();
+        assert!(shown.contains("repository toolchains (rustup)"), "{shown}");
+        assert!(shown.contains("beta = \"latest-n\", n = 2"), "{shown}");
+        assert!(shown.contains("formats [xz,gz]"), "{shown}");
+
+        let defaults = Config::parse_text(
+            "[repository.r]\nkind = \"rustup\"\ntoolchains = [\"stable\"]\n\
+             hosts = [\"x86_64-unknown-linux-gnu\"]\n",
+        )
+        .expect("defaults");
+        let repository = defaults.repositories["r"].rustup().unwrap();
+        assert_eq!(repository.profile, agm_src_rustup::Profile::Default);
+        assert_eq!(repository.formats, [agm_src_rustup::Format::Xz]);
+        assert!(repository.targets.is_empty() && repository.components.is_empty());
+    }
+
+    #[test]
+    fn rustup_configuration_refuses_bad_fields_duplicates_and_two_repositories() {
+        for (from, to, expected) in [
+            (
+                "toolchains = [\"1.100.1\",",
+                "toolchains = [],",
+                "toolchains",
+            ),
+            ("\"1.100.1\",", "\"1.100.1\", \"1.100.1\",", "duplicate"),
+            (
+                "\"nightly-2026-12-17\"",
+                "\"nightly-2026-02-30\"",
+                "toolchain",
+            ),
+            (
+                "{ beta = \"latest-n\", n = 2 }",
+                "{ beta = \"latest-n\", n = 0 }",
+                "inline",
+            ),
+            (
+                "{ beta = \"latest-n\", n = 2 }",
+                "{ beta = \"latest-n\", nightly = \"latest-n\", n = 2 }",
+                "inline",
+            ),
+            (
+                "{ beta = \"latest-n\", n = 2 }",
+                "{ beta = \"latest-n\", n = 2, other = true }",
+                "inline",
+            ),
+            (
+                "hosts = [\"x86_64-unknown-linux-gnu\",",
+                "hosts = [],",
+                "hosts",
+            ),
+            (
+                "\"x86_64-unknown-linux-gnu\", \"x86_64-pc-windows-msvc\"",
+                "\"x86_64-unknown-linux-gnu\", \"x86_64-unknown-linux-gnu\"",
+                "duplicate",
+            ),
+            (
+                "components = [\"rust-src\", \"clippy\"]",
+                "components = [\"rust-src\", \"rust-src\"]",
+                "duplicate",
+            ),
+            ("formats = [\"xz\", \"gz\"]", "formats = []", "formats"),
+            (
+                "formats = [\"xz\", \"gz\"]",
+                "formats = [\"zst\"]",
+                "formats",
+            ),
+            (
+                "formats = [\"xz\", \"gz\"]",
+                "formats = [\"xz\", \"xz\"]",
+                "duplicate",
+            ),
+            (
+                "kind = \"rustup\"",
+                "kind = \"rustup\"\nfrom = \"other\"",
+                "from",
+            ),
+            (
+                "kind = \"rustup\"",
+                "kind = \"rustup\"\nupstream = \"x\"",
+                "unknown field",
+            ),
+            (
+                "components = [\"rust-src\", \"clippy\"]",
+                "components = [\"rust-src\", \"clippy\"]\nunknown = 1",
+                "unknown field",
+            ),
+        ] {
+            let text = RUSTUP.replacen(from, to, 1);
+            let error = Config::parse_text(&text).expect_err(to);
+            assert!(error.contains(expected), "{to}: {error}");
+        }
+        let empty_targets =
+            RUSTUP.replace("targets = [\"wasm32-unknown-unknown\"]", "targets = []");
+        assert!(Config::parse_text(&empty_targets).is_ok());
+        let two = format!("{RUSTUP}\n{}", RUSTUP.replace("toolchains]", "other]"));
+        let error = Config::parse_text(&two).expect_err("two rustup repositories");
+        assert!(error.contains("exactly one"), "{error}");
+        let deferred =
+            format!("{RUSTUP}\n[repository.later]\nfrom = \"missing\"\nkind = \"rustup\"\n");
+        assert!(Config::parse_text(&deferred).is_err());
     }
 
     #[test]

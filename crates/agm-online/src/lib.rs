@@ -18,6 +18,7 @@ mod glob;
 mod http;
 mod kind;
 pub mod release;
+mod rustup;
 pub mod statements;
 pub mod sync;
 pub mod upstream;

@@ -41,6 +41,7 @@ mod github_release;
 mod landing;
 mod popularity;
 mod releases;
+mod rustup;
 mod rustup_clients;
 mod scale;
 mod serving;

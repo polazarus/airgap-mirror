@@ -4,8 +4,6 @@
 //! `static.rust-lang.org` URL through the loopback CONNECT proxy and trusts
 //! the snapshot CA; no distribution-server override or fixture cache exists.
 
-use std::fmt::Write as _;
-use std::io::Write as _;
 use std::sync::Mutex;
 
 use agm_core::store::BlobReader;
@@ -133,204 +131,6 @@ fn serve(dir: &Path, files: &[(String, Vec<u8>)]) -> Site {
     }
 }
 
-/// One deterministic ustar archive, before compression. Rustup 1.29.4's
-/// native installer reads `rust-installer-version` = 3, the root `components`
-/// list, and each component's `manifest.in`; explicit directory entries are
-/// required by its unpacker. The payload paths of host and cross `rust-std`
-/// differ, so adding the target cannot conflict with the host component.
-fn component_tar(package: &str, target: &str, payload: &str, body: &[u8]) -> Vec<u8> {
-    let stem = format!("{package}-{VERSION}-{target}");
-    let component = format!("{package}-{target}");
-    let prefix = format!("{stem}/{component}");
-    let executable = payload.starts_with("bin/");
-    let files = BTreeMap::from([
-        (
-            format!("{stem}/rust-installer-version"),
-            (b"3\n".to_vec(), 0o644),
-        ),
-        (
-            format!("{stem}/components"),
-            (format!("{component}\n").into_bytes(), 0o644),
-        ),
-        (
-            format!("{prefix}/manifest.in"),
-            (format!("file:{payload}\n").into_bytes(), 0o644),
-        ),
-        (
-            format!("{prefix}/{payload}"),
-            (body.to_vec(), if executable { 0o755 } else { 0o644 }),
-        ),
-    ]);
-    let mut directories = BTreeSet::new();
-    for path in files.keys() {
-        let mut parent = Path::new(path).parent();
-        while let Some(dir) = parent {
-            if dir.as_os_str().is_empty() {
-                break;
-            }
-            directories.insert(dir.to_string_lossy().replace('\\', "/"));
-            parent = dir.parent();
-        }
-    }
-    let mut bytes = Vec::new();
-    {
-        let mut archive = tar::Builder::new(&mut bytes);
-        for path in directories {
-            let mut header = tar::Header::new_gnu();
-            header.set_entry_type(tar::EntryType::Directory);
-            header.set_size(0);
-            header.set_mode(0o755);
-            header.set_mtime(0);
-            header.set_uid(0);
-            header.set_gid(0);
-            archive
-                .append_data(&mut header, format!("{path}/"), std::io::empty())
-                .unwrap();
-        }
-        for (path, (body, mode)) in files {
-            let mut header = tar::Header::new_gnu();
-            header.set_entry_type(tar::EntryType::Regular);
-            header.set_size(body.len() as u64);
-            header.set_mode(mode);
-            header.set_mtime(0);
-            header.set_uid(0);
-            header.set_gid(0);
-            archive
-                .append_data(&mut header, path, body.as_slice())
-                .unwrap();
-        }
-        archive.finish().unwrap();
-    }
-    bytes
-}
-
-/// Compress the same tar bytes in the two forms the v2 manifest names.
-fn component_archives(
-    package: &str,
-    target: &str,
-    payload: &str,
-    body: &[u8],
-) -> (Vec<u8>, Vec<u8>) {
-    let tar = component_tar(package, target, payload, body);
-    let mut xz =
-        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(0)).unwrap();
-    xz.write_all(&tar).unwrap();
-    let xz = xz.finish().unwrap();
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-    gz.write_all(&tar).unwrap();
-    let gz = gz.finish().unwrap();
-    (xz, gz)
-}
-
-/// The generated fixture and its measured byte counts.
-struct Fixture {
-    files: Vec<(String, Vec<u8>)>,
-    total_bytes: usize,
-    studied_downloaded_bytes: usize,
-    xz_sizes: BTreeMap<String, usize>,
-}
-
-/// Construct the small artificial v2 manifest and four installable xz
-/// components (rustc, cargo, host rust-std and cross rust-std), plus their
-/// gzip forms. No real toolchain or rustup-init bytes are used.
-fn fixture() -> Fixture {
-    let specifications = [
-        (
-            "cargo",
-            HOST,
-            "bin/cargo",
-            b"#!/bin/sh\nprintf '%s\\n' 'cargo 1.0.0 (tiny 2026-01-01)'\n".as_slice(),
-        ),
-        (
-            "rustc",
-            HOST,
-            "bin/rustc",
-            b"#!/bin/sh\nprintf '%s\\n' 'rustc 1.0.0 (tiny 2026-01-01)'\n".as_slice(),
-        ),
-        (
-            "rust-std",
-            HOST,
-            "lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd.rlib",
-            b"tiny host standard library\n".as_slice(),
-        ),
-        (
-            "rust-std",
-            TARGET,
-            "lib/rustlib/wasm32-unknown-unknown/lib/libstd.rlib",
-            b"tiny wasm32 standard library\n".as_slice(),
-        ),
-    ];
-    let mut files = Vec::new();
-    let mut hashes = BTreeMap::new();
-    let mut xz_sizes = BTreeMap::new();
-    for (package, target, payload, body) in specifications {
-        let (xz, gz) = component_archives(package, target, payload, body);
-        let stem = format!("{package}-{VERSION}-{target}");
-        let xz_name = format!("{stem}.tar.xz");
-        let gz_name = format!("{stem}.tar.gz");
-        hashes.insert(
-            (package, target),
-            (Hash::of(&gz).to_hex(), Hash::of(&xz).to_hex()),
-        );
-        xz_sizes.insert(xz_name.clone(), xz.len());
-        files.push((format!("{DIST_HOST}/dist/{DATE}/{xz_name}"), xz));
-        files.push((format!("{DIST_HOST}/dist/{DATE}/{gz_name}"), gz));
-    }
-
-    let mut manifest = format!(
-        "manifest-version = \"2\"\ndate = \"{DATE}\"\n\n[pkg.rust]\n\
-         version = \"1.0.0 (tiny 2026-01-01)\"\n\n[pkg.rust.target.{HOST}]\n\
-         available = true\ncomponents = [\n\
-         \x20 {{ pkg = \"cargo\", target = \"{HOST}\" }},\n\
-         \x20 {{ pkg = \"rustc\", target = \"{HOST}\" }},\n\
-         \x20 {{ pkg = \"rust-std\", target = \"{HOST}\" }},\n\
-         \x20 {{ pkg = \"rust-std\", target = \"{TARGET}\" }},\n]\n\n"
-    );
-    for package in ["cargo", "rustc", "rust-std"] {
-        let _ = writeln!(manifest, "[pkg.{package}]\nversion = \"{VERSION}\"\n");
-        for target in [HOST, TARGET] {
-            if package != "rust-std" && target == TARGET {
-                continue;
-            }
-            let stem = format!("{package}-{VERSION}-{target}");
-            let (gz_hash, xz_hash) = &hashes[&(package, target)];
-            let _ = write!(
-                manifest,
-                "[pkg.{package}.target.{target}]\navailable = true\n\
-                 url = \"https://{DIST_HOST}/dist/{DATE}/{stem}.tar.gz\"\n\
-                 hash = \"{gz_hash}\"\n\
-                 xz_url = \"https://{DIST_HOST}/dist/{DATE}/{stem}.tar.xz\"\n\
-                 xz_hash = \"{xz_hash}\"\n\n"
-            );
-        }
-    }
-    manifest.push_str("[profiles]\nminimal = [\"rustc\", \"cargo\", \"rust-std\"]\ndefault = [\"rustc\", \"cargo\", \"rust-std\"]\n");
-    let manifest = manifest.into_bytes();
-    let sidecar = format!(
-        "{}  channel-rust-{VERSION}.toml\n",
-        Hash::of(&manifest).to_hex()
-    )
-    .into_bytes();
-    let studied_downloaded_bytes =
-        manifest.len() + sidecar.len() + xz_sizes.values().copied().sum::<usize>();
-    files.push((
-        format!("{DIST_HOST}/dist/channel-rust-{VERSION}.toml"),
-        manifest,
-    ));
-    files.push((
-        format!("{DIST_HOST}/dist/channel-rust-{VERSION}.toml.sha256"),
-        sidecar,
-    ));
-    files.sort_by(|left, right| left.0.cmp(&right.0));
-    let total_bytes = files.iter().map(|(_, bytes)| bytes.len()).sum();
-    Fixture {
-        files,
-        total_bytes,
-        studied_downloaded_bytes,
-        xz_sizes,
-    }
-}
-
 /// R81: real rustup installs the tiny toolchain and adds its tiny target.
 /// Every connection is forced through the loopback CONNECT proxy, the
 /// default distribution hostname is not overridden, and `--no-self-update`
@@ -360,8 +160,12 @@ fn real_rustup_installs_tiny_toolchain_and_target() {
         .strip_prefix("rustup ")
         .and_then(|rest| rest.split_whitespace().next())
         == Some("1.29.4");
-    let generated = fixture();
-    assert_eq!(generated.files, fixture().files, "fixture is deterministic");
+    let generated = agm_src_rustup::testing::client_fixture();
+    assert_eq!(
+        generated.files,
+        agm_src_rustup::testing::client_fixture().files,
+        "fixture is deterministic"
+    );
     assert!(generated.total_bytes < 16 * 1024 * 1024);
     assert!(generated.studied_downloaded_bytes < 16 * 1024 * 1024);
     let dir = agm_testutil::TestDir::new("e2e-rustup-tiny");
