@@ -465,8 +465,8 @@ enum OfflineSubcommands {
         #[arg(long, value_name = "NAME")]
         host: Option<String>,
     },
-    /// Serve the offline store over HTTPS, and its apt repositories over
-    /// plain HTTP too.
+    /// Serve the offline store over HTTPS, and its setup page and apt
+    /// repositories over plain HTTP too.
     Serve {
         /// Offline store directory.
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
@@ -474,8 +474,9 @@ enum OfflineSubcommands {
         /// Address and port to listen on.
         #[arg(long, value_name = "ADDR", default_value = "0.0.0.0:443")]
         listen: std::net::SocketAddr,
-        /// Address and port for plain HTTP, which answers the apt
-        /// repositories' hosts only (apt's default sources are http://).
+        /// Address and port for plain HTTP: the setup page on every served
+        /// name and `/` on other names, and the apt repositories' hosts
+        /// (apt's default sources are http://).
         #[arg(long, value_name = "ADDR", default_value = "0.0.0.0:80")]
         listen_http: std::net::SocketAddr,
         /// Do not listen on plain HTTP.
@@ -518,7 +519,8 @@ enum StaticCommands {
         /// nginx's listen parameter: a port, or an address and a port.
         #[arg(long, value_name = "ADDR", default_value = "443")]
         listen: String,
-        /// The same for plain HTTP, which the apt hosts answer too.
+        /// The same for plain HTTP: the setup page for names not served,
+        /// and the apt hosts' content too.
         #[arg(long, value_name = "ADDR", default_value = "80")]
         listen_http: String,
         /// Do not listen on plain HTTP.

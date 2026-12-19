@@ -105,7 +105,7 @@ fn nginx_text(input: &Nginx<'_>) -> Result<Config, String> {
         "\nserver {{\n    listen {} ssl default_server;\n    ssl_reject_handshake on;\n}}",
         input.listen
     );
-    text.push_str(&plain_default(input.listen_http, &http_hosts));
+    text.push_str(&plain_default(input.listen_http, &dir, &hosts, &types)?);
 
     let mut extensions = String::new();
     for (extension, media_type) in CONTENT_TYPES {
@@ -177,17 +177,76 @@ fn type_locations(types: &str, host: &str, generation: &str) -> Result<String, S
     Ok(text)
 }
 
-/// The plain-HTTP default server: plain HTTP answers the apt hosts
-/// (their `InRelease` is signed), and `404` for any other name; nothing
-/// without plain HTTP or apt hosts.
-fn plain_default(listen_http: Option<&str>, http_hosts: &[&str]) -> String {
-    match listen_http {
-        Some(listen_http) if !http_hosts.is_empty() => format!(
-            "\n# Plain HTTP: the apt hosts alone, below.\n\
-             server {{\n    listen {listen_http} default_server;\n    return 404;\n}}\n"
-        ),
-        _ => String::new(),
+/// The plain-HTTP default server (decisions 33 and 34): every name the
+/// site does not answer as an apt host gets the setup page at `/` and
+/// `/.agm/`, from the generation's `.agm/setup/` directory. Nothing
+/// without plain HTTP.
+fn plain_default(
+    listen_http: Option<&str>,
+    dir: &Path,
+    hosts: &str,
+    types: &str,
+) -> Result<String, String> {
+    let Some(listen_http) = listen_http else {
+        return Ok(String::new());
+    };
+    let setup = dir.join(".agm").join("setup");
+    let mut text = String::new();
+    let _ = write!(
+        text,
+        "\n# Plain HTTP: the apt hosts answer their content below; every other\n\
+         # name gets the setup page at / and /.agm/.\n\
+         server {{\n    \
+         listen {listen_http} default_server;\n    \
+         root {};\n    \
+         index index.html;\n    \
+         default_type {DEFAULT_CONTENT_TYPE};\n",
+        quote_file(&setup)?
+    );
+    text.push_str(&setup_type_locations(types, hosts, &setup)?);
+    text.push_str("}\n");
+    Ok(text)
+}
+
+/// The exact locations of the default setup directory's files, whose
+/// types `types.txt` lists under each served host as `<host>/.agm/<name>`.
+fn setup_type_locations(types: &str, hosts: &str, _setup: &Path) -> Result<String, String> {
+    let host_list: Vec<&str> = hosts.lines().collect();
+    let mut files: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for line in types.lines() {
+        let (path, media_type) = line
+            .split_once(' ')
+            .ok_or_else(|| format!("types.txt: {line:?}"))?;
+        let Some(host) = host_list
+            .iter()
+            .find(|host| path.starts_with(&format!("{host}/.agm/")))
+        else {
+            continue;
+        };
+        let rest = &path[host.len() + 1..];
+        if rest == format!(".agm/{INDEX_NAME}") {
+            continue;
+        }
+        files
+            .entry(rest.to_string())
+            .or_insert_with(|| media_type.to_string());
     }
+    let index_type = files.get(".agm/index.html").cloned();
+    if let Some(media_type) = &index_type {
+        files
+            .entry("index.html".to_string())
+            .or_insert_with(|| media_type.clone());
+    }
+    let mut text = String::new();
+    for (path, media_type) in files {
+        let _ = writeln!(
+            text,
+            "    location = {} {{ types {{ }} default_type {}; }}",
+            quote(&format!("/{path}"))?,
+            quote(&media_type)?
+        );
+    }
+    Ok(text)
 }
 
 /// Issue, with the site CA of `store`, the certificate and key of each
@@ -319,10 +378,16 @@ server {
     ssl_reject_handshake on;
 }
 
-# Plain HTTP: the apt hosts alone, below.
+# Plain HTTP: the apt hosts answer their content below; every other
+# name gets the setup page at / and /.agm/.
 server {
     listen 80 default_server;
-    return 404;
+    root "/R/tree/g000007/.agm/setup";
+    index index.html;
+    default_type application/octet-stream;
+    location = "/.agm/ca.pem" { types { } default_type "application/x-pem-file"; }
+    location = "/.agm/index.html" { types { } default_type "text/html; charset=utf-8"; }
+    location = "/index.html" { types { } default_type "text/html; charset=utf-8"; }
 }
 
 server {
@@ -337,6 +402,7 @@ server {
     types {
         application/json json;
         text/html html;
+        application/x-pem-file pem;
         text/plain txt;
         application/gzip gz;
         application/x-xz xz;
@@ -360,6 +426,9 @@ server {
     location ~ "/\.agm-" {
         internal;
     }
+    location = "/.agm/.agm-index" { internal; types { } default_type "text/html; charset=utf-8"; }
+    location = "/.agm/ca.pem" { types { } default_type "application/x-pem-file"; }
+    location = "/.agm/index.html" { types { } default_type "text/html; charset=utf-8"; }
     location = "/d/.agm-index" { internal; types { } default_type "text/html; charset=utf-8"; }
 }
 
@@ -374,6 +443,7 @@ server {
     types {
         application/json json;
         text/html html;
+        application/x-pem-file pem;
         text/plain txt;
         application/gzip gz;
         application/x-xz xz;
@@ -419,7 +489,10 @@ server {
         .unwrap();
         std::fs::write(
             meta.join("types.txt"),
-            "a.test/d/.agm-index text/html; charset=utf-8\n",
+            "a.test/.agm/.agm-index text/html; charset=utf-8\n\
+             a.test/.agm/ca.pem application/x-pem-file\n\
+             a.test/.agm/index.html text/html; charset=utf-8\n\
+             a.test/d/.agm-index text/html; charset=utf-8\n",
         )
         .unwrap();
         let certs = dir.join("certs");

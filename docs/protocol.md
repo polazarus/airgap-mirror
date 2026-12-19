@@ -1019,14 +1019,18 @@ candidate-<id>/
 
 - **`Content-Type`** comes from the file extension, unless the tree node overrides it. Examples:
   - `.json` → `application/json`
+  - `.html` → `text/html`
+  - `.pem` → `application/x-pem-file`
+  - `.txt` → `text/plain`
   - `.deb` → `application/vnd.debian.binary-package`
   - `.crate` → `application/x-tar` (a crate at its download path, `…/<n>/<v>/download`, has no extension, so it gets the default)
   - PyPI `.`-entries → `text/html`
   - anything else → `application/octet-stream`
+  - the setup page's files carry their own types (decision 34): `index.html` → `text/html; charset=utf-8`, `ca.pem` → `application/x-pem-file`, `trust-setup.txt` and apt `.sources`/`.apt.conf` → `text/plain; charset=utf-8`, a `.keyring` → `application/octet-stream`
 - **`ETag`** is the quoted leaf hash, a strong validator: it names the bytes.
 - **`Last-Modified`** is the node's `last-modified` (§3.2), sent in the HTTP date form (`Tue, 08 Dec 2026 19:47:50 GMT`), never as RFC 3339.
 - **Conditional requests:** an `If-None-Match` that names the `ETag` (or `*`) answers `304`. A `Range` with an `If-Range` that is neither the `ETag` nor the `Last-Modified` of the leaf now served is ignored, and the whole leaf is sent with `200`: a path's leaf changes when a snapshot goes live, and a client resuming across the change must not splice two versions.
-- **Paths:** a URL path is percent-decoded and split on `/`. A trailing `/` selects the `.` entry. A path with a segment starting with `.agm-` is a `404`.
+- **Paths:** a URL path is percent-decoded and split on `/`. A trailing `/` selects the `.` entry. A path with a segment starting with `.agm-` is a `404`. `/.agm/` is reserved for the setup page on every served name: its files are answered before lookup, and a path below `/.agm/` that is not a setup file is a `404`, never a snapshot leaf. A static tree's internal `.agm/` metadata lists stay outside the hosts' roots and are not served.
 - **Lookup:** the server keeps, for each host, the subscribed repositories whose live snapshot tree has that host at its top level. Several can share one: `github.com` is used by `git`, `uv` and `github-release`. For a request it tries, in this order:
   1. each repository's overlay tree, then its live snapshot tree, in a priority order configured offline. Under a **filtered path** (§3.3), only the overlay is consulted: a path missing there is a `404`, never the raw upstream file;
   2. the **grace period** of apt (B27): each apt repository's other kept roots (its `keep`, §7.4), newest first, for payload paths only (§3.3: the `pool/` files, never `dists/`). There only a file or a hole answers; a directory is left to step 1. A client whose lists are older than the live snapshot still gets the `.deb` files the live snapshot dropped, and never an index of an older snapshot. The period lasts as long as `keep` retains the root: with the default retention (§5.6), until the next transition. The static tree writes the same answers.
@@ -1035,7 +1039,7 @@ candidate-<id>/
   - Its hash in the missing set → `410 Gone`.
   - Otherwise the server streams the blob from the main or local store.
   - No leaf anywhere → `404`, logged to the wishlist, except an apt index not carried, logged to the blocked log with its kind (§7.1.1).
-- **Handlers before lookup:** git smart HTTP, the LFS batch API and the git browsing URLs (handed to cgit or gitweb) are matched by URL pattern first.
+- **Handlers before lookup:** git smart HTTP, the LFS batch API and the git browsing URLs (handed to cgit or gitweb) are matched by URL pattern first. The setup page (decision 34) is answered first too: `/.agm/` and its files on every served name, and `/` on any name the site does not serve (its own address); on a served name `/` stays the snapshot's. The files are generated deterministically from the live snapshot trees, their roots and the site CA, with no clock and no randomness; `agm static` writes the same bytes into its generation.
 - **Node cache:** tree nodes, validated once and then read in place (their encoded bytes and an offset per entry), are kept in a bounded in-memory cache keyed by hash, shared by every repository's view and approximately least recently used. Nodes never change, so the cache needs no invalidation, and a new view after an update finds the nodes it shares with the old one.
 
 ## 13. Open points

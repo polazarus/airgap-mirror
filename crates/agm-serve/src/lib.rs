@@ -18,6 +18,7 @@ pub mod cache;
 pub mod dns;
 pub mod http;
 pub mod server;
+pub mod setup;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -58,6 +59,14 @@ pub enum Response {
         /// The node's `last-modified` attribute (protocol §3.2), for the
         /// response's `Last-Modified`: the server has no clock of its own.
         last_modified: Option<String>,
+    },
+    /// A generated file, not a blob in the store: the setup page (decision
+    /// 34). The bytes are shared between requests.
+    Bytes {
+        /// The file's bytes.
+        bytes: Arc<[u8]>,
+        /// The `Content-Type` (protocol §12).
+        content_type: &'static str,
     },
     /// A tree node was requested without its trailing slash; the caller
     /// answers with a redirect so that the directory URL is used.
@@ -492,6 +501,85 @@ impl TreeView {
         Ok(blob.take(len))
     }
 
+    /// Whether `host` is a host name of the snapshot: a tree entry of its
+    /// top tree node (protocol §3.2, §3.3).
+    ///
+    /// # Errors
+    /// Returns an error when the store lacks a node or a node is invalid.
+    pub fn serves_host(&self, host: &str) -> Result<bool, Error> {
+        if !is_valid_host(host) {
+            return Ok(false);
+        }
+        Ok(self
+            .find(self.root.tree, host)?
+            .is_some_and(|entry| entry.kind == EntryKind::Tree))
+    }
+
+    /// The bytes of the file leaf at `host`/`names` of the snapshot tree, if
+    /// it is there and at most [`Self::MAX_RELEASE`] bytes. The setup page
+    /// reads a suite's `Release` and the archive keyring through this, so
+    /// `.agm-` leaves are reachable without being served.
+    ///
+    /// # Errors
+    /// Returns an error when the store cannot be read or a node is invalid.
+    pub fn leaf_bytes(&self, host: &str, names: &[String]) -> Result<Option<Vec<u8>>, Error> {
+        let Some(found) = self.leaf_at(host, names)? else {
+            return Ok(None);
+        };
+        if found.size > Self::MAX_RELEASE {
+            return Ok(None);
+        }
+        Ok(self.store.get(&found.hash)?)
+    }
+
+    /// The entries of the directory at `host`/`names` of the snapshot tree,
+    /// sorted by name, or `None` when it is not a tree node. A bucket node
+    /// is walked to its children. The setup page reads the components,
+    /// architectures and translations a suite carries through this.
+    ///
+    /// # Errors
+    /// Returns an error when the store cannot be read or a node is invalid.
+    pub fn directory_entries(
+        &self,
+        host: &str,
+        names: &[String],
+    ) -> Result<Option<Vec<(String, EntryKind)>>, Error> {
+        if !is_valid_host(host) {
+            return Ok(None);
+        }
+        let Some(host_entry) = self.find(self.root.tree, host)? else {
+            return Ok(None);
+        };
+        if host_entry.kind != EntryKind::Tree {
+            return Ok(None);
+        }
+        let mut node = host_entry.hash;
+        for name in names {
+            let Some(entry) = self.find(node, name)? else {
+                return Ok(None);
+            };
+            if entry.kind != EntryKind::Tree {
+                return Ok(None);
+            }
+            node = entry.hash;
+        }
+        let mut entries = Vec::new();
+        let mut stack = vec![node];
+        while let Some(hash) = stack.pop() {
+            let view = self.node(hash)?;
+            if view.bucket_depth().is_some() {
+                stack.extend(view.children().map(|child| child.hash));
+            } else {
+                entries.extend(
+                    view.entries()
+                        .map(|entry| (entry.name.to_string(), entry.kind)),
+                );
+            }
+        }
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(Some(entries))
+    }
+
     /// The host names the snapshot serves: the entry names of its top tree
     /// node (protocol §3.2).
     ///
@@ -580,6 +668,7 @@ pub fn content_type(path: &str) -> Option<String> {
 pub const CONTENT_TYPES: &[(&str, &str)] = &[
     ("json", "application/json"),
     ("html", "text/html"),
+    ("pem", "application/x-pem-file"),
     ("txt", "text/plain"),
     ("gz", "application/gzip"),
     ("xz", "application/x-xz"),
@@ -769,6 +858,7 @@ impl Lookup for TreeView {
 pub struct SiteView {
     views: Vec<TreeView>,
     grace: Vec<TreeView>,
+    setup: setup::Setup,
 }
 
 impl SiteView {
@@ -779,6 +869,7 @@ impl SiteView {
         Self {
             views,
             grace: Vec::new(),
+            setup: setup::Setup::default(),
         }
     }
 
@@ -791,9 +882,24 @@ impl SiteView {
         self
     }
 
+    /// Attach the setup page files (decision 34), answered on every name
+    /// and at `/` on a name this view does not serve. `agm static` writes
+    /// the same files into its generation.
+    #[must_use]
+    pub fn with_setup(mut self, setup: setup::Setup) -> Self {
+        self.setup = setup;
+        self
+    }
+
+    /// The setup page files of this site.
+    #[must_use]
+    pub fn setup(&self) -> &setup::Setup {
+        &self.setup
+    }
+
     /// The views of this site whose snapshot is of a kind `keep` accepts,
     /// with their grace views: what `agm serve` answers on plain HTTP,
-    /// apt alone (decision 33).
+    /// apt alone (decision 33). The setup page stays on every served name.
     #[must_use]
     pub fn only(&self, keep: impl Fn(Kind) -> bool) -> Self {
         let pick = |views: &[TreeView]| {
@@ -806,6 +912,7 @@ impl SiteView {
         Self {
             views: pick(&self.views),
             grace: pick(&self.grace),
+            setup: self.setup.clone(),
         }
     }
 
@@ -826,10 +933,58 @@ impl SiteView {
         }
         Ok(hosts.into_iter().collect())
     }
+
+    /// The answer the setup page gives for `host`/`path`, if any (decision
+    /// 34): `/.agm/` and its files on every name, and `/` on a name this
+    /// view does not serve. `None` when the request belongs to the
+    /// snapshots.
+    fn setup_lookup(&self, host: &str, path: &str) -> Result<Option<Response>, Error> {
+        if self.setup.is_empty() {
+            return Ok(None);
+        }
+        let Some(requested) = RequestedPath::parse(path) else {
+            return Ok(Some(Response::BadRequest));
+        };
+        if !is_valid_host(host) {
+            return Ok(Some(Response::BadRequest));
+        }
+        if requested
+            .segments
+            .first()
+            .is_some_and(|segment| segment == setup::SETUP_DIR)
+        {
+            return Ok(Some(
+                self.setup
+                    .answer(&requested.segments, requested.directory_url)
+                    .unwrap_or(Response::NotFound),
+            ));
+        }
+        if requested.segments.is_empty()
+            && requested.directory_url
+            && !self.serves_host(host)?
+            && let Some(answer) = self.setup.answer_index()
+        {
+            return Ok(Some(answer));
+        }
+        Ok(None)
+    }
+
+    /// Whether any live or grace view has `host` as a host name.
+    fn serves_host(&self, host: &str) -> Result<bool, Error> {
+        for view in self.views.iter().chain(self.grace.iter()) {
+            if view.serves_host(host)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 impl Lookup for SiteView {
     fn lookup(&self, host: &str, path: &str) -> Result<Response, Error> {
+        if let Some(answer) = self.setup_lookup(host, path)? {
+            return Ok(answer);
+        }
         // An index one repository does not carry may be another's, on a
         // shared host: it answers only if no view serves the path.
         let mut not_carried = None;

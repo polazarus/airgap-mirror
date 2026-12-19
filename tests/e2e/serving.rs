@@ -105,6 +105,17 @@ pub(super) fn static_tree_answers_as_serve(site: &Path, to: &Path) {
         urls.insert(format!("{host}/missing.txt"));
     }
     let (view, _, _) = agm_site::site::open_site(site).unwrap();
+    // The setup page (R52) is answered on every served name, with its
+    // directory URL and each file.
+    let setup_names: Vec<String> = view.setup().files().map(|file| file.name.clone()).collect();
+    assert!(!setup_names.is_empty(), "the site has a setup page");
+    for host in &hosts {
+        urls.insert(format!("{host}/.agm"));
+        urls.insert(format!("{host}/.agm/"));
+        for name in &setup_names {
+            urls.insert(format!("{host}/.agm/{name}"));
+        }
+    }
     let current = to.join("current");
     let mut answers = Vec::new();
     for url in urls {
@@ -121,6 +132,10 @@ pub(super) fn static_tree_answers_as_serve(site: &Path, to: &Path) {
                     .unwrap();
                 (200, body, content_type)
             }
+            Response::Bytes {
+                bytes,
+                content_type,
+            } => (200, bytes.to_vec(), Some(content_type.to_string())),
             Response::Redirect { .. } => (301, Vec::new(), None),
             Response::Gone(_) => (410, Vec::new(), None),
             // The static tree has no blocked log: a plain `404` (B28).
@@ -176,8 +191,9 @@ pub(super) fn nginx_answers_as_serve(site: &Path, to: &Path, answers: &[(String,
         let (host, path) = url.split_once('/').unwrap();
         let Some((got_status, got_body, got_type)) = https_get(&tls, address, host, path) else {
             // nginx has no certificate for a name the site does not serve,
-            // and refuses the handshake where agm serve answers 404.
-            if *status != 404 || hosts.lines().any(|served| served == host) {
+            // and refuses the handshake where agm serve answers its setup
+            // page or a 404.
+            if hosts.lines().any(|served| served == host) {
                 failures.push(format!(
                     "{url}: agm serve {status}, nginx refused the handshake"
                 ));
@@ -448,9 +464,10 @@ pub(super) fn static_generations_are_switched_and_pruned(site: &Path, to: &Path)
 }
 
 /// A plain file server over a static tree's `current` directory, as the
-/// nginx example configures one: `.agm` names denied, holes `410`, a
+/// nginx example configures one: `.agm-` names denied, holes `410`, a
 /// directory URL's `.agm-index`, a directory without its slash
-/// redirected, types from `types.txt` or protocol §12.
+/// redirected, types from `types.txt` or protocol §12. A name the site does
+/// not serve gets the default setup directory, as the nginx default server.
 pub(super) fn file_server(
     current: &Path,
     host: &str,
@@ -458,29 +475,57 @@ pub(super) fn file_server(
 ) -> (u16, Vec<u8>, Option<String>) {
     let list = |name: &str| fs::read_to_string(current.join(".agm").join(name)).unwrap();
     let names: Vec<&str> = path.split('/').filter(|name| !name.is_empty()).collect();
-    if names.iter().any(|name| name.starts_with(".agm")) {
+    if names.iter().any(|name| name.starts_with(".agm-")) {
         return (404, Vec::new(), None);
     }
     let directory_url = path.is_empty() || path.ends_with('/');
-    let mut relative = vec![host];
-    relative.extend(&names);
-    if directory_url {
-        relative.push(agm_site::static_tree::INDEX_NAME);
-    }
-    let relative = relative.join("/");
-    if list("holes.txt").lines().any(|line| line == relative) {
+    let hosts = list("hosts.txt");
+    let served = hosts.lines().any(|line| line == host);
+    let (root, relative, type_key) = if served {
+        let mut relative = vec![host];
+        relative.extend(&names);
+        if directory_url {
+            relative.push(agm_site::static_tree::INDEX_NAME);
+        }
+        let relative = relative.join("/");
+        (current.to_path_buf(), relative.clone(), relative)
+    } else {
+        let setup = agm_serve::setup::SETUP_DIR;
+        let relative = if names.is_empty() && directory_url {
+            "index.html".to_string()
+        } else if names == [setup] && directory_url {
+            format!("{setup}/index.html")
+        } else {
+            names.join("/")
+        };
+        let type_key = if relative == "index.html" {
+            format!("{setup}/index.html")
+        } else {
+            relative.clone()
+        };
+        (current.join(".agm").join("setup"), relative, type_key)
+    };
+    if served && list("holes.txt").lines().any(|line| line == relative) {
         return (410, Vec::new(), None);
     }
-    let file = current.join(&relative);
+    let file = root.join(&relative);
     if !directory_url && file.is_dir() {
         return (301, Vec::new(), None);
     }
     match fs::read(&file) {
         Ok(body) => {
-            let listed = list("types.txt").lines().find_map(|line| {
-                line.strip_prefix(&format!("{relative} "))
-                    .map(str::to_string)
-            });
+            let listed = if served {
+                list("types.txt").lines().find_map(|line| {
+                    line.strip_prefix(&format!("{relative} "))
+                        .map(str::to_string)
+                })
+            } else {
+                list("types.txt").lines().find_map(|line| {
+                    let (path, media_type) = line.split_once(' ')?;
+                    let (_, rest) = path.split_once('/')?;
+                    (rest == type_key).then(|| media_type.to_string())
+                })
+            };
             (200, body, listed.or_else(|| agm_serve::content_type(path)))
         }
         Err(_) => (404, Vec::new(), None),

@@ -157,8 +157,9 @@ fn open_site_text(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec<Strin
         views.push(view);
         names.push(repository);
     }
+    let setup = agm_serve::setup::Setup::build(&ca, &views)?;
     Ok((
-        SiteView::new(views).with_grace(grace),
+        SiteView::new(views).with_grace(grace).with_setup(setup),
         CertResolver::new(ca, LEAF_DAYS),
         names,
     ))
@@ -360,10 +361,10 @@ fn serve_text(
     let (site, resolver, names) = open_site(store_dir)?;
     let hosts = site.hosts().map_err(|error| error.to_string())?;
     let log: Arc<FileLog> = Arc::new(FileLog::open(store_dir, hosts, wishlist)?);
-    // Plain HTTP answers the apt repositories alone (decision 33), and is
-    // not opened when there are none.
+    // Plain HTTP answers the apt repositories alone (decision 33) and the
+    // setup page on every served name and at `/` on any other name
+    // (decision 34), so the port opens for every site unless --no-http.
     let plain = site.only(|kind| kind == agm_core::root::Kind::Apt);
-    let listen_http = listen_http.filter(|_| !plain.is_empty());
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -390,7 +391,7 @@ fn serve_text(
         let bound = plain_listener
             .local_addr()
             .map_err(|error| error.to_string())?;
-        eprintln!("agm: serving the apt repositories on http://{bound}");
+        eprintln!("agm: serving the setup page and apt repositories on http://{bound}");
         let http = agm_serve::server::serve_plain(plain_listener, Arc::new(plain), log);
         // HTTPS is the server: when its listener fails, `agm serve` ends;
         // when the plain one does, HTTPS goes on and says so.

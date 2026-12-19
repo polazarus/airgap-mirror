@@ -452,6 +452,7 @@ fn body(view: &dyn Lookup, body: &Body) -> Result<ServeBody, ServeError> {
     match body {
         Body::Empty | Body::Redirect(_) => Ok(ServeBody::empty()),
         Body::Text(text) => Ok(ServeBody::full(Bytes::from_static(text.as_bytes()))),
+        Body::Bytes(bytes) => Ok(ServeBody::full(Bytes::copy_from_slice(bytes))),
         Body::Blob { hash, offset, len } => {
             let reader = view.open_range(*hash, *offset, *len)?;
             Ok(ServeBody::stream(reader, *len))
