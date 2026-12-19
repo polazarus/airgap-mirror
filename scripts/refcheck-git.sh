@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# G6 to G8: the L3 check of the git reference (docs/refs/git.md §9). Syncs one
+# G6 to G9: the L3 check of the git reference (docs/refs/git.md §9). Syncs one
 # small repository of GitHub and one of GitLab as they are today, carries
 # them to a scratch site, and uses them there at their original URLs: real
 # git clones, shallow-clones and fetches by id, and real cargo builds a git
 # dependency; then the same from the static tree behind nginx, when nginx is
 # installed. What the site lists is compared with what upstream lists. Two
 # small repositories with Git LFS are synced with them, and git lfs pulls
-# their objects from the site.
+# their objects from the site. Single files are compared with the forges',
+# by every form of their raw URLs.
 #
 # It downloads a few MB from two public forges, so it is run by hand, never
 # in CI; it fails above 100 MiB synced. Progress goes to stderr; the line
@@ -95,6 +96,34 @@ find "$TMP/lab-lfs/.git/lfs/objects" -type f -printf '%f\n' | sort | cmp - "$TMP
   die "$LAB_LFS: the client's LFS objects are not those carried: $(cat "$TMP/lab-lfs.log")"
 LFS="$PULLED LFS files of $HUB_LFS and fetched the $FETCHED objects of $LAB_LFS that upstream has"
 
+say "comparing single files with the forges'"
+BRANCH=$(git -C "$TMP/hub" symbolic-ref --short HEAD)
+TAG=$(git -C "$TMP/hub" tag | tail -n 1)
+HEAD_ID=$(git -C "$TMP/hub" rev-parse HEAD)
+LAB_BRANCH=$(git -C "$TMP/lab" symbolic-ref --short HEAD)
+LFS_FILE=$(git -C "$TMP/hub-lfs" lfs ls-files -n | awk 'NR == 1')
+RAW=https://raw.githubusercontent.com/${HUB#*/}
+RAW_LFS=${HUB_LFS#*/}/HEAD/$LFS_FILE
+FORMS=0
+# An image's type is the LFS object's own business; GitLab adds its own.
+for url in "$RAW/$BRANCH/Cargo.toml" "$RAW/refs/heads/$BRANCH/Cargo.toml" "$RAW/HEAD/src/lib.rs" \
+  "$RAW/$TAG/Cargo.toml" "$RAW/refs/tags/$TAG/Cargo.toml" "$RAW/$HEAD_ID/Cargo.toml" \
+  "$RAW/${HEAD_ID:0:9}/Cargo.toml" "$RAW/$BRANCH/src" "$RAW/$BRANCH/no-such-file" \
+  "https://$HUB/raw/$BRANCH/Cargo.toml" "https://raw.githubusercontent.com/$RAW_LFS" \
+  "https://media.githubusercontent.com/media/$RAW_LFS" "https://github.com/${RAW_LFS/HEAD/raw\/HEAD}" \
+  "https://media.githubusercontent.com/media/${HUB#*/}/HEAD/Cargo.toml" \
+  "https://$LAB/-/raw/$LAB_BRANCH/README.md" "https://$LAB/-/raw/HEAD/README.md" \
+  "https://$LAB_LFS/-/raw/lock-detection/files/locked/bar.lfs"; do
+  UPSTREAM=$(curl -sSL -m 60 -o "$TMP/raw.upstream" -w '%{http_code} %{content_type}' "$url")
+  SITE=$(client curl -sSL -m 60 -o "$TMP/raw.site" -w '%{http_code} %{content_type}' "$url")
+  [ "${UPSTREAM%% *}" = "${SITE%% *}" ] || die "$url: $SITE, upstream $UPSTREAM"
+  if [ "${SITE%% *}" = 200 ]; then
+    cmp "$TMP/raw.upstream" "$TMP/raw.site" || die "$url: other bytes than upstream's"
+    case $url in "$RAW"/*) [ "$UPSTREAM" = "$SITE" ] || die "$url: $SITE, upstream $UPSTREAM" ;; esac
+  fi
+  FORMS=$((FORMS + 1))
+done
+
 say "refusing a push and an unmirrored repository"
 if client git -C "$TMP/hub" push -q origin HEAD:refs/heads/agm-refcheck 2>"$TMP/push"; then
   die "the site took a push"
@@ -153,7 +182,7 @@ if [ -n "$NGINX" ]; then
   STATIC="$("$NGINX" -v 2>&1 | sed 's/.*: //') over the static tree (G7) listed the same refs, gave the same clones, and the same build with cargo's net.git-fetch-with-cli"
 fi
 
-printf '%s, L3 (G6, scripts/refcheck-git.sh): %s and %s synced (%s bytes of bare repositories), carried and served; git %s listed the same %s branches and tags as upstream, cloned both, shallow too, with a clean fsck, and fetched their first commits by id; a push is 403 and an unmirrored repository 404; git-lfs %s pulled %s; %s built a git dependency at %s; %s.\n' \
+printf '%s, L3 (G6, scripts/refcheck-git.sh): %s and %s synced (%s bytes of bare repositories), carried and served; git %s listed the same %s branches and tags as upstream, cloned both, shallow too, with a clean fsck, and fetched their first commits by id; a push is 403 and an unmirrored repository 404; git-lfs %s pulled %s; %s raw URLs (G9) gave the status and the bytes of the forges; %s built a git dependency at %s; %s.\n' \
   "$DATE" "$HUB" "$LAB" "$SYNCED" "$(git --version | awk '{ print $3 }')" "$REFS" \
-  "$(git lfs version | sed 's,git-lfs/\([^ ]*\).*,\1,')" "$LFS" \
+  "$(git lfs version | sed 's,git-lfs/\([^ ]*\).*,\1,')" "$LFS" "$FORMS" \
   "$(cargo --version | cut -d' ' -f1,2)" "${COMMIT:0:12}" "$STATIC"

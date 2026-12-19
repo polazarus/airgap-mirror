@@ -272,11 +272,11 @@ Per repository the page links its client files, in the order to follow:
 - **cargo:** the mirrored host names and the CA; no cargo configuration file is needed. With the CA trusted (step 1), `cargo fetch` and `cargo build` work unchanged. A crate that is not mirrored fails with Cargo's own "no matching package named …".
 - **rustup:** no configuration file, and no `RUSTUP_DIST_SERVER` or `RUSTUP_UPDATE_ROOT`: the site owns `static.rust-lang.org` and `sh.rustup.rs`, and rustup uses its default URLs. The page shows the commands to install rustup (`curl https://sh.rustup.rs/ | sh`, or the `rustup-init[.exe]` of each host) and a toolchain, with a `--profile` the site carries, and lists each toolchain by every name that installs it, with its profiles per host and its targets. Ask for nothing else: rustup's default profile is `default`, so a site that mirrors `minimal` only needs `--profile minimal`. A self-update works, as the snapshot carries the installers of the version `release-stable.toml` names; `--no-self-update` skips it.
 - **GitHub release assets:** no configuration. Each asset downloads from its own `https://github.com/<owner>/<repo>/releases/download/<tag>/<asset>` URL, directly and with no redirect. GitHub's pages and API are not mirrored, so the page publishes `<repository>.assets.txt`, the URL of every asset carried, one a line. One that is not listed is a `404`, a hole a `410`.
-- **git:** no configuration. `git clone https://<host>/<owner>/<repo>`, with or without `.git`, and fetches work unchanged. Nothing can be pushed, and a repo that is not mirrored is `not found`. With `git-lfs` installed, `git lfs pull` gets the LFS objects the site has, and names each one it lacks: `blocked in transfer`, or `not mirrored`. From a static tree (§6.2), which a plain web server gives as files:
+- **git:** no configuration. `git clone https://<host>/<owner>/<repo>`, with or without `.git`, and fetches work unchanged. Nothing can be pushed, and a repo that is not mirrored is `not found`. With `git-lfs` installed, `git lfs pull` gets the LFS objects the site has, and names each one it lacks: `blocked in transfer`, or `not mirrored`. Single files are at their raw URLs, such as `https://raw.githubusercontent.com/<owner>/<repo>/<branch, tag or commit>/<path>` or GitLab's `/-/raw/`; for GitHub's, clients must also resolve `raw.githubusercontent.com` and `media.githubusercontent.com`, which the setup page and `agm serve --print-dns` list. The forges' web pages are not there: for those, see §6.3. From a static tree (§6.2), which a plain web server gives as files:
   - a shallow clone (`--depth`) fails with `dumb http transport does not support shallow capabilities`: clone in full;
   - cargo needs `CARGO_NET_GIT_FETCH_WITH_CLI=true`, or `git-fetch-with-cli = true` under `[net]` in its `config.toml`, and `git` installed, for git dependencies;
   - write the repo's name in the case of the setup page;
-  - `git lfs pull` fails, as plain files cannot answer its API;
+  - `git lfs pull` fails, as plain files cannot answer its API, and the raw URLs are not there;
   - a fetch after a release downloads the repo's whole pack again. Use `agm serve` for CI and large repos.
 - **apt:** a deb822 `<repository>.sources` file and the archive keyring `<repository>.keyring`, taken from the live snapshot's `<archive>/.agm-keyring`. Save the keyring as `/etc/apt/keyrings/agm-<repository>.keyring` and the sources file as `/etc/apt/sources.list.d/agm-<repository>.sources` (the page shows the commands), then run `apt update`. First turn off the files that already name the same archives, the distribution's own `debian.sources` or `sources.list` among them: apt refuses to run at all when two entries name one archive with another `Signed-By`, `http://` and `https://` counting as the same (`Conflicting values set for option Signed-By`). The page's first command renames them to `*.disabled`. `Signed-By` names that keyring, and the `https://` URIs use the site CA from step 1. When the snapshot carries only some `Translation-*` languages, the page also publishes `<repository>.apt.conf`, to save as `/etc/apt/apt.conf.d/agm-<repository>.conf`, which sets `Acquire::Languages` to the languages the site carries.
 
@@ -320,6 +320,44 @@ http {
 ```
 
 - For a wishlist (§7), feed it the web server's log: `agm wishlist --store /srv/agm-store --from-log /var/log/nginx/agm-access.log`. Without `--access-log`, and without this, none is kept.
+
+### 6.3 Browsing git repositories
+
+`agm` has no web pages for git repos. cgit (or gitweb) shows them, from the bare repositories in `<store>/git`, behind a web server and under a name of your own. On Debian, `apt install cgit nginx fcgiwrap`, then `/etc/cgitrc`:
+
+```
+virtual-root=/
+css=/cgit-css/cgit.css
+logo=/cgit-css/cgit.png
+root-title=Git repositories
+# The clone URLs shown are the original ones, which agm serves.
+clone-prefix=https:/
+enable-http-clone=0
+remove-suffix=1
+# Last: the settings above apply to the repositories it finds.
+scan-path=/srv/agm-store/git
+```
+
+and in nginx's `http` block:
+
+```nginx
+server {
+    listen 8080;
+    server_name git.example.org;
+    location /cgit-css/ { alias /usr/share/cgit/; }
+    location / {
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME /usr/lib/cgit/cgit.cgi;
+        fastcgi_param PATH_INFO $uri;
+        fastcgi_pass unix:/run/fcgiwrap.socket;
+    }
+}
+```
+
+- `https://github.com/<owner>/<repo>` is then at `http://git.example.org:8080/github.com/<owner>/<repo>/`.
+- The viewer's user (`www-data`) needs to read `<store>/git`, and nothing else of the store. It can run beside `agm serve` and during an import.
+- To use HTTPS, give nginx a certificate of your own: the site CA issues them only for the mirrored names.
+- A repo that the configuration dropped stays in `<store>/git`, and in the viewer, as long as a kept release has it.
 
 ## 7. What a site wants
 

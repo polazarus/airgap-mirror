@@ -37,6 +37,7 @@ use std::io::{self, Read};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::Bytes;
 use hyper::body::{Frame, Incoming, SizeHint};
@@ -55,6 +56,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::git::{Call, Failure, GitBackend};
 use crate::http::{self, Body, HttpResponse, Method, Request, RequestLog};
+use crate::raw::{Blob, Found};
 use crate::{Error as ServeError, Lookup};
 
 /// HTTP/2 in ALPN, the protocol [`serve`] prefers.
@@ -374,20 +376,118 @@ async fn handle(
         Ok(request) => request,
         Err(status) => return status_response(status),
     };
-    let response = match http::respond(view, &request, log) {
+    if let Some(git) = view.git()
+        && request.method != Method::Other
+        && let Some(wanted) = git.file(&request.host, &request.path)
+    {
+        let repo = wanted.repo.clone();
+        match git.open(wanted).await {
+            // As any path that nothing answers.
+            Ok(Found::Nothing) => {}
+            Ok(Found::Blob(blob)) => return blob_response(&request, blob).await,
+            Ok(Found::At(host)) => return file_redirect(host, &repo, &request.path),
+            Ok(Found::Object(object)) => {
+                let (host, name) = repo.split_once('/').unwrap_or((&repo, ""));
+                let request = Request {
+                    host: host.to_string(),
+                    path: format!("/{name}.git{}{}", agm_src_git::lfs::OBJECTS, object.oid),
+                    ..request
+                };
+                return leaf_response(view, &request, log);
+            }
+            Err(failure) => return git_failure(&repo, &failure),
+        }
+    }
+    leaf_response(view, &request, log)
+}
+
+/// The answer for a path of the snapshots.
+fn leaf_response(
+    view: &dyn Lookup,
+    request: &Request,
+    log: &(dyn RequestLog + Send + Sync),
+) -> HyperResponse<ServeBody> {
+    let response = match http::respond(view, request, log) {
         Ok(response) => response,
         Err(e) => {
-            report_failure(&request, &e);
+            report_failure(request, &e);
             return status_response(StatusCode::INTERNAL_SERVER_ERROR);
         }
     };
     match body(view, &response.body) {
         Ok(body) => hyper_response(&response, body),
         Err(e) => {
-            report_failure(&request, &e);
+            report_failure(request, &e);
             status_response(StatusCode::INTERNAL_SERVER_ERROR)
         }
     }
+}
+
+/// The answer with a file of a git repo, with the headers that keep a
+/// browser from running what is in it, as GitHub's do.
+async fn blob_response(request: &Request, blob: Blob) -> HyperResponse<ServeBody> {
+    let etag = format!("\"{}\"", blob.id);
+    let kind = Some(blob.content_type);
+    let described = http::describe(request, &etag, blob.size, kind, None);
+    let body = match described.part {
+        None => ServeBody::empty(),
+        Some((offset, len)) => {
+            let mut bytes = blob.bytes;
+            let skipped = tokio::task::spawn_blocking(move || {
+                io::copy(&mut (&mut bytes).take(offset), &mut io::sink()).map(|_| bytes)
+            });
+            match skipped.await {
+                Ok(Ok(bytes)) => ServeBody::stream_within(bytes, len, Some(crate::git::STALL)),
+                _ => return status_response(StatusCode::INTERNAL_SERVER_ERROR),
+            }
+        }
+    };
+    let mut response = HyperResponse::new(body);
+    *response.status_mut() =
+        StatusCode::from_u16(described.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    set_headers(response.headers_mut(), &described.headers);
+    for (name, value) in [
+        (hyper::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (
+            hyper::header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        ),
+        (hyper::header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// The redirect of `github.com/<owner>/<repo>/raw/<rest>`, the URL path
+/// `path`, to the same file on `host`.
+fn file_redirect(host: &str, repo: &str, path: &str) -> HyperResponse<ServeBody> {
+    let name = repo.split_once('/').map_or("", |(_, name)| name);
+    let rest = path.trim_start_matches('/').splitn(4, '/').nth(3);
+    let media = if host.starts_with("media.") {
+        "/media"
+    } else {
+        ""
+    };
+    let location = format!("https://{host}{media}/{name}/{}", rest.unwrap_or_default());
+    let mut response = status_response(StatusCode::FOUND);
+    if let Ok(location) = HeaderValue::try_from(location) {
+        response
+            .headers_mut()
+            .insert(hyper::header::LOCATION, location);
+    }
+    response
+}
+
+/// The answer when git gave none for `repo`.
+fn git_failure(repo: &str, failure: &Failure) -> HyperResponse<ServeBody> {
+    eprintln!("agm-serve: cannot answer a request for {repo}: {failure}");
+    status_response(match failure {
+        Failure::Busy => StatusCode::SERVICE_UNAVAILABLE,
+        Failure::Broken(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    })
 }
 
 /// The answer to a request of the LFS batch API for `repo` (protocol §12).
@@ -488,13 +588,7 @@ async fn git_response(
             set_headers(response.headers_mut(), &answer.headers);
             response
         }
-        Err(failure) => {
-            eprintln!("agm-serve: cannot answer a fetch of {repo}: {failure}");
-            status_response(match failure {
-                Failure::Busy => StatusCode::SERVICE_UNAVAILABLE,
-                Failure::Broken(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            })
-        }
+        Err(failure) => git_failure(&repo, &failure),
     }
 }
 
@@ -630,24 +724,39 @@ impl ServeBody {
     }
 
     /// A body of the `len` bytes `reader` yields, read on a blocking thread.
-    fn stream(mut reader: impl Read + Send + 'static, len: u64) -> Self {
+    fn stream(reader: impl Read + Send + 'static, len: u64) -> Self {
+        Self::stream_within(reader, len, None)
+    }
+
+    /// [`ServeBody::stream`], for a client that takes something at least
+    /// once in every `stall`: what `reader` holds is freed otherwise.
+    fn stream_within(
+        mut reader: impl Read + Send + 'static,
+        len: u64,
+        stall: Option<Duration>,
+    ) -> Self {
+        let runtime = tokio::runtime::Handle::current();
+        let send = move |sender: &tokio::sync::mpsc::Sender<_>, chunk| match stall {
+            None => sender.blocking_send(chunk).is_ok(),
+            Some(stall) => runtime.block_on(sender.send_timeout(chunk, stall)).is_ok(),
+        };
         let (sender, receiver) = tokio::sync::mpsc::channel(CHUNKS_IN_FLIGHT);
         tokio::task::spawn_blocking(move || {
             let mut left = len;
             while left > 0 {
                 let want = usize::try_from(left).map_or(CHUNK, |left| left.min(CHUNK));
                 let mut chunk = vec![0u8; want];
-                let sent = match reader.read(&mut chunk) {
-                    Ok(0) => sender.blocking_send(Err(io::ErrorKind::UnexpectedEof.into())),
+                let taken = match reader.read(&mut chunk) {
+                    Ok(0) => send(&sender, Err(io::ErrorKind::UnexpectedEof.into())),
                     Ok(n) => {
                         chunk.truncate(n);
                         left -= n as u64;
-                        sender.blocking_send(Ok(Bytes::from(chunk)))
+                        send(&sender, Ok(Bytes::from(chunk)))
                     }
-                    Err(error) => sender.blocking_send(Err(error)),
+                    Err(error) => send(&sender, Err(error)),
                 };
                 // The connection is gone, or the reader failed: stop.
-                if sent.is_err() || sender.is_closed() {
+                if !taken || sender.is_closed() {
                     return;
                 }
             }

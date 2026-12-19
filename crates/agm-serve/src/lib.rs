@@ -19,6 +19,7 @@ pub mod dns;
 pub mod git;
 pub mod http;
 mod lfs;
+mod raw;
 pub mod server;
 pub mod setup;
 
@@ -947,7 +948,8 @@ impl SiteView {
         self.views.is_empty()
     }
 
-    /// Every host any view serves, sorted and unique.
+    /// Every host any view serves, sorted and unique, with those of the
+    /// single files of git repos (G9).
     ///
     /// # Errors
     /// As [`TreeView::hosts`].
@@ -955,6 +957,9 @@ impl SiteView {
         let mut hosts = BTreeSet::new();
         for view in &self.views {
             hosts.extend(view.hosts()?);
+        }
+        if let Some(git) = &self.git {
+            hosts.extend(git.file_hosts().map(str::to_string));
         }
         Ok(hosts.into_iter().collect())
     }

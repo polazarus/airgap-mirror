@@ -373,20 +373,50 @@ fn file(
     last_modified: Option<&str>,
 ) -> HttpResponse {
     let etag = format!("\"{hash}\"");
+    let described = describe(request, &etag, size, content_type, last_modified);
+    HttpResponse {
+        status: described.status,
+        headers: described.headers,
+        body: described
+            .part
+            .map_or(Body::Empty, |(offset, len)| Body::Blob {
+                hash,
+                offset,
+                len,
+            }),
+    }
+}
+
+/// The answer for a file, wherever its bytes come from.
+pub(crate) struct Described {
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(String, String)>,
+    /// The offset and the length of the part to send, if any.
+    pub(crate) part: Option<(u64, u64)>,
+}
+
+/// The answer for a file of `size` bytes whose version `etag` names.
+pub(crate) fn describe(
+    request: &Request,
+    etag: &str,
+    size: u64,
+    content_type: Option<&str>,
+    last_modified: Option<&str>,
+) -> Described {
     let http_date = last_modified.and_then(http_date);
-    let mut pairs = vec![("etag", etag.clone())];
+    let mut pairs = vec![("etag", etag.to_string())];
     if let Some(value) = &http_date {
         pairs.push(("last-modified", value.clone()));
     }
     if request
         .if_none_match
         .as_deref()
-        .is_some_and(|value| none_match_names(value, &etag))
+        .is_some_and(|value| none_match_names(value, etag))
     {
-        return HttpResponse {
+        return Described {
             status: NOT_MODIFIED,
             headers: headers(pairs),
-            body: Body::Empty,
+            part: None,
         };
     }
     // A range for another version of the leaf would splice two files: the
@@ -396,10 +426,11 @@ fn file(
         _ => request.range,
     };
     let Some(selection) = select(range, size) else {
-        return HttpResponse {
+        let pairs = vec![("content-range", format!("bytes */{size}"))];
+        return Described {
             status: RANGE_NOT_SATISFIABLE,
-            headers: headers(vec![("content-range", format!("bytes */{size}"))]),
-            body: Body::Empty,
+            headers: headers(pairs),
+            part: None,
         };
     };
     let (status, offset, len) = match selection {
@@ -419,14 +450,10 @@ fn file(
         "content-type",
         content_type.unwrap_or(DEFAULT_CONTENT_TYPE).to_string(),
     ));
-    HttpResponse {
+    Described {
         status,
         headers: headers(pairs),
-        body: if request.method == Method::Head {
-            Body::Empty
-        } else {
-            Body::Blob { hash, offset, len }
-        },
+        part: (request.method != Method::Head).then_some((offset, len)),
     }
 }
 

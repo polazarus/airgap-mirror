@@ -294,7 +294,7 @@ The usual setup is one Linux mirror host serving a LAN, but nothing assumes a si
 - **Exceptions:** git uses real bare repos, as `git http-backend` needs them. TLS material and configuration are plain local files.
 - One HTTPS server, virtual-hosted by SNI and `Host`. Rust handlers cover what blob lookups can't:
   - git smart HTTP (§8);
-  - routing the git browsing URLs to cgit or gitweb (§8);
+  - the forges' raw file URLs (§8.1);
   - the Git LFS batch API (§8.3);
   - building overlay trees (filtered indexes) at activation, before the switch;
   - logging 404s into the wishlist.
@@ -463,8 +463,8 @@ Repositories are mirrored with **full history** (all branches and tags). Upstrea
   - **Refs follow from the state documents.** Imports, `agm activate` and `agm gc` set them from the states, so a run cut short is settled by the next one.
   - **`agm verify`** checks every pack and the objects of every kept root; **`agm backup`** copies `git/` too. A bare repository that is damaged is removed and filled again by a newer seed.
 - **Offline refs:** the refs of every kept root (fallback, rollback target) stay under `refs/agm/kept/`, so `git gc` never prunes them, even after an upstream force-push. `refs/agm/` is hidden from clients with `transfer.hideRefs` (protocol §3.4).
-- **Browsing:** cgit or gitweb on the same bare repositories, on the same URLs (decision 26). `agm` builds no viewer of its own.
-- **`raw.githubusercontent.com`:** answered from the git objects. LFS pointer files are served as pointers, as upstream does.
+- **Browsing:** cgit or gitweb on the same bare repositories (decision 26), behind a web server and under a host name of the site's own, such as `git.example.org`: `agm` builds no viewer, runs none and routes nothing to one. The first plan put it on the forges' own URLs; but their pages (`/<owner>/<repo>/blob/…`) are not the viewer's, so only a repo's front page could have matched (changed with G9). `docs/operator.md` §6.3 sets up cgit.
+- **Single files (G9):** `agm serve` answers the forges' raw URLs from the git objects: `raw.githubusercontent.com`, where an LFS pointer stays a pointer, `media.githubusercontent.com`, which gives the object it names, `github.com/<o>/<r>/raw/…`, which redirects to one of them, and GitLab's `/-/raw/`, which gives the object. A site with a repo of GitHub therefore serves the two other names too. The static tree has none of them: every ref of every release would be another copy of every file.
 
 ### 8.2 Release assets and archives
 
@@ -490,7 +490,7 @@ Repositories are mirrored with **full history** (all branches and tags). Upstrea
   - `agm-serve` implements the batch API at the same URL. For download requests it answers with `href`s pointing back to itself (`…/info/lfs/objects/<oid>`).
   - An object that is not there is a `404` of its own in the answer, and the others still download: "blocked in transfer" for a hole (on the blocked log), "this object is not mirrored" otherwise (on the wishlist).
   - A static tree holds the objects as files, but plain files cannot answer the batch API's `POST`: `git lfs` needs `agm serve`.
-  - `media.githubusercontent.com/media/<o>/<r>/<ref>/<path>` serves the resolved LFS content (with G9).
+  - `media.githubusercontent.com/media/<o>/<r>/<ref>/<path>` serves the resolved LFS content (G9).
   - Upload and locking endpoints answer "not supported": the mirror is read-only.
 - **Clients:** they need the `git-lfs` client installed. Its binaries are mirrored through `github-release` (`git-lfs/git-lfs`) and apt.
 
@@ -1259,7 +1259,7 @@ Whichever phase first brings content a site wants (2a or 2b). These were done fo
 - **Live checks (F7), by hand, 2026-12-19:** `scripts/refcheck-rustup.sh` installed rustup 1.29.4 and Rust 1.100.1 from a site with the real `sh.rustup.rs` script and compiled for two targets: 172.6 MB synced, 174.9 MB to the client, within 200 and 180 MiB. `scripts/refcheck-github-release.sh` used 1 API call, within 3. The lines are in §9 of each reference page.
 - **CI** stays offline (R81): these budgets are the scripts' own, and the ceilings R81 proposes for CI are still proposals.
 - **Not yet:** `uv`, its Python builds and check C3 come after the MVP, with PyPI. `/archive/` tarballs are an open proposal (§8.2), and `rust-toolchain.toml` pins wait for feedback mode (phase 6). A Windows host's files are mirrored and checked, but no Windows client has used them.
-- **Next (decision 32):** git clone and fetch (G1–G6), D5 and static git (G7) are done; the rest of phase 5 (G8–G10), then phase 4 (PyPI and `uv`).
+- **Next (decision 32):** git clone and fetch (G1–G6), D5 and static git (G7) are done; Git LFS (G8) and raw files (G9) too; the rest of phase 5 (G10, G11), then phase 4 (PyPI and `uv`).
 
 **F3 status (2026-12-19): implemented and verified.** The one-repository rustup configuration, strict typed manifest/config/selection parsing and bounds, explicit/dated/tracking/latest-N alias resolution, alias-aware version checks, sidecar-first verification and per-alias coherence, profile/target/component and compression selection (including gzip fallback and zst refusal), current plus archive installers with real Linux/Windows sidecar forms, authoritative online-only selection commit/planning/GC/verify, distinct-root overlap and adapter-level local-versus-view error propagation are implemented. Independent review corrections cover sidecar ordering, strict served paths, local error propagation, preserving intact blobs on size-only metadata mismatches, and the export walk's leading slash before `sh.rustup.rs/`. R82, done after it, types the local errors of the shared fetch path; L3 passed (F7).
 

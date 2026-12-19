@@ -1011,7 +1011,7 @@ candidate-<id>/
 | rustup | `static.rust-lang.org/dist/<date>/<comp>-<ver>-<target>.tar.xz` | toolchain, component, target |
 | uv | python-build-standalone asset URL | Python version and triple |
 | github-release | `github.com/<o>/<r>/releases/download/<t>/<a>` | repo, tag, asset |
-| git | `github.com/<o>/<r>(.git)/…`, LFS batch misses | repo (and LFS oid) |
+| git | `github.com/<o>/<r>(.git)/…`, LFS batch misses, raw file URLs | repo (and LFS oid, or ref) |
 
 - **Within an existing repository:** the request is added to that repository's selection, within budget, with top priority.
   - Repositories are shared, so the next snapshot carries it to **every** site subscribing to that repository, not only the one that asked.
@@ -1064,7 +1064,20 @@ candidate-<id>/
   - **A static tree (G7)** serves the same repos as plain files ("dumb" HTTP), below `<host>/<repo>/` and `<host>/<repo>.git/`: `HEAD`, `info/refs` (the live root's refs, with what each annotated tag points at, never `refs/agm/`), `objects/info/packs` and the repository's packs with their indexes. It answers the exact case of `<repo>` only.
   - `refs/agm/` is hidden (§3.4), and an object is given by its id even if only a hidden ref reaches it. Plain HTTP serves no git.
   - **The LFS batch API (G8)**, `POST …/info/lfs/objects/batch` with the same names for `<repo>`, answers `operation: download` with the `basic` transfer. Each object the live snapshot holds gets an `href` to `https://<Host header>/<repo>.git/info/lfs/objects/<oid>`, its leaf, served as any file; a hole is §7.1.1's error; another oid is a `404` ("this object is not mirrored") and a line of the wishlist. `upload` is `403`; another hash than `sha256` is `409`; a body that is no such request, or knows no `basic` transfer, `422`; one above 1 MiB `413`. Locks and the rest of `info/lfs/` are `404`. The content type is `application/vnd.git-lfs+json`.
-- **Handlers before lookup:** git smart HTTP, the LFS batch API and the git browsing URLs (handed to cgit or gitweb) are matched by URL pattern first. The setup page (decision 34) is answered first too: `/.agm/` and its files on every served name, and `/` on any name the site does not serve (its own address); on a served name `/` stays the snapshot's. The files are generated deterministically from the live snapshot trees, their roots and the site CA, with no clock and no randomness; `agm static` writes the same bytes into its generation.
+- **Single files of git repos (G9):** `GET` and `HEAD` of these URLs, for a repo of a live git snapshot (`<o>/<r>` in any case), are answered from its bare repository:
+
+  | URL | Answer |
+  |---|---|
+  | `raw.githubusercontent.com/<o>/<r>/<ref>/<path>` | the file; an LFS pointer as it is |
+  | `media.githubusercontent.com/media/<o>/<r>/<ref>/<path>` | the LFS object the pointer there names, else `404` |
+  | `github.com/<o>/<r>/raw/<ref>/<path>` | `302` to the second for a pointer, to the first otherwise |
+  | `<host>/<repo>/-/raw/<ref>/<path>` (GitLab) | the LFS object for a pointer, else the file |
+
+  - `<ref>` is the first of these that names a commit, for any split of the path: `HEAD` or a whole commit id, `refs/heads/…` or `refs/tags/…` in full, a tag, a branch, a commit id of 4 digits or more. `refs/agm/` is none of them. The file is then looked up in that commit alone.
+  - The `ETag` is the blob's object id; ranges and conditions work as for a leaf. The content type comes from the content (`docs/refs/git.md` §2), and the headers forbid a browser to run it. An LFS object is answered as its leaf, a hole included.
+  - A ref or file that is not there, or a directory, is a `404` and a line of the wishlist, as any path.
+  - `raw.githubusercontent.com` and `media.githubusercontent.com` are names the site serves as soon as a live git snapshot has a repo of `github.com`. A static tree does not answer these URLs.
+- **Handlers before lookup:** git smart HTTP, the LFS batch API and the raw file URLs are matched by URL pattern first. The setup page (decision 34) is answered first too: `/.agm/` and its files on every served name, and `/` on any name the site does not serve (its own address); on a served name `/` stays the snapshot's. The files are generated deterministically from the live snapshot trees, their roots and the site CA, with no clock and no randomness; `agm static` writes the same bytes into its generation.
 - **Node cache:** tree nodes, validated once and then read in place (their encoded bytes and an offset per entry), are kept in a bounded in-memory cache keyed by hash, shared by every repository's view and approximately least recently used. Nodes never change, so the cache needs no invalidation, and a new view after an update finds the nodes it shares with the old one.
 
 ## 13. Open points

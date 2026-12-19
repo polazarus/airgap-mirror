@@ -31,6 +31,9 @@ use hyper::body::{Body as _, Incoming};
 use hyper::{Request, StatusCode};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
+use crate::RequestedPath;
+use crate::raw::{self, Found, Wanted};
+
 /// How many requests run `git` at once: one clone of a large repository
 /// takes a core and up to a few GB of memory.
 const MAX_RUNNING: usize = 16;
@@ -111,7 +114,7 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Busy => write!(f, "{MAX_RUNNING} git requests are running"),
-            Self::Broken(message) => write!(f, "git http-backend: {message}"),
+            Self::Broken(message) => write!(f, "git: {message}"),
         }
     }
 }
@@ -135,6 +138,49 @@ impl GitBackend {
             hosts,
             slots: Arc::new(Semaphore::new(MAX_RUNNING)),
         }
+    }
+
+    /// The hosts of GitHub's single files, when a repo of GitHub is here.
+    pub(crate) fn file_hosts(&self) -> impl Iterator<Item = &'static str> {
+        raw::file_hosts(self.repos.values())
+    }
+
+    /// The single file of a mirrored repo that the URL asks for, if it has
+    /// the form of one (G9).
+    pub(crate) fn file(&self, host: &str, path: &str) -> Option<Wanted> {
+        let names = RequestedPath::parse(path).filter(|path| !path.directory_url)?;
+        let mut wanted = Wanted::parse(host, &names.segments)?;
+        let repo = self.repos.get(&wanted.repo.to_ascii_lowercase())?;
+        wanted.repo.clone_from(repo);
+        Some(wanted)
+    }
+
+    /// Find and open `wanted`.
+    pub(crate) async fn open(&self, wanted: Wanted) -> Result<Found, Failure> {
+        let slot = self.slot().await?;
+        let top = self.top.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            let dir = top.join(format!("{}.git", wanted.repo));
+            let git = || {
+                let mut git = process::command(&top);
+                git.args(["-c", "safe.directory=*", "--git-dir"]).arg(&dir);
+                git
+            };
+            raw::find(&git, &wanted.names, wanted.form, slot)
+        });
+        found
+            .await
+            .map_err(|error| Failure::Broken(error.to_string()))?
+            .map_err(Failure::Broken)
+    }
+
+    /// A turn to run git.
+    async fn slot(&self) -> Result<OwnedSemaphorePermit, Failure> {
+        let slots = Arc::clone(&self.slots);
+        tokio::time::timeout(WAIT_FOR_SLOT, slots.acquire_owned())
+            .await
+            .map_err(|_| Failure::Busy)?
+            .map_err(|_| Failure::Busy)
     }
 
     /// What a request asks of git, or `None` when it is not a git client's
@@ -287,11 +333,7 @@ impl GitBackend {
         pack: bool,
         request: Request<Incoming>,
     ) -> Result<Answer, Failure> {
-        let slots = Arc::clone(&self.slots);
-        let slot = tokio::time::timeout(WAIT_FOR_SLOT, slots.acquire_owned())
-            .await
-            .map_err(|_| Failure::Busy)?
-            .map_err(|_| Failure::Busy)?;
+        let slot = self.slot().await?;
         let mut child = self
             .command(repo, pack, &request)
             .stdin(Stdio::piped())

@@ -124,6 +124,10 @@ impl Setup {
             {
                 hosts.insert(host);
             }
+            let repos = view.root().view.iter().flat_map(|view| &view.repositories);
+            if view.root().kind == Kind::Git {
+                hosts.extend(crate::raw::file_hosts(repos).map(str::to_string));
+            }
         }
         let mut setup = Self::new();
         let mut sections = Vec::new();
@@ -941,9 +945,9 @@ fn index_html(ca: &agm_pki::Ca, hosts: &BTreeSet<String>, sections: &[Section]) 
                      <p>No configuration is needed: with the site CA trusted (step 1), clone \
                      and fetch these from their own URLs, with or without <code>.git</code>. \
                      Every branch and tag is here; pull requests are not, and nothing can be \
-                     pushed. <code>git lfs pull</code> gets the LFS objects the site has. If a \
-                     shallow clone fails with <q>dumb http transport</q>, the \
-                     site is a static one: clone in full. There, LFS does not work, and cargo needs \
+                     pushed. <code>git lfs pull</code> gets the LFS objects the site has. Single \
+                     files are at their raw URLs too. If a shallow clone fails with <q>dumb http transport</q>, the \
+                     site is a static one: clone in full. There, LFS and raw URLs do not work, and cargo needs \
                      <code>CARGO_NET_GIT_FETCH_WITH_CLI=true</code> for git dependencies.\
                      </p>\n<ul>",
                     escape_html(repository)

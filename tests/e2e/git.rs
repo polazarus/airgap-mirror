@@ -1009,3 +1009,95 @@ fn git_lfs_pulls_from_a_site() {
     fs::remove_dir_all(&volume).unwrap();
     site.import(&setup.seed());
 }
+
+/// G9: the files of a repo, at its forge's raw URLs, by every form of ref.
+#[test]
+fn raw_files_come_from_the_repositories() {
+    let mut setup = Setup::new("raw");
+    let pointer = setup.lfs_file("the real content");
+    let first = setup.commit_files(
+        ONE,
+        MAIN,
+        &[("docs/a b.txt", "first\n"), ("big.bin", &pointer)],
+        &[],
+    );
+    let up = setup.up(ONE);
+    git(&up, &["tag", "-a", "-m", "v1", "v1", MAIN]).unwrap();
+    // A tag wins over a branch of its name.
+    setup.commit(ONE, "refs/heads/v1", "not this", &[]);
+    setup.commit_files(
+        ONE,
+        "refs/heads/topic/x",
+        &[("docs/a b.txt", "topic\n")],
+        &[],
+    );
+    let gone = setup.commit(ONE, "refs/heads/gone", "gone", &[]);
+    let site = setup.site("site");
+    site.apply(&setup.release());
+    let second = [("docs/a b.txt", "second\n"), ("big.bin", &*pointer)];
+    setup.commit_files(ONE, MAIN, &second, &[&first]);
+    git(&up, &["update-ref", "-d", "refs/heads/gone"]).unwrap();
+    site.apply(&setup.release());
+
+    let client = Client::new(&setup, &site, "client");
+    let raw = |rest: &str, args: &[&str]| {
+        let url = format!("{}/-/raw/{rest}", client.url(ONE));
+        let mut all = args.to_vec();
+        all.push(&url);
+        let answer = client.curl(&all);
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        (head.to_string(), body.to_string())
+    };
+    let file = "docs/a%20b.txt";
+    for (name, expected) in [
+        ("main", "second\n"),
+        ("HEAD", "second\n"),
+        ("refs/heads/main", "second\n"),
+        ("v1", "first\n"),
+        ("refs/tags/v1", "first\n"),
+        ("topic/x", "topic\n"),
+        (&first, "first\n"),
+        (&first[..9], "first\n"),
+    ] {
+        let (head, body) = raw(&format!("{name}/{file}"), &[]);
+        assert!(head.starts_with("HTTP/2 200"), "{name}: {head}");
+        assert_eq!(body, expected, "{name}");
+        assert!(head.contains("text/plain; charset=utf-8"), "{head}");
+        assert!(head.contains("sandbox"), "{head}");
+    }
+    // What a pointer names, as GitLab does.
+    assert_eq!(raw("v1/big.bin", &[]).1, "the real content");
+    // Part of a file, its headers alone, and one that has not changed.
+    let main = format!("main/{file}");
+    let (head, body) = raw(&main, &["-r", "2-4"]);
+    assert!(head.starts_with("HTTP/2 206"), "{head}");
+    assert_eq!(body, "con");
+    let (head, body) = raw(&main, &["-I"]);
+    assert!(head.contains("content-length: 7"), "{head}");
+    assert_eq!(body, "");
+    let etag = head
+        .lines()
+        .find_map(|line| line.strip_prefix("etag: "))
+        .unwrap();
+    let (head, _) = raw(&main, &["-H", &format!("If-None-Match: {etag}")]);
+    assert!(head.starts_with("HTTP/2 304"), "{head}");
+    // No such file, a directory, a branch upstream deleted, a kept ref, an
+    // expression of git's, and a write.
+    let kept = git(&site.repo(ONE), &["for-each-ref", "refs/agm/kept"]).unwrap();
+    let kept = kept.lines().next().unwrap().split_whitespace().last();
+    for path in [
+        "main/docs/none",
+        "main/docs",
+        "gone/file",
+        &format!("{}/{file}", kept.unwrap()),
+        &format!("main~1/{file}"),
+        "main",
+    ] {
+        let (head, _) = raw(path, &[]);
+        assert!(head.starts_with("HTTP/2 404"), "{path}: {head}");
+    }
+    // But its commit is kept with the last release, as on the forges.
+    assert_eq!(raw(&format!("{gone}/file"), &[]).1, "gone");
+    let (head, _) = raw(&main, &["-X", "POST"]);
+    assert!(head.starts_with("HTTP/2 405"), "{head}");
+}

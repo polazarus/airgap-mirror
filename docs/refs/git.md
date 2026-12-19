@@ -28,7 +28,12 @@ All measured on 2026-12-19.
 
 **Smart HTTP:** GitHub answers with and without `.git`; GitLab redirects the form without it (`301` to `….git/info/refs`). Both ignore the case of owner and repository (`burntsushi/MEMCHR`). Without a `service`, GitHub answers `403`, and for a push `401`. GitHub's v2 capabilities are `ls-refs=unborn`, `fetch=shallow wait-for-done filter`, `server-option`, `object-format=sha1`. It gives a commit that no ref names when asked by id, with protocol v0 too.
 
-**`raw.githubusercontent.com/<o>/<r>/<ref>/<path>`:** `<ref>` can be a branch (also one with a `/`, `ag/ai-policy`), a tag, `refs/heads/<branch>`, `HEAD`, a full commit id or a short one. A file is `200`, `text/plain; charset=utf-8`, `cache-control: max-age=300`, with a 64-hex `ETag`; a directory is `404`. GitLab's form is `/<path>/-/raw/<ref>/<file>`.
+**`raw.githubusercontent.com/<o>/<r>/<ref>/<path>`:** `<ref>` can be a branch (also one with a `/`, `ag/ai-policy`), a tag, `refs/heads/<branch>`, `HEAD`, a full commit id or a short one. A file is `200`, `text/plain; charset=utf-8`, `cache-control: max-age=300`, with a 64-hex `ETag`; a directory is `404`. GitLab's form is `/<path>/-/raw/<ref>/<file>`. Measured again for G9 (2026-12-19):
+
+- **Type:** GitHub tells it from the content, not the name. HTML, CSS and scripts are `text/plain; charset=utf-8`, PNG is `image/png`, SVG `image/svg+xml`, zip `application/zip`; PDF, gzip, xz, zstd and text that is not UTF-8 are `application/octet-stream`. GitLab gives PDF its own type.
+- **Headers:** `x-content-type-options: nosniff`, `content-security-policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`, `access-control-allow-origin: *`; ranges work. A symbolic link is a file that holds its target, a submodule a `404`, and `//` in a path a `307` to the plain one (agm: `400`).
+- **LFS:** `raw.githubusercontent.com` gives the pointer, `media.githubusercontent.com/media/<o>/<r>/<ref>/<path>` the object (`404` for a file that is no pointer), and `github.com/<o>/<r>/raw/<ref>/<path>` is a `302` to whichever fits. GitLab's `/-/raw/` gives the object.
+- **A name that is a tag and a branch** (`v1.1.0` of `gitlab-org/gitlab-test`) is the tag on GitLab, as in git. Not measured on GitHub. GitLab answers `404` for `refs/heads/<branch>`, which agm gives.
 
 **LFS:** `POST <repo>.git/info/lfs/objects/batch` works with no account on both. An unknown object is a per-object `404` inside a `200`. GitHub's `href` is a signed URL on `github-cloud.githubusercontent.com`, valid one hour (`expires_in` 3600), whose query names a key and an actor: never log or store it, as for release assets. GitLab's is `https://gitlab.com/<repo>.git/gitlab-lfs/objects/<oid>`, unsigned. GitHub answers as `application/json`, GitLab as `application/vnd.git-lfs+json`; a repository GitHub does not show is `401`, and an empty list of objects `422` (2026-12-19). The downloads count against the bandwidth quota of the repository's owner.
 
@@ -82,7 +87,7 @@ Not studied: the MVP serves real bare repositories through git's own backend (de
 
 - **L1:** small repositories built by the tests with fixed names and dates, so their ids are constant; a recorded pointer file and batch answers. No network.
 - **L2:** `tests/e2e/git.rs`, real git and cargo against `agm serve`: seeds, increments, force-pushes, lost bundles, protocols v0 and v2, a git dependency and its update, and `git lfs pull` with a hole and an object that is not mirrored. No network.
-- **L3 (by hand):** `scripts/refcheck-git.sh` (G6): one small GitHub and one GitLab repository synced, carried, listed against upstream, cloned and fetched from `agm serve`, and a cargo git dependency built. With LFS (G8), `github.com/seeraven/lfs-example` is pulled with the real `git-lfs`, and every object of `gitlab.com/gitlab-org/gitlab-test` that upstream has is fetched; no signed URL may be left in any store.
+- **L3 (by hand):** `scripts/refcheck-git.sh` (G6): one small GitHub and one GitLab repository synced, carried, listed against upstream, cloned and fetched from `agm serve`, 17 raw URLs compared with the forges' answers (G9), and a cargo git dependency built. With LFS (G8), `github.com/seeraven/lfs-example` is pulled with the real `git-lfs`, and every object of `gitlab.com/gitlab-org/gitlab-test` that upstream has is fetched; no signed URL may be left in any store.
 
 ## 7. Watch
 
@@ -96,6 +101,8 @@ A clone is never served during an activation, since only one process opens the s
 
 ## 9. Verification log
 
+- 2026-12-19, L3 (G9, scripts/refcheck-git.sh): 17 raw URLs of the four repositories, on `raw.githubusercontent.com`, `media.githubusercontent.com`, `github.com/…/raw/` and GitLab's `/-/raw/`, gave the status and the bytes of the forges from `agm serve`, and on the raw host the same content type.
+- 2026-12-19, cgit 1.2.3 (Debian 13's package) behind nginx 1.26.3 and fcgiwrap, over the bare repositories of that site, with the configuration of `docs/operator.md` §6.3: the list, log, tree, file and refs pages work, for a user who does not own the repositories too (`GIT_TEST_ASSUME_DIFFERENT_OWNER`); no page names a ref of `refs/agm/`, and the clone URLs are the forges'.
 - 2026-12-19, L3 (G8, scripts/refcheck-git.sh): git-lfs 3.6.1 pulled the 4 LFS files of github.com/seeraven/lfs-example from `agm serve` with a clean `git lfs fsck`, and fetched the 9 objects of gitlab.com/gitlab-org/gitlab-test that upstream has; the checks of G6 and G7 passed again.
 - 2026-12-19, L3 (G7, scripts/refcheck-git.sh): the same two repositories behind nginx 1.26.3 over the static tree: the same 54 branches and tags, the same clones with a clean fsck, and the same cargo build with `net.git-fetch-with-cli`.
 - 2026-12-19, "dumb" HTTP measured (G7) with git 2.47.3 and cargo 1.100.1 against a plain file server: clone, `--single-branch`, `-b <tag>`, `--filter` (ignored), submodules and a fetch by id work; `--depth` is refused (`dumb http transport does not support shallow capabilities`); cargo fails with `invalid content-type` (libgit2) unless `net.git-fetch-with-cli` is set. git asks for each object loose before it looks in the packs: a few `404`s a clone, which `agm wishlist --from-log` leaves out.
