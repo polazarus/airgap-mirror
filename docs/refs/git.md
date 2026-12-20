@@ -1,6 +1,6 @@
 # Git and Git LFS, for `agm`
 
-**Status:** studied 2026-12-19 (G1); `agm sync` (G2), planning and the bundles of an export (G3), importing them (G4) and serving clones and fetches (G5) are implemented. Used by phase 5 (`git`, DESIGN §8), in the MVP (decision 32). Decisions 56–58 answer the study's questions.
+**Status:** studied 2026-12-19 (G1); implemented in phase 5, closed by G10 on 2026-12-20: `agm sync` (G2), planning and the bundles of an export (G3), importing them (G4), serving clones and fetches (G5) and from a static tree (G7), Git LFS (G8, G11), and single files at the forges' raw URLs (G9). Used by phase 5 (`git`, DESIGN §8), in the MVP (decision 32). Decisions 56–58 answer the study's questions.
 
 Studied with `git` 2.47.3 and `git-lfs` 3.6.1 on Debian 13, against `github.com` and `gitlab.com` and a local `git http-backend`. The template is in [`README.md`](README.md).
 

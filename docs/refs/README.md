@@ -16,7 +16,7 @@ Each page here says what an upstream publishes and what its clients fetch, with 
 | `uv` | [uv.md](uv.md) | skeleton; studied when phase 4 starts (deferred with uv, decision 32; F1) | references only, 2026-12-15 |
 | `github-release` | [github-release.md](github-release.md) | implemented (F2, 2026-12-19); phase 3 (done, F5 to F8) | 2026-12-19: recorded L1 reused from the 2026-12-18 live study (zero new API calls), offline selector/quota/token/sync/plan/export/import/serve tests; L3 passed (F7) |
 | `pypi` | [pypi.md](pypi.md) | skeleton; studied when phase 4 starts | references only, 2026-12-15 |
-| `git` | [git.md](git.md) | studied (G1), synced (G2), exported (G3), imported (G4) and served (G5 to G7), with Git LFS (G8) and other LFS servers (G11), and raw files (G9, 2026-12-19); phase 5, G10 | 2026-12-19: refs, bundles, `git http-backend` with real clients, raw files and the LFS batch API measured (G1); two real repositories synced (G2) |
+| `git` | [git.md](git.md) | studied (G1), synced (G2), exported (G3), imported (G4) and served (G5 to G7), with Git LFS (G8, G11) and raw files (G9); phase 5 closed by G10 (2026-12-20) | 2026-12-19: refs, bundles, `git http-backend` with real clients, raw files and the LFS batch API measured (G1); two real repositories synced (G2) |
 
 "References only" means the links of the page were checked to resolve on that date and nothing else was verified.
 

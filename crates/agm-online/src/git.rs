@@ -3,7 +3,7 @@
 //! bare repository of the online directory, `git/<host>/<path>.git`.
 //!
 //! Only branches and tags are fetched. What the group selected is its
-//! authoritative `selection/<repository>.json` (`git-selection/1`), which
+//! authoritative `selection/<repository>.json` (`git-selection/2`), which
 //! names the `.agm-refs` blob of each repo. It is written once every repo
 //! of the group is in, so a repo that fails leaves the previous one. The
 //! refs of the bare repositories are scratch: they follow upstream, and may

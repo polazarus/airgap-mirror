@@ -93,7 +93,7 @@ What one snapshot covers, per source type (a repository has one source type):
 | PyPI | raw project pages (JSON) + files shipped | fetch time |
 | rustup | channel manifests + their component files | each manifest with its `dist/<date>/` files |
 | uv | download metadata + Python build archives + uv binaries | uv release |
-| git | for each git repo of the group, its ref set (ref → commit), stored as one blob | git's commit hashes; `git fsck --connectivity-only` checks completeness |
+| git | for each git repo of the group, its ref set (ref → commit), stored as one blob | git's commit hashes; every object the refs reach must be there (`git rev-list --objects`) |
 | LFS | files referenced by LFS pointers in the git snapshot | the git ref set |
 
 **apt grace period:** a client with stale lists may ask for `.deb`s that the new snapshot dropped. So `pool/` paths are also served from the repository's other kept roots, newest first, as long as `keep` retains them: with the default retention, the previous snapshot until the next transition (protocol §12, B27). No clock on the site, like stickiness (decision 40). Indexes always come from the live snapshot only. This is the same idea as Debian's by-hash directories.
@@ -222,7 +222,7 @@ The online side uses the same sha256-named blob store as the offline side.
   - **Structural blobs are kept longer:** roots, tree nodes, raw indexes and the fetch index are small and global, not site state. They stay for `metadata_retention` (default 3 years), past the history window, because recovery (protocol §4.5) validates hashes against them. A snapshot leaving its history is listed in `retired.json` in the online directory until then.
   - **GC:** `agm gc --online <dir>` applies the retention, then removes every blob outside the set above. The latest snapshot of a repository, the snapshots the last `overlap` releases of a channel name (the next release's bases), and the bodies the fetch indexes name always stay. For rustup, GC instead roots every leaf and online input of the authoritative selection planning would use, including the old selection left by a crash before its replacement; a newer fetch index alone roots nothing. An unreadable rustup selection, root or node stops GC before anything is removed. Online verify likewise repairs rustup only from that selection's exact URL/hash/size, not from a newer index (§9.2).
 - **Chains of states, not of sites:** a volume applies to any site in its base state. Sites kept in step can be given copies of the same disks; sites in different states get separate exports from the shared store.
-- **Exception:** git mirrors are bare repos (`git clone --mirror`). LFS objects are ordinary blobs.
+- **Exception:** git mirrors are bare repos, with branches and tags only (decision 56). LFS objects are ordinary blobs.
 
 ## 4. Trust and integrity
 
@@ -447,7 +447,7 @@ Repositories are mirrored with **full history** (all branches and tags). Upstrea
 - **What is mirrored (decision 56):** every branch and tag, and nothing else. `git clone --mirror` would also copy pull-request refs (`docs/refs/git.md` §2).
 - **Fetching online (G2):** the system `git` (2.29 or later) fetches each repo into one bare repository, `git/<host>/<path>.git` in the online directory, which every group naming it shares. One `ls-remote` says whether anything moved; only then does a `fetch --prune` run. It accepts rewritten and deleted refs. Objects no ref names stay, since older snapshots name them: git's own collection is off.
   - **Isolation:** no system or user configuration, no `GIT_*` variable but `GIT_SSL_CAINFO` and `GIT_SSL_CAPATH`, no hook, no `.netrc`, no credential, no prompt, and no transport but https, after a redirect too. A transfer under 1 kB/s for a minute is given up.
-  - **The group's selection** is `selection/<repository>.json`, `git-selection/1`: `agm`, `repository`, `repos`, each with `repo`, `refs` (the blob of its `.agm-refs`, protocol §3.4) and `size`; at most 1 MiB, online only. It is replaced once every repo of the group is in; a repo that fails keeps the previous one. The refs of the bare repositories may be newer than it. `agm gc --online` keeps the blobs it names.
+  - **The group's selection** is `selection/<repository>.json`, `git-selection/2`: `agm`, `repository`, `repos`, each with `repo`, `refs` (the blob of its `.agm-refs`, protocol §3.4), `size` and, unless its policy is `none`, `lfs` (§8.3: `policy`, `server` when another, and `objects`, each `oid`, `size`, `absent`); at most 64 MiB, online only. A `git-selection/1` from before G8 counts as no sync yet. It is replaced once every repo of the group is in; a repo that fails keeps the previous one. The refs of the bare repositories may be newer than it. `agm gc --online` keeps the blobs it names.
   - **Errors:** a repo without any branch or tag fails, as an upstream that lost its content would look like one. Git's exit status does not tell the disk from the network, so the C library's own words for a local failure (`No space left on device`) stop the sync (R82).
 - **Transfer (decision 57, G3):** one bundle per git repo whose refs name an object some allowed base lacks (protocol §5.3), with the commits every base reaches as its prerequisites. Finding them takes one `rev-list` per base.
   - **Reproducible bytes:** `agm` writes the header, and `git pack-objects` the pack, with the options of `docs/refs/git.md` §5. The bytes depend on the ref lists and on git's version, not on how the mirror is packed.
@@ -455,7 +455,7 @@ Repositories are mirrored with **full history** (all branches and tags). Upstrea
   - **Too big for a volume:** a bundle is never split between volumes, so `--volume-size` must hold the largest.
 - **Online collection (G3):** `agm gc --online` points `refs/agm/keep/<id>` at every id the histories and selections name, then runs `git gc --prune=now` in each bare repository whose refs changed since the last time, and removes the repositories nothing names. `agm verify --online` checks every pack and every object those ids reach, and reports damage.
 - **Serving (G5):** smart HTTP through `git http-backend`, at `https://github.com/<owner>/<repo>(.git)` and the GitLab equivalents, read-only (protocol §12). `agm serve` runs one process per request, with its settings on the command line, so nothing in a bare repository decides what is served. An import never changes refs under a running server, since only one process opens the store.
-  - **Bounds:** 16 requests at a time, others wait 30 s and then get `503`; a request body of 64 MiB; 120 s for a client that sends or takes nothing. git dies with its pipes when the client leaves.
+  - **Bounds:** 16 requests at a time, single files (G9) included, others wait 30 s and then get `503`; a request body of 64 MiB; 120 s for a client that sends or takes nothing. git dies with its pipes when the client leaves.
   - **The static tree (G7)** holds "dumb" HTTP files (protocol §12), copied from the bare repository when `agm static` runs, so an import changes nothing a client is reading. git clones, fetches, follows tags and takes commits by id from them. It cannot clone shallowly, and cargo needs `net.git-fetch-with-cli`, as its own libgit2 speaks smart HTTP only. A collection packs a repository into one pack, so a fetch after a release downloads the whole pack again: CI and large repositories want `agm serve`.
   - **No `bundle-uri`:** a server offers one through the smart protocol only, so it cannot help plain files.
 - **Importing (G4):** a site runs the same isolated `git`, without any transport. It streams the pack of each bundle from staging into `git index-pack`, after comparing the bundle's header with the signed manifest, then checks every object that the kept roots reach and its previous ones do not.
@@ -1260,7 +1260,7 @@ Whichever phase first brings content a site wants (2a or 2b). These were done fo
 - **Live checks (F7), by hand, 2026-12-19:** `scripts/refcheck-rustup.sh` installed rustup 1.29.4 and Rust 1.100.1 from a site with the real `sh.rustup.rs` script and compiled for two targets: 172.6 MB synced, 174.9 MB to the client, within 200 and 180 MiB. `scripts/refcheck-github-release.sh` used 1 API call, within 3. The lines are in §9 of each reference page.
 - **CI** stays offline (R81): these budgets are the scripts' own, and the ceilings R81 proposes for CI are still proposals.
 - **Not yet:** `uv`, its Python builds and check C3 come after the MVP, with PyPI. `/archive/` tarballs are an open proposal (§8.2), and `rust-toolchain.toml` pins wait for feedback mode (phase 6). A Windows host's files are mirrored and checked, but no Windows client has used them.
-- **Next (decision 32):** git clone and fetch (G1–G6), D5, static git (G7), Git LFS (G8, G11) and raw files (G9) are done; next the close of phase 5 (G10), then phase 4 (PyPI and `uv`).
+- **Next (decision 32):** phase 5 (git, G1–G11) and D5 are done; next is phase 4 (PyPI and `uv`).
 
 **F3 status (2026-12-19): implemented and verified.** The one-repository rustup configuration, strict typed manifest/config/selection parsing and bounds, explicit/dated/tracking/latest-N alias resolution, alias-aware version checks, sidecar-first verification and per-alias coherence, profile/target/component and compression selection (including gzip fallback and zst refusal), current plus archive installers with real Linux/Windows sidecar forms, authoritative online-only selection commit/planning/GC/verify, distinct-root overlap and adapter-level local-versus-view error propagation are implemented. Independent review corrections cover sidecar ordering, strict served paths, local error propagation, preserving intact blobs on size-only metadata mismatches, and the export walk's leading slash before `sh.rustup.rs/`. R82, done after it, types the local errors of the shared fetch path; L3 passed (F7).
 
@@ -1288,9 +1288,18 @@ Current evidence, rerun on 2026-12-19: **40 `agm-src-rustup` tests passed** with
 
 **Study (G1, 2026-12-19):** [`docs/refs/git.md`](docs/refs/git.md). It changes four things assumed in §8.1: `git clone --mirror` also copies every pull-request ref (115,000 for `rust-lang/rust`), bundles are reproducible only when packed with fixed options, a transition may need no bundle, and hidden refs are not access control. Tasks G2–G10 are in `docs/tasks.md`; decisions 56–58 answer its three questions.
 
-- repository groups, bundles, kept refs (`refs/agm/kept/`), hidden refs, smart HTTP through `git http-backend`, browsing through cgit or gitweb (§8.1), `raw.githubusercontent.com`, then LFS (batch API client and server, `media.githubusercontent.com`);
-- dumb HTTP for static serving (G7, done; `bundle-uri` needs a smart server, §8.1);
-- **tests:** `git clone` and `git lfs pull`.
+**Status (2026-12-20): phase 5 is done** (G1–G11; G10 closed it). A `git` repository is a group of repos, branches and tags with their full history (decision 56), fetched by the system's `git` and carried in reproducible bundles (decision 57) into bare repositories on the site. Clients clone and fetch from the original URLs through `agm serve`, or from a static tree with the limits of §8.1; LFS objects come by a policy, from the repo's own server or, once allowed, the one its `.lfsconfig` names (§8.3); single files answer at the forges' raw URLs; cgit shows the repositories under a name of the site's own. G10 read §8, the protocol's git parts, `docs/refs/git.md` and the operator guide against the code; what it corrected is the selection's format here, the completeness check (git's `rev-list`, not `fsck`), the hosts of a git root (protocol §3.3), and two remnants of `git clone --mirror`.
+
+- **Tests:** 1,018 in the workspace, with real `git`, `git-lfs` 3.6.1 and cargo in `tests/e2e/git.rs`: seeds, increments, force-pushes, lost and damaged bundles, rollbacks, protocols v0 and v2, the static tree, LFS holes and misses, other LFS servers, raw files by every form of ref.
+- **Live checks, by hand, 2026-12-19:** `scripts/refcheck-git.sh` passed on five repositories of GitHub, GitLab and `gitlab.kitware.com`, through `agm serve` and nginx (`docs/refs/git.md` §9). D5 ran the whole MVP by the guide with clone and fetch, before G8; LFS, raw files and cgit have not been through the lab.
+- **Not done:**
+  - the repos of mirrored packages as a selection (`from_packages`, §6, §10): it waits for the planner (phase 2c) and a deployment that asks;
+  - LFS uploads and locks, and pushes: the mirror is read-only, by design;
+  - for a static tree, the LFS batch API and the raw URLs, which need `agm serve` (§8.1, §8.3);
+  - gitweb, and cgit over HTTPS or with Debian's own service users: the guide's setup was tried with cgit alone, as one user (`docs/refs/git.md` §9);
+  - which of a tag and a branch of one name GitHub's raw host gives: not measured; `agm` gives the tag, as git and GitLab do;
+  - an `.lfsconfig` on another branch than the default: only the HEAD's is read, as git-lfs reads the checked-out one;
+  - `agm holes --affected` for git: `agm holes` lists the LFS objects that are holes, by path.
 
 #### Phase 6: feedback mode
 

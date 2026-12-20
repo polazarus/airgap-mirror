@@ -224,7 +224,7 @@ count × entry, sorted by name bytes, strictly increasing:
 | `uv` | `astral.sh`, `github.com` | installer, uv release assets, python-build-standalone assets |
 | `github-release` | `github.com` | `<o>/<r>/releases/download/<tag>/<asset>`, served directly with no redirect; the API host and the redirect's storage host are never snapshot hosts. Owner/repository segments and tags/asset names are restricted to `[A-Za-z0-9._+-]` (100/100/255 bytes), so `/`, non-ASCII, `%`, spaces and hidden `.agm-` segments are refused rather than ambiguously encoded or made structural/unservable. Every selected asset's exact canonical URL is validated before download. API `content_type` and `updated_at` are not carried; §12's extension default applies (`docs/refs/github-release.md` §2–§5) |
 | `http` | any host | listed URLs |
-| `git` | the repo's host | see §3.4 |
+| `git` | the repos' hosts, and those of the other LFS servers their `.lfsconfig` names | see §3.4 |
 
 - **Rustup alias verification:** for every manifest alias required by decision 48, the online sync fetches that alias's `.sha256` first, requires its exact two-space `<64hex>  <alias filename>` form (with at most one trailing LF), then fetches the manifest and checks its bytes against that sidecar, and finally fetches its `.asc`, carried unchanged and unchecked (decision 37). Every alias and both sidecars are mandatory (decision 55); aliases of one release must have identical manifest bytes/hash, while different releases may differ. Explicit-version aliases must also be compatible with the manifest's actual release version, including rustup's partial-version and unspecified-beta forms. A missing sidecar/alias, hash/name mismatch, incompatible release, or cross-selector path/URL/hash/size conflict fails the view and preserves its previous selection. Component archives must occur at the exact URL/hash pair in the selected manifest; hidden paths, artifacts, unrelated hosts and `manifests.txt` cannot be injected as leaves.
 - **Public name lists:** `.agm-names` is a structural leaf with every public package name of the registry, one per line, sorted by bytes: every crate name (from the db-dump) for `cargo`, every project name (from the `/simple/` root) for `pypi`. It is used only to filter what leaves the air gap (§10, §11.2), and is never served.
@@ -251,7 +251,7 @@ count × entry, sorted by name bytes, strictly increasing:
 - **Refs offline:** each bare repo holds the live root's refs as ordinary refs, and the refs of every kept root under `refs/agm/kept/<root id>/<refname>`. `git gc` therefore never prunes objects a kept root needs: a fallback root, a rollback target, or the prerequisites of a future bundle, even after an upstream force-push. Everything under `refs/agm/` (kept and incoming refs) is hidden from clients with `transfer.hideRefs = refs/agm`.
 - The snapshot is complete when:
   - every leaf is present (the usual check), and
-  - for every git repo, every object id in `.agm-refs` exists in the offline bare repo, with full connectivity (`git fsck --connectivity-only` limited to those tips).
+  - for every git repo, every object id in `.agm-refs` exists in the offline bare repo, with full connectivity: every object those tips reach is there (`git rev-list --objects`, from the tips that a previous check did not cover).
 
 ## 4. State (offline → online)
 
