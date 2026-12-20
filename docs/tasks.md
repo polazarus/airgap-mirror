@@ -17,10 +17,6 @@ G1 studied it (`docs/refs/git.md`), decisions 56–58 set the scope; G2 syncs it
 ### Before the first deployment (DESIGN §11.3)
 
 
-### Store at scale
-
-- [ ] **R40. C5's large half, at the size this disk allows.** It replaces R31b: no test machine will hold the 100 GB half or a full apt suite (decision 28). Run `scale_check` with large blobs only, sized so the three copies (online, volume, site) fit with a margin (about 4 GB of blobs, 12 GB in all, on this machine's 16 GB free), with at least one blob above ISO 9660's 4 GiB file limit if it fits, otherwise the ISO part size lowered to cut them. Record throughput and heap peak for export, import, GC and verify, and check that memory does not grow with blob size, so the full size can be extrapolated. `scale.rs` already sizes them (`AGM_SCALE_LARGE`, `AGM_SCALE_LARGE_MIB`) but builds each blob in memory, which a blob above 4 GiB cannot afford on 7 GB of RAM: make it stream them. *Done when* the figures and the extrapolation are in DESIGN §11.3.
-
 ### With the first push
 
 - [ ] **R35. Check the CI workflow on GitHub.** `.github/workflows/ci.yml` has never run, because nothing has been pushed. It installs `xorriso` through apt, builds `sqv` 1.6 with `cargo install`, and runs the tests with `AGM_REQUIRE_INTEROP=1`, so a missing tool fails the run. *Done when* the workflow passes on GitHub, with the ISO round trip and the ML-DSA `sqv` checks run, not skipped. The `sqv` build is cached, keyed on its version and the runner image, and found through `AGM_SQV`: check that a second run restores it instead of building.
@@ -29,6 +25,10 @@ G1 studied it (`docs/refs/git.md`), decisions 56–58 set the scope; G2 syncs it
 ## Done
 
 Each line is one commit; `git log` has the details.
+
+### Store at scale (R40)
+
+- **R40** C5's large half streamed and measured (2026-12-20): large inputs are generated and hashed in 64 KiB chunks and inserted through `WriteTxn::insert_reader`; optional media export checks real volumes, one-way mode records online GC before deleting the online store, and imports/final verify assert completeness. The 4,097 MiB `iso:bd100` run passed (export 66.9 s/330,986 B heap/13 MiB RSS, import 105.7 s/429,248 B/17 MiB, verify 30.9 s/385,611 B/17 MiB; online GC 764 µs/5,236 kept blobs/s, site GC 1.343 ms/2,978 kept blobs/s), with heap measured by a temporary isolated counting allocator and no small-to-large heap/RSS growth in a matching smoke; DESIGN §11.3 records all figures and the payload/metadata-aware 100 GiB extrapolation.
 
 ### CI feasibility (R81)
 

@@ -15,12 +15,17 @@
 //! GC. Downloads are skipped: blobs go into the online store and the fetch
 //! index directly, as `agm sync` would leave them. Peak memory is the
 //! process's `VmHWM`, reset before each step; "after" is `VmRSS`. With
-//! `AGM_SCALE_ONE_WAY=1` the online store is dropped after the export and
-//! the site imports from the volume alone, as a deployment flows, so the
-//! data is never held three times at once; the second release and the
-//! online GC are skipped (R31a). A small file has 1 to `AGM_SCALE_VERSIONS` lines of
+//! `AGM_SCALE_ONE_WAY=1` records online GC and then drops the online store
+//! after the export, so the site imports after that copy is gone, as a
+//! deployment flows; the volume, staging and main store can still coexist.
+//! The second release is skipped (R31a). A small file has 1 to `AGM_SCALE_VERSIONS` lines of
 //! about 130 bytes (default 300, log-uniform, as in a registry index; 2
 //! gives the tiny files of the first C5 run).
+//!
+//! Large inputs are generated and hashed in 64 KiB chunks, inserted with
+//! `WriteTxn::insert_reader`, and removed after insertion. `AGM_SCALE_MEDIA`,
+//! for example `iso:bd100`, exports and checks a real transfer volume;
+//! `AGM_SCALE_FILES=0` runs the large half without small-file lookups.
 //!
 //! For the caches (R36): `AGM_SCALE_DB_CACHE_MIB` sets the database page
 //! cache of every store the run opens (default 64, `agm --db-cache`), and
@@ -31,18 +36,20 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use agm_core::store::{Hash, Store};
+use agm_export::media::Media;
 use agm_import::ImportStore;
 use agm_serve::{NodeCache, Response, TreeView};
 use agm_src_http::IndexEntry;
 
 use agm_online::config::CONFIG_FILE;
 use agm_online::dir::Online;
-use agm_online::release::{ExportKind, export, plan};
+use agm_online::release::{ExportKind, export, export_to, plan};
 
 const HOST: &str = "index.example";
 const BATCH: usize = 20_000;
@@ -111,15 +118,44 @@ fn small_path(n: usize) -> String {
     format!("{}/{}/{name}", &name[5..7], &name[7..9])
 }
 
-fn large(n: usize, mib: usize) -> Vec<u8> {
+/// A small blob in memory, or a large one streamed from a temporary file.
+enum Input {
+    Small(Vec<u8>),
+    Large {
+        path: PathBuf,
+        hash: Hash,
+        size: u64,
+    },
+}
+
+/// Make the same repeating bytes as the old in-memory large input, without
+/// holding the blob in memory. The file is removed by [`ingest`] after it is
+/// inserted into the store.
+fn large(dir: &Path, n: usize, mib: usize) -> std::io::Result<Input> {
     let seed = Hash::of(&n.to_le_bytes());
     let block = seed.to_hex().into_bytes();
-    block
-        .iter()
-        .copied()
-        .cycle()
-        .take(mib * 1024 * 1024)
-        .collect()
+    let size = mib.checked_mul(1024 * 1024).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "AGM_SCALE_LARGE_MIB is too large",
+        )
+    })?;
+    fs::create_dir_all(dir)?;
+    let path = dir.join(format!("large-{n}.bin"));
+    let mut file = fs::File::create(&path)?;
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut offset = 0_usize;
+    while offset < size {
+        let len = (size - offset).min(buffer.len());
+        for (index, byte) in buffer[..len].iter_mut().enumerate() {
+            *byte = block[(offset + index) % block.len()];
+        }
+        file.write_all(&buffer[..len])?;
+        offset += len;
+    }
+    drop(file);
+    let (hash, size) = Hash::of_reader(fs::File::open(&path)?)?;
+    Ok(Input::Large { path, hash, size })
 }
 
 /// A field of `/proc/self/status` in MiB: `VmHWM` (the peak) or `VmRSS`.
@@ -164,7 +200,7 @@ struct Clock(Instant);
 impl Clock {
     fn lap(&mut self, step: &str, detail: &str) {
         println!(
-            "{step:<34} {:>8.1} s   peak {:>6} MiB   after {:>6} MiB   {detail}",
+            "{step:<34} {:>10.6} s   peak {:>6} MiB   after {:>6} MiB   {detail}",
             self.0.elapsed().as_secs_f64(),
             status_mib("VmHWM:"),
             status_mib("VmRSS:")
@@ -188,19 +224,34 @@ impl Clock {
 
 /// Insert `items` into the online store in batches, and record them in the
 /// fetch index.
-fn ingest(online: &Online, items: impl Iterator<Item = (String, Vec<u8>)>) {
+fn ingest(online: &Online, items: impl Iterator<Item = (String, Input)>) {
     let mut index = online.fetch_index("big");
     let mut txn = online.store.begin_write().unwrap();
     let mut in_txn = 0;
-    for (url, bytes) in items {
-        let hash = Hash::of(&bytes);
-        txn.insert(&hash, &bytes).unwrap();
+    for (url, input) in items {
+        let (hash, size) = match input {
+            Input::Small(bytes) => {
+                let hash = Hash::of(&bytes);
+                txn.insert(&hash, &bytes).unwrap();
+                (hash, bytes.len() as u64)
+            }
+            Input::Large { path, hash, size } => {
+                let file = fs::File::open(&path).unwrap_or_else(|error| {
+                    panic!("opening large input {}: {error}", path.display())
+                });
+                txn.insert_reader(&hash, size, file).unwrap();
+                fs::remove_file(&path).unwrap_or_else(|error| {
+                    panic!("removing large input {}: {error}", path.display())
+                });
+                (hash, size)
+            }
+        };
         index.insert(IndexEntry {
             url,
             etag: None,
             last_modified: None,
             sha256: hash,
-            size: bytes.len() as u64,
+            size,
         });
         in_txn += 1;
         if in_txn == BATCH {
@@ -213,16 +264,34 @@ fn ingest(online: &Online, items: impl Iterator<Item = (String, Vec<u8>)>) {
     online.save_fetch_index(&mut index).unwrap();
 }
 
-fn release(online: &Online, dir: &Path, n: u32, time: &str) -> std::path::PathBuf {
-    let built = export(
+fn release(
+    online: &Online,
+    dir: &Path,
+    n: u32,
+    time: &str,
+    media: Option<Media>,
+) -> std::path::PathBuf {
+    let built = export_to(
         online,
         &ExportKind::Channel("weekly".to_string()),
         &dir.join(format!("media-{n}")),
         time,
         0,
+        media,
     )
     .unwrap();
-    assert_eq!(built.len(), 1);
+    if let Some(media) = media {
+        for volume in &built {
+            agm_export::media::check_written(&volume.path, media).unwrap();
+        }
+    }
+    // This scale run signs and imports one volume. A smaller medium is
+    // refused rather than silently importing only the first of several.
+    assert_eq!(
+        built.len(),
+        1,
+        "AGM_SCALE_MEDIA must fit the whole release in one volume"
+    );
     agm_site::testing::sign(&built[0].path);
     built[0].path.clone()
 }
@@ -238,6 +307,12 @@ fn scale_check() {
     let versions = setting("AGM_SCALE_VERSIONS", 300);
     let one_way = setting("AGM_SCALE_ONE_WAY", 0) == 1;
     let db_cache = setting("AGM_SCALE_DB_CACHE_MIB", 64);
+    let media = std::env::var("AGM_SCALE_MEDIA").ok().map(|text| {
+        Media::parse(&text, |size| {
+            agm_online::config::parse_size(size).map_err(|error| error.to_string())
+        })
+        .unwrap_or_else(|error| panic!("AGM_SCALE_MEDIA: {error}"))
+    });
     agm_core::store::set_default_cache_bytes(db_cache * 1024 * 1024);
     let node_budgets: Vec<usize> = std::env::var("AGM_SCALE_NODE_CACHE_MIB")
         .unwrap_or_else(|_| "64".to_string())
@@ -261,6 +336,7 @@ fn scale_check() {
         .chain((0..large_count).map(|n| format!("https://static.example/large-{n}.bin")))
         .collect();
     let online_dir = dir.join("online");
+    let input_dir = dir.join("large-inputs");
     fs::create_dir_all(&online_dir).unwrap();
     let mut config = String::from("[repository.big]\nkind = \"http\"\nurls = [\n");
     for url in &urls {
@@ -276,8 +352,12 @@ fn scale_check() {
     ingest(
         online.as_ref().unwrap(),
         (0..files)
-            .map(|n| (urls[n].clone(), small(n, 0, versions)))
-            .chain((0..large_count).map(|n| (urls[files + n].clone(), large(n, large_mib)))),
+            .map(|n| (urls[n].clone(), Input::Small(small(n, 0, versions))))
+            .chain((0..large_count).map(|n| {
+                let input = large(&input_dir, n, large_mib)
+                    .unwrap_or_else(|error| panic!("generating large input {n}: {error}"));
+                (urls[files + n].clone(), input)
+            })),
     );
     clock.lap(
         "ingest into the online store",
@@ -290,16 +370,30 @@ fn scale_check() {
         &lines.join("; ")[..24.min(lines.join("; ").len())],
     );
 
-    let first = release(online.as_ref().unwrap(), &dir, 1, "2026-12-07T00:00:00Z");
+    let first = release(
+        online.as_ref().unwrap(),
+        &dir,
+        1,
+        "2026-12-07T00:00:00Z",
+        media,
+    );
     clock.lap(
         "export release #1 (full)",
         &format!("{} MiB volume", size_mib(&first)),
     );
 
     // One-way, as a deployment flows: the site imports after the online
-    // store is gone, so the data is never held in three places at once
-    // (R31a).
+    // store is gone. The volume, staging and main-store copies can still
+    // coexist, but the online store is not a third copy (R31a, R40).
     if one_way {
+        if let Some(online) = &online {
+            let report =
+                agm_online::gc::gc(online, "2026-12-15T00:00:00Z".parse().unwrap()).unwrap();
+            clock.lap(
+                "online gc (before one-way import)",
+                &format!("{report:?}").chars().take(60).collect::<String>(),
+            );
+        }
         drop(online.take());
         fs::remove_dir_all(&online_dir).unwrap();
         clock.lap("drop the online store (one-way)", "");
@@ -311,6 +405,7 @@ fn scale_check() {
     let report = agm_site::import::run(&first, &site, true).unwrap();
     assert!(report.ok(), "{:?}", report.notes);
     end_import(&site);
+    assert_complete(&site);
     if let Some(online) = &online {
         println!("  online store: {:?}", online.store.space().unwrap());
     }
@@ -335,18 +430,20 @@ fn scale_check() {
     );
     fs::remove_dir_all(&first).unwrap();
 
-    if let Some(online) = &online {
+    if files > 0
+        && let Some(online) = &online
+    {
         let step = (1000 / changed.max(1)).max(1);
         ingest(
             online,
             (0..files)
                 .step_by(step)
-                .map(|n| (urls[n].clone(), small(n, 1, versions))),
+                .map(|n| (urls[n].clone(), Input::Small(small(n, 1, versions)))),
         );
         clock.lap("ingest the changed files", &format!("every {step}th file"));
         plan(online, "2026-12-14T00:00:00Z").unwrap();
         clock.lap("plan #2", "");
-        let second = release(online, &dir, 2, "2026-12-14T00:00:00Z");
+        let second = release(online, &dir, 2, "2026-12-14T00:00:00Z", media);
         clock.lap(
             "export release #2 (incremental)",
             &format!("{} MiB volume", size_mib(&second)),
@@ -354,6 +451,7 @@ fn scale_check() {
         let report = agm_site::import::run(&second, &site, true).unwrap();
         assert!(report.ok(), "{:?}", report.notes);
         end_import(&site);
+        assert_complete(&site);
         clock.lap("import release #2", "");
     }
 
@@ -371,25 +469,27 @@ fn scale_check() {
         ),
     );
     let lookups = 100_000.min(files);
-    for budget in &node_budgets {
-        let view = TreeView::open(Arc::clone(&served), root)
-            .unwrap()
-            .with_cache(Arc::new(NodeCache::new(budget * 1024 * 1024)));
-        for pass in ["cold", "warm"] {
-            let started = Instant::now();
-            for i in 0..lookups {
-                let n = (i * 7919) % files;
-                assert!(matches!(
-                    view.lookup(HOST, &small_path(n)).unwrap(),
-                    Response::File { .. }
-                ));
+    if lookups > 0 {
+        for budget in &node_budgets {
+            let view = TreeView::open(Arc::clone(&served), root)
+                .unwrap()
+                .with_cache(Arc::new(NodeCache::new(budget * 1024 * 1024)));
+            for pass in ["cold", "warm"] {
+                let started = Instant::now();
+                for i in 0..lookups {
+                    let n = (i * 7919) % files;
+                    assert!(matches!(
+                        view.lookup(HOST, &small_path(n)).unwrap(),
+                        Response::File { .. }
+                    ));
+                }
+                #[allow(clippy::cast_precision_loss, reason = "a rate for a report")]
+                let micros = started.elapsed().as_secs_f64() * 1e6 / lookups as f64;
+                clock.lap(
+                    &format!("{lookups} lookups, {pass}, {budget} MiB node cache"),
+                    &format!("{micros:.1} µs each"),
+                );
             }
-            #[allow(clippy::cast_precision_loss, reason = "a rate for a report")]
-            let micros = started.elapsed().as_secs_f64() * 1e6 / lookups as f64;
-            clock.lap(
-                &format!("{lookups} lookups, {pass}, {budget} MiB node cache"),
-                &format!("{micros:.1} µs each"),
-            );
         }
     }
     drop(served);
@@ -401,6 +501,7 @@ fn scale_check() {
         &format!("{gc:?}").chars().take(60).collect::<String>(),
     );
     let verified = store.verify().unwrap();
+    assert!(verified.ok(), "{verified:?}");
     clock.lap(
         "site verify",
         &format!("{verified:?}").chars().take(60).collect::<String>(),
@@ -414,6 +515,18 @@ fn scale_check() {
             &format!("{report:?}").chars().take(60).collect::<String>(),
         );
     }
+}
+
+/// Assert that a full import arrived whole: payload holes are not an
+/// acceptable result for these scale checks.
+fn assert_complete(site: &Path) {
+    let store = ImportStore::open(site).unwrap();
+    let state = store.state("big").unwrap().unwrap();
+    assert!(
+        state.missing.is_empty(),
+        "payload holes after import: {:?}",
+        state.missing
+    );
 }
 
 /// A fake upstream: a body per URL, `404` for the rest, and the URLs
@@ -651,7 +764,7 @@ fn shrunk_suite_pipeline() {
     assert!(lines[0].starts_with("debian: #1 "), "{lines:?}");
     clock.lap("plan", &lines[0]);
     let online_mib = size_mib(&online_dir);
-    let volume = release(&online, &dir, 1, time);
+    let volume = release(&online, &dir, 1, time, None);
     clock.lap(
         "export, full release",
         &format!("volume {} MiB", size_mib(&volume)),

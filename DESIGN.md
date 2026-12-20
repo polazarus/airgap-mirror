@@ -952,11 +952,11 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
 
 #### Before phase 2
 
-*Status (2026-12-12): done, apart from the large half (`docs/tasks.md`): the small half ran at a million files (R31a, R36); the large half runs at the size this disk allows (R40), since no test machine will hold 100 GB of it (decision 28).* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
+*Status (2026-12-20): done at the sizes this machine holds: the small half ran at a million files (R31a, R36), and the large half ran with one blob above ISO's 4 GiB file limit (R40). The combined 100 GB large half was not run; R40 records its payload-throughput extrapolation (decision 28).* Tasks R21–R24 gave the serve node cache and benchmark, a store format version, and the interop tools in CI.
 
 **Check C5, scale:** a synthetic store with a million small blobs and 100 GB of large ones. Time import, export (the carried-set walk, R13), GC, `verify` and serving. Record the result here; anything that does not scale becomes a task before phase 2b.
 
-  *Outcome (2026-12-11): it scales linearly after R25–R30; the full size is still to run (R31).* `tests/e2e/scale.rs` runs the real pipeline as an ignored test: config, ingest, plan, release, import, a 1% release, lookups, site GC and verify, online GC (`cargo test --release --bin agm scale_check -- --ignored --nocapture`, sized by `AGM_SCALE_*`). This machine (4 cores, 7 GB of RAM, 9 GB of free disk) holds 300,000 small files at most.
+  *Outcome (2026-12-11): the first runs did not scale; after R25–R30 they scaled linearly. R31a/R36 and R40 later measured the small and large halves separately; the combined full size remains an extrapolation.* `tests/e2e/scale.rs` runs the real pipeline as an ignored test: config, ingest, plan, release, import, a 1% release, lookups, site GC and verify, online GC (`cargo test --release --test e2e scale_check -- --ignored --nocapture`, sized by `AGM_SCALE_*`). This machine (4 cores, 7 GB of RAM, 9 GB of free disk) holds 300,000 small files at most.
 
   The first run did not scale. From 100,000 to 300,000 files, import grew 5×, site GC 40× and verify 47×, and the site store took 4 times its data. The causes, and what fixed them:
 
@@ -976,7 +976,7 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
   | site on disk (store and staging) | 186 MiB | 346 MiB | 1,600 MiB |
   | lookup, warm | 2.0 µs | 2.8 µs | 3.3 µs |
 
-  With registry-like sizes (the default: 130 B to 40 KB, about 690 MB of index files for 100,000), the 100,000-file run takes 44 s to export, 61 s to import and 14 s to verify. Heap peaks were about 1.3–1.4 KB per file in export and import; R32 removed the copies that remained. R34 measured fjall against redb behind a backend trait (R33) and kept redb, and R31 runs the full size.
+  With registry-like sizes (the default: 130 B to 40 KB, about 690 MB of index files for 100,000), the 100,000-file run takes 44 s to export, 61 s to import and 14 s to verify. Heap peaks were about 1.3–1.4 KB per file in export and import; R32 removed the copies that remained. R34 measured fjall against redb behind a backend trait (R33) and kept redb; R31a ran the full-count small half and R40 the reduced large half with an extrapolation.
 
   *R32 (2026-12-12), the file list held once,* measured with a counting `#[global_allocator]` in the scale binary, 100,000 registry-like files (`AGM_SCALE_VERSIONS=300`, `AGM_SCALE_LARGE=0`), before and after on this machine:
 
@@ -1047,6 +1047,21 @@ Each phase is broken into tasks in [`docs/tasks.md`](docs/tasks.md) before it st
   | 256 MiB | 4.0 µs | 3.1 µs |
 
   A miss now costs about a third of what it did; a tree larger than the cache's hot half still misses, so the 256 MiB default stays. Site GC 3.8 s, verify 9.6 s (they decode, which got cheaper).
+
+  *R40 (2026-12-20), C5's large half above ISO's file limit,* one run on this machine (4 cores, 7.6 GiB of RAM, about 20 GiB free before the runs): one 4,097 MiB (4,296,015,872-byte) blob, no small files, one-way import and `iso:bd100`, with `AGM_SCALE_FILES=0 AGM_SCALE_LARGE=1 AGM_SCALE_LARGE_MIB=4097 AGM_SCALE_ONE_WAY=1 AGM_SCALE_MEDIA=iso:bd100 cargo test --release --test e2e scale_check -- --ignored --nocapture`. The measurement used offline Cargo in a disposable copy with a temporary counting global allocator, removed afterwards as in R30/R32; the real workspace keeps `forbid(unsafe_code)`. `scale_check` generates and hashes the input in 64 KiB chunks and inserts it through `WriteTxn::insert_reader`, removing the source after insertion; it never buffers the blob. Export uses the normal 2 GiB ISO parts and `check_written` checks every resulting file. Online GC runs before the online store is deleted; import then has only the volume, staging and main-store copies, asserts an empty payload-hole set, and finishes with a successful verify.
+
+  | Step | Time | Throughput | Heap high-water | Peak RSS (`VmHWM`) |
+  |---|---|---|---|---|
+  | ingest into the online store | 93.6 s | 43.8 MiB/s | 215,816 B | 8 MiB |
+  | export, full release | 66.9 s | 61.2 MiB/s | 330,986 B | 13 MiB |
+  | online GC, before the one-way drop | 764 µs | 5,236 kept blobs/s | 295,992 B | 14 MiB |
+  | import, full release | 105.7 s | 38.8 MiB/s | 429,248 B | 17 MiB |
+  | site GC | 1.343 ms | 2,978 kept blobs/s | 347,379 B | 17 MiB |
+  | site verify | 30.9 s | 132.4 MiB/s | 385,611 B | 17 MiB |
+
+  Heap high-water is the requested live bytes through Rust's global allocator, reset to the current live bytes at each phase boundary; it excludes allocator overhead and C allocations, and is distinct from RSS. `Clock` now displays microseconds. GC throughput counts kept blobs, not payload: site `Mark::node` records a leaf hash without reading the leaf, online `reachable` does the same, and both sweeps use the store's key list. GC therefore scales with root/tree/blob count, not leaf bytes. A matching 2 × 4 MiB `iso:bd100` smoke measured 217,246 B ingest, 1,085,935 B export, 296,140 B online GC, 448,179 B import, 347,461 B site GC and 385,693 B verify, with the same RSS peaks; no heap or RSS figure grew at 4,097 MiB (the small export held two blobs rather than one). Its online/site GC took 682 µs/1.614 ms for five kept blobs, against 764 µs/1.343 ms for four above: metadata-scale time tracked the kept-blob count, not the 1,024× payload increase.
+
+  At the measured payload rates, **100 GiB** extrapolates linearly to 39.0 minutes to ingest, 27.9 to export, 44.0 to import and 12.9 to verify, with payload memory bounded by the streaming buffers rather than the blob size. With the same one-large-blob/four-kept-blob shape, GC instead extrapolates to about 0.8 ms online and 1.3 ms on the site, not 25 times those figures; a many-blob 100 GiB case scales with its blob/tree count as in R31a/R36. These are extrapolations, not a claimed 100 GiB run: per-blob, small-file and other metadata costs remain separate from payload throughput.
 
 #### Phase 2a: cargo, explicit
 
@@ -1412,7 +1427,7 @@ Decided 2026-12-14:
 
 **Git:** the three questions of G1 are decided (decisions 56–58).
 
-No design decision is open for F2: owner decisions 44–47 are implemented and its former implementation choices are resolved in §9.4 and `docs/refs/github-release.md` §8. F3 implements owner decisions 48–55 and its former implementation choices are resolved in §9.2/§10 and `docs/refs/rustup.md` §5/§8; independent-review corrections are applied. **F3 is done.** R82, the one F3 follow-up, is done. The `/archive/` on-demand path and uv's `releases.astral.sh` first URL remain deferred proposals, excluded from F2. R81 records the proposed CI size/RAM/scratch/request budgets without measuring the heavyweight ones, and validates the artificial rustup fixture feasibility and small-client ceilings; those budgets are proposals, not owner decisions. Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1, C2 and C5 are done, C5 except its large half (R40):
+No design decision is open for F2: owner decisions 44–47 are implemented and its former implementation choices are resolved in §9.4 and `docs/refs/github-release.md` §8. F3 implements owner decisions 48–55 and its former implementation choices are resolved in §9.2/§10 and `docs/refs/rustup.md` §5/§8; independent-review corrections are applied. **F3 is done.** R82, the one F3 follow-up, is done. The `/archive/` on-demand path and uv's `releases.astral.sh` first URL remain deferred proposals, excluded from F2. R81 records the proposed CI size/RAM/scratch/request budgets without measuring the heavyweight ones, and validates the artificial rustup fixture feasibility and small-client ceilings; those budgets are proposals, not owner decisions. Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1 and C2 are done, and C5 is done at the full small-file count and the reduced large-blob size allowed by decision 28, with the combined 100 GB case extrapolated rather than run (R31a, R36, R40):
 
 | Check | Question | Phase |
 |---|---|---|
