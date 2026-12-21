@@ -61,7 +61,7 @@ Each logged against `pypi.org` and against a loopback index that answers `404` (
 - **Incremental sync:** one root page (10.6 MB compressed) gives every project's serial; only the pages of changed projects are fetched again.
 - **Exact inputs:** `uv.lock`, `pylock.toml` and pip's `--require-hashes` requirements name files and their SHA-256s, as `Cargo.lock` does (decision 30).
 - **Reading the JSON pages** (R76, `agm-src-pypi`): a PEP 691 page is read with `serde_json` for its `files`, each `filename`, `url` and `hashes.sha256`. A JSON API page is read for `info.name` and `releases`, each file's `filename`. Every other key is skipped, whatever it holds, as PEP 691 asks of clients: "Additional keys may be added to any dictionary objects in the API responses and clients MUST ignore keys that they don't understand" ([PEP 691](https://peps.python.org/pep-0691/), "JSON Serialization", read 2026-12-18). A page that is not an object is refused, and so is one where a key `agm` reads is missing, repeated or of the wrong type. A version given twice in `releases` is refused too. The test `unknown_fields_are_ignored_floats_included` checks this.
-- The choices this leaves are in DESIGN §13 (phase 4).
+- The choices this left are decided: decisions 59, 60 and 62 (DESIGN §12).
 
 ## 6. Checking against the real thing
 
@@ -76,7 +76,7 @@ Each logged against `pypi.org` and against a loopback index that answers `404` (
 
 ## 8. Open points
 
-The study's questions are in DESIGN §13, phase 4.
+The study's questions are decided (DESIGN §12, decisions 59–62).
 
 ## 9. Verification log
 

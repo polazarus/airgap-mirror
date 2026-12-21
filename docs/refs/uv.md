@@ -32,7 +32,7 @@ Measured 2026-12-21.
 ## 5. Consequences for `agm`
 
 - **No list to mirror** (C3): the builds a uv wants are known from its tag's `download-metadata.json`, read online, never served; their SHA-256 is checked by `agm` online and by uv on the site.
-- **Two names for the same files:** a site that serves the original `github.com` paths alone works, with uv's warning on each install. Serving `releases.astral.sh` too, for the same blobs, removes it, and serves the installer, whose own name is `astral.sh` and `releases.astral.sh` (DESIGN §13, phase 4).
+- **Two names for the same files:** a site that serves the original `github.com` paths alone works, with uv's warning on each install. Serving `releases.astral.sh` too, for the same blobs, removes it, and serves the installer, whose own name is `astral.sh` and `releases.astral.sh` (decision 61).
 - **uv's release JSON** is read as [`github-release.md`](github-release.md) §5 says (R76): the fields `agm` uses, every other one skipped.
 
 ## 6. Checking against the real thing
@@ -47,7 +47,7 @@ Measured 2026-12-21.
 
 ## 8. Open points
 
-The study's questions are in DESIGN §13, phase 4.
+The study's questions are decided (DESIGN §12, decisions 59–62).
 
 ## 9. Verification log
 
