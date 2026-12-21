@@ -9,9 +9,17 @@
 //! repository carries (protocol §3.3): the assets below `github.com` and
 //! the installer below `astral.sh`.
 //!
+//! [`parse_download_metadata`] reads the list of Python builds a uv version
+//! carries, `download-metadata.json` at its tag (check C3), and
+//! [`parse_sha256sums`] a python-build-standalone release's `SHA256SUMS`.
+//!
 //! A snapshot path starts with the host the file is served from, because
 //! the top level of a snapshot tree is the host name. There is no network
 //! code here: fetching is the caller's part.
+
+mod builds;
+
+pub use builds::{PythonBuild, parse_download_metadata, parse_sha256sums};
 
 use std::collections::BTreeMap;
 use std::fmt;

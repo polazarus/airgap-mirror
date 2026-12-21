@@ -1,40 +1,58 @@
-//! `PyPI` source: simple and JSON pages to a snapshot plan (DESIGN §7.2,
-//! §7.3; protocol §3.3).
+//! `PyPI` source: the pages of `pypi.org` and the core metadata of its
+//! files, read; a snapshot plan from them (DESIGN §7.2, §7.3; protocol
+//! §3.3; `docs/refs/pypi.md`).
 //!
-//! A `PyPI` project has two raw index pages. The simple page lists every
-//! distribution file of the project, as PEP 691 JSON
-//! ([`parse_simple_json`]) or as PEP 503 HTML ([`parse_simple_html`]);
-//! both forms give a [`SimpleIndex`]. The JSON API page carries the
-//! project's releases, which [`parse_project_json`] reads into a
-//! [`JsonProject`].
+//! What `PyPI` publishes, and what this crate reads of it:
 //!
-//! [`plan_snapshot`] turns those pages into the raw files a snapshot of a
-//! `PyPI` repository carries (protocol §3.3): the JSON page and the simple
-//! page of every project, `pypi.org/.agm-names`, and every distribution
-//! file, below the host its URL names.
+//! - a project's **simple page**, as PEP 691 JSON ([`parse_simple_json`])
+//!   or as PEP 503 HTML ([`parse_simple_html`]); both give a
+//!   [`SimplePage`], with every file's hash, size, upload time, Python
+//!   requirement, yank and metadata file;
+//! - the **root** of the simple API, every project with its serial
+//!   ([`parse_root_json`]), which tells a sync what changed;
+//! - a version's **JSON API page**, `/pypi/<project>/<version>/json`
+//!   ([`parse_release_json`]), which Poetry reads (decision 60);
+//! - a wheel's **core metadata**, `<file>.metadata` (PEP 658,
+//!   [`parse_core_metadata`]).
 //!
-//! A snapshot path starts with the host the file is served from, because
-//! the top level of a snapshot tree is the host name. There is no network
-//! code here: fetching is the caller's part.
+//! An upstream page may carry keys this crate does not read: they are
+//! skipped, whatever they hold, as PEP 691 asks of clients. A key it does
+//! read must be there when the specification requires it, once, and of
+//! its type. [`plan_snapshot`] turns simple pages into the raw files a
+//! snapshot carries. There is no network code here: fetching, and
+//! bounding what is read, are the caller's part.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod html;
+mod metadata;
+mod plan;
+mod release;
+mod simple;
+
+pub use html::parse_simple_html;
+pub use metadata::{CoreMetadata, parse_core_metadata};
+pub use plan::{PlanFile, PyPiPlan, plan_snapshot, release_url, simple_url};
+pub use release::{ReleaseFile, ReleasePage, parse_release_json};
+pub use simple::{
+    MetadataFile, ProjectStatus, RootPage, RootProject, SimpleFile, SimplePage, Yanked,
+    parse_root_json, parse_simple_json,
+};
+
 use std::fmt;
 
 use agm_core::store::Hash;
 
-/// The name of the public name list, at the top of the `PyPI` host
-/// (protocol §3.3).
-const NAMES_FILE: &str = ".agm-names";
-
 /// The base URL of the `PyPI` pages, when the caller has no override.
 pub const DEFAULT_BASE_URL: &str = "https://pypi.org";
+
+/// The major version of the simple API this crate reads (PEP 629): a page
+/// of another major version is refused.
+const API_MAJOR: u32 = 1;
 
 // ---------------------------------------------------------------------------
 // errors
 // ---------------------------------------------------------------------------
 
-/// An error in a `PyPI` simple or JSON page, or in an anchor of a simple
-/// page.
+/// An error in a `PyPI` page or in core metadata.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     /// The text is not JSON, or not the page: not an object, a field this
@@ -43,7 +61,7 @@ pub enum Error {
     Json(String),
     /// A field this format defines is absent.
     MissingField {
-        /// The field's path, e.g. `files[0].filename`.
+        /// The field's path, e.g. `files[0].size`.
         field: String,
     },
     /// A field this format defines has the wrong type or value.
@@ -57,6 +75,13 @@ pub enum Error {
     Html {
         /// The byte offset where the element starts.
         at: usize,
+        /// What is wrong with it.
+        what: &'static str,
+    },
+    /// A line of core metadata is not a header.
+    Metadata {
+        /// The line, counted from 1.
+        line: usize,
         /// What is wrong with it.
         what: &'static str,
     },
@@ -86,20 +111,16 @@ impl fmt::Display for Error {
             Error::MissingField { field } => write!(f, "missing {field:?}"),
             Error::Field { field, what } => write!(f, "{field:?}: {what}"),
             Error::Html { at, what } => write!(f, "HTML at byte {at}: {what}"),
+            Error::Metadata { line, what } => write!(f, "metadata line {line}: {what}"),
         }
     }
 }
 
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Error::Json(_)
-            | Error::MissingField { .. }
-            | Error::Field { .. }
-            | Error::Html { .. } => None,
-        }
-    }
-}
+impl std::error::Error for Error {}
+
+// ---------------------------------------------------------------------------
+// shared readers
+// ---------------------------------------------------------------------------
 
 /// Read a JSON page into `T`, the fields this crate does not read skipped
 /// unread, whatever they hold (proposal-documents §7).
@@ -127,822 +148,43 @@ fn checked_sha256(hash: &str, field: &str) -> Result<String, Error> {
     Ok(hash.to_string())
 }
 
-// ---------------------------------------------------------------------------
-// simple index
-// ---------------------------------------------------------------------------
-
-/// One distribution file of a simple page.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SimpleFile {
-    /// The file's name, e.g. `demo-1.0.0-py3-none-any.whl`.
-    pub filename: String,
-    /// The URL the file is fetched from, without a `#` fragment.
-    pub url: String,
-    /// The SHA-256 of the file, as 64 lowercase hex characters, when the
-    /// page gives one.
-    pub sha256: Option<String>,
-}
-
-/// The distribution files a project's simple page lists (PEP 503, PEP
-/// 691).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SimpleIndex {
-    /// The files, in the page's order.
-    pub files: Vec<SimpleFile>,
-}
-
-/// Parse a PEP 691 JSON simple page.
-///
-/// Every entry of `files` becomes a [`SimpleFile`]: `filename` and `url`
-/// are required and may not be empty, and a `hashes.sha256` that is
-/// present must be 64 lowercase hex characters. The other fields and
-/// other hashes the page carries (`yanked`, `requires-python`, `md5`,
-/// `meta`, …) are ignored.
-///
-/// # Errors
-/// Returns [`Error::Json`] when the text is not JSON, not an object, or
-/// has `files`, `filename`, `url` or `hashes` missing (the first three),
-/// repeated or of the wrong type, and [`Error::Field`] for an empty
-/// `filename` or `url`, or a bad `sha256`.
-pub fn parse_simple_json(text: &str) -> Result<SimpleIndex, Error> {
-    #[derive(serde::Deserialize)]
-    struct Page {
-        files: Vec<File>,
-    }
-    #[derive(serde::Deserialize)]
-    struct File {
-        filename: String,
-        url: String,
-        /// An absent or null `hashes` is no hash.
-        #[serde(default)]
-        hashes: Option<Hashes>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Hashes {
-        /// So is a `hashes` without `sha256`.
-        #[serde(default)]
-        sha256: Option<String>,
-    }
-    let page: Page = read_json(text)?;
-    let mut files = Vec::with_capacity(page.files.len());
-    for (position, file) in page.files.into_iter().enumerate() {
-        let parent = format!("files[{position}]");
-        let sha256 = match file.hashes.and_then(|hashes| hashes.sha256) {
-            Some(hash) => Some(checked_sha256(&hash, &format!("{parent}.hashes.sha256"))?),
-            None => None,
-        };
-        files.push(SimpleFile {
-            filename: non_empty(&file.filename, &format!("{parent}.filename"))?,
-            url: non_empty(&file.url, &format!("{parent}.url"))?,
-            sha256,
-        });
-    }
-    Ok(SimpleIndex { files })
-}
-
-/// Parse a PEP 503 HTML simple page.
-///
-/// Every anchor with an `href` becomes a [`SimpleFile`]: the anchor's
-/// text is the filename, and the URL may carry a `#sha256=…` fragment,
-/// which is checked and dropped. Attribute values may be single- or
-/// double-quoted, in any case; anchors without an `href` and every other
-/// attribute (`data-requires-python`, …) are ignored, as is any other
-/// part of the document. HTML entities in the anchor's text are not
-/// decoded.
-///
-/// # Errors
-/// Returns [`Error::Html`] for a `<a` that no `>` closes and for an
-/// anchor that no `</a>` closes, [`Error::MissingField`] for an anchor
-/// with no text, and [`Error::Field`] for an empty `href` or a `sha256`
-/// that is not 64 lowercase hex characters.
-pub fn parse_simple_html(text: &str) -> Result<SimpleIndex, Error> {
-    let mut files = Vec::new();
-    let mut cursor = 0;
-    while let Some(offset) = find_anchor_start(&text[cursor..]) {
-        let start = cursor + offset;
-        // Every offset below comes from matched ASCII bytes, so each is a
-        // character boundary.
-        let tag = &text[start..];
-        let Some(end) = find_tag_end(tag) else {
-            return Err(Error::Html {
-                at: start,
-                what: "unterminated <a> tag",
-            });
-        };
-        let href = parse_href(&tag[2..end]);
-        let after = &tag[end + 1..];
-        let Some(close) = find_close_anchor(after) else {
-            return Err(Error::Html {
-                at: start,
-                what: "no </a> closes the anchor",
-            });
-        };
-        // `<a` is two bytes and `</a` three.
-        cursor = start + end + 1 + close + 3;
-        if let Some(href) = href {
-            files.push(simple_file(after[..close].trim(), &href)?);
-        }
-    }
-    Ok(SimpleIndex { files })
-}
-
-/// One [`SimpleFile`] from an anchor: its text and its `href`.
-fn simple_file(label: &str, href: &str) -> Result<SimpleFile, Error> {
-    let (url, fragment) = match href.split_once('#') {
-        Some((url, fragment)) => (url, fragment),
-        None => (href, ""),
-    };
-    if label.is_empty() {
-        return Err(Error::missing("filename"));
-    }
-    let url = non_empty(url, "url")?;
-    let sha256 = fragment
-        .split('&')
-        .find_map(|part| part.strip_prefix("sha256="))
-        .map(|value| checked_sha256(value, "sha256"))
-        .transpose()?;
-    Ok(SimpleFile {
-        filename: label.to_string(),
-        url,
-        sha256,
-    })
-}
-
-/// The byte offset of the next `<a` that starts an anchor in `text`.
-///
-/// A tag name is case-insensitive, and `<a` must be followed by
-/// whitespace or `>`: `<abbr` is no anchor.
-fn find_anchor_start(text: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
-    (0..bytes.len()).position(|index| {
-        bytes[index] == b'<'
-            && bytes
-                .get(index + 1)
-                .is_some_and(|next| next.eq_ignore_ascii_case(&b'a'))
-            && bytes
-                .get(index + 2)
-                .is_some_and(|next| next.is_ascii_whitespace() || *next == b'>')
-    })
-}
-
-/// The byte offset of the `>` that ends the tag starting at `text[0]`.
-///
-/// A `>` inside a quoted attribute value does not end the tag.
-fn find_tag_end(text: &str) -> Option<usize> {
-    let mut quote: Option<u8> = None;
-    for (index, byte) in text.bytes().enumerate() {
-        if quote.is_some_and(|open| byte == open) {
-            quote = None;
-        } else if quote.is_none() && (byte == b'"' || byte == b'\'') {
-            quote = Some(byte);
-        } else if quote.is_none() && byte == b'>' {
-            return Some(index);
-        }
-    }
-    None
-}
-
-/// The byte offset of the next `</a` in `text`, in any case.
-fn find_close_anchor(text: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
-    (0..bytes.len()).position(|index| {
-        bytes[index] == b'<'
-            && bytes.get(index + 1) == Some(&b'/')
-            && bytes
-                .get(index + 2)
-                .is_some_and(|next| next.eq_ignore_ascii_case(&b'a'))
-    })
-}
-
-/// The `href` of the tag whose attribute list is `attributes`, if it has
-/// one.
-///
-/// Attribute names are case-insensitive, their values may be quoted with
-/// `"` or `'` or not quoted at all, and an attribute without `=` has no
-/// value to read. The tag-end scan balances the quotes of `attributes`,
-/// so a quoted value always reaches its closing quote.
-fn parse_href(attributes: &str) -> Option<String> {
-    let bytes = attributes.as_bytes();
-    let mut index = 0;
-    let mut href: Option<String> = None;
-    while index < bytes.len() {
-        if bytes[index].is_ascii_whitespace() || bytes[index] == b'/' {
-            index += 1;
-            continue;
-        }
-        let name_start = index;
-        while index < bytes.len() && !bytes[index].is_ascii_whitespace() && bytes[index] != b'=' {
-            index += 1;
-        }
-        let name = attributes[name_start..index].to_ascii_lowercase();
-        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-            index += 1;
-        }
-        // An attribute without a value has nothing to read.
-        if bytes.get(index) != Some(&b'=') {
-            continue;
-        }
-        index += 1;
-        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-            index += 1;
-        }
-        let href_value = if let Some(&quote @ (b'"' | b'\'')) = bytes.get(index) {
-            index += 1;
-            let start = index;
-            while index < bytes.len() && bytes[index] != quote {
-                index += 1;
-            }
-            // The closing quote is not part of the value.
-            let value = &attributes[start..index];
-            index += 1;
-            value
-        } else {
-            {
-                let start = index;
-                while index < bytes.len() && !bytes[index].is_ascii_whitespace() {
-                    index += 1;
-                }
-                &attributes[start..index]
-            }
-        };
-        if name == "href" {
-            href = Some(href_value.to_string());
-        }
-    }
-    href
-}
-
-// ---------------------------------------------------------------------------
-// JSON API page
-// ---------------------------------------------------------------------------
-
-/// The releases a project's JSON API page lists.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct JsonProject {
-    /// The project name, as the page spells it.
-    pub name: String,
-    /// The distribution files of every version, by version.
-    pub versions: BTreeMap<String, Vec<String>>,
-}
-
-/// Parse a `PyPI` JSON API page, `/pypi/<project>/json`.
-///
-/// [`JsonProject::name`] is `info.name` and
-/// [`JsonProject::versions`] maps every key of `releases` to the
-/// `filename` values of its entries. The many other fields the page
-/// carries (`info.version`, `last_serial`, `urls`, `digests`, …) are
-/// ignored.
-///
-/// # Errors
-/// Returns [`Error::Json`] when the text is not JSON, not an object, or
-/// has `info`, `info.name`, `releases` or `filename` missing, repeated or
-/// of the wrong type (a release that is not an array of objects
-/// included), or a version twice, and [`Error::Field`] for an empty
-/// `info.name` or `filename`.
-pub fn parse_project_json(text: &str) -> Result<JsonProject, Error> {
-    #[derive(serde::Deserialize)]
-    struct Page {
-        info: Info,
-        /// A map by version: a version given twice is refused.
-        #[serde(deserialize_with = "agm_core::cjson::unique_map")]
-        releases: BTreeMap<String, Vec<File>>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Info {
-        name: String,
-    }
-    #[derive(serde::Deserialize)]
-    struct File {
-        filename: String,
-    }
-    let page: Page = read_json(text)?;
-    let mut versions = BTreeMap::new();
-    for (release, entries) in page.releases {
-        let files = entries
-            .iter()
-            .enumerate()
-            .map(|(position, file)| {
-                non_empty(
-                    &file.filename,
-                    &format!("releases.{release}[{position}].filename"),
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        versions.insert(release, files);
-    }
-    Ok(JsonProject {
-        name: non_empty(&page.info.name, "info.name")?,
-        versions,
-    })
-}
-
-// ---------------------------------------------------------------------------
-// page URLs
-// ---------------------------------------------------------------------------
-
-/// The URL of a project's JSON API page.
-///
-/// `base_url` is used as given, apart from a trailing `/`, which is
-/// dropped: [`DEFAULT_BASE_URL`] gives `https://pypi.org/pypi/<project>/json`.
-#[must_use]
-pub fn package_url(base_url: &str, project: &str) -> String {
-    let base_url = base_url.trim_end_matches('/');
-    format!("{base_url}/pypi/{project}/json")
-}
-
-/// The URL of a project's simple page.
-///
-/// `base_url` is used as given, apart from a trailing `/`, which is
-/// dropped: [`DEFAULT_BASE_URL`] gives `https://pypi.org/simple/<project>/`.
-#[must_use]
-pub fn simple_url(base_url: &str, project: &str) -> String {
-    let base_url = base_url.trim_end_matches('/');
-    format!("{base_url}/simple/{project}/")
-}
-
-/// The snapshot path of `url`, when it can be one (`agm_core::url`).
-fn served(url: &str) -> Option<String> {
-    agm_core::url::served_path(url).ok().map(str::to_string)
-}
-
-/// The URL of the public name list, below the host of `base_url`.
-fn names_url(base_url: &str) -> String {
-    let base_url = base_url.trim_end_matches('/');
-    format!("{base_url}/{NAMES_FILE}")
-}
-
-// ---------------------------------------------------------------------------
-// snapshot plan
-// ---------------------------------------------------------------------------
-
-/// One raw file a snapshot carries (protocol §3.3).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PlanFile {
-    /// The path in the snapshot tree, starting with the host name.
-    pub path: String,
-    /// The SHA-256 the content must have, when it is known before the
-    /// fetch: a distribution file's is the one its index page gives.
-    pub sha256: Option<String>,
-    /// The byte length, when it is known before the fetch. The simple
-    /// pages give no sizes, so this is `None` here.
-    pub size: Option<u64>,
-}
-
-/// The raw files of one `PyPI` snapshot and its `.agm-names` content
-/// (protocol §3.3).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PyPiPlan {
-    /// The files.
-    pub files: Vec<PlanFile>,
-    /// Every project name in the plan, sorted and unique, one per line.
-    pub names: Vec<String>,
-}
-
-/// Plan the raw files of one `PyPI` snapshot (protocol §3.3).
-///
-/// Below the host of `base_url`, which is `pypi.org` with
-/// [`DEFAULT_BASE_URL`]: the name list `pypi.org/.agm-names`, then the
-/// JSON page and the simple page of every project. Below the host of
-/// their URLs: one file per distribution file. Each group is sorted by
-/// path.
-///
-/// A path is the file's URL without its scheme. A distribution file gets
-/// the `sha256` its index page gives, and [`PlanFile::size`] is `None`
-/// throughout.
-///
-/// A URL that is not `https` with a host has no path in the tree, so a
-/// page or a distribution file with such a URL is left out.
-#[must_use]
-pub fn plan_snapshot(projects: &[(String, SimpleIndex)], base_url: &str) -> PyPiPlan {
-    let mut names: BTreeSet<String> = BTreeSet::new();
-    let mut json_pages: BTreeSet<String> = BTreeSet::new();
-    let mut simple_pages: BTreeSet<String> = BTreeSet::new();
-    // Path to hash: a URL in the input twice keeps the first hash.
-    let mut downloads: BTreeMap<String, Option<String>> = BTreeMap::new();
-    for (entry, index) in projects {
-        names.insert(entry.clone());
-        json_pages.extend(served(&package_url(base_url, entry)));
-        simple_pages.extend(served(&simple_url(base_url, entry)));
-        for file in &index.files {
-            let Some(path) = served(&file.url) else {
-                continue;
-            };
-            downloads.entry(path).or_insert_with(|| file.sha256.clone());
-        }
-    }
-    let mut plan_files =
-        Vec::with_capacity(1 + json_pages.len() + simple_pages.len() + downloads.len());
-    plan_files.extend(
-        served(&names_url(base_url))
-            .into_iter()
-            .chain(json_pages)
-            .chain(simple_pages)
-            .map(|path| PlanFile {
-                path,
-                sha256: None,
-                size: None,
-            }),
-    );
-    plan_files.extend(downloads.into_iter().map(|(path, sha256)| PlanFile {
-        path,
-        sha256,
-        size: None,
-    }));
-    PyPiPlan {
-        files: plan_files,
-        names: names.into_iter().collect(),
+/// The minor version of a simple API version, `<major>.<minor>` (PEP 629),
+/// when its major version is the one this crate reads.
+fn api_minor(version: &str, field: &str) -> Result<u32, Error> {
+    let parsed = version
+        .split_once('.')
+        .and_then(|(major, minor)| Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?)));
+    match parsed {
+        Some((API_MAJOR, minor)) => Ok(minor),
+        Some(_) => Err(Error::wrong(
+            field,
+            "a major version this reader does not know",
+        )),
+        None => Err(Error::wrong(field, "expected <major>.<minor>")),
     }
 }
-
-// ---------------------------------------------------------------------------
-// tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A hash of the given tag, as the pages write it.
-    fn hash(tag: &str) -> String {
-        Hash::of(tag.as_bytes()).to_hex()
-    }
-
-    /// A JSON simple page with one file with a hash and one without.
-    fn simple_json(tag: &str) -> String {
-        format!(
-            concat!(
-                "{{\"meta\":{{\"api-version\":\"1.0\"}},\"name\":\"demo\",\"files\":[",
-                "{{\"filename\":\"{tag}.tar.gz\",",
-                "\"url\":\"https://files.pythonhosted.org/packages/aa/{tag}.tar.gz\",",
-                "\"hashes\":{{\"sha256\":\"{sha}\",\"md5\":\"deadbeef\"}},",
-                "\"requires-python\":\">=3.8\",\"yanked\":false}},",
-                "{{\"filename\":\"{tag}-py3-none-any.whl\",",
-                "\"url\":\"https://files.pythonhosted.org/packages/bb/{tag}-py3-none-any.whl\",",
-                "\"hashes\":{{}},\"requires-python\":null,\"yanked\":false}}]}}",
-            ),
-            tag = tag,
-            sha = hash(tag),
-        )
-    }
-
     #[test]
-    fn parses_a_simple_json_page_with_and_without_hashes() {
-        let index = parse_simple_json(&simple_json("demo-1.0.0")).expect("the page parses");
-        assert_eq!(index.files.len(), 2);
+    fn only_the_first_major_version_of_the_api_is_read() {
+        assert_eq!(api_minor("1.4", "v"), Ok(4));
+        assert_eq!(api_minor("1.0", "v"), Ok(0));
         assert_eq!(
-            index.files[0],
-            SimpleFile {
-                filename: "demo-1.0.0.tar.gz".to_string(),
-                url: "https://files.pythonhosted.org/packages/aa/demo-1.0.0.tar.gz".to_string(),
-                sha256: Some(hash("demo-1.0.0")),
-            }
+            api_minor("2.0", "v"),
+            Err(Error::wrong(
+                "v",
+                "a major version this reader does not know"
+            ))
         );
-        assert_eq!(index.files[1].filename, "demo-1.0.0-py3-none-any.whl");
-        assert_eq!(index.files[1].sha256, None);
-    }
-
-    #[test]
-    fn a_null_sha256_is_no_hash() {
-        let text = concat!(
-            "{\"files\":[{\"filename\":\"a.tar.gz\",",
-            "\"url\":\"https://files.pythonhosted.org/a.tar.gz\",",
-            "\"hashes\":{\"sha256\":null}}]}",
-        );
-        let index = parse_simple_json(text).expect("the page parses");
-        assert_eq!(index.files[0].sha256, None);
-    }
-
-    #[test]
-    fn rejects_a_bad_hash_in_a_simple_json_page() {
-        let good = hash("a.tar.gz");
-        let upper = good.to_uppercase();
-        let short = &good[..63];
-        let non_hex = "z".repeat(64);
-        for bad in [upper.as_str(), short, non_hex.as_str()] {
-            let text = format!(
-                "{{\"files\":[{{\"filename\":\"a.tar.gz\",\"url\":\"https://files.pythonhosted.org/a.tar.gz\",\"hashes\":{{\"sha256\":\"{bad}\"}}}}]}}"
-            );
-            assert!(
-                matches!(
-                    parse_simple_json(&text),
-                    Err(Error::Field { field, what })
-                        if field == "files[0].hashes.sha256"
-                            && what == "expected 64 lowercase hex characters"
-                ),
-                "accepted hash {bad:?}"
+        for bad in ["1", "1.", "a.b", "1.4.1", ""] {
+            assert_eq!(
+                api_minor(bad, "v"),
+                Err(Error::wrong("v", "expected <major>.<minor>")),
+                "{bad}"
             );
         }
-    }
-
-    /// The `serde_json` message of a page's error.
-    fn json_error<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
-        match result {
-            Err(Error::Json(error)) => error,
-            other => panic!("expected a JSON error, got {other:?}"),
-        }
-    }
-
-    /// Fields this crate does not read are skipped, whatever they hold:
-    /// PEP 691 and PEP 700 pages carry `size`, `upload-time` and more,
-    /// and a later version may add fields of any type.
-    #[test]
-    fn unknown_fields_are_ignored_floats_included() {
-        let text = format!(
-            "{{\"meta\":{{\"api-version\":\"1.1\",\"_last-serial\":18446744073709551616}},\"name\":\"demo\",\"versions\":[\"1.0\"],\"files\":[{{\"filename\":\"a.tar.gz\",\"url\":\"https://files.pythonhosted.org/a.tar.gz\",\"hashes\":{{\"sha256\":\"{}\",\"blake2b_256\":\"x\"}},\"size\":12,\"score\":0.5,\"yanked\":false}}]}}",
-            hash("a.tar.gz")
-        );
-        assert_eq!(
-            parse_simple_json(&text)
-                .expect("the page parses")
-                .files
-                .len(),
-            1
-        );
-        let project = "{\"info\":{\"name\":\"demo\",\"version\":\"1.0\",\"weight\":1.5},\"last_serial\":7,\"releases\":{\"1.0\":[{\"filename\":\"demo-1.0.tar.gz\",\"size\":3.0}]}}";
-        assert_eq!(
-            parse_project_json(project).expect("the page parses").name,
-            "demo"
-        );
-        let twice = "{\"info\":{\"name\":\"demo\"},\"releases\":{\"1.0\":[],\"1.0\":[]}}";
-        assert!(json_error(parse_project_json(twice)).contains("1.0"));
-    }
-
-    #[test]
-    fn rejects_a_file_without_a_url() {
-        let text = "{\"files\":[{\"filename\":\"a.tar.gz\"}]}";
-        assert!(json_error(parse_simple_json(text)).contains("missing field `url`"));
-        let text = "{\"files\":[{\"filename\":\"a.tar.gz\",\"url\":\"\"}]}";
-        assert!(matches!(
-            parse_simple_json(text),
-            Err(Error::Field { field, what })
-                if field == "files[0].url" && what == "expected a non-empty string"
-        ));
-        let text = "{\"files\":[{\"url\":\"https://files.pythonhosted.org/a.tar.gz\"}]}";
-        assert!(json_error(parse_simple_json(text)).contains("missing field `filename`"));
-    }
-
-    #[test]
-    fn rejects_a_simple_json_page_that_is_not_an_object_with_files() {
-        assert_eq!(
-            json_error(parse_simple_json("[]")),
-            "expected a JSON object"
-        );
-        assert!(
-            json_error(parse_simple_json("{\"name\":\"demo\"}")).contains("missing field `files`")
-        );
-        assert!(json_error(parse_simple_json("{\"files\":{}}")).contains("invalid type: map"));
-        assert!(json_error(parse_simple_json("{")).contains("EOF"));
-        assert!(
-            json_error(parse_simple_json("{\"files\":[7]}")).contains("invalid type: integer `7`")
-        );
-    }
-
-    #[test]
-    fn parses_a_simple_html_page_with_both_quoting_styles() {
-        let text = format!(
-            concat!(
-                "<!DOCTYPE html>\n<html><body>\n",
-                "<a href=\"https://files.pythonhosted.org/packages/aa/demo-1.0.0.tar.gz#sha256={sha}\"",
-                " data-requires-python=\"&gt;=3.8\">demo-1.0.0.tar.gz</a>\n",
-                "<a data-requires-python='&gt;=3.8'",
-                " href='https://files.pythonhosted.org/packages/bb/demo-1.0.0-py3-none-any.whl'>",
-                "demo-1.0.0-py3-none-any.whl</a>\n",
-                "<a data-gone=\"yes\">no href</a>\n",
-                "</body></html>\n",
-            ),
-            sha = hash("demo-1.0.0"),
-        );
-        let index = parse_simple_html(&text).expect("the page parses");
-        assert_eq!(
-            index.files,
-            vec![
-                SimpleFile {
-                    filename: "demo-1.0.0.tar.gz".to_string(),
-                    url: "https://files.pythonhosted.org/packages/aa/demo-1.0.0.tar.gz".to_string(),
-                    sha256: Some(hash("demo-1.0.0")),
-                },
-                SimpleFile {
-                    filename: "demo-1.0.0-py3-none-any.whl".to_string(),
-                    url: "https://files.pythonhosted.org/packages/bb/demo-1.0.0-py3-none-any.whl"
-                        .to_string(),
-                    sha256: None,
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn a_simple_html_page_may_be_empty() {
-        let index = parse_simple_html("<html><body></body></html>").expect("the page parses");
-        assert_eq!(index.files, Vec::<SimpleFile>::new());
-    }
-
-    #[test]
-    fn rejects_a_bad_hash_in_a_simple_html_page() {
-        for bad in [hash("a").to_uppercase(), "z".repeat(64), "abc".to_string()] {
-            let text = format!(
-                "<a href=\"https://files.pythonhosted.org/a.tar.gz#sha256={bad}\">a.tar.gz</a>"
-            );
-            assert!(
-                matches!(
-                    parse_simple_html(&text),
-                    Err(Error::Field { field, .. }) if field == "sha256"
-                ),
-                "accepted hash {bad:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_a_simple_html_anchor_without_a_url_or_a_name() {
-        assert!(matches!(
-            parse_simple_html("<a href=\"\">a.tar.gz</a>"),
-            Err(Error::Field { field, .. }) if field == "url"
-        ));
-        assert!(matches!(
-            parse_simple_html("<a href=\"https://files.pythonhosted.org/a.tar.gz\"></a>"),
-            Err(Error::MissingField { field }) if field == "filename"
-        ));
-    }
-
-    #[test]
-    fn rejects_a_malformed_simple_html_page() {
-        assert!(matches!(
-            parse_simple_html("<a href=\"https://files.pythonhosted.org/a.tar.gz\""),
-            Err(Error::Html { what, .. }) if what == "unterminated <a> tag"
-        ));
-        // A quote that a later `>` sits in runs to the end of the
-        // document, so no `>` ends the tag.
-        assert!(matches!(
-            parse_simple_html("<a href=\"https://files.pythonhosted.org/a.tar.gz>a.tar.gz</a>"),
-            Err(Error::Html { what, .. }) if what == "unterminated <a> tag"
-        ));
-        assert!(matches!(
-            parse_simple_html("<a href=\"https://files.pythonhosted.org/a.tar.gz\">a.tar.gz"),
-            Err(Error::Html { what, .. }) if what == "no </a> closes the anchor"
-        ));
-    }
-
-    #[test]
-    fn parses_a_project_json_page_with_two_versions() {
-        let text = concat!(
-            "{\"info\":{\"name\":\"demo\",\"version\":\"1.0.0\",\"yanked\":false},",
-            "\"last_serial\":42,\"releases\":{",
-            "\"1.0.0\":[{\"filename\":\"demo-1.0.0.tar.gz\"},",
-            "{\"filename\":\"demo-1.0.0-py3-none-any.whl\"}],",
-            "\"0.9.0\":[{\"filename\":\"demo-0.9.0.tar.gz\"}]},",
-            "\"urls\":[]}",
-        );
-        let project = parse_project_json(text).expect("the page parses");
-        assert_eq!(project.name, "demo");
-        assert_eq!(
-            project.versions.keys().collect::<Vec<&String>>(),
-            vec!["0.9.0", "1.0.0"]
-        );
-        assert_eq!(
-            project.versions["1.0.0"],
-            vec![
-                "demo-1.0.0.tar.gz".to_string(),
-                "demo-1.0.0-py3-none-any.whl".to_string(),
-            ]
-        );
-        assert_eq!(
-            project.versions["0.9.0"],
-            vec!["demo-0.9.0.tar.gz".to_string()]
-        );
-    }
-
-    #[test]
-    fn rejects_a_project_json_page_that_is_not_an_object_with_versions() {
-        assert_eq!(
-            json_error(parse_project_json("null")),
-            "expected a JSON object"
-        );
-        assert!(
-            json_error(parse_project_json("{\"releases\":{}}")).contains("missing field `info`")
-        );
-        assert!(
-            json_error(parse_project_json("{\"info\":{},\"releases\":{}}"))
-                .contains("missing field `name`")
-        );
-        assert!(
-            json_error(parse_project_json("{\"info\":{\"name\":\"demo\"}}"))
-                .contains("missing field `releases`")
-        );
-        let text = "{\"info\":{\"name\":\"demo\"},\"releases\":{\"1.0.0\":[{}]}}";
-        assert!(json_error(parse_project_json(text)).contains("missing field `filename`"));
-        let text = "{\"info\":{\"name\":\"demo\"},\"releases\":{\"1.0.0\":{}}}";
-        assert!(json_error(parse_project_json(text)).contains("invalid type: map"));
-    }
-
-    #[test]
-    fn package_url_and_simple_url_use_the_base_url() {
-        assert_eq!(
-            package_url(DEFAULT_BASE_URL, "demo"),
-            "https://pypi.org/pypi/demo/json"
-        );
-        assert_eq!(
-            simple_url(DEFAULT_BASE_URL, "demo"),
-            "https://pypi.org/simple/demo/"
-        );
-        assert_eq!(
-            package_url("https://mirror.example/pypi/", "demo"),
-            "https://mirror.example/pypi/pypi/demo/json"
-        );
-        assert_eq!(
-            simple_url("https://mirror.example/pypi/", "demo"),
-            "https://mirror.example/pypi/simple/demo/"
-        );
-    }
-
-    /// A simple index with one distribution file.
-    fn simple_index(project: &str, version: &str) -> SimpleIndex {
-        let tag = format!("{project}-{version}");
-        SimpleIndex {
-            files: vec![SimpleFile {
-                filename: format!("{tag}.tar.gz"),
-                url: format!("https://files.pythonhosted.org/packages/aa/{tag}.tar.gz"),
-                sha256: Some(hash(&tag)),
-            }],
-        }
-    }
-
-    #[test]
-    fn plan_snapshot_lists_the_pages_the_names_and_the_files() {
-        let projects = vec![
-            ("demo".to_string(), simple_index("demo", "1.0.0")),
-            ("alpha".to_string(), simple_index("alpha", "2.0.0")),
-        ];
-        let plan = plan_snapshot(&projects, DEFAULT_BASE_URL);
-        let paths: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
-        assert_eq!(
-            paths,
-            vec![
-                "pypi.org/.agm-names",
-                "pypi.org/pypi/alpha/json",
-                "pypi.org/pypi/demo/json",
-                "pypi.org/simple/alpha/",
-                "pypi.org/simple/demo/",
-                "files.pythonhosted.org/packages/aa/alpha-2.0.0.tar.gz",
-                "files.pythonhosted.org/packages/aa/demo-1.0.0.tar.gz",
-            ]
-        );
-        assert_eq!(plan.names, vec!["alpha".to_string(), "demo".to_string()]);
-        assert!(
-            plan.files.iter().all(|file| !file.path.contains(':')),
-            "a snapshot path carries no scheme"
-        );
-        assert_eq!(plan.files[0].sha256, None);
-        assert_eq!(plan.files[0].size, None);
-        assert_eq!(plan.files[5].sha256, Some(hash("alpha-2.0.0")));
-        assert_eq!(plan.files[5].size, None);
-    }
-
-    #[test]
-    fn plan_snapshot_leaves_out_a_file_without_a_snapshot_path() {
-        let mut broken = simple_index("demo", "1.0.0");
-        broken.files.push(SimpleFile {
-            filename: "demo-1.0.0-local.tar.gz".to_string(),
-            url: "http://files.pythonhosted.org/packages/aa/demo-1.0.0-local.tar.gz".to_string(),
-            sha256: None,
-        });
-        let plan = plan_snapshot(&[("demo".to_string(), broken)], DEFAULT_BASE_URL);
-        let paths: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
-        assert_eq!(
-            paths,
-            vec![
-                "pypi.org/.agm-names",
-                "pypi.org/pypi/demo/json",
-                "pypi.org/simple/demo/",
-                "files.pythonhosted.org/packages/aa/demo-1.0.0.tar.gz",
-            ]
-        );
-    }
-
-    #[test]
-    fn plan_snapshot_deduplicates_files_and_sorts_names() {
-        let mut twice = simple_index("demo", "1.0.0");
-        twice.files.push(twice.files[0].clone());
-        let plan = plan_snapshot(&[("demo".to_string(), twice)], DEFAULT_BASE_URL);
-        assert_eq!(plan.files.len(), 4);
-        assert_eq!(plan.names, vec!["demo".to_string()]);
-    }
-
-    #[test]
-    fn plan_snapshot_follows_the_host_of_a_custom_base_url() {
-        let plan = plan_snapshot(
-            &[("demo".to_string(), simple_index("demo", "1.0.0"))],
-            "https://mirror.example/pypi",
-        );
-        let paths: Vec<&str> = plan.files.iter().map(|file| file.path.as_str()).collect();
-        assert_eq!(
-            paths,
-            vec![
-                "mirror.example/pypi/.agm-names",
-                "mirror.example/pypi/pypi/demo/json",
-                "mirror.example/pypi/simple/demo/",
-                "files.pythonhosted.org/packages/aa/demo-1.0.0.tar.gz",
-            ]
-        );
     }
 }

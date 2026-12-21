@@ -14,3 +14,5 @@ agm-core = { path = "../agm-core" }
 # The JSON pages are read straight into typed structs (R76).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Upload times (AGENTS.md: every time through jiff).
+jiff = { version = "1", default-features = false, features = ["std"] }

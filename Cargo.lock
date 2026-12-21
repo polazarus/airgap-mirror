@@ -273,6 +273,7 @@ name = "agm-src-pypi"
 version = "0.1.0"
 dependencies = [
  "agm-core",
+ "jiff",
  "serde",
  "serde_json",
 ]

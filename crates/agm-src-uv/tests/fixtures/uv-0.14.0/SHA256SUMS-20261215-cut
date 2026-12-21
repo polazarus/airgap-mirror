@@ -1,0 +1,6 @@
+377068f63325422b75679c9c1b3f9a73d5630ea545b289cfe4bc6b969dfd1c20  cpython-3.12.16+20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz
+51ce1061f62891598a63d3adefd55d4e6381ac82f2d2dbc7fe352511789831da  cpython-3.12.16+20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz
+482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad  cpython-3.12.16+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
+0bc65be3823c51ce2d078b2c78dde841df212459401ce25a693ae7a61e1256ce  cpython-3.12.16+20261215-x86_64-unknown-linux-musl-install_only_stripped.tar.gz
+0e53f3d8c136f9d9779cc521dd1ff7c018604b6434fe0da4a31819cbfb90ee2a  cpython-3.12.16+20261215-x86_64_v2-unknown-linux-gnu-install_only_stripped.tar.gz
+dc6ce5ec25e8932ed1949394e0267bf3803a2b8def373bfe35fc1cba3de16df3  cpython-3.14.11+20261215-x86_64-unknown-linux-gnu-freethreaded-install_only_stripped.tar.gz

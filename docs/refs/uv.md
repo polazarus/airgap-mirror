@@ -16,7 +16,7 @@ Measured 2026-12-21.
 - **The uv binary:** `github.com/astral-sh/uv/releases/download/<version>/uv-<triple>.tar.gz` (a release asset, [`github-release.md`](github-release.md)), and the same path below `https://releases.astral.sh/github/uv/releases/download/`, Astral's mirror. uv is on PyPI too.
 - **The installer:** `https://astral.sh/uv/install.sh` is a `301` to `https://releases.astral.sh/installers/uv/latest/uv-installer.sh` (71,300 bytes, `Cache-Control: public, max-age=300`, uv 0.14.0). `https://astral.sh/uv/<version>/install.sh` is a `301` to `releases.astral.sh/github/uv/releases/download/<version>/uv-installer.sh`, which is also a release asset on GitHub. The script holds each archive's SHA-256, and its `ARTIFACT_DOWNLOAD_URLS` are `releases.astral.sh` first, then `github.com`.
 - **Python builds:** `github.com/astral-sh/python-build-standalone/releases/download/<build>/cpython-<version>+<build>-<triple>-<flavor>.tar.gz`, and the same below `https://releases.astral.sh/github/python-build-standalone/releases/download/`. Both give the same bytes: the `SHA256SUMS` of build `20261110` is the same from both (990 lines, 200 of them `install_only_stripped`). `cpython-3.10.22`, `install_only_stripped`, x86_64 Linux: 28.0 MiB; `cpython-3.12.16`: 33.1 MiB.
-- **The list of builds (check C3):** uv carries it, compiled in from `download-metadata.json` at its tag: 6,816 builds in 0.13.9 (3,841,164 bytes; 6,743 CPython, 50 PyPy, 23 GraalPy), 7,056 in 0.14.0. Each names a `github.com` URL (`downloads.python.org` for PyPy) and its `sha256` (5 have none), with `os`, `arch`, `libc`, version, `variant` and `build`. 68 are CPython 3.12 for x86_64 Linux with glibc, across builds; each uv picks the newest of a minor version that it knows. **uv fetches no list at run time** unless `UV_PYTHON_DOWNLOADS_JSON_URL` names one.
+- **The list of builds (check C3):** uv carries it, compiled in from `download-metadata.json` at its tag: 6,816 builds in 0.13.9 (3,841,164 bytes; 6,743 CPython, 50 PyPy, 23 GraalPy), 7,056 in 0.14.0. Each names its URL and its `sha256` (5 have none): python-build-standalone's on `github.com` for CPython (6,978 in 0.14.0), `oracle/graalpython`'s releases for GraalPy (23), `pyodide/pyodide`'s for the 5 Emscripten builds, and `downloads.python.org/pypy/` for PyPy (50). uv's mirror, `releases.astral.sh`, stands only for the first, with `os`, `arch`, `libc`, version, `variant` and `build`. 68 are CPython 3.12 for x86_64 Linux with glibc, across builds; each uv picks the newest of a minor version that it knows. **uv fetches no list at run time** unless `UV_PYTHON_DOWNLOADS_JSON_URL` names one.
 
 ## 3. What clients fetch
 
@@ -37,7 +37,7 @@ Measured 2026-12-21.
 
 ## 6. Checking against the real thing
 
-- **L1:** a uv tag's `download-metadata.json`, cut to a few builds, and a release's `SHA256SUMS` (H2).
+- **L1:** [`crates/agm-src-uv/tests/fixtures/uv-0.14.0/`](../../crates/agm-src-uv/tests/fixtures/uv-0.14.0/README.md) (H2): uv 0.14.0's `download-metadata.json` cut to 9 builds of every kind, and the matching lines of python-build-standalone 20261215's `SHA256SUMS`, whose hashes equal the list's.
 - **L3:** `uv python install <version>` and the installer script against `agm serve`, with no setting, and `releases.astral.sh` served or not.
 - **Again, by hand:** the list of a tag from `raw.githubusercontent.com/astral-sh/uv/<tag>/crates/uv-python-managed/download-metadata.json`; uv's requests with `RUST_LOG=uv_python=debug,uv_client=debug`; the fallback with a CONNECT proxy that refuses `releases.astral.sh`.
 
@@ -51,5 +51,6 @@ The study's questions are decided (DESIGN §12, decisions 59–62).
 
 ## 9. Verification log
 
+- 2026-12-21, L1 (H2): the fixtures of §6 recorded and read by `agm-src-uv`'s tests.
 - 2026-12-21, L1 by hand (H1, check C3): uv 0.13.9 installed CPython 3.10 and 3.12 from `releases.astral.sh`, and from `github.com` with that host refused; the lists of 0.13.9 and 0.14.0 read; the installer's redirects and download URLs read; one release's `SHA256SUMS` identical on both hosts.
 - 2026-12-15: the links of §1 resolve.
