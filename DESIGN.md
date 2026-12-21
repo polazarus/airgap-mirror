@@ -539,9 +539,9 @@ Study F1 (2026-12-18) is [`docs/refs/rustup.md`](docs/refs/rustup.md). F3 implem
 
 ### 9.3 Python toolchains and uv (`uv`)
 
-- **What upstream serves:** the uv binary (through `github-release`, and on PyPI), its installer script, and the python-build-standalone archives whose URLs and SHA-256s uv carries: [`docs/refs/uv.md`](docs/refs/uv.md), with what to verify first.
+- **What upstream serves** ([`docs/refs/uv.md`](docs/refs/uv.md), H1): the uv binary (a release asset of `astral-sh/uv`, and on PyPI), its installer script (`astral.sh/uv/install.sh`, a redirect to `releases.astral.sh`), and the python-build-standalone archives. Each uv carries the list of builds it knows, URL and SHA-256, compiled in from `download-metadata.json` at its tag, and fetches none at run time (check C3). It downloads a build from Astral's mirror `releases.astral.sh` first, the same path below `/github/`, then from `github.com`.
 - **Selection:** uv versions × Python versions (CPython, optionally PyPy and free-threaded builds) × triples × flavor (`install_only_stripped` by default).
-  - The metadata of every mirrored uv version is read, so each uv offline finds the exact builds it expects.
+  - The list of every mirrored uv version is read online, from its tag, so each uv offline finds the exact builds it expects.
   - `[pypi] targets` and the Python toolchains chosen here should match.
 - **Pins:** `.python-version` and `uv.lock`'s `requires-python`, collected by `status --scan`.
 
@@ -1275,7 +1275,7 @@ Whichever phase first brings content a site wants (2a or 2b). These were done fo
 - **Live checks (F7), by hand, 2026-12-19:** `scripts/refcheck-rustup.sh` installed rustup 1.29.4 and Rust 1.100.1 from a site with the real `sh.rustup.rs` script and compiled for two targets: 172.6 MB synced, 174.9 MB to the client, within 200 and 180 MiB. `scripts/refcheck-github-release.sh` used 1 API call, within 3. The lines are in §9 of each reference page.
 - **CI** stays offline (R81): these budgets are the scripts' own, and the ceilings R81 proposes for CI are still proposals.
 - **Not yet:** `uv`, its Python builds and check C3 come after the MVP, with PyPI. `/archive/` tarballs are an open proposal (§8.2), and `rust-toolchain.toml` pins wait for feedback mode (phase 6). A Windows host's files are mirrored and checked, but no Windows client has used them.
-- **Next (decision 32):** phase 5 (git, G1–G11) and D5 are done; next is phase 4 (PyPI and `uv`).
+- **Next (decision 32):** phase 5 (git, G1–G11) and D5 are done; phase 4 (PyPI and `uv`) has started with its study (H1).
 
 **F3 status (2026-12-19): implemented and verified.** The one-repository rustup configuration, strict typed manifest/config/selection parsing and bounds, explicit/dated/tracking/latest-N alias resolution, alias-aware version checks, sidecar-first verification and per-alias coherence, profile/target/component and compression selection (including gzip fallback and zst refusal), current plus archive installers with real Linux/Windows sidecar forms, authoritative online-only selection commit/planning/GC/verify, distinct-root overlap and adapter-level local-versus-view error propagation are implemented. Independent review corrections cover sidecar ordering, strict served paths, local error propagation, preserving intact blobs on size-only metadata mismatches, and the export walk's leading slash before `sh.rustup.rs/`. R82, done after it, types the local errors of the shared fetch path; L3 passed (F7).
 
@@ -1285,9 +1285,7 @@ Current evidence, rerun on 2026-12-19: **40 `agm-src-rustup` tests passed** with
 
 **F1 study (2026-12-18):** [`docs/refs/github-release.md`](docs/refs/github-release.md) and [`docs/refs/rustup.md`](docs/refs/rustup.md) are complete against the template, with live measurements (GitHub core REST 60/h unauthenticated and its redirect/storage headers; rustup 1.29.4 manifests, `manifests.txt`, sizes, Windows `.exe` installer paths, self-update and `rustup-init` paths), the existing parsers' gaps and the refined F2–F8. The study changed no code (only the existing parser/plan skeletons existed at that time).
 
-**Check C3 is deferred with `uv`:** phase 3 is closed without `uv` (F8); `uv` and its Python builds remain with phase 4 after the MVP (decision 32), so the question below waits for that phase.
-
-**Check C3, before `agm-src-uv` (later):** does uv embed its Python download metadata in the binary, or fetch it at run time? Read uv's source for the mirrored versions and run `uv python install` against the offline mirror with network logging. If it fetches, mirror that URL in the `uv` repository and update §9.3.
+**Check C3, run in H1 (2026-12-21):** does uv embed its Python download metadata in the binary, or fetch it at run time? **Embedded.** uv 0.13.9 compiles in `crates/uv-python-managed/download-metadata.json` of its tag (6,816 builds, URL and SHA-256 each), and `uv python install` made no request but the build's, logged with `RUST_LOG=uv_client=debug`. What C3 did not foresee: the build comes from `releases.astral.sh`, falling back to `github.com` with a warning (`docs/refs/uv.md` §3); §9.3 is updated, and which names a site serves is a question of §13.
 
 - `github-release`, then `rustup` (manifests checked against their `.sha256` over HTTPS on the fetch host, `.asc` carried unchecked (decision 37), profiles, `holes --affected` for payload holes); then `uv` with Python builds in its later phase;
 - **tests (layered strategy implemented in R81):** normal CI is offline/loopback only with committed small pinned real metadata/excerpts plus artificial payloads (no live upstream/API requests, no `AGM_*_FIXTURES`). R81 proved tiny artificial valid installable rustup components with real rustup 1.29.4: toolchain install and target add passed through the default hostname, local CONNECT proxy/site CA and `--no-self-update`, in 6 requests/3,913 actual served response bytes; exact sequence assertions are version-aware, and no fallback to positive-only L2 is needed. Future `curl` coverage uses a filtered L1 `github-release` view. Cached `AGM_RUSTUP_FIXTURES` L2 is manual-only, never push/PR. `rustup toolchain install`/`target add` live large installs and GitHub L3 are hand-run only; `uv python install` remains with the deferred `uv` work.
@@ -1296,8 +1294,11 @@ Current evidence, rerun on 2026-12-19: **40 `agm-src-rustup` tests passed** with
 
 **Execution order under decision 32:** after phase 3 without `uv`, phase 5 (git) and D5 come first; see the execution-order note at the start of §11.3. This section is listed here for numbering.
 
-- simple and JSON API pages, PEP 658 metadata, target matrix, extras, sdist build requirements, `.agm-names`, filtered overlays;
-- **tests:** `pip install` and `uv sync` against the mirror.
+**Study (H1, 2026-12-21):** [`docs/refs/pypi.md`](docs/refs/pypi.md) and [`docs/refs/uv.md`](docs/refs/uv.md), with check C3 (below). It changes five things assumed here and in §7: a simple page is JSON or HTML by `Accept`, and pip before 22.2 (Ubuntu 22.04's) reads HTML only; Poetry reads `/pypi/<p>/<v>/json`, pip and uv no JSON API page; no sdist has a `.metadata` file, so its dependencies need the sdist itself, while every wheel measured has one; `uv.lock` names files and their SHA-256 like `Cargo.lock`, and `uv sync --frozen` fetches no page; uv downloads Python from `releases.astral.sh` before `github.com`. Tasks H2–H14 are in `docs/tasks.md`; the study's four questions are in §13.
+
+- simple pages in both forms and the JSON API pages Poetry reads, PEP 658 metadata, target matrix, extras, lockfiles taken exactly, sdist build requirements, `.agm-names`, filtered overlays; the PyPI part of the planner (phase 2c, decision 36);
+- `uv` versions and their Python builds;
+- **tests:** `pip install` (a current pip and 22.0.2), `uv pip install`, `uv sync`, `poetry install` and `uv python install` against the mirror.
 
 #### Phase 5: git
 
@@ -1425,6 +1426,13 @@ Decided 2026-12-14:
 
 ## 13. Open questions
 
+**PyPI and uv (H1, 2026-12-21):** four questions for the owner, each with a recommendation; the tasks they hold back say so (`docs/tasks.md`).
+
+1. **Which pages a site serves.** Recommended: `agm serve` answers each simple page as JSON or HTML by `Accept`, as `pypi.org` does, both derived offline from the filtered index; a static tree holds HTML, which every client measured reads; `/pypi/<p>/<v>/json` is carried raw for every version carried, for Poetry; `/pypi/<p>/json` is not, as no client measured reads it and it would need filtering. Otherwise JSON alone breaks pip before 22.2, and HTML alone loses nothing measured but PEP 691's `size` and upload times.
+2. **The names of uv's files.** Recommended: a site serves Python builds, uv archives and the installer at `releases.astral.sh` too, the same blobs at a second path, and `astral.sh/uv/install.sh`, so a client needs no setting and sees no warning. Otherwise `github.com` alone works with a warning on every `uv python install`, and the installer is there only as the release asset `uv-installer.sh`, not at the address its documentation gives.
+3. **Python's versions, requirements and markers in `agm`'s own code.** Recommended: PEP 440 versions and specifiers, PEP 508 requirements and markers, and wheel tags written in a new module of `agm-src-pypi`, as strict as the specifications, with their examples as golden tests. The crates that do it, Astral's `pep440_rs` and `pep508_rs`, bring 14 dependencies besides (`regex`, `url` among them, checked 2026-12-21), and uv no longer publishes the ones it uses.
+4. **The build requirements of sdists.** Recommended: always carry the sdist of a version carried (§7.3), and follow its `build-system.requires` only when no carried wheel fits some target, read from `pyproject.toml` in a `.tar.gz` sdist by a small reader of its own over `flate2`; a `.zip` sdist (legacy) is reported, not followed. Otherwise sdists' build requirements are reported only, and a client that builds from one offline fails on its build backend.
+
 **Git:** the three questions of G1 are decided (decisions 56–58).
 
 No design decision is open for F2: owner decisions 44–47 are implemented and its former implementation choices are resolved in §9.4 and `docs/refs/github-release.md` §8. F3 implements owner decisions 48–55 and its former implementation choices are resolved in §9.2/§10 and `docs/refs/rustup.md` §5/§8; independent-review corrections are applied. **F3 is done.** R82, the one F3 follow-up, is done. The `/archive/` on-demand path and uv's `releases.astral.sh` first URL remain deferred proposals, excluded from F2. R81 records the proposed CI size/RAM/scratch/request budgets without measuring the heavyweight ones, and validates the artificial rustup fixture feasibility and small-client ceilings; those budgets are proposals, not owner decisions. Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1 and C2 are done, and C5 is done at the full small-file count and the reduced large-blob size allowed by decision 28, with the combined 100 GB case extrapolated rather than run (R31a, R36, R40):
@@ -1433,7 +1441,7 @@ No design decision is open for F2: owner decisions 44–47 are implemented and i
 |---|---|---|
 | C1 | rPGP security status and the `ml-dsa` advisory | 1a, before `agm-sign` |
 | C2 | concatenated multi-signer signatures with rPGP and `sqv --signatures N` | 1b, first |
-| C3 | uv's Python download metadata: embedded or fetched at run time | deferred with `uv` after the MVP (decision 32; phase 3 without uv, F1) |
+| C3 | uv's Python download metadata: embedded or fetched at run time | phase 4, H1 (2026-12-21): embedded, nothing fetched; builds come from `releases.astral.sh`, then `github.com` |
 | C4 | rPGP without default features verifies RSA (`InRelease`, rustup `.asc`) | 2b, after the study (B2); passed for apt; rustup without its SHA-1 key (decision 37) |
 | C5 | the store at scale: a million small blobs and 100 GB of large ones | before phase 2; the small half at full size (R31a, R36), the large half at this disk's size and extrapolated (R40, decision 28) |
 

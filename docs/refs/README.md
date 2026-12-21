@@ -13,9 +13,9 @@ Each page here says what an upstream publishes and what its clients fetch, with 
 | `http` | [http.md](http.md) | in use, phase 1a; every kind fetches through it | 2026-12-14, L3 through cargo (D4) |
 | OpenPGP | [openpgp.md](openpgp.md) | in use: upstream signatures (check C4) and volume signatures | 2026-12-14, L1 (C4) |
 | `rustup` | [rustup.md](rustup.md) | implemented and verified (F3, 2026-12-19); phase 3 (done, F4 to F8) | 2026-12-19: F3 suites (40 source, 128 online unit passed with 1 ignored plus 2 integration passed, 176 core, 34 e2e/7 ignored), full workspace build/test/clippy/fmt/cargo-deny/diff gate and independent final review passed; real L1 fixtures and artificial client/pipeline checks; R81 real rustup 1.29.4 tiny install/target (6 loopback requests); 2026-12-18 live study. L3 passed (F7) |
-| `uv` | [uv.md](uv.md) | skeleton; studied when phase 4 starts (deferred with uv, decision 32; F1) | references only, 2026-12-15 |
+| `uv` | [uv.md](uv.md) | studied (H1, with check C3); phase 4 | 2026-12-21: uv 0.13.9 installed Python from `releases.astral.sh` and from `github.com`; its build lists read (H1) |
 | `github-release` | [github-release.md](github-release.md) | implemented (F2, 2026-12-19); phase 3 (done, F5 to F8) | 2026-12-19: recorded L1 reused from the 2026-12-18 live study (zero new API calls), offline selector/quota/token/sync/plan/export/import/serve tests; L3 passed (F7) |
-| `pypi` | [pypi.md](pypi.md) | skeleton; studied when phase 4 starts | references only, 2026-12-15 |
+| `pypi` | [pypi.md](pypi.md) | studied (H1); phase 4 | 2026-12-21: pages, metadata files and files measured; pip 26.3.1 and 22.0.2, uv 0.13.9 and Poetry 2.5.3 logged (H1) |
 | `git` | [git.md](git.md) | studied (G1), synced (G2), exported (G3), imported (G4) and served (G5 to G7), with Git LFS (G8, G11) and raw files (G9); phase 5 closed by G10 (2026-12-20) | 2026-12-19: refs, bundles, `git http-backend` with real clients, raw files and the LFS batch API measured (G1); two real repositories synced (G2) |
 
 "References only" means the links of the page were checked to resolve on that date and nothing else was verified.

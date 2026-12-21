@@ -1,51 +1,55 @@
 # uv and Python builds, for `agm`
 
-**Status:** skeleton. Used by phase 3 (`uv`, DESIGN §9.3), after the MVP. The study that fills it opens the phase. The template is in [`README.md`](README.md).
+**Status:** studied 2026-12-21 (H1), with check C3; nothing implemented but the parser written ahead (`agm-src-uv`). Used by phase 4 (`uv`, DESIGN §9.3, after the MVP, decision 32). Studied with uv 0.13.9 on Debian 13 (x86_64), against `releases.astral.sh`, `astral.sh` and `github.com`; uv 0.14.0 was the newest release. The template is in [`README.md`](README.md).
 
 ## 1. Official references
 
-- [uv's documentation](https://docs.astral.sh/uv/), and its [environment variables](https://docs.astral.sh/uv/reference/environment/) (the Python install mirror, the download metadata).
-- [uv's releases](https://github.com/astral-sh/uv/releases).
-- [python-build-standalone](https://github.com/astral-sh/python-build-standalone), the Python builds `uv python install` downloads.
+- [uv's documentation](https://docs.astral.sh/uv/), its [environment variables](https://docs.astral.sh/uv/reference/environment/) (`UV_PYTHON_INSTALL_MIRROR`, `UV_PYTHON_DOWNLOADS_JSON_URL`) and [Python installs](https://docs.astral.sh/uv/concepts/python-versions/).
+- uv's source at a tag: [`crates/uv-python-managed/download-metadata.json`](https://github.com/astral-sh/uv/blob/0.13.9/crates/uv-python-managed/download-metadata.json), the list of Python builds compiled into uv, and [`crates/uv-python-managed/src/downloads.rs`](https://github.com/astral-sh/uv/blob/0.13.9/crates/uv-python-managed/src/downloads.rs), `download_urls_with_astral_mirror`, which picks the URLs a build is downloaded from.
+- [uv's releases](https://github.com/astral-sh/uv/releases) and [python-build-standalone](https://github.com/astral-sh/python-build-standalone) with its releases.
 - Release assets: [`github-release.md`](github-release.md).
 
 ## 2. What upstream publishes
 
-As DESIGN §9.3 had it before this page, not yet verified by a study:
+Measured 2026-12-21.
 
-- the uv binary: `github.com/astral-sh/uv/releases/download/<ver>/uv-<triple>.tar.gz`, and the installer script `astral.sh/uv/install.sh`; uv is also on PyPI;
-- Python builds: `github.com/astral-sh/python-build-standalone/releases/download/<date>/cpython-<ver>+<date>-<triple>-<flavor>.tar.gz`; uv knows their URLs and SHA-256s from download metadata embedded in each uv release;
-- **to verify first:** whether recent uv versions fetch that metadata at run time rather than embedding it; if they do, its URL is mirrored too.
+- **The uv binary:** `github.com/astral-sh/uv/releases/download/<version>/uv-<triple>.tar.gz` (a release asset, [`github-release.md`](github-release.md)), and the same path below `https://releases.astral.sh/github/uv/releases/download/`, Astral's mirror. uv is on PyPI too.
+- **The installer:** `https://astral.sh/uv/install.sh` is a `301` to `https://releases.astral.sh/installers/uv/latest/uv-installer.sh` (71,300 bytes, `Cache-Control: public, max-age=300`, uv 0.14.0). `https://astral.sh/uv/<version>/install.sh` is a `301` to `releases.astral.sh/github/uv/releases/download/<version>/uv-installer.sh`, which is also a release asset on GitHub. The script holds each archive's SHA-256, and its `ARTIFACT_DOWNLOAD_URLS` are `releases.astral.sh` first, then `github.com`.
+- **Python builds:** `github.com/astral-sh/python-build-standalone/releases/download/<build>/cpython-<version>+<build>-<triple>-<flavor>.tar.gz`, and the same below `https://releases.astral.sh/github/python-build-standalone/releases/download/`. Both give the same bytes: the `SHA256SUMS` of build `20261110` is the same from both (990 lines, 200 of them `install_only_stripped`). `cpython-3.10.22`, `install_only_stripped`, x86_64 Linux: 28.0 MiB; `cpython-3.12.16`: 33.1 MiB.
+- **The list of builds (check C3):** uv carries it, compiled in from `download-metadata.json` at its tag: 6,816 builds in 0.13.9 (3,841,164 bytes; 6,743 CPython, 50 PyPy, 23 GraalPy), 7,056 in 0.14.0. Each names a `github.com` URL (`downloads.python.org` for PyPy) and its `sha256` (5 have none), with `os`, `arch`, `libc`, version, `variant` and `build`. 68 are CPython 3.12 for x86_64 Linux with glibc, across builds; each uv picks the newest of a minor version that it knows. **uv fetches no list at run time** unless `UV_PYTHON_DOWNLOADS_JSON_URL` names one.
 
 ## 3. What clients fetch
 
-To study.
+- **`uv python install 3.10`** (uv 0.13.9, `RUST_LOG=uv_python=debug,uv_client=debug`): no request but the build, from `https://releases.astral.sh/github/python-build-standalone/releases/download/20261009/cpython-3.10.22%2B20261009-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz`.
+- **With `releases.astral.sh` refused** (a CONNECT proxy answering `403`): uv warns `Failed to fetch … from https://releases.astral.sh/…`, then downloads the same path from `github.com` (redirected to `release-assets.githubusercontent.com`) and installs. `downloads.rs` gives that order, the mirror then GitHub, unless `UV_PYTHON_INSTALL_MIRROR` (or `--mirror`) is set: then that URL alone, the GitHub prefix replaced.
+- **The installer** downloads the archive for the host from `releases.astral.sh`, else `github.com`, and checks its SHA-256.
+- **`uv self update`** works only for a uv installed by the installer; not measured here (this uv was installed otherwise).
 
 ## 4. What other tools do
 
-To study.
+- uv's own mirror options (`UV_PYTHON_INSTALL_MIRROR`, a JSON list) are how a company proxy is meant to serve builds; they need a setting on each client. Not otherwise studied.
 
 ## 5. Consequences for `agm`
 
-To study; the plan is in DESIGN. Already decided:
-
-- uv's release JSON is read as [`github-release.md`](github-release.md) §5 says (R76): the fields `agm` uses, every other one skipped.
+- **No list to mirror** (C3): the builds a uv wants are known from its tag's `download-metadata.json`, read online, never served; their SHA-256 is checked by `agm` online and by uv on the site.
+- **Two names for the same files:** a site that serves the original `github.com` paths alone works, with uv's warning on each install. Serving `releases.astral.sh` too, for the same blobs, removes it, and serves the installer, whose own name is `astral.sh` and `releases.astral.sh` (DESIGN §13, phase 4).
+- **uv's release JSON** is read as [`github-release.md`](github-release.md) §5 says (R76): the fields `agm` uses, every other one skipped.
 
 ## 6. Checking against the real thing
 
-Planned:
-
-- **L1, L2:** for the study to choose (a uv release's metadata and one build per flavor).
-- **L3:** `uv python install <version>` and the installer script against `agm serve`.
+- **L1:** a uv tag's `download-metadata.json`, cut to a few builds, and a release's `SHA256SUMS` (H2).
+- **L3:** `uv python install <version>` and the installer script against `agm serve`, with no setting, and `releases.astral.sh` served or not.
+- **Again, by hand:** the list of a tag from `raw.githubusercontent.com/astral-sh/uv/<tag>/crates/uv-python-managed/download-metadata.json`; uv's requests with `RUST_LOG=uv_python=debug,uv_client=debug`; the fallback with a CONNECT proxy that refuses `releases.astral.sh`.
 
 ## 7. Watch
 
-- uv's releases: the download metadata, the install mirror variables, new flavors; python-build-standalone's release naming.
+- uv's releases: where the list lives in the source (it moved from `crates/uv-python/`), the mirror's name and fallback order, new environment variables; python-build-standalone's names, flavors and triples.
 
 ## 8. Open points
 
-The study's questions.
+The study's questions are in DESIGN §13, phase 4.
 
 ## 9. Verification log
 
+- 2026-12-21, L1 by hand (H1, check C3): uv 0.13.9 installed CPython 3.10 and 3.12 from `releases.astral.sh`, and from `github.com` with that host refused; the lists of 0.13.9 and 0.14.0 read; the installer's redirects and download URLs read; one release's `SHA256SUMS` identical on both hosts.
 - 2026-12-15: the links of §1 resolve.

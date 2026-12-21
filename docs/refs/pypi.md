@@ -1,47 +1,76 @@
 # PyPI, for `agm`
 
-**Status:** skeleton. Used by phase 4 (`pypi`, DESIGN §11.3, protocol §3.3), after the MVP. The study that fills it opens the phase. The template is in [`README.md`](README.md).
+**Status:** studied 2026-12-21 (H1), before any phase 4 code but the parsers written ahead (`agm-src-pypi`). Used by phase 4 (`pypi`, DESIGN §11.3, protocol §3.3). Studied with pip 26.3.1 and 22.0.2, uv 0.13.9 and Poetry 2.0.0 and 2.5.3, on Debian 13, against `pypi.org` and `files.pythonhosted.org`. The template is in [`README.md`](README.md).
 
 ## 1. Official references
 
-- [Simple repository API](https://packaging.python.org/en/latest/specifications/simple-repository-api/) (PyPA specification), from [PEP 503](https://peps.python.org/pep-0503/) (HTML), [PEP 691](https://peps.python.org/pep-0691/) (JSON), [PEP 700](https://peps.python.org/pep-0700/) (versions, sizes, upload times), [PEP 658](https://peps.python.org/pep-0658/) and [PEP 714](https://peps.python.org/pep-0714/) (metadata files).
-- [Platform compatibility tags](https://packaging.python.org/en/latest/specifications/platform-compatibility-tags/), for the target matrix.
-- [PyPI's JSON API](https://docs.pypi.org/api/json/).
+- [Simple repository API](https://packaging.python.org/en/latest/specifications/simple-repository-api/) (PyPA specification), from [PEP 503](https://peps.python.org/pep-0503/) (HTML), [PEP 691](https://peps.python.org/pep-0691/) (JSON), [PEP 700](https://peps.python.org/pep-0700/) (versions, sizes, upload times), [PEP 658](https://peps.python.org/pep-0658/) and [PEP 714](https://peps.python.org/pep-0714/) (metadata files), [PEP 592](https://peps.python.org/pep-0592/) (yanked files), [PEP 740](https://peps.python.org/pep-0740/) (provenance) and [PEP 792](https://peps.python.org/pep-0792/) (project status, API version 1.4).
+- [Version specifiers](https://packaging.python.org/en/latest/specifications/version-specifiers/) (PEP 440), [dependency specifiers](https://packaging.python.org/en/latest/specifications/dependency-specifiers/) (PEP 508, with markers), [core metadata](https://packaging.python.org/en/latest/specifications/core-metadata/), [platform compatibility tags](https://packaging.python.org/en/latest/specifications/platform-compatibility-tags/), for the target matrix, and [`pylock.toml`](https://packaging.python.org/en/latest/specifications/pylock-toml/) (PEP 751).
+- [PyPI's JSON API](https://docs.pypi.org/api/json/) and [its statistics](https://docs.pypi.org/api/stats/).
+- Clients: pip's [`index/collector.py`](https://github.com/pypa/pip/blob/main/src/pip/_internal/index/collector.py) (its `Accept` header); uv's [`uv.lock`](https://docs.astral.sh/uv/concepts/projects/layout/#the-lockfile).
+- Popularity: [top-pypi-packages](https://hugovk.dev/top-pypi-packages/), monthly, from PyPI's BigQuery dataset.
 - Other tools: [bandersnatch](https://github.com/pypa/bandersnatch), PyPA's mirror.
 
 ## 2. What upstream publishes
 
-Not yet studied. What `agm` plans to carry is in protocol §3.3 (`pypi`): the JSON API pages, `simple/<p>/` pages, distribution files, `.metadata` files and `.agm-names`. A distribution file has a strong `ETag` and ranges ([`http.md`](http.md) §2).
+Measured 2026-12-21, unless said otherwise.
+
+- **Two hosts.** `pypi.org` has the pages, `files.pythonhosted.org` the files. A page's file URLs are absolute, on the second host.
+- **The simple page** `https://pypi.org/simple/<name>/`, `<name>` normalized (lower case, runs of `-_.` as one `-`): `/simple/IDNA/` and `/simple/idna` are `301` to `/simple/idna/`. It is JSON (`application/vnd.pypi.simple.v1+json`) or HTML (`text/html`) by the request's `Accept`, or by `?format=`; `Vary: Accept, Accept-Encoding`, `Cache-Control: max-age=600, public`, an `ETag` that differs by form, and `X-PyPI-Last-Serial`.
+  - **JSON:** `meta` (`api-version` `1.4`, `_last-serial`), `name`, `versions` (PEP 700), `project-status` (PEP 792, `{"status": "active"}`), and `files`, each with `filename`, `url`, `hashes` (`sha256`), `requires-python`, `size`, `upload-time`, `yanked` (`false` or a reason), `core-metadata` and its old name `data-dist-info-metadata` (`false` or `{"sha256": …}`), and `provenance` (a URL or `null`). `idna`: 79 files, 44 versions, 41,102 bytes.
+  - **HTML:** the same files as anchors, `href` with `#sha256=`, `data-requires-python`, `data-dist-info-metadata`, `data-core-metadata`, `data-yanked`, `data-provenance`, and `<meta name="pypi:repository-version" content="1.4">` and `pypi:project-status`. `idna`: 29,957 bytes.
+  - **Large pages:** `numpy` lists 4,438 files in 2,862 KiB of JSON, `torch` 1,015 files.
+- **The root** `https://pypi.org/simple/` lists every project: 973,377, 47.8 MB of JSON (10.6 MB compressed), each with its display name (861,024 already normalized; some are not valid PEP 508 names, as `0-._.-._.-._.-._.-._.-._.-0`) and its own `_last-serial`. A sync learns from this one page which projects changed since its last run.
+- **Metadata files** `<file URL>.metadata` (PEP 658): the core metadata of a wheel, `Metadata-Version` 2.5 for `idna` 3.22, 7,159 bytes, its SHA-256 the one `core-metadata` gives. Every wheel of `django` (392), `numpy` (4,246), `pyyaml` (669) and `six` (19) has one, those uploaded before 2020 too: PyPI has filled them in. `torch` lacks 3 of 1,015. **No sdist has one** (`idna`: 0 of 44; `.metadata` of an sdist is `404`), so an sdist's dependencies are known only by unpacking it.
+- **Distribution files** `https://files.pythonhosted.org/packages/<2>/<2>/<60>/<filename>`, the three parts the file's **BLAKE2b-256**, not its SHA-256 (checked on `idna-3.22-py3-none-any.whl`): a path cannot be made from the SHA-256 the page gives, so it is kept as published. `Cache-Control: max-age=365000000, immutable`, `Accept-Ranges: bytes` (`206` for a range), `Last-Modified`, an `ETag` that is not the SHA-256, `Content-Type: binary/octet-stream`, and `X-PyPI-File-*` headers. The legacy path `/packages/<python>/<letter>/<project>/<file>` is a `302` to it. Files never change; a project may delete one, and yank a release.
+- **The JSON API** `https://pypi.org/pypi/<name>/json` (68,712 bytes for `idna`; `info` of 30 keys, `releases`, `urls`, `vulnerabilities`, `ownership`, `last_serial`) and `https://pypi.org/pypi/<name>/<version>/json` (15,197 bytes for `idna` 3.10; its `info`, with `requires_dist`, and the files of that version only). `IDNA` is `200` there, not a redirect. `Cache-Control: max-age=900`.
+- **Provenance** `https://pypi.org/integrity/<name>/<version>/<file>/provenance` (PEP 740): `application/vnd.pypi.integrity.v1+json`, 9,444 bytes for `idna-3.22.tar.gz`. No client below fetched it.
+- **Size:** 55.3 TB in all (`https://pypi.org/stats/`, `total_packages_size`). `numpy` alone is 54 GiB of files, `torch` 284 GiB, `django` 6.4 GiB.
+- **Popularity:** `top-pypi-packages.min.json` moved to `hugovk.dev` (`hugovk.github.io` is a `301`): the 15,000 most downloaded projects over 30 days, refreshed monthly (`last_update` 2026-12-01), 787,638 bytes, with `download_count` (`boto3` 2,441,414,355).
 
 ## 3. What clients fetch
 
-To study.
+Each logged against `pypi.org` and against a loopback index that answers `404` (2026-12-21).
+
+- **pip 26.3.1** (`pip download requests==2.32.3 numpy`): `GET /simple/<name>/` for each project, then `<wheel>.metadata`, then the wheel. It also asks `/simple/pip/`, its own version check, unless `--disable-pip-version-check`. `Accept: application/vnd.pypi.simple.v1+json, application/vnd.pypi.simple.v1+html; q=0.1, text/html; q=0.01`.
+- **pip 22.0.2** (Ubuntu 22.04's): `Accept: text/html` only. Given a JSON page anyway, it says `Skipping page … because the GET request got Content-Type: application/vnd.pypi.simple.v1+json. The only supported Content-Type is text/html` and finds no version.
+- **uv 0.13.9** (`uv pip install`): the same simple pages, `.metadata` and files. `Accept: application/vnd.pypi.simple.v1+json, application/vnd.pypi.simple.v1+html;q=0.2, text/html;q=0.01`. **`uv sync --frozen`** fetches only the files, by the URL and SHA-256 that `uv.lock` holds: no page at all.
+- **`uv.lock`** names, for each package from an index, `source = { registry = "https://pypi.org/simple" }`, the sdist and every wheel, each `url`, `hash` (`sha256:`) and `size`, for every platform: it is a lockfile in the sense of `Cargo.lock`.
+- **Poetry 2.0.0 and 2.5.3** (`poetry lock`): `GET /simple/<name>/`, then **`/pypi/<name>/<version>/json`** for each version it considers, for its dependencies. Neither pip nor uv asks for a JSON API page.
+- **A missing page** is "no matching distribution" for pip and uv; a missing file or `.metadata` is an error of that one install.
 
 ## 4. What other tools do
 
-To study.
+- **bandersnatch**, by its documentation (not run here): all of PyPI or a filtered part, by PyPI's serials, into a static tree, with filters by project name, version, platform tag and size; it writes the simple pages and, if asked, the JSON API pages.
+- **devpi** and **Artifactory** proxy PyPI on demand, with a cache: not for an air gap.
 
 ## 5. Consequences for `agm`
 
-To study; the plan is in DESIGN. Already decided:
-
+- **Served pages are derived.** A page that lists a file the site lacks makes pip and uv pick it and fail (DESIGN §7.2): the simple page, in both forms, is computed offline from the raw page and the store, with `versions` and `files` cut to what is present. `provenance` is dropped (the site does not carry it); `core-metadata` stays where the `.metadata` file is there.
+- **Negotiation:** `agm serve` must answer JSON or HTML by `Accept`, as `pypi.org` does: pip before 22.2 reads HTML alone. A static tree cannot negotiate; HTML is the form every client measured reads.
+- **Metadata files** of every wheel travel with it: small, and what pip and uv read first. An sdist has none.
+- **The JSON API** is needed by Poetry, per version only. The project page lists every release, so it would need filtering too; no measured client reads it.
+- **File paths** are kept as each page publishes them (BLAKE2b-256 in the path).
+- **Incremental sync:** one root page (10.6 MB compressed) gives every project's serial; only the pages of changed projects are fetched again.
+- **Exact inputs:** `uv.lock`, `pylock.toml` and pip's `--require-hashes` requirements name files and their SHA-256s, as `Cargo.lock` does (decision 30).
 - **Reading the JSON pages** (R76, `agm-src-pypi`): a PEP 691 page is read with `serde_json` for its `files`, each `filename`, `url` and `hashes.sha256`. A JSON API page is read for `info.name` and `releases`, each file's `filename`. Every other key is skipped, whatever it holds, as PEP 691 asks of clients: "Additional keys may be added to any dictionary objects in the API responses and clients MUST ignore keys that they don't understand" ([PEP 691](https://peps.python.org/pep-0691/), "JSON Serialization", read 2026-12-18). A page that is not an object is refused, and so is one where a key `agm` reads is missing, repeated or of the wrong type. A version given twice in `releases` is refused too. The test `unknown_fields_are_ignored_floats_included` checks this.
+- The choices this leaves are in DESIGN §13 (phase 4).
 
 ## 6. Checking against the real thing
 
-Planned:
-
-- **L1, L2:** for the study (real simple and JSON pages of a few projects; there is no dated archive of PyPI).
-- **L3:** `pip install` and `uv pip install` against `agm serve`, with no index URL set.
+- **L1:** recorded pages of a few projects, both forms, and their `.metadata` (H2), with their URLs and dates; there is no dated archive of PyPI, so no L2.
+- **L3:** `pip install` (a current pip and 22.0.2), `uv pip install`, `uv sync --frozen` and `poetry install` against `agm serve`, with no index URL set, and pip from the static tree.
+- **Again, by hand:** the headers and forms of §2 with `curl -sS -D - -H 'Accept: …' https://pypi.org/simple/<name>/`; a client's requests with `pip download -vvv` (urllib3's lines), `RUST_LOG=uv_client=debug uv pip install`, `poetry lock -vvv`; its `Accept` from a loopback index that logs headers.
 
 ## 7. Watch
 
-- PEPs on the simple API and metadata; pip's and uv's changelogs (which API version they ask for).
+- The simple API's version (`meta.api-version`, 1.4 on 2026-12-21) and new PEPs on it; PEP 658 coverage; pip's and uv's `Accept` and changelogs; the popularity list's host and form.
 
 ## 8. Open points
 
-The study's questions.
+The study's questions are in DESIGN §13, phase 4.
 
 ## 9. Verification log
 
+- 2026-12-21, L1 by hand (H1): the forms, headers and sizes of §2 from `pypi.org` and `files.pythonhosted.org`; pip 26.3.1, pip 22.0.2, uv 0.13.9 and Poetry 2.0.0 and 2.5.3 logged against PyPI and a loopback index (§3).
 - 2026-12-15: the links of §1 resolve.
