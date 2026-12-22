@@ -15,6 +15,13 @@
 //! - a wheel's **core metadata**, `<file>.metadata` (PEP 658,
 //!   [`parse_core_metadata`]).
 //!
+//! Python's rules are here too (decision 59): names ([`normalize_name`]),
+//! versions ([`Version`]) and their specifiers ([`Specifiers`]),
+//! requirements ([`Requirement`]) with their markers ([`Marker`]), and
+//! wheel file names ([`WheelName`]) with the tags a [`Target`] installs.
+//! They follow the specifications, and where those let tools choose,
+//! `packaging` 26.4, which pip vendors (`docs/refs/pypi.md` §5).
+//!
 //! An upstream page may carry keys this crate does not read: they are
 //! skipped, whatever they hold, as PEP 691 asks of clients. A key it does
 //! read must be there when the specification requires it, once, and of
@@ -23,19 +30,31 @@
 //! bounding what is read, are the caller's part.
 
 mod html;
+mod marker;
 mod metadata;
+mod name;
 mod plan;
 mod release;
+mod requirement;
 mod simple;
+mod specifier;
+mod tags;
+mod version;
 
 pub use html::parse_simple_html;
+pub use marker::{Environment, Marker};
 pub use metadata::{CoreMetadata, parse_core_metadata};
+pub use name::{is_valid_name, normalize_name};
 pub use plan::{PlanFile, PyPiPlan, plan_snapshot, release_url, simple_url};
 pub use release::{ReleaseFile, ReleasePage, parse_release_json};
+pub use requirement::{Requirement, VersionOrUrl};
 pub use simple::{
     MetadataFile, ProjectStatus, RootPage, RootProject, SimpleFile, SimplePage, Yanked,
     parse_root_json, parse_simple_json,
 };
+pub use specifier::{Operator, Specifier, Specifiers};
+pub use tags::{Arch, Libc, Platform, Tag, Target, WheelName};
+pub use version::{LocalPart, PreRelease, Version};
 
 use std::fmt;
 
@@ -78,6 +97,16 @@ pub enum Error {
         /// What is wrong with it.
         what: &'static str,
     },
+    /// A name, version, specifier, requirement, marker or wheel file name
+    /// that does not follow its specification.
+    Syntax {
+        /// What it was read as, e.g. `version`.
+        kind: &'static str,
+        /// The text, as given.
+        text: String,
+        /// What is wrong with it.
+        what: &'static str,
+    },
     /// A line of core metadata is not a header.
     Metadata {
         /// The line, counted from 1.
@@ -92,6 +121,15 @@ impl Error {
     fn missing(field: impl Into<String>) -> Self {
         Error::MissingField {
             field: field.into(),
+        }
+    }
+
+    /// Text that does not follow its specification.
+    fn syntax(kind: &'static str, text: &str, what: &'static str) -> Self {
+        Error::Syntax {
+            kind,
+            text: text.to_string(),
+            what,
         }
     }
 
@@ -112,6 +150,11 @@ impl fmt::Display for Error {
             Error::Field { field, what } => write!(f, "{field:?}: {what}"),
             Error::Html { at, what } => write!(f, "HTML at byte {at}: {what}"),
             Error::Metadata { line, what } => write!(f, "metadata line {line}: {what}"),
+            Error::Syntax { kind, text, what } => {
+                // A requirement may be long: say where, not all of it.
+                let shown: String = text.chars().take(200).collect();
+                write!(f, "{kind} {shown:?}: {what}")
+            }
         }
     }
 }

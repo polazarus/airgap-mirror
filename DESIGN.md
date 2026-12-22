@@ -415,7 +415,7 @@ Limit: if two pinned roots genuinely conflict (pip allows one version per packag
 
 **PyPI**
 
-- Environment markers are evaluated against a configured **target matrix** (Python versions × platforms), taking the union over targets.
+- Environment markers are evaluated against a configured **target matrix** (Python versions × platforms), taking the union over targets. A field a target leaves open (the patch version) holds whichever way it is compared, so the union never misses a requirement; where the specifications let tools choose, `agm` chooses as `packaging` 26.4 does, which pip vendors (H3, `docs/refs/pypi.md` §5).
 - Extras: all, except those on a deny-list (for example `all`, `dev`, `test`, `docs`).
 - Wheels: only those whose tags match a target; the sdist is always included as a fallback.
 - sdists: their `build-system.requires` are also included (setuptools, hatchling, …).
@@ -745,7 +745,7 @@ Layered CI budgets (normal CI offline/loopback only with committed small fixture
 | bundle and upstream signatures | `pgp` (rPGP) with `default-features = false, features = ["pqc"]`; upstream RSA and EdDSA need no other feature (check C4) | OpenPGP v6, ML-DSA-65+Ed25519 (§4). About 157 crates in total, no C. Chosen over `sequoia-openpgp` (about 172 crates), whose pure-Rust backend Sequoia itself still calls "not production ready" |
 | formats | `serde` and `serde_json` for CJSON (§1 of the protocol, decision 43): documents are serde types, written through `agm_core::cjson::Formatter` and read with derived strict types | the formatter is `agm-core`'s own, so no document is ever written in a non-canonical form: it refuses floats, negative integers and integers from 2^53, writes no whitespace and escapes as JCS; the field order is the type's, which is the format's |
 | version requirements | `semver` (no dependencies) | the Cargo rules of §6; other ecosystems plug in through the planner's `Ecosystem` trait |
-| Python's rules | `agm`'s own code, with `regex` and `url` allowed (decision 59) | PEP 440 versions and specifiers, PEP 508 requirements and markers, wheel tags; `toml` (already here) reads `uv.lock`, `pylock.toml` and `pyproject.toml` |
+| Python's rules | `agm`'s own code, with `regex` and `url` allowed (decision 59); H3 needed neither | PEP 440 versions and specifiers, PEP 508 requirements and markers, wheel tags; `toml` (already here) reads `uv.lock`, `pylock.toml` and `pyproject.toml` |
 | decompression | `flate2` (miniz_oxide backend); `lzma-rust2` with `default-features = false, features = ["std", "xz"]`, decoding only (the owner's choice, 2026-12-14; its one dependency is `sha2` 0.11, beside the tree's 0.10, with `digest` 0.11 and its four small helpers, all pure Rust; `cargo deny` passes) | Debian ships `.gz` indexes; rustup `.tar.xz` and Python archives are stored as-is, never unpacked; xz because Debian's security suite lists `Packages` only as `.xz` (`docs/refs/apt.md` §1.2). bz2 is never decoded: only Debian's translations use it, and they are carried, not read |
 | transport archives | `zip` with only pure-Rust deflate (about 20 crates); `tar` for reading and writing (about 5); `infer` for magic-byte detection | ZIP is the default; entries are stored or deflated at level 1, decided per entry; the list of already-compressed types stays ours |
 | CLI | `clap` (derive) + `clap_complete` | `--help` everywhere, and shell completions (bash, zsh, fish, PowerShell) from `agm completions <shell>` |

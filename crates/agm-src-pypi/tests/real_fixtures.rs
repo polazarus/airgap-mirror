@@ -3,8 +3,9 @@
 
 use agm_core::store::Hash;
 use agm_src_pypi::{
-    MetadataFile, Yanked, parse_core_metadata, parse_release_json, parse_root_json,
-    parse_simple_html, parse_simple_json, plan_snapshot,
+    Environment, MetadataFile, Requirement, Specifiers, Version, WheelName, Yanked,
+    parse_core_metadata, parse_release_json, parse_root_json, parse_simple_html, parse_simple_json,
+    plan_snapshot,
 };
 
 /// A fixture's text.
@@ -153,4 +154,60 @@ fn a_plan_of_a_real_page_carries_every_file_and_metadata_file() {
             .iter()
             .any(|file| file.path == "pypi.org/pypi/idna/3.10/json")
     );
+}
+
+/// Python's rules on what the pages and metadata publish: every version,
+/// wheel name, `Requires-Python` and requirement.
+#[test]
+fn published_versions_names_and_requirements_parse() {
+    for page in ["simple-idna.json", "simple-six.json", "simple-pluggy.json"] {
+        let page = parse_simple_json(&fixture(page)).unwrap();
+        for version in &page.versions {
+            version.parse::<Version>().unwrap();
+        }
+        for file in &page.files {
+            if let Some(python) = &file.requires_python {
+                python.parse::<Specifiers>().unwrap();
+            }
+            if std::path::Path::new(&file.filename)
+                .extension()
+                .is_some_and(|extension| extension == "whl")
+            {
+                let wheel: WheelName = file.filename.parse().unwrap();
+                assert!(
+                    page.versions
+                        .iter()
+                        .any(|version| version.parse::<Version>().unwrap() == wheel.version)
+                );
+            }
+        }
+    }
+    let metadata = parse_core_metadata(&fixture("idna-3.10-py3-none-any.whl.metadata")).unwrap();
+    let release = parse_release_json(&fixture("idna-3.10.json")).unwrap();
+    // The JSON API writes them anew: `ruff>=0.6.2; extra == "all"` for the
+    // metadata's `ruff >= 0.6.2 ; extra == "all"`. Parsed, they are equal.
+    let parsed = |lines: &[String]| -> Vec<Requirement> {
+        lines.iter().map(|line| line.parse().unwrap()).collect()
+    };
+    assert_ne!(metadata.requires_dist, release.requires_dist);
+    assert_eq!(
+        parsed(&metadata.requires_dist),
+        parsed(&release.requires_dist)
+    );
+    let mut environment = Environment::default();
+    for line in &metadata.requires_dist {
+        let requirement: Requirement = line.parse().unwrap();
+        // Each is for the extra `all` only.
+        assert!(!requirement.applies(&environment), "{line}");
+    }
+    environment.extras.insert("all".to_string());
+    for line in &metadata.requires_dist {
+        assert!(
+            line.parse::<Requirement>().unwrap().applies(&environment),
+            "{line}"
+        );
+    }
+    let python: Specifiers = metadata.requires_python.unwrap().parse().unwrap();
+    assert!(python.contains(&"3.6".parse().unwrap(), None));
+    assert!(!python.contains(&"3.5.9".parse().unwrap(), None));
 }
