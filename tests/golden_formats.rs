@@ -756,3 +756,46 @@ fn agm_refs_protocol_3_4_text() {
         "a ref list must round-trip through its text"
     );
 }
+
+/// Protocol §3.3, `pypi`: what a snapshot's leaves are and how each
+/// travels. Under `pypi.org` every leaf is structural (the simple pages,
+/// a version's JSON API page, `.agm-names`) and filtered but `.agm-names`;
+/// under `files.pythonhosted.org` the distribution files and their
+/// `.metadata` files are payload, served raw.
+#[test]
+fn pypi_leaves_protocol_3_3_structural_payload_and_filtered() {
+    let cases: [(&str, &[&str], bool, bool); 5] = [
+        ("pypi.org", &["simple", "six", "."], true, true),
+        ("pypi.org", &["pypi", "six", "1.17.0", "json"], true, true),
+        ("pypi.org", &[".agm-names"], true, false),
+        (
+            "files.pythonhosted.org",
+            &["packages", "b7", "ce", "six-1.17.0-py2.py3-none-any.whl"],
+            false,
+            false,
+        ),
+        (
+            "files.pythonhosted.org",
+            &[
+                "packages",
+                "b7",
+                "ce",
+                "six-1.17.0-py2.py3-none-any.whl.metadata",
+            ],
+            false,
+            false,
+        ),
+    ];
+    for (host, names, structural, filtered) in cases {
+        assert_eq!(
+            Kind::Pypi.is_structural(host, names),
+            structural,
+            "{host}/{names:?}: structural differs from protocol §3.3"
+        );
+        assert_eq!(
+            Kind::Pypi.is_filtered(host, names),
+            filtered,
+            "{host}/{names:?}: filtered differs from protocol §3.3"
+        );
+    }
+}

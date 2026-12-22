@@ -8,8 +8,9 @@
 //! builds from what upstream serves now, and the damage is reported.
 //!
 //! Blobs named by a fetch index can be re-fetched for the kinds whose plans
-//! use that index. Rustup instead repairs only from its authoritative
-//! selection's exact URL, hash, and size, never from a newer index generation.
+//! use that index. Rustup and `pypi` instead repair only from their
+//! authoritative selection's exact URL, hash, and size, never from a newer
+//! index generation.
 //! A Git LFS object is asked for again through its repo's batch API.
 //! The bare git repositories are checked too, pack by pack and for every
 //! object the histories and selections need, and reported.
@@ -50,7 +51,7 @@ struct AuthoritativeFile {
     size: u64,
 }
 
-/// Read every authoritative rustup leaf and online input before scanning or
+/// Read every authoritative rustup and `pypi` leaf and online input before scanning or
 /// repairing. An unreadable selection is an error, not permission to use a
 /// newer fetch index as a substitute generation.
 fn authoritative_files(online: &Online) -> Result<Vec<AuthoritativeFile>, Error> {
@@ -62,6 +63,30 @@ fn authoritative_files(online: &Online) -> Result<Vec<AuthoritativeFile>, Error>
         .filter_map(crate::config::Repository::rustup)
     {
         if let Some(selection) = crate::rustup::read_selection(online, repository)? {
+            files.extend(selection.leaves().iter().map(|leaf| AuthoritativeFile {
+                url: leaf.url.clone(),
+                hash: leaf.sha256,
+                size: leaf.size,
+            }));
+            files.extend(
+                selection
+                    .online_inputs()
+                    .iter()
+                    .map(|input| AuthoritativeFile {
+                        url: input.url.clone(),
+                        hash: input.sha256,
+                        size: input.size,
+                    }),
+            );
+        }
+    }
+    for repository in online
+        .config
+        .repositories
+        .values()
+        .filter_map(crate::config::Repository::pypi)
+    {
+        if let Some(selection) = crate::pypi::read_selection(online, repository)? {
             files.extend(selection.leaves().iter().map(|leaf| AuthoritativeFile {
                 url: leaf.url.clone(),
                 hash: leaf.sha256,

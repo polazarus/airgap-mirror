@@ -28,7 +28,9 @@ use std::fs;
 use std::io::Read as _;
 use std::path::Path;
 
+use agm_core::build::SnapshotFile;
 use agm_core::cjson;
+use agm_core::root::Kind;
 use agm_core::store::Hash;
 use agm_src_http::{FetchIndex, IndexEntry};
 use agm_src_pypi::{
@@ -37,7 +39,7 @@ use agm_src_pypi::{
 };
 use agm_src_pypi::{
     Inputs, MetadataFile, SimpleFile, SimplePage, Target, Wanted, WantedFiles, file_version, fits,
-    is_sdist, is_wheel, normalize_name, parse_hashed_requirements, parse_pylock,
+    is_sdist, is_wheel, names_bytes, normalize_name, parse_hashed_requirements, parse_pylock,
     parse_release_json, parse_root_json, parse_simple_json, parse_uv_lock, release_url,
 };
 use serde::{Deserialize, Serialize};
@@ -46,7 +48,7 @@ use crate::config::PypiRepository;
 use crate::dir::Online;
 use crate::error::Error;
 use crate::kind::{Local, Missing, UpstreamSync};
-use crate::release::Built;
+use crate::release::{Built, Planned};
 use crate::rustup::{OnlineInput, SelectedLeaf};
 use crate::sync::{Fetch, SyncReport, UrlJob};
 
@@ -70,6 +72,8 @@ const MAX_METADATA: u64 = 16 * 1024 * 1024;
 const MAX_INPUT: u64 = 64 * 1024 * 1024;
 const MAX_SELECTION: u64 = 64 * 1024 * 1024;
 const MAX_LEAVES: usize = 1_000_000;
+/// The path of the public name list (protocol §3.3).
+const NAMES_PATH: &str = "pypi.org/.agm-names";
 /// The most rounds of pages and metadata a closure takes.
 const MAX_ROUNDS: usize = 1000;
 
@@ -391,12 +395,86 @@ impl UpstreamSync for Adapter<'_> {
         report.failed.extend(self.failed);
     }
 
-    fn plan(&self, _: &Online, _: &str) -> Result<Built, Error> {
-        Ok(Built::Skip(format!(
-            "{}: synced only: pypi snapshots are planned from H6",
-            self.repository.id
-        )))
+    fn plan(&self, online: &Online, view: &str) -> Result<Built, Error> {
+        plan_selection(online, self.repository, view)
     }
+}
+
+/// The snapshot of the selection (H6, protocol §3.3): every leaf it
+/// names, as the store holds it, and `pypi.org/.agm-names`, the name of
+/// every project of the root it names.
+fn plan_selection(
+    online: &Online,
+    repository: &PypiRepository,
+    view: &str,
+) -> Result<Built, Error> {
+    if view != repository.id {
+        return Err(Error::Config(format!("{view}: not the pypi repository")));
+    }
+    let Some(selection) = read_selection(online, repository)? else {
+        return Ok(Built::Skip(format!(
+            "{view}: nothing synced yet; run `agm sync`"
+        )));
+    };
+    let mut files = Vec::with_capacity(selection.leaves.len() + 1);
+    for leaf in &selection.leaves {
+        let size = online.store.size(&leaf.sha256)?;
+        if size != Some(leaf.size) {
+            return Err(Error::plan(
+                view,
+                format!("{} is missing or damaged; run `agm sync`", leaf.path),
+            ));
+        }
+        files.push(SnapshotFile {
+            path: leaf.path.clone(),
+            hash: leaf.sha256,
+            size: leaf.size,
+        });
+    }
+    files.push(names_leaf(online, view, &selection)?);
+    Ok(Built::Go(Planned {
+        files,
+        upstream_point: selection.upstream_point.clone(),
+        note: format!(
+            " ({} projects, {} leaves)",
+            selection.projects.len(),
+            selection.leaves.len()
+        ),
+        kind: Kind::Pypi,
+        view: None,
+        instead: None,
+        recorded: None,
+    }))
+}
+
+/// `pypi.org/.agm-names` (protocol §3.3): every project of the root the
+/// selection read, by its normalized name, sorted by bytes; written to
+/// the store.
+fn names_leaf(online: &Online, view: &str, selection: &Selection) -> Result<SnapshotFile, Error> {
+    let [root] = selection.online_inputs.as_slice() else {
+        return Err(Error::plan(view, "the selection names no root"));
+    };
+    let bytes = online
+        .store
+        .get(&root.sha256)?
+        .ok_or_else(|| Error::plan(view, "the root is not in the store; run `agm sync`"))?;
+    let text = String::from_utf8(bytes).map_err(|_| Error::plan(view, "the root is not UTF-8"))?;
+    let root =
+        parse_root_json(&text).map_err(|error| Error::plan(view, format!("the root: {error}")))?;
+    drop(text);
+    let names: Vec<String> = root
+        .projects
+        .iter()
+        .filter_map(|project| normalize_name(&project.name).ok())
+        .collect();
+    let bytes = names_bytes(names);
+    let hash = Hash::of(&bytes);
+    online.store.insert(&hash, &bytes)?;
+    Ok(SnapshotFile {
+        path: NAMES_PATH.to_string(),
+        hash,
+        size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+    })
 }
 
 // ---------------------------------------------------------------------------

@@ -59,6 +59,7 @@ Each logged against `pypi.org` and against a loopback index that answers `404` (
 - **Metadata files** of every wheel travel with it: small, and what pip and uv read first. An sdist has none.
 - **The JSON API** is needed by Poetry, per version only. The project page lists every release, so it would need filtering too; no measured client reads it.
 - **File paths** are kept as each page publishes them (BLAKE2b-256 in the path).
+- **The snapshot** (H6, protocol §3.3) is the selection's leaves, each at its URL's path without the query (a simple page is the `.` entry of `pypi.org/simple/<p>/`), and `pypi.org/.agm-names`, the PEP 503 names of the root the sync read, sorted by bytes. Pages under `pypi.org` are structural; the files and `.metadata` files under `files.pythonhosted.org` are payload. Different wheels of one version often share their `.metadata` bytes (markupsafe 3.0.3's for macOS and Linux do), and so one blob.
 - **Incremental sync:** one root page (10.6 MB compressed, 47.9 MB as `agm` asks for it, uncompressed) gives every project's serial; only the pages of changed projects are fetched again (H4: a project's page and JSON API pages are not asked while its serial is the one recorded).
 - **Exact inputs:** `uv.lock`, `pylock.toml` and pip's `--require-hashes` requirements name files and their SHA-256s, as `Cargo.lock` does (decision 30). How `agm` reads them (H4, `agm-src-pypi/src/lock.rs`):
   - **`uv.lock`** (`version = 1`, `revision` 5 from uv 0.13.9): from the packages whose `source` is not a registry (the workspace) through `dependencies`, `optional-dependencies` and `dev-dependencies`, each followed when its `marker` holds for a target; a dependency names its package by `name`, and by `version` and `source` when there are several. A package from a registry other than `https://pypi.org/simple`, git, a URL or a path is a note. Its `sdist` and `wheels` give `url`, `hash` (`sha256:<hex>`) and `size`.
@@ -97,6 +98,7 @@ The study's questions are decided (DESIGN §12, decisions 59–62).
 
 ## 9. Verification log
 
+- 2026-12-22, L1 (H6): the H4 fixture planned, exported and imported, whole and without its payload, and a lost wheel fetched again by `verify --online` (`tests/e2e/pypi.rs`).
 - 2026-12-22, L1 (H5): the closure of two pins recorded with `packaging` 26.4 and `uv pip compile` (§6); `agm` selects the same.
 - 2026-12-22, L1 (H4): `?format=` and the root measured (§2); `uv sync --frozen` logged (§3); the fixtures of §6 recorded.
 - 2026-12-22, against `packaging` 26.4 (H3): every case of §6 agrees, but the three refusals of §5 made on purpose.

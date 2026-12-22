@@ -1,14 +1,40 @@
-//! H4: a `pypi` repository synced from a real `uv.lock` against a loopback
-//! `PyPI` serving real pages and files
-//! (`crates/agm-src-pypi/tests/fixtures/h4-lock-2026-12-22/README.md`).
+//! H4–H6: a `pypi` repository synced from a real `uv.lock` against a
+//! loopback `PyPI` serving real pages and files
+//! (`crates/agm-src-pypi/tests/fixtures/h4-lock-2026-12-22/README.md`),
+//! its pins closed, and its snapshot exchanged.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use agm_core::root::{Kind, Root};
+use agm_core::store::Hash;
+use agm_import::ImportStore;
 use agm_online::dir::Online;
+use agm_online::release::{ExportKind, export, plan};
 
-use super::{CONFIG_FILE, SYNC_TIME, Upstream, sync};
+use super::serving::overlay_files;
+use super::{CONFIG_FILE, SYNC_TIME, Upstream, copy_dir, get_host, import, sync};
+
+/// The configuration of the lockfile tests: this machine, where `uv sync
+/// --frozen` ran, and an Apple Silicon Mac.
+const LOCK_CONFIG: &str = "[repository.pypi]\nkind = \"pypi\"\n\
+    targets = [{ python = [\"3.13\"], platform = [\"manylinux_2_41_x86_64\"] },\n\
+               { python = [\"3.12\"], platform = [\"macosx_14_0_arm64\"] }]\n\
+    requirements = [\"inputs/*.lock\"]\n";
+
+/// An online directory with the fixture's `uv.lock` and [`LOCK_CONFIG`].
+fn lock_online(dir: &Path) -> PathBuf {
+    let online_dir = dir.join("online");
+    fs::create_dir_all(online_dir.join("inputs")).unwrap();
+    fs::copy(
+        fixture_dir().join("uv.lock"),
+        online_dir.join("inputs/uv.lock"),
+    )
+    .unwrap();
+    fs::write(online_dir.join(CONFIG_FILE), LOCK_CONFIG).unwrap();
+    online_dir
+}
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -52,22 +78,7 @@ fn edit(files: &mut [(String, Vec<u8>)], path: &str, from: &str, to: &str) {
 #[test]
 fn a_pypi_sync_fetches_what_a_lockfile_needs_then_only_changed_pages() {
     let dir = agm_testutil::TestDir::new("e2e-pypi");
-    let online_dir = dir.join("online");
-    fs::create_dir_all(online_dir.join("inputs")).unwrap();
-    fs::copy(
-        fixture_dir().join("uv.lock"),
-        online_dir.join("inputs/uv.lock"),
-    )
-    .unwrap();
-    // This machine, where `uv sync --frozen` ran, and an Apple Silicon Mac.
-    fs::write(
-        online_dir.join(CONFIG_FILE),
-        "[repository.pypi]\nkind = \"pypi\"\n\
-         targets = [{ python = [\"3.13\"], platform = [\"manylinux_2_41_x86_64\"] },\n\
-                    { python = [\"3.12\"], platform = [\"macosx_14_0_arm64\"] }]\n\
-         requirements = [\"inputs/*.lock\"]\n",
-    )
-    .unwrap();
+    let online_dir = lock_online(&dir);
     let mut files = pypi_upstream();
     let upstream = Upstream::start_paths(&dir, 1, &files);
     let online = Online::open(&online_dir).unwrap();
@@ -95,10 +106,6 @@ fn a_pypi_sync_fetches_what_a_lockfile_needs_then_only_changed_pages() {
             "{url}"
         );
     }
-    // Planning waits for H6.
-    let lines = agm_online::release::plan(&online, "2026-12-08T00:00:00Z").unwrap();
-    assert!(lines[0].contains("synced only"), "{lines:?}");
-
     // Nothing changed: the root is asked and is the same, no page is asked,
     // and the files are in the store by their hashes.
     let report = sync(&online, time, &upstream.fetcher()).unwrap();
@@ -178,4 +185,133 @@ fn a_pypi_sync_closes_its_pins_into_the_same_files() {
     let report = sync(&online, time, &upstream.fetcher()).unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert_eq!((report.fetched, report.unchanged), (0, 1), "{report:?}");
+}
+
+/// A site subscribed to the `pypi` repository.
+fn pypi_site(dir: &Path, name: &str) -> PathBuf {
+    let site = dir.join(name);
+    agm_site::site::init(&site, name).unwrap();
+    agm_site::testing::trust(&site);
+    ImportStore::open(&site)
+        .unwrap()
+        .set_structural_missing("pypi", &[])
+        .unwrap();
+    site
+}
+
+#[test]
+fn a_pypi_snapshot_crosses_whole_and_with_a_hole() {
+    // H6: the snapshot is the selection's leaves and the name list; pages
+    // are structural, files and `.metadata` files payload.
+    let dir = agm_testutil::TestDir::new("e2e-pypi-exchange");
+    let online_dir = lock_online(&dir);
+    let files = pypi_upstream();
+    let upstream = Upstream::start_paths(&dir, 1, &files);
+    let online = Online::open(&online_dir).unwrap();
+    let report = sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let lines = plan(&online, SYNC_TIME).unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("pypi: #1 "), "{lines:?}");
+    let root = online
+        .store
+        .snapshots("pypi")
+        .unwrap()
+        .unwrap()
+        .latest()
+        .unwrap()
+        .root;
+    let bytes = online.store.get(&root).unwrap().unwrap();
+    let document = Root::from_cjson(std::str::from_utf8(&bytes).unwrap()).unwrap();
+    assert_eq!(document.kind, Kind::Pypi);
+    let contents = overlay_files(&online.store, document.tree);
+
+    // Every leaf of the selection at its path, with the upstream's bytes,
+    // and the name list; the root is an online input only.
+    let upstream_files: BTreeMap<&str, &[u8]> = files
+        .iter()
+        .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+        .collect();
+    let mut paths = BTreeSet::new();
+    for (path, bytes) in &contents {
+        let served = path.strip_suffix('.').unwrap_or(path);
+        paths.insert(served.to_string());
+        if served != "pypi.org/.agm-names" {
+            assert_eq!(upstream_files[served], bytes.as_slice(), "{path}");
+        }
+    }
+    let mut expected = leaf_paths(&online);
+    expected.insert("pypi.org/.agm-names".to_string());
+    assert_eq!(paths, expected);
+    let names = String::from_utf8(contents["pypi.org/.agm-names"].clone()).unwrap();
+    let names: Vec<&str> = names.lines().collect();
+    assert!(names.is_sorted() && names.contains(&"markupsafe") && names.contains(&"six"));
+    // Normalized (PEP 503): lower case, runs of `-_.` one `-`.
+    assert!(names.iter().all(|name| {
+        name.bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            && !name.contains("--")
+    }));
+
+    let built = export(&online, &ExportKind::Seed, &dir.join("seed"), SYNC_TIME, 0).unwrap();
+    assert_eq!(built.len(), 1);
+    let declared = agm_export::declared_structural(&online.store, root).unwrap();
+    let mut payload = BTreeSet::new();
+    for (path, bytes) in &contents {
+        let structural = path.starts_with("pypi.org/");
+        assert_eq!(declared.contains(&Hash::of(bytes)), structural, "{path}");
+        if !structural {
+            payload.insert(Hash::of(bytes));
+        }
+    }
+    // Five files and three `.metadata` files, two of which are the same
+    // bytes: markupsafe's wheels for both targets.
+    assert_eq!(payload.len(), 7);
+    agm_site::testing::sign(&built[0].path);
+
+    let wheel = contents
+        .keys()
+        .find(|path| path.contains("/six-1.17.0-py2.py3-none-any.whl"))
+        .unwrap()
+        .clone();
+    let (host, name) = wheel.split_once('/').unwrap();
+    let whole = pypi_site(&dir, "whole");
+    import(&built[0].path, &whole);
+    let state = ImportStore::open(&whole)
+        .unwrap()
+        .state("pypi")
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.live, Some(root));
+    assert!(state.missing.is_empty(), "{:?}", state.missing);
+    assert_eq!(get_host(&whole, host, name).unwrap(), contents[&wheel]);
+
+    // Without its payload the snapshot still goes live, every file a hole.
+    let stripped = dir
+        .join("stripped")
+        .join(built[0].path.file_name().unwrap());
+    copy_dir(&built[0].path, &stripped);
+    fs::remove_dir_all(stripped.join("payload")).unwrap();
+    let holed = pypi_site(&dir, "holed");
+    import(&stripped, &holed);
+    let state = ImportStore::open(&holed)
+        .unwrap()
+        .state("pypi")
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.live, Some(root));
+    assert_eq!(
+        state.missing.iter().copied().collect::<BTreeSet<_>>(),
+        payload
+    );
+    let error = get_host(&holed, host, name).unwrap_err();
+    assert!(error.to_string().contains("410"), "{error}");
+
+    // `verify --online` fetches a lost file again from the selection.
+    let lost = Hash::of(&contents[&wheel]);
+    online.store.remove(&lost).unwrap();
+    let scrub = agm_online::verify::verify(&online, &upstream.fetcher()).unwrap();
+    assert!(scrub.ok(), "{:?}", scrub.problems);
+    assert_eq!(scrub.repaired, [lost]);
+    assert!(online.store.contains(&lost).unwrap());
 }

@@ -75,8 +75,10 @@ impl Kind {
     /// for `apt`, every leaf below a `dists` segment (`InRelease`, `Release`,
     /// `Release.gpg`, the indexes and their `by-hash` names), except below a
     /// `pool` segment under it, where Docker keeps its `.deb` files
-    /// (`docs/refs/apt.md` §6). The other kinds declare theirs with their
-    /// phase.
+    /// (`docs/refs/apt.md` §6); for `pypi`, every leaf under [`PYPI_HOST`]:
+    /// the simple pages and the JSON API pages, while the distribution
+    /// files and their `.metadata` files are payload. The other kinds
+    /// declare theirs with their phase.
     #[must_use]
     pub fn is_structural<S: AsRef<str>>(self, host: &str, names: &[S]) -> bool {
         if is_hidden(host) || names.iter().any(|name| is_hidden(name.as_ref())) {
@@ -92,6 +94,7 @@ impl Kind {
                 let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
                 host == "static.rust-lang.org" && rustup_structural_path(&names)
             }
+            Kind::Pypi => host == PYPI_HOST,
             _ => false,
         }
     }
@@ -359,6 +362,27 @@ mod tests {
             "linux", "debian", "dists", "trixie", "pool", "stable", "d.deb"
         ]));
         assert!(!Kind::Http.is_structural("deb.debian.org", &["debian", "dists", "x"]));
+    }
+
+    #[test]
+    fn pypi_pages_are_structural_and_its_files_payload() {
+        for names in [
+            &["simple", "six", "."][..],
+            &["pypi", "six", "1.17.0", "json"][..],
+            &[".agm-names"][..],
+        ] {
+            assert!(Kind::Pypi.is_structural(PYPI_HOST, names), "{names:?}");
+        }
+        let file = ["packages", "b7", "ce", "six-1.17.0-py2.py3-none-any.whl"];
+        assert!(!Kind::Pypi.is_structural("files.pythonhosted.org", &file));
+        let metadata = [
+            "packages",
+            "b7",
+            "ce",
+            "six-1.17.0-py2.py3-none-any.whl.metadata",
+        ];
+        assert!(!Kind::Pypi.is_structural("files.pythonhosted.org", &metadata));
+        assert!(!Kind::Http.is_structural(PYPI_HOST, &["simple", "six", "."]));
     }
 
     #[test]

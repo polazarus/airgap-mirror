@@ -5,7 +5,6 @@ use agm_core::store::Hash;
 use agm_src_pypi::{
     Environment, MetadataFile, Requirement, Specifiers, Version, WheelName, Yanked,
     parse_core_metadata, parse_release_json, parse_root_json, parse_simple_html, parse_simple_json,
-    plan_snapshot,
 };
 
 /// A fixture's text.
@@ -138,22 +137,6 @@ fn the_root_lists_names_as_spelled_with_serials() {
             .all(|project| project.last_serial.is_some())
     );
     assert!(root.last_serial > root.projects[0].last_serial);
-}
-
-#[test]
-fn a_plan_of_a_real_page_carries_every_file_and_metadata_file() {
-    let page = parse_simple_json(&fixture("simple-idna.json")).unwrap();
-    let plan = plan_snapshot(
-        &[("idna".to_string(), page)],
-        agm_src_pypi::DEFAULT_BASE_URL,
-    );
-    // The names, a simple page, 44 JSON pages, 79 files, 35 metadata files.
-    assert_eq!(plan.files.len(), 1 + 1 + 44 + 79 + 35);
-    assert!(
-        plan.files
-            .iter()
-            .any(|file| file.path == "pypi.org/pypi/idna/3.10/json")
-    );
 }
 
 /// Python's rules on what the pages and metadata publish: every version,

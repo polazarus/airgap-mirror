@@ -28,8 +28,7 @@
 //! An upstream page may carry keys this crate does not read: they are
 //! skipped, whatever they hold, as PEP 691 asks of clients. A key it does
 //! read must be there when the specification requires it, once, and of
-//! its type. [`plan_snapshot`] turns simple pages into the raw files a
-//! snapshot carries. There is no network code here: fetching, and
+//! its type. [`names_bytes`] writes a snapshot's name list. There is no network code here: fetching, and
 //! bounding what is read, are the caller's part.
 
 mod closure;
@@ -55,7 +54,7 @@ pub use lock::{
 pub use marker::{Environment, Marker};
 pub use metadata::{CoreMetadata, parse_core_metadata};
 pub use name::{is_valid_name, normalize_name};
-pub use plan::{PlanFile, PyPiPlan, plan_snapshot, release_url, simple_url};
+pub use plan::{names_bytes, release_url, simple_url};
 pub use release::{ReleaseFile, ReleasePage, parse_release_json};
 pub use requirement::{Requirement, VersionOrUrl};
 pub use simple::{
