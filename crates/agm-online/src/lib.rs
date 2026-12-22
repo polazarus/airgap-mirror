@@ -26,6 +26,7 @@ mod rustup;
 pub mod statements;
 pub mod sync;
 pub mod upstream;
+mod uv;
 pub mod verify;
 
 pub use agm_fetch::Engine;

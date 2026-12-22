@@ -19,7 +19,8 @@ const BYTES: &[u8] = include_bytes!(
     "../../crates/agm-src-ghrel/tests/fixtures/ripgrep-16.0.0-aarch64-apple-darwin.tar.gz.sha256"
 );
 
-struct Recorded(BTreeMap<String, Vec<u8>>);
+/// A fetcher answering recorded URLs, `404` for any other.
+pub(super) struct Recorded(pub(super) BTreeMap<String, Vec<u8>>);
 
 impl Fetcher for Recorded {
     fn get(

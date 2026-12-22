@@ -22,6 +22,7 @@ agm-src-pypi = { path = "../agm-src-pypi" }
 agm-src-ghrel = { path = "../agm-src-ghrel" }
 agm-src-git = { path = "../agm-src-git" }
 agm-src-rustup = { path = "../agm-src-rustup" }
+agm-src-uv = { path = "../agm-src-uv" }
 # The apt archive keyring (B4).
 agm-sign = { path = "../agm-sign" }
 # The crates.io db dump is a `.tar.gz` (A7, DESIGN §11.1).

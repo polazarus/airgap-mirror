@@ -132,6 +132,7 @@ dependencies = [
  "agm-src-http",
  "agm-src-pypi",
  "agm-src-rustup",
+ "agm-src-uv",
  "agm-testutil",
  "flate2",
  "jiff",

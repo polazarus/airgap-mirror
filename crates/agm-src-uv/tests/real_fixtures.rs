@@ -55,3 +55,27 @@ fn the_release_sums_agree_with_the_list() {
         assert_eq!(sums.get(&file), build.sha256.as_ref(), "{file}");
     }
 }
+
+/// What a repository of `CPython` 3.12 and 3.14t on `x86_64` Linux takes from
+/// uv 0.14.0's list: the baseline glibc builds, not the `x86_64_v2` one,
+/// the musl one or the other platforms', each at its decoded path.
+#[test]
+fn a_repository_takes_the_baseline_builds_of_its_triples() {
+    let builds = parse_download_metadata(&fixture("download-metadata-cut.json")).unwrap();
+    let pythons = ["3.12".parse().unwrap(), "3.14t".parse().unwrap()];
+    let selected =
+        agm_src_uv::select_builds(&builds, &pythons, &["x86_64-unknown-linux-gnu".to_string()]);
+    assert_eq!(selected.notes, Vec::<String>::new());
+    let paths: Vec<String> = selected
+        .builds
+        .iter()
+        .map(|build| agm_src_uv::leaf_path(&build.url).unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+            "github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11+20261215-x86_64-unknown-linux-gnu-freethreaded-install_only_stripped.tar.gz",
+        ]
+    );
+}

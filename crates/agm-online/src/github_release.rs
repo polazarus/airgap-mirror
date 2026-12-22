@@ -54,9 +54,10 @@ struct SelectedRepo {
     releases: Vec<Release>,
 }
 
+/// One GitHub API answer kept with its validators, so a `304` reuses it.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct ApiCache {
+pub(crate) struct ApiCache {
     url: String,
     etag: Option<String>,
     link: Option<String>,
@@ -664,6 +665,32 @@ impl UpstreamSync for Adapter<'_> {
     fn plan(&self, online: &Online, view: &str) -> Result<Built, Error> {
         plan(online, self.repository, view)
     }
+}
+
+/// The releases `assets` selects, their assets cut to its globs, resolved
+/// as a `github-release` view resolves them (decisions 44–47): the same
+/// calls, budget and token, `cache` the answers kept from the last sync
+/// and updated. The `uv` repository's uv releases (H8).
+///
+/// # Errors
+/// As a `github-release` view: a view error when the API refuses or a
+/// selector matches nothing, a local error otherwise.
+pub(crate) async fn resolve_releases(
+    online: &Online,
+    fetch: &Fetch<'_>,
+    now: jiff::Timestamp,
+    view: &str,
+    assets: &GithubAssets,
+    cache: &mut Vec<ApiCache>,
+) -> Result<Vec<Release>, Error> {
+    let api = Api {
+        online,
+        fetch,
+        now,
+        received: Cell::new(0),
+    };
+    let name = format!("{}/{}", assets.repo.owner, assets.repo.name);
+    Box::pin(resolve_repo(&api, cache, view, &name, assets)).await
 }
 
 fn selected_assets(selection: &Selection) -> impl Iterator<Item = &Asset> {

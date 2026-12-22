@@ -58,6 +58,20 @@ impl LfsPolicies {
     }
 }
 
+/// The one `[repository.<id>]` of kind `uv` (H8, DESIGN §9.3): uv's
+/// releases for some triples, and the Python builds each knows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UvRepository {
+    /// The repository id.
+    pub id: String,
+    /// uv's releases, chosen as a `github-release` repository's tags.
+    pub versions: Vec<TagSelector>,
+    /// The Pythons whose builds are mirrored.
+    pub pythons: Vec<agm_src_uv::PythonSpec>,
+    /// The platforms, sorted and unique.
+    pub triples: Vec<String>,
+}
+
 /// The one `[repository.<id>]` of kind `pypi` (H4): exact inputs for a
 /// target matrix (DESIGN §7.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,6 +302,8 @@ pub enum Repository {
     Rustup(RustupRepository),
     /// A `pypi` repository: projects of `PyPI` for a target matrix.
     Pypi(PypiRepository),
+    /// A `uv` repository: uv's releases and the Python builds they know.
+    Uv(UvRepository),
     /// A `git` repository: a group of git repos.
     Git(GitRepository),
 }
@@ -303,6 +319,7 @@ impl Repository {
             Self::GithubRelease(repository) => &repository.id,
             Self::Rustup(repository) => &repository.id,
             Self::Pypi(repository) => &repository.id,
+            Self::Uv(repository) => &repository.id,
             Self::Git(repository) => &repository.id,
         }
     }
@@ -317,6 +334,7 @@ impl Repository {
             | Self::GithubRelease(_)
             | Self::Rustup(_)
             | Self::Pypi(_)
+            | Self::Uv(_)
             | Self::Git(_) => false,
             Self::Cargo(repository) => !repository.full,
             Self::Apt(repository) => repository.mode == AptMode::Subset,
@@ -331,6 +349,7 @@ impl Repository {
             | Self::GithubRelease(_)
             | Self::Rustup(_)
             | Self::Pypi(_)
+            | Self::Uv(_)
             | Self::Git(_) => None,
             Self::Cargo(repository) => Some(&repository.upstream),
             Self::Apt(repository) => Some(&repository.upstream),
@@ -347,6 +366,7 @@ impl Repository {
             | Self::GithubRelease(_)
             | Self::Rustup(_)
             | Self::Pypi(_)
+            | Self::Uv(_)
             | Self::Git(_) => None,
         }
     }
@@ -361,6 +381,7 @@ impl Repository {
             | Self::GithubRelease(_)
             | Self::Rustup(_)
             | Self::Pypi(_)
+            | Self::Uv(_)
             | Self::Git(_) => None,
         }
     }
@@ -377,6 +398,7 @@ impl Repository {
             | Self::GithubRelease(_)
             | Self::Rustup(_)
             | Self::Pypi(_)
+            | Self::Uv(_)
             | Self::Git(_) => None,
         }
     }
@@ -391,6 +413,7 @@ impl Repository {
             | Self::Apt(_)
             | Self::Rustup(_)
             | Self::Pypi(_)
+            | Self::Uv(_)
             | Self::Git(_) => None,
         }
     }
@@ -405,6 +428,7 @@ impl Repository {
             | Self::Apt(_)
             | Self::GithubRelease(_)
             | Self::Pypi(_)
+            | Self::Uv(_)
             | Self::Git(_) => None,
         }
     }
@@ -419,7 +443,23 @@ impl Repository {
             | Self::Apt(_)
             | Self::GithubRelease(_)
             | Self::Rustup(_)
-            | Self::Git(_) => None,
+            | Self::Git(_)
+            | Self::Uv(_) => None,
+        }
+    }
+
+    /// The `uv` repository, when this is one.
+    #[must_use]
+    pub fn uv(&self) -> Option<&UvRepository> {
+        match self {
+            Self::Uv(repository) => Some(repository),
+            Self::Http(_)
+            | Self::Cargo(_)
+            | Self::Apt(_)
+            | Self::GithubRelease(_)
+            | Self::Rustup(_)
+            | Self::Git(_)
+            | Self::Pypi(_) => None,
         }
     }
 
@@ -433,7 +473,8 @@ impl Repository {
             | Self::Apt(_)
             | Self::GithubRelease(_)
             | Self::Rustup(_)
-            | Self::Pypi(_) => None,
+            | Self::Pypi(_)
+            | Self::Uv(_) => None,
         }
     }
 }
@@ -594,6 +635,18 @@ struct PypiFields {
     pins: Vec<String>,
     #[serde(default)]
     extras: Option<PypiExtrasFields>,
+}
+
+/// The fields of a `uv` repository (H8).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UvFields {
+    #[allow(dead_code, reason = "the dispatch has read it")]
+    kind: String,
+    #[serde(default)]
+    versions: Option<TagsInput>,
+    pythons: Vec<String>,
+    triples: Vec<String>,
 }
 
 /// The `extras` of a `pypi` repository.
@@ -1707,6 +1760,62 @@ fn github_release(id: &str, table: toml::Table) -> Result<GithubReleaseRepositor
     })
 }
 
+/// The most Pythons and triples a `uv` repository names.
+const MAX_UV_ITEMS: usize = 64;
+
+/// Parse a `uv` repository (H8).
+fn uv(id: &str, table: toml::Table) -> Result<UvRepository, String> {
+    let fields: UvFields = toml::Value::Table(table)
+        .try_into()
+        .map_err(|error| format!("repository {id}: {error}"))?;
+    let versions = match fields.versions {
+        None => vec![TagSelector::Latest],
+        Some(TagsInput::One(tag)) => vec![tag_selector(id, &tag, None)?],
+        Some(TagsInput::Many(tags)) if tags.is_empty() => {
+            return Err(format!("repository {id}: `versions` is empty"));
+        }
+        Some(TagsInput::Many(tags)) => tags
+            .iter()
+            .map(|tag| tag_selector(id, tag, None))
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    if fields.pythons.is_empty() || fields.triples.is_empty() {
+        return Err(format!(
+            "repository {id}: `pythons` and `triples` name at least one each"
+        ));
+    }
+    if fields.pythons.len() > MAX_UV_ITEMS || fields.triples.len() > MAX_UV_ITEMS {
+        return Err(format!(
+            "repository {id}: at most {MAX_UV_ITEMS} pythons and {MAX_UV_ITEMS} triples"
+        ));
+    }
+    let mut pythons = fields
+        .pythons
+        .iter()
+        .map(|text| {
+            text.parse()
+                .map_err(|error| format!("repository {id}: pythons: {error}"))
+        })
+        .collect::<Result<Vec<agm_src_uv::PythonSpec>, _>>()?;
+    pythons.sort();
+    pythons.dedup();
+    let mut triples = BTreeSet::new();
+    for triple in fields.triples {
+        if !agm_src_uv::is_known_triple(&triple) {
+            return Err(format!(
+                "repository {id}: triples: {triple:?} is not one uv's Python builds are mirrored for"
+            ));
+        }
+        triples.insert(triple);
+    }
+    Ok(UvRepository {
+        id: id.to_string(),
+        versions,
+        pythons,
+        triples: triples.into_iter().collect(),
+    })
+}
+
 /// Parse an `http` repository.
 fn http(id: &str, table: toml::Table) -> Result<HttpRepository, String> {
     let fields: HttpFields = toml::Value::Table(table)
@@ -1807,6 +1916,18 @@ fn single_repositories(repositories: &BTreeMap<String, Repository>) -> Result<()
         return Err(format!(
             "at most one pypi repository is allowed; found {}",
             pypis.join(", ")
+        ));
+    }
+    // One installer at `astral.sh/uv/install.sh`.
+    let uvs: Vec<&str> = repositories
+        .values()
+        .filter_map(Repository::uv)
+        .map(|repository| repository.id.as_str())
+        .collect();
+    if uvs.len() > 1 {
+        return Err(format!(
+            "at most one uv repository is allowed; found {}",
+            uvs.join(", ")
         ));
     }
     Ok(())
@@ -2060,6 +2181,27 @@ fn show_pypi(repository: &PypiRepository) -> String {
     )
 }
 
+/// What `agm config show` prints of a `uv` repository.
+fn show_uv(repository: &UvRepository) -> String {
+    let versions: Vec<String> = repository
+        .versions
+        .iter()
+        .map(|tag| match tag {
+            TagSelector::Latest => "latest".to_string(),
+            TagSelector::LatestN(n) => format!("latest-n:{n}"),
+            TagSelector::Exact(text) | TagSelector::Glob(text) => text.clone(),
+        })
+        .collect();
+    let pythons: Vec<String> = repository.pythons.iter().map(ToString::to_string).collect();
+    format!(
+        "repository {} (uv), versions [{}], pythons [{}], triples [{}]\n",
+        repository.id,
+        versions.join(", "),
+        pythons.join(", "),
+        repository.triples.join(", ")
+    )
+}
+
 /// What `agm config show` prints of a rustup repository.
 fn show_rustup(repository: &RustupRepository) -> String {
     use std::fmt::Write as _;
@@ -2160,7 +2302,6 @@ fn parse_upstream(id: &str, table: toml::Table) -> Result<Upstream, String> {
 fn phase_of(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "cargo" => "phase 2a",
-        "uv" => "phase 3",
         _ => return None,
     })
 }
@@ -2214,6 +2355,7 @@ impl Config {
                 "github-release" => (None, Repository::GithubRelease(github_release(&id, table)?)),
                 "rustup" => (None, Repository::Rustup(rustup(&id, table)?)),
                 "pypi" => (None, Repository::Pypi(pypi(&id, table)?)),
+                "uv" => (None, Repository::Uv(uv(&id, table)?)),
                 "git" => (None, Repository::Git(git(&id, table)?)),
                 _ => {
                     return Err(match phase_of(&kind) {
@@ -2330,6 +2472,7 @@ impl Config {
                     text.push_str(&show_rustup(rustup));
                 }
                 Repository::Pypi(pypi) => text.push_str(&show_pypi(pypi)),
+                Repository::Uv(uv) => text.push_str(&show_uv(uv)),
                 Repository::Git(git) => {
                     let _ = writeln!(
                         text,
@@ -3431,12 +3574,79 @@ base_url  = "https://static.crates.io"
         // The implemented kinds parse now; the kinds after them name their
         // phase. An apt table without its fields names the first missing one.
         let error = Config::parse_text("[repository.c]\nkind = \"uv\"\n").expect_err("uv");
-        assert!(error.contains("phase 3"), "{error}");
+        assert!(error.contains("missing field"), "{error}");
         let error = Config::parse_text("[repository.c]\nkind = \"apt\"\n").expect_err("apt");
         assert!(error.contains("missing field"), "{error}");
         let error =
             Config::parse_text("[repository.c]\nkind = \"ftp\"\n").expect_err("unknown kind");
         assert!(error.contains("unknown kind"), "{error}");
+    }
+
+    #[test]
+    fn a_uv_repository_names_versions_pythons_and_triples() {
+        let config = Config::parse_text(
+            "[repository.uv]\nkind = \"uv\"\nversions = [\"0.13.9\", \"latest-n:2\"]\n\
+             pythons = [\"3.13t\", \"3.12\", \"3.12\"]\n\
+             triples = [\"x86_64-unknown-linux-gnu\", \"aarch64-apple-darwin\"]\n",
+        )
+        .unwrap();
+        let uv = config.repositories["uv"].uv().unwrap();
+        assert_eq!(
+            uv.versions,
+            [
+                TagSelector::Exact("0.13.9".to_string()),
+                TagSelector::LatestN(2)
+            ]
+        );
+        let pythons: Vec<String> = uv.pythons.iter().map(ToString::to_string).collect();
+        assert_eq!(pythons, ["3.12", "3.13t"]);
+        assert_eq!(
+            uv.triples,
+            ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+        );
+        let default = Config::parse_text(
+            "[repository.uv]\nkind = \"uv\"\npythons = [\"3.12\"]\ntriples = [\"x86_64-unknown-linux-gnu\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            default.repositories["uv"].uv().unwrap().versions,
+            [TagSelector::Latest]
+        );
+        let base = "[repository.uv]\nkind = \"uv\"\n";
+        for (rest, error) in [
+            (
+                "pythons = [\"2.7\"]\ntriples = [\"x86_64-unknown-linux-gnu\"]\n",
+                "Python version",
+            ),
+            (
+                "pythons = [\"3.12\"]\ntriples = [\"sparc-sun-solaris\"]\n",
+                "not one uv",
+            ),
+            (
+                "pythons = []\ntriples = [\"x86_64-unknown-linux-gnu\"]\n",
+                "at least one",
+            ),
+            (
+                "pythons = [\"3.12\"]\ntriples = [\"x86_64-unknown-linux-gnu\"]\nversions = []\n",
+                "empty",
+            ),
+            (
+                "pythons = [\"3.12\"]\ntriples = [\"x86_64-unknown-linux-gnu\"]\nflavors = []\n",
+                "unknown field",
+            ),
+        ] {
+            let message = Config::parse_text(&format!("{base}{rest}")).expect_err(rest);
+            assert!(message.contains(error), "{rest}: {message}");
+        }
+        let two = format!(
+            "{base}pythons = [\"3.12\"]\ntriples = [\"x86_64-unknown-linux-gnu\"]\n\
+             [repository.uv2]\nkind = \"uv\"\npythons = [\"3.12\"]\ntriples = [\"x86_64-unknown-linux-gnu\"]\n"
+        );
+        assert!(
+            Config::parse_text(&two)
+                .expect_err("two")
+                .contains("at most one uv")
+        );
     }
 
     const RUSTUP: &str = r#"

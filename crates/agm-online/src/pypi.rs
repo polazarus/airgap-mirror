@@ -1121,7 +1121,7 @@ fn read_input(path: &Path, targets: &[Target]) -> Result<Inputs, String> {
 }
 
 /// A stored body, read within `max_size`, its size and hash checked.
-fn read_blob(
+pub(crate) fn read_blob(
     online: &Online,
     url: &str,
     sha256: Hash,

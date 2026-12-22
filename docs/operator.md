@@ -182,6 +182,21 @@ seed    = "quarterly"
   - **What a sync asks:** the root of `pypi.org/simple/` (48 MB, every project's serial), then the page of each project an input names, the JSON API page of each version, and the files, each wheel's `.metadata` too. A project whose serial has not moved since the last sync is not asked again; a file the store holds by its hash is not asked either. A locked file must be on its project's page with the same hash, or the repository keeps its previous selection.
   - **What a snapshot holds:** `agm plan` takes every leaf of the selection, as the store holds it, and `pypi.org/.agm-names`, the name of every project of the root the sync read. The pages travel with the tree; the files and `.metadata` files are payload, so a scanner that removes one leaves a hole the site answers with `410`.
   - **What a site serves:** at `pypi.org`, each project's page cut to the files the site holds, as JSON or HTML by what the client asks, and the JSON API page of each version; the files at `files.pythonhosted.org`. A file that is a hole is left off its project's page, so pip and uv pick another or report that no version fits; a project the site does not have is a `404`, on the wishlist. pip, uv and Poetry need no index setting: only the site's CA (`PIP_CERT` or `--cert` for pip, `SSL_CERT_FILE` for uv, `REQUESTS_CA_BUNDLE` for Poetry, or the system's trust store) and names that resolve to the site.
+- **A `uv` repository** (phase 4): uv's releases and the Python builds they install, for some triples. At most one per online directory.
+
+  ```toml
+  [repository.uv]
+  kind     = "uv"
+  versions = "latest-n:3"
+  pythons  = ["3.12", "3.13", "3.13t"]
+  triples  = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+  ```
+
+  - **`versions`** chooses uv's releases as a `github-release` repository chooses tags: `"latest"` (the default), `"latest-n:N"`, a tag, a glob, or a list of them, through the same GitHub API calls, budget and `GITHUB_TOKEN`.
+  - **`pythons`**: `3.N` is the newest patch release of that minor version each uv knows; `3.N.P` that release; a `t` asks for the free-threaded build. CPython only.
+  - **`triples`**: `x86_64`, `aarch64` or `i686` Linux with glibc (`-unknown-linux-gnu`), `x86_64` or `aarch64` with musl, `x86_64` or `aarch64` macOS (`-apple-darwin`) and Windows (`-pc-windows-msvc`), `i686` Windows.
+  - **What a sync asks:** each release's assets for the triples, both installers and the release's sums; its list of builds, `download-metadata.json` at the tag on `raw.githubusercontent.com`; and the builds the list names, from python-build-standalone's releases, about 30 MB each. A Python a uv does not know, an older uv and a newer Python, is a note.
+  - **What a site serves:** the same files at `github.com`, at `releases.astral.sh`, where uv and its installer look first, and the installer at `astral.sh/uv/install.sh` and `astral.sh/uv/<version>/install.sh`. `uv python install` and `curl -LsSf https://astral.sh/uv/install.sh | sh` work with no setting: only the site's CA (`SSL_CERT_FILE` for uv, the system's trust store or `CURL_CA_BUNDLE` for curl) and names that resolve to the site. A uv newer than the ones mirrored asks for builds the site may not have: mirror the uv your clients run.
 - **`[sync] fetch_concurrency`** (default 8, 1 to 64) is how many requests `agm sync` sends at once to one host, for indexes and files alike; over all hosts it sends at most 64 at once. Lower it if an upstream or a proxy in between refuses many connections; 1 sends one at a time to each host.
 - **Check the configuration** with `agm config show --online /srv/agm-online`: it reads `agm.toml` alone, and prints each upstream's suites as its `{release}` templates expand, then what each repository keeps of them.
 

@@ -158,6 +158,7 @@ fn adapter<'a>(name: &'a str, views: &[&'a Repository]) -> Box<dyn UpstreamSync 
         Repository::GithubRelease(github) => Box::new(crate::github_release::Adapter::new(github)),
         Repository::Rustup(rustup) => Box::new(crate::rustup::Adapter::new(rustup)),
         Repository::Pypi(pypi) => Box::new(crate::pypi::Adapter::new(pypi)),
+        Repository::Uv(uv) => Box::new(crate::uv::Adapter::new(uv)),
         Repository::Git(git) => Box::new(crate::git::Adapter::new(git)),
     }
 }

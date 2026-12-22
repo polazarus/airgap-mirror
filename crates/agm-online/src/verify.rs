@@ -51,7 +51,7 @@ struct AuthoritativeFile {
     size: u64,
 }
 
-/// Read every authoritative rustup and `pypi` leaf and online input before scanning or
+/// Read every authoritative rustup, `pypi` and `uv` leaf and online input before scanning or
 /// repairing. An unreadable selection is an error, not permission to use a
 /// newer fetch index as a substitute generation.
 fn authoritative_files(online: &Online) -> Result<Vec<AuthoritativeFile>, Error> {
@@ -87,6 +87,30 @@ fn authoritative_files(online: &Online) -> Result<Vec<AuthoritativeFile>, Error>
         .filter_map(crate::config::Repository::pypi)
     {
         if let Some(selection) = crate::pypi::read_selection(online, repository)? {
+            files.extend(selection.leaves().iter().map(|leaf| AuthoritativeFile {
+                url: leaf.url.clone(),
+                hash: leaf.sha256,
+                size: leaf.size,
+            }));
+            files.extend(
+                selection
+                    .online_inputs()
+                    .iter()
+                    .map(|input| AuthoritativeFile {
+                        url: input.url.clone(),
+                        hash: input.sha256,
+                        size: input.size,
+                    }),
+            );
+        }
+    }
+    for repository in online
+        .config
+        .repositories
+        .values()
+        .filter_map(crate::config::Repository::uv)
+    {
+        if let Some(selection) = crate::uv::read_selection(online, repository)? {
             files.extend(selection.leaves().iter().map(|leaf| AuthoritativeFile {
                 url: leaf.url.clone(),
                 hash: leaf.sha256,

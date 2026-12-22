@@ -211,7 +211,7 @@ fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, Error> {
             marked.extend(selection.online_inputs().iter().map(|input| input.sha256));
         }
     }
-    // The pypi selection, on the same rule (H4).
+    // The pypi and uv selections, on the same rule (H4, H8).
     for repository in online
         .config
         .repositories
@@ -219,6 +219,17 @@ fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, Error> {
         .filter_map(crate::config::Repository::pypi)
     {
         if let Some(selection) = crate::pypi::read_selection(online, repository)? {
+            marked.extend(selection.leaves().iter().map(|leaf| leaf.sha256));
+            marked.extend(selection.online_inputs().iter().map(|input| input.sha256));
+        }
+    }
+    for repository in online
+        .config
+        .repositories
+        .values()
+        .filter_map(crate::config::Repository::uv)
+    {
+        if let Some(selection) = crate::uv::read_selection(online, repository)? {
             marked.extend(selection.leaves().iter().map(|leaf| leaf.sha256));
             marked.extend(selection.online_inputs().iter().map(|input| input.sha256));
         }
