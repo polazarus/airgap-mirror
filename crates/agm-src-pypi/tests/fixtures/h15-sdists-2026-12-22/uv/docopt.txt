@@ -1,0 +1,2 @@
+DEBUG Installing build requirement: setuptools==84.2.1
+ + docopt==0.6.2

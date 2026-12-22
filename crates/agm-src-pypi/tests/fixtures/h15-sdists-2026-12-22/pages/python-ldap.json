@@ -1,0 +1,117 @@
+{
+ "files": [
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "python_ldap-3.4.5.tar.gz",
+   "hashes": {
+    "sha256": "b2f6ef1c37fe2c6a5a85212efe71311ee21847766a7d45fcb711f3b270a5f79a"
+   },
+   "provenance": null,
+   "requires-python": ">=3.6",
+   "size": 388482,
+   "upload-time": "2025-10-10T20:00:39.060160Z",
+   "url": "https://files.pythonhosted.org/packages/0c/88/8d2797decc42e1c1cdd926df4f005e938b0643d0d1219c08c2b5ee8ae0c0/python_ldap-3.4.5.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "python_ldap-3.4.7.tar.gz",
+   "hashes": {
+    "sha256": "bacd9fb680d20263d8570ade1cf234d90d281149a8beb4f079dd8f33f7613dc8"
+   },
+   "provenance": null,
+   "requires-python": ">=3.6",
+   "size": 387477,
+   "upload-time": "2026-05-20T13:41:04.358095Z",
+   "url": "https://files.pythonhosted.org/packages/b2/f4/60edeb794bbc9ed0ff2149bbaeec605f3ed331766459d195832ecbd0ba2d/python_ldap-3.4.7.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "python_ldap-3.4.8.tar.gz",
+   "hashes": {
+    "sha256": "18dc7460470c6ff64ed5c04ee21c56dbfee7ab433a53213ba91e407eea44c34c"
+   },
+   "provenance": null,
+   "requires-python": ">=3.6",
+   "size": 387710,
+   "upload-time": "2026-09-16T12:41:20.150137Z",
+   "url": "https://files.pythonhosted.org/packages/1c/45/489fcf46984f916ef165cdc6a2a1f1ca01ab6f486d47169256ebe44bdd62/python_ldap-3.4.8.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 41128896,
+  "api-version": "1.4"
+ },
+ "name": "python-ldap",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "2.3.13",
+  "2.4.0",
+  "2.4.1",
+  "2.4.2",
+  "2.4.3",
+  "2.4.4",
+  "2.4.5",
+  "2.4.6",
+  "2.4.7",
+  "2.4.8",
+  "2.4.9",
+  "2.4.10",
+  "2.4.12",
+  "2.4.13",
+  "2.4.14",
+  "2.4.15",
+  "2.4.16",
+  "2.4.17",
+  "2.4.18",
+  "2.4.19",
+  "2.4.20",
+  "2.4.21",
+  "2.4.22",
+  "2.4.25",
+  "2.4.26",
+  "2.4.27",
+  "2.4.28",
+  "2.4.29",
+  "2.4.30",
+  "2.4.31",
+  "2.4.32",
+  "2.4.33",
+  "2.4.35",
+  "2.4.36",
+  "2.4.37",
+  "2.4.38",
+  "2.4.39",
+  "2.4.40",
+  "2.4.41",
+  "2.4.42",
+  "2.4.43",
+  "2.4.44",
+  "2.4.45",
+  "2.5.1",
+  "2.5.2",
+  "3.0.0b1",
+  "3.0.0b2",
+  "3.0.0b3",
+  "3.0.0b4",
+  "3.0.0",
+  "3.1.0",
+  "3.2.0",
+  "3.3.0",
+  "3.3.1",
+  "3.4.0",
+  "3.4.2",
+  "3.4.3",
+  "3.4.4",
+  "3.4.5",
+  "3.4.7",
+  "3.4.8"
+ ]
+}

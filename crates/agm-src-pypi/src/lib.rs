@@ -42,12 +42,13 @@ mod plan;
 mod popular;
 mod release;
 mod requirement;
+mod sdist;
 mod simple;
 mod specifier;
 mod tags;
 mod version;
 
-pub use closure::{Closed, Closure, ExtrasPolicy, NeededMetadata, Outcome};
+pub use closure::{Closed, Closure, ExtrasPolicy, NeededMetadata, NeededSdist, Outcome};
 pub use derived::{filter_page, filter_release_json, page_html, page_json, root_html, root_json};
 pub use html::parse_simple_html;
 pub use lock::{
@@ -64,6 +65,9 @@ pub use popular::{
 };
 pub use release::{ReleaseFile, ReleasePage, parse_release_json};
 pub use requirement::{Requirement, VersionOrUrl};
+pub use sdist::{
+    DEFAULT_BUILD_REQUIRES, SdistFiles, SdistRead, is_readable_sdist, read_sdist, sdist_files,
+};
 pub use simple::{
     MetadataFile, ProjectStatus, RootPage, RootProject, SimpleFile, SimplePage, Yanked,
     parse_root_json, parse_simple_json,
@@ -133,6 +137,8 @@ pub enum Error {
         /// What is wrong there.
         what: String,
     },
+    /// An sdist that cannot be read.
+    Archive(String),
     /// A line of core metadata is not a header.
     Metadata {
         /// The line, counted from 1.
@@ -159,6 +165,11 @@ impl Error {
         }
     }
 
+    /// An sdist that cannot be read.
+    fn archive(what: String) -> Self {
+        Error::Archive(what)
+    }
+
     /// A field with the wrong type or value.
     fn wrong(field: impl Into<String>, what: &'static str) -> Self {
         Error::Field {
@@ -176,6 +187,7 @@ impl fmt::Display for Error {
             Error::Field { field, what } => write!(f, "{field:?}: {what}"),
             Error::Html { at, what } => write!(f, "HTML at byte {at}: {what}"),
             Error::Toml(error) => write!(f, "TOML: {error}"),
+            Error::Archive(error) => write!(f, "sdist: {error}"),
             Error::Lockfile { path, what } => write!(f, "{path}: {what}"),
             Error::Metadata { line, what } => write!(f, "metadata line {line}: {what}"),
             Error::Syntax { kind, text, what } => {

@@ -69,7 +69,13 @@ fn closure(roots: &[PopularRoot], policy: VersionPolicy) -> Closure {
     for _ in 0..50 {
         match closure.run(&requirements) {
             Outcome::Done(_) => return closure,
-            Outcome::Need { pages, metadata } => {
+            Outcome::Need {
+                pages,
+                metadata,
+                sdists,
+            } => {
+                // Every version here has a wheel each target installs.
+                assert!(sdists.is_empty(), "{sdists:?}");
                 for project in pages {
                     closure.add_page(&project, page(&project));
                 }

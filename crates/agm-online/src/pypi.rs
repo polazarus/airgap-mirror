@@ -34,8 +34,9 @@ use agm_core::root::Kind;
 use agm_core::store::Hash;
 use agm_src_http::{FetchIndex, IndexEntry};
 use agm_src_pypi::{
-    Closed, Closure, CoreMetadata, NeededMetadata, Outcome, PopularRoot, Requirement, Yanked,
-    fitting_files, parse_core_metadata, parse_top_list, plan_popular, root_requirements,
+    Closed, Closure, CoreMetadata, NeededMetadata, NeededSdist, Outcome, PopularRoot, Requirement,
+    SdistRead, Yanked, fitting_files, parse_core_metadata, parse_top_list, plan_popular,
+    read_sdist, root_requirements, sdist_files,
 };
 use agm_src_pypi::{
     Inputs, MetadataFile, SimpleFile, SimplePage, Target, Wanted, WantedFiles, file_version, fits,
@@ -69,6 +70,8 @@ const MAX_ROOT: u64 = 256 * 1024 * 1024;
 const MAX_PAGE: u64 = 64 * 1024 * 1024;
 const MAX_RELEASE: u64 = 16 * 1024 * 1024;
 const MAX_METADATA: u64 = 16 * 1024 * 1024;
+/// The largest sdist read for its declarations (H15).
+const MAX_SDIST: u64 = 1024 * 1024 * 1024;
 const MAX_INPUT: u64 = 64 * 1024 * 1024;
 const MAX_SELECTION: u64 = 64 * 1024 * 1024;
 const MAX_LEAVES: usize = 1_000_000;
@@ -873,7 +876,11 @@ impl<'a> Run<'a> {
             }
             match closure.run(roots) {
                 Outcome::Done(closed) => return Ok((closure, closed)),
-                Outcome::Need { pages, metadata } => {
+                Outcome::Need {
+                    pages,
+                    metadata,
+                    sdists,
+                } => {
                     let mut fetch = BTreeSet::new();
                     for project in pages {
                         if state.serial(&project).is_some() {
@@ -885,6 +892,9 @@ impl<'a> Run<'a> {
                     self.pages(state, &fetch).await?;
                     for (url, metadata) in self.metadata_files(state, metadata).await? {
                         closure.add_metadata(&url, metadata);
+                    }
+                    for (url, read) in self.sdist_reads(state, sdists).await? {
+                        closure.add_sdist(&url, read);
                     }
                 }
             }
@@ -943,6 +953,100 @@ impl<'a> Run<'a> {
             read.push((url, metadata));
         }
         Ok(read)
+    }
+
+    /// What sdists declare (H15), each from the store by its hash or
+    /// fetched, then read as a stream. An sdist is a file the closure
+    /// selects, so the data phase finds it in the store. One that cannot
+    /// be unpacked is a note, not a failure.
+    async fn sdist_reads(
+        &mut self,
+        state: &mut State,
+        needed: BTreeSet<NeededSdist>,
+    ) -> Result<Vec<(String, SdistRead)>, Error> {
+        let mut found = Vec::new();
+        let mut jobs = Vec::new();
+        let mut names = BTreeMap::new();
+        for needed in needed {
+            let expected = needed
+                .sha256
+                .as_deref()
+                .map(Hash::from_hex)
+                .transpose()
+                .map_err(|error| self.fail(error))?;
+            names.insert(needed.url.clone(), needed.filename.clone());
+            if let Some(hash) = expected
+                && let Some(size) = self.online.store.size(&hash)?
+            {
+                found.push((needed.url, hash, size));
+                continue;
+            }
+            jobs.push(UrlJob {
+                previous: state.index.get(&needed.url)?,
+                url: needed.url,
+                expected,
+                expected_size: needed.size,
+                signed: None,
+            });
+        }
+        for entry in self.fetch_all(&mut state.index, jobs, MAX_SDIST).await? {
+            found.push((entry.url, entry.sha256, entry.size));
+        }
+        let mut reads = Vec::with_capacity(found.len());
+        for (url, sha256, size) in found {
+            let filename = names.get(&url).cloned().unwrap_or_default();
+            let read = match self.read_sdist_blob(&url, &filename, sha256, size)? {
+                Ok(files) => read_sdist(&files),
+                Err(error) => SdistRead {
+                    notes: vec![format!("{filename} is not read: {error}")],
+                    ..SdistRead::default()
+                },
+            };
+            reads.push((url, read));
+        }
+        Ok(reads)
+    }
+
+    /// Stream a stored sdist into its files, checking its hash and size
+    /// as it is read: the outer error is the store's, the inner one the
+    /// archive's.
+    fn read_sdist_blob(
+        &self,
+        url: &str,
+        filename: &str,
+        sha256: Hash,
+        size: u64,
+    ) -> Result<Result<agm_src_pypi::SdistFiles, agm_src_pypi::Error>, Error> {
+        struct Hashing<R> {
+            inner: R,
+            hasher: agm_core::store::Hasher,
+        }
+        impl<R: std::io::Read> std::io::Read for Hashing<R> {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                let count = self.inner.read(buffer)?;
+                self.hasher.update(&buffer[..count]);
+                Ok(count)
+            }
+        }
+        if size > MAX_SDIST {
+            return Err(self.fail(format!("{url}: larger than {MAX_SDIST} bytes")));
+        }
+        let blob = self
+            .online
+            .store
+            .open_blob(&sha256)?
+            .ok_or_else(|| Error::state(url, "not in the store"))?;
+        let mut reader = Hashing {
+            inner: blob.take(size.saturating_add(1)),
+            hasher: Hash::hasher(),
+        };
+        let files = sdist_files(filename, &mut reader);
+        std::io::copy(&mut reader, &mut std::io::sink())
+            .map_err(|error| Error::io(format!("reading {url}"), error))?;
+        if reader.hasher.finish() != (sha256, size) {
+            return Err(Error::state(url, "the stored body is not the one recorded"));
+        }
+        Ok(files)
     }
 
     /// The previous leaf of `url`, when its project's serial is

@@ -1,0 +1,3 @@
+DEBUG Installing build requirement: setuptools==84.2.1
+DEBUG Installing build requirements: mypy-extensions==1.2.0, pycodestyle==2.15.0, isort==9.0.2
+ + avro-python3==1.10.2

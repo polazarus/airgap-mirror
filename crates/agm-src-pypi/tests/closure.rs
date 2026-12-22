@@ -44,7 +44,13 @@ fn close(roots: &[Requirement], targets: &[Target], extras: ExtrasPolicy) -> (Cl
     for runs in 1..50 {
         match closure.run(roots) {
             Outcome::Done(closed) => return (closed, runs),
-            Outcome::Need { pages, metadata } => {
+            Outcome::Need {
+                pages,
+                metadata,
+                sdists,
+            } => {
+                // Every version here has a wheel each target installs.
+                assert!(sdists.is_empty(), "{sdists:?}");
                 for project in pages {
                     let path = dir().join("pages").join(format!("{project}.json"));
                     if path.exists() {

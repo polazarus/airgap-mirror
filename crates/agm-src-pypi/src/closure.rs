@@ -10,9 +10,11 @@
 //! version (PEP 592). Pre-releases only as [`Specifiers::filter`] allows.
 //! Its dependencies are the `Requires-Dist` of the `.metadata` of its
 //! first such wheel on the page, or else of any wheel of it; a version
-//! with no wheel metadata is a note, its dependencies not followed (an
-//! sdist's metadata is read later, H15). A package's extras are all it
-//! provides but the denied ones, with those a requirement names.
+//! with no wheel metadata takes them from its sdist, when the sdist states
+//! them statically (H15, [`read_sdist`](crate::read_sdist)). A target that
+//! no wheel of the version fits builds it from its sdist: the sdist's build
+//! requirements are followed for that target too. A package's extras are
+//! all it provides but the denied ones, with those a requirement names.
 //!
 //! Each requirement takes its own newest version: two requirements of one
 //! project may take two versions, where a resolver would take one that
@@ -23,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::metadata::CoreMetadata;
 use crate::name::normalize_name;
 use crate::requirement::{Requirement, VersionOrUrl};
+use crate::sdist::{SdistRead, is_readable_sdist};
 use crate::simple::{MetadataFile, SimpleFile, SimplePage, Yanked};
 use crate::specifier::{Operator, Specifiers};
 use crate::tags::{Target, WheelName};
@@ -60,15 +63,30 @@ pub struct NeededMetadata {
     pub sha256: Option<String>,
 }
 
+/// An sdist the closure needs read.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NeededSdist {
+    /// Its URL.
+    pub url: String,
+    /// Its file name.
+    pub filename: String,
+    /// Its SHA-256, when the page gives it.
+    pub sha256: Option<String>,
+    /// Its size, when the page gives it.
+    pub size: Option<u64>,
+}
+
 /// What a run of the closure gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// It needs these pages (normalized names) and metadata files.
+    /// It needs these pages (normalized names), metadata files and sdists.
     Need {
         /// Projects whose page is missing.
         pages: BTreeSet<String>,
         /// Metadata files missing.
         metadata: BTreeSet<NeededMetadata>,
+        /// Sdists to read.
+        sdists: BTreeSet<NeededSdist>,
     },
     /// It is complete.
     Done(Closed),
@@ -109,8 +127,17 @@ pub struct Closure {
     extras: ExtrasPolicy,
     pages: BTreeMap<String, SimplePage>,
     metadata: BTreeMap<String, CoreMetadata>,
+    sdists: BTreeMap<String, SdistRead>,
     /// Projects known to have no page: a note each.
     absent: BTreeSet<String>,
+}
+
+/// What a run still lacks.
+#[derive(Default)]
+struct Needs {
+    pages: BTreeSet<String>,
+    metadata: BTreeSet<NeededMetadata>,
+    sdists: BTreeSet<NeededSdist>,
 }
 
 /// One target's walk.
@@ -118,6 +145,19 @@ pub struct Closure {
 struct Walk {
     selected: BTreeMap<String, BTreeSet<Version>>,
     nodes: BTreeMap<(String, Version), BTreeSet<String>>,
+    /// Versions whose build requirements are queued.
+    built: BTreeSet<(String, Version)>,
+    queue: VecDeque<(Requirement, BTreeSet<String>)>,
+}
+
+/// A version a requirement took on a target.
+struct Step<'a> {
+    page: &'a SimplePage,
+    project: &'a str,
+    version: &'a Version,
+    /// Its first wheel the target installs with metadata.
+    wheel: Option<&'a SimpleFile>,
+    exact: bool,
 }
 
 impl Closure {
@@ -129,8 +169,14 @@ impl Closure {
             extras,
             pages: BTreeMap::new(),
             metadata: BTreeMap::new(),
+            sdists: BTreeMap::new(),
             absent: BTreeSet::new(),
         }
+    }
+
+    /// Add what the sdist at `url` declares.
+    pub fn add_sdist(&mut self, url: &str, read: SdistRead) {
+        self.sdists.insert(url.to_string(), read);
     }
 
     /// Add the page of `project`, its normalized name.
@@ -157,17 +203,20 @@ impl Closure {
     /// Close `roots` with what was added; what is missing, or the result.
     #[must_use]
     pub fn run(&self, roots: &[Requirement]) -> Outcome {
-        let mut pages = BTreeSet::new();
-        let mut metadata = BTreeSet::new();
+        let mut needs = Needs::default();
         let mut closed = Closed::default();
         for target in &self.targets {
-            let walk = self.walk(target, roots, &mut pages, &mut metadata, &mut closed);
+            let walk = self.walk(target, roots, &mut needs, &mut closed);
             closed.per_target.push(walk.selected);
         }
-        if pages.is_empty() && metadata.is_empty() {
+        if needs.pages.is_empty() && needs.metadata.is_empty() && needs.sdists.is_empty() {
             Outcome::Done(closed)
         } else {
-            Outcome::Need { pages, metadata }
+            Outcome::Need {
+                pages: needs.pages,
+                metadata: needs.metadata,
+                sdists: needs.sdists,
+            }
         }
     }
 
@@ -176,17 +225,16 @@ impl Closure {
         &self,
         target: &Target,
         roots: &[Requirement],
-        pages: &mut BTreeSet<String>,
-        needed: &mut BTreeSet<NeededMetadata>,
+        needs: &mut Needs,
         closed: &mut Closed,
     ) -> Walk {
         let mut walk = Walk::default();
         let environment = target.environment();
-        let mut queue: VecDeque<(Requirement, BTreeSet<String>)> = roots
+        walk.queue = roots
             .iter()
             .map(|root| (root.clone(), BTreeSet::new()))
             .collect();
-        while let Some((requirement, parent_extras)) = queue.pop_front() {
+        while let Some((requirement, parent_extras)) = walk.queue.pop_front() {
             let mut environment = environment.clone();
             environment.extras = parent_extras;
             if !requirement.applies(&environment) {
@@ -201,7 +249,7 @@ impl Closure {
                         .notes
                         .insert(format!("{project}: not a project of PyPI"));
                 } else {
-                    pages.insert(project);
+                    needs.pages.insert(project);
                 }
                 continue;
             };
@@ -219,21 +267,14 @@ impl Closure {
             if exact {
                 closed.exact.insert((project.clone(), version.clone()));
             }
-            let Some(file) = wheel.or_else(|| any_wheel(page, &project, &version)) else {
-                closed.notes.insert(format!(
-                    "{project} {version}: no wheel metadata; its dependencies wait for its sdist's (H15)"
-                ));
-                continue;
+            let step = Step {
+                page,
+                project: &project,
+                version: &version,
+                wheel,
+                exact,
             };
-            let url = format!("{}.metadata", file.url);
-            let Some(metadata) = self.metadata.get(&url) else {
-                let MetadataFile::Present(sha256) = &file.metadata else {
-                    continue;
-                };
-                needed.insert(NeededMetadata {
-                    url,
-                    sha256: sha256.clone(),
-                });
+            let Some(metadata) = self.dependencies(target, &step, &mut walk, needs, closed) else {
                 continue;
             };
             let requested = requirement
@@ -262,7 +303,7 @@ impl Closure {
             let extras = node.clone();
             for line in &metadata.requires_dist {
                 match line.parse::<Requirement>() {
-                    Ok(dependency) => queue.push_back((dependency, extras.clone())),
+                    Ok(dependency) => walk.queue.push_back((dependency, extras.clone())),
                     Err(error) => {
                         closed
                             .notes
@@ -272,6 +313,106 @@ impl Closure {
             }
         }
         walk
+    }
+}
+
+impl Closure {
+    /// The metadata giving a chosen version's dependencies: its wheel's,
+    /// else its sdist's; `None` while it is not read, or when there is
+    /// none. When no wheel of it fits the target, its sdist's build
+    /// requirements are queued, once.
+    fn dependencies(
+        &self,
+        target: &Target,
+        step: &Step<'_>,
+        walk: &mut Walk,
+        needs: &mut Needs,
+        closed: &mut Closed,
+    ) -> Option<&CoreMetadata> {
+        let (project, version) = (step.project, step.version);
+        let builds = !step.page.files.iter().any(|file| {
+            installs(file, project, target, step.exact) == Some((version.clone(), true))
+        });
+        let file = step
+            .wheel
+            .or_else(|| any_wheel(step.page, project, version));
+        let sdist = if builds || file.is_none() {
+            self.sdist(step, target, needs, closed)
+        } else {
+            None
+        };
+        if let Some(read) = sdist {
+            for note in &read.notes {
+                closed.notes.insert(format!("{project} {version}: {note}"));
+            }
+            if builds && walk.built.insert((project.to_string(), version.clone())) {
+                for line in &read.build {
+                    match line.parse::<Requirement>() {
+                        Ok(requirement) => walk.queue.push_back((requirement, BTreeSet::new())),
+                        Err(error) => {
+                            closed
+                                .notes
+                                .insert(format!("{project} {version}: build requirement {error}"));
+                        }
+                    }
+                }
+            }
+        }
+        let Some(file) = file else {
+            return sdist.and_then(|read| read.metadata.as_ref());
+        };
+        let url = format!("{}.metadata", file.url);
+        let metadata = self.metadata.get(&url);
+        if metadata.is_none()
+            && let MetadataFile::Present(sha256) = &file.metadata
+        {
+            needs.metadata.insert(NeededMetadata {
+                url,
+                sha256: sha256.clone(),
+            });
+        }
+        metadata
+    }
+
+    /// What the sdist of a chosen version declares: `None` while it is not
+    /// read, and for one that is not readable, a note.
+    fn sdist(
+        &self,
+        step: &Step<'_>,
+        target: &Target,
+        needs: &mut Needs,
+        closed: &mut Closed,
+    ) -> Option<&SdistRead> {
+        let (project, version) = (step.project, step.version);
+        let sdists = step.page.files.iter().filter(|file| {
+            installs(file, project, target, step.exact) == Some((version.clone(), false))
+        });
+        let mut sdists: Vec<&SimpleFile> = sdists.collect();
+        sdists.sort_by_key(|file| !is_readable_sdist(&file.filename));
+        let Some(file) = sdists.first() else {
+            closed.notes.insert(format!(
+                "{project} {version}: no wheel metadata and no sdist {} installs",
+                show(target)
+            ));
+            return None;
+        };
+        if !is_readable_sdist(&file.filename) {
+            closed.notes.insert(format!(
+                "{project} {version}: {} is not read (a .zip, .tar.bz2 or .tar.xz sdist)",
+                file.filename
+            ));
+            return None;
+        }
+        let read = self.sdists.get(&file.url);
+        if read.is_none() {
+            needs.sdists.insert(NeededSdist {
+                url: file.url.clone(),
+                filename: file.filename.clone(),
+                sha256: file.sha256.clone(),
+                size: file.size,
+            });
+        }
+        read
     }
 }
 

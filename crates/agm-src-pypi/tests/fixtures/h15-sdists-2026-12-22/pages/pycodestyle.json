@@ -1,0 +1,133 @@
+{
+ "files": [
+  {
+   "core-metadata": {
+    "sha256": "822339b59e8078fdf80cb9c37b479d5ba859fc265302c8352979b57af634dcd2"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "822339b59e8078fdf80cb9c37b479d5ba859fc265302c8352979b57af634dcd2"
+   },
+   "filename": "pycodestyle-2.13.0-py2.py3-none-any.whl",
+   "hashes": {
+    "sha256": "35863c5974a271c7a726ed228a14a4f6daf49df369d8c50cd9a6f58a5e143ba9"
+   },
+   "provenance": null,
+   "requires-python": ">=3.9",
+   "size": 31424,
+   "upload-time": "2025-03-29T17:33:29.405815Z",
+   "url": "https://files.pythonhosted.org/packages/07/be/b00116df1bfb3e0bb5b45e29d604799f7b91dd861637e4d448b4e09e6a3e/pycodestyle-2.13.0-py2.py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "pycodestyle-2.13.0.tar.gz",
+   "hashes": {
+    "sha256": "c8415bf09abe81d9c7f872502a6eee881fbe85d8763dd5b9924bb0a01d67efae"
+   },
+   "provenance": null,
+   "requires-python": ">=3.9",
+   "size": 39312,
+   "upload-time": "2025-03-29T17:33:30.669607Z",
+   "url": "https://files.pythonhosted.org/packages/04/6e/1f4a62078e4d95d82367f24e685aef3a672abfd27d1a868068fed4ed2254/pycodestyle-2.13.0.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "c19232e2348c6aa32a21b344038ad155cf40d27673a46973ea8582ee945e543e"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "c19232e2348c6aa32a21b344038ad155cf40d27673a46973ea8582ee945e543e"
+   },
+   "filename": "pycodestyle-2.14.0-py2.py3-none-any.whl",
+   "hashes": {
+    "sha256": "dd6bf7cb4ee77f8e016f9c8e74a35ddd9f67e1d5fd4184d86c3b98e07099f42d"
+   },
+   "provenance": null,
+   "requires-python": ">=3.9",
+   "size": 31594,
+   "upload-time": "2025-06-20T18:49:47.491704Z",
+   "url": "https://files.pythonhosted.org/packages/d7/27/a58ddaf8c588a3ef080db9d0b7e0b97215cee3a45df74f3a94dbbf5c893a/pycodestyle-2.14.0-py2.py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "pycodestyle-2.14.0.tar.gz",
+   "hashes": {
+    "sha256": "c4b5b517d278089ff9d0abdec919cd97262a3367449ea1c8b49b91529167b783"
+   },
+   "provenance": null,
+   "requires-python": ">=3.9",
+   "size": 39472,
+   "upload-time": "2025-06-20T18:49:48.750360Z",
+   "url": "https://files.pythonhosted.org/packages/11/e0/abfd2a0d2efe47670df87f3e3a0e2edda42f055053c85361f19c0e2c1ca8/pycodestyle-2.14.0.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "dff8ac617a1e88163da39c67be2765ef8d4a78a82b647149d47cc70e98d8eac9"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "dff8ac617a1e88163da39c67be2765ef8d4a78a82b647149d47cc70e98d8eac9"
+   },
+   "filename": "pycodestyle-2.15.0-py2.py3-none-any.whl",
+   "hashes": {
+    "sha256": "12fd2f73c7b8ee8845a0431111df8faf4c1a07d6e64e2ee7f0c74014dab14181"
+   },
+   "provenance": null,
+   "requires-python": ">=3.10",
+   "size": 31583,
+   "upload-time": "2026-09-22T22:15:34.007532Z",
+   "url": "https://files.pythonhosted.org/packages/56/e2/480bcdb153feecde4d736b18c908c7eee4846f11d7547d2e0c71499af630/pycodestyle-2.15.0-py2.py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "pycodestyle-2.15.0.tar.gz",
+   "hashes": {
+    "sha256": "318f5db083869b4c4dad922d0b11124fb27ab181b6730b93371da671e31bd50e"
+   },
+   "provenance": null,
+   "requires-python": ">=3.10",
+   "size": 39765,
+   "upload-time": "2026-09-22T22:15:34.926185Z",
+   "url": "https://files.pythonhosted.org/packages/86/df/178e41c9ed0ff33c23b3f3757e4e658c889f9abc5ad76ece6cd607b12e9c/pycodestyle-2.15.0.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 41348834,
+  "api-version": "1.4"
+ },
+ "name": "pycodestyle",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "1.8.0.dev0",
+  "2.0.0a1",
+  "2.0.0",
+  "2.1.0",
+  "2.2.0",
+  "2.3.0",
+  "2.3.1",
+  "2.4.0",
+  "2.5.0",
+  "2.6.0a1",
+  "2.6.0",
+  "2.7.0",
+  "2.8.0",
+  "2.9.0",
+  "2.9.1",
+  "2.10.0",
+  "2.11.0",
+  "2.11.1",
+  "2.12.0",
+  "2.12.1",
+  "2.13.0",
+  "2.14.0",
+  "2.15.0"
+ ]
+}

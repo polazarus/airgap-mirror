@@ -1,0 +1,107 @@
+{
+ "files": [
+  {
+   "core-metadata": {
+    "sha256": "25a588b9671b97ebdf27403fccde60c118f9ba3cb11d0d45ab9e3c2330a9e910"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "25a588b9671b97ebdf27403fccde60c118f9ba3cb11d0d45ab9e3c2330a9e910"
+   },
+   "filename": "PGPy-0.5.3-py2.py3-none-any.whl",
+   "hashes": {
+    "sha256": "cba6fbbb44a896a8a4f5807b3d8d4943a8f7a6607be11587f4a27734c711c1dd"
+   },
+   "provenance": null,
+   "requires-python": "!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,>=2.7",
+   "size": 84793,
+   "upload-time": "2020-10-06T19:15:44.134778Z",
+   "url": "https://files.pythonhosted.org/packages/91/05/587c0251701dc2534818e5fb1a14ac14139462d4b5e3957a4012a1272d7e/PGPy-0.5.3-py2.py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "PGPy-0.5.3.tar.gz",
+   "hashes": {
+    "sha256": "a49c269cedcaf82ac6999bcae5fd3f543ecb1c759f9d48a15ad8d8fa4ac03987"
+   },
+   "provenance": null,
+   "requires-python": "!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,>=2.7",
+   "size": 605465,
+   "upload-time": "2020-10-06T19:15:46.043825Z",
+   "url": "https://files.pythonhosted.org/packages/9d/4a/6e56a55cabfd5bfd74917486979e1607c88d49ec425a0aa17f025fd81672/PGPy-0.5.3.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "6fdf45c1aa164d45d3884bae8666ffbcde191171afa8a581e2b9f95d78468e03"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "6fdf45c1aa164d45d3884bae8666ffbcde191171afa8a581e2b9f95d78468e03"
+   },
+   "filename": "PGPy-0.5.4-py2.py3-none-any.whl",
+   "hashes": {
+    "sha256": "c29ad9b2bcba6575c3773410894e77a7552b6a3de184fd99b4da3995986f26a9"
+   },
+   "provenance": null,
+   "requires-python": "!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,>=2.7",
+   "size": 84485,
+   "upload-time": "2021-04-16T23:41:41.690791Z",
+   "url": "https://files.pythonhosted.org/packages/c5/3a/b687f374726e8f120aa434314365e89d75f24060e49b4d301f238f3820d6/PGPy-0.5.4-py2.py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "PGPy-0.5.4.tar.gz",
+   "hashes": {
+    "sha256": "bdd3da1e006fc8e81cc02232969924d6e8c98a4af1621a925d99bba09164183b"
+   },
+   "provenance": null,
+   "requires-python": "!=3.0.*,!=3.1.*,!=3.2.*,!=3.3.*,>=2.7",
+   "size": 601464,
+   "upload-time": "2021-04-16T23:41:43.238782Z",
+   "url": "https://files.pythonhosted.org/packages/65/84/1559d58783aff4f460001ca520bf20a06e15a9267f8f9ec9e52a3368d95c/PGPy-0.5.4.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "PGPy-0.6.0.tar.gz",
+   "hashes": {
+    "sha256": "279c2e353f4c3a319f00bd9bd582456e420f8a3ac6de2b4e9731444746828383"
+   },
+   "provenance": null,
+   "requires-python": ">=3.6",
+   "size": 603002,
+   "upload-time": "2022-11-24T02:35:22.133271Z",
+   "url": "https://files.pythonhosted.org/packages/f8/68/5e285ba9465550a48e837b08b27fa99ef238618f6085a1464afaa4dc8426/PGPy-0.6.0.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 15874256,
+  "api-version": "1.4"
+ },
+ "name": "pgpy",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "0.1.0",
+  "0.2.0",
+  "0.2.1",
+  "0.2.2",
+  "0.2.3",
+  "0.3.0",
+  "0.4.0",
+  "0.4.1",
+  "0.4.2",
+  "0.4.3",
+  "0.5.0",
+  "0.5.2",
+  "0.5.3",
+  "0.5.4",
+  "0.6.0"
+ ]
+}

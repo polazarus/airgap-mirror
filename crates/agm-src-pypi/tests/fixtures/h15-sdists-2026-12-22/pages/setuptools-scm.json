@@ -1,0 +1,223 @@
+{
+ "files": [
+  {
+   "core-metadata": {
+    "sha256": "b1102853c01b84d7e80b49f98a50501960955e5e31cb77d2521a12d9885be6ff"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "b1102853c01b84d7e80b49f98a50501960955e5e31cb77d2521a12d9885be6ff"
+   },
+   "filename": "setuptools_scm-10.3.2-py3-none-any.whl",
+   "hashes": {
+    "sha256": "809fe6c5842ba8daedfa4d5959f2774c14106adeed55d8985f0455e1f9cf50c3"
+   },
+   "provenance": "https://pypi.org/integrity/setuptools-scm/10.3.2/setuptools_scm-10.3.2-py3-none-any.whl/provenance",
+   "requires-python": ">=3.8",
+   "size": 31789,
+   "upload-time": "2026-09-14T20:22:35.681936Z",
+   "url": "https://files.pythonhosted.org/packages/70/dc/a48f9c8abaea3d5ed853803d406abf0aad5e4806e85ed5db66c1e638fed0/setuptools_scm-10.3.2-py3-none-any.whl",
+   "yanked": "pretend version supresses file finders"
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "setuptools_scm-10.3.2.tar.gz",
+   "hashes": {
+    "sha256": "205772a055fcad83a9c6bb533caaa5d864137cdb2bccf41be083bcf43fdda1c1"
+   },
+   "provenance": "https://pypi.org/integrity/setuptools-scm/10.3.2/setuptools_scm-10.3.2.tar.gz/provenance",
+   "requires-python": ">=3.8",
+   "size": 73958,
+   "upload-time": "2026-09-14T20:22:36.893439Z",
+   "url": "https://files.pythonhosted.org/packages/22/56/2dbc1a6921dc3d3da86d34fc4f1b823e3013d7c72cec0cd71aae4bc60bb4/setuptools_scm-10.3.2.tar.gz",
+   "yanked": "pretend version supresses file finders"
+  },
+  {
+   "core-metadata": {
+    "sha256": "4cbf3fc573cc48f98379deaec08c22879a4db6a5454c2b2fb6aa6d669afc8cc2"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "4cbf3fc573cc48f98379deaec08c22879a4db6a5454c2b2fb6aa6d669afc8cc2"
+   },
+   "filename": "setuptools_scm-10.3.3-py3-none-any.whl",
+   "hashes": {
+    "sha256": "2aa1774b1a240c74ef05559d81952010fbae4babcd622a5aea9e6be67f106c02"
+   },
+   "provenance": "https://pypi.org/integrity/setuptools-scm/10.3.3/setuptools_scm-10.3.3-py3-none-any.whl/provenance",
+   "requires-python": ">=3.8",
+   "size": 33008,
+   "upload-time": "2026-09-23T18:29:21.605522Z",
+   "url": "https://files.pythonhosted.org/packages/22/d2/136ad68eab6735f8ad57a6c7d9ff330df7b8928c72e72294088fb1fe5028/setuptools_scm-10.3.3-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "setuptools_scm-10.3.3.tar.gz",
+   "hashes": {
+    "sha256": "67755d260cd70d470d44410a6416d3014c579a78a47c86fe1c03f0b7c0d30864"
+   },
+   "provenance": "https://pypi.org/integrity/setuptools-scm/10.3.3/setuptools_scm-10.3.3.tar.gz/provenance",
+   "requires-python": ">=3.8",
+   "size": 77414,
+   "upload-time": "2026-09-23T18:29:22.723181Z",
+   "url": "https://files.pythonhosted.org/packages/fb/29/d65c688c20917a32a87899a9300db21ae5382b3c1c1cca8adf6e5a318828/setuptools_scm-10.3.3.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "cd44047af046cbb74c19c0b250bc6eb7ad9233d2bb18ccdb37e36e42770d5dd6"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "cd44047af046cbb74c19c0b250bc6eb7ad9233d2bb18ccdb37e36e42770d5dd6"
+   },
+   "filename": "setuptools_scm-10.3.4-py3-none-any.whl",
+   "hashes": {
+    "sha256": "82f34c3e3084fc2b57d397200637cc13f2338004052d2fee47baa5f0e902464e"
+   },
+   "provenance": "https://pypi.org/integrity/setuptools-scm/10.3.4/setuptools_scm-10.3.4-py3-none-any.whl/provenance",
+   "requires-python": ">=3.8",
+   "size": 33366,
+   "upload-time": "2026-09-23T19:21:41.607429Z",
+   "url": "https://files.pythonhosted.org/packages/da/f5/54538a1f17ea753c42b0928dc2e62986d463f8c393340b9a1e602f2d4dd9/setuptools_scm-10.3.4-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "setuptools_scm-10.3.4.tar.gz",
+   "hashes": {
+    "sha256": "a69f28bfc245608781205e912faae437c2b2165773afa4e7b979d77447a69dd2"
+   },
+   "provenance": "https://pypi.org/integrity/setuptools-scm/10.3.4/setuptools_scm-10.3.4.tar.gz/provenance",
+   "requires-python": ">=3.8",
+   "size": 78410,
+   "upload-time": "2026-09-23T19:21:42.950372Z",
+   "url": "https://files.pythonhosted.org/packages/85/d8/fc143f88819ccf10ba2388ba86732ee2de193e578234e25a783f6cc14bf7/setuptools_scm-10.3.4.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 41382309,
+  "api-version": "1.4"
+ },
+ "name": "setuptools-scm",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "1.0.0",
+  "1.1.0",
+  "1.2.0",
+  "1.3.0",
+  "1.4.0",
+  "1.4.1",
+  "1.5.0",
+  "1.5.2",
+  "1.5.3",
+  "1.5.4",
+  "1.5.5",
+  "1.6.0",
+  "1.7.0",
+  "1.8.0",
+  "1.9.0",
+  "1.10.0",
+  "1.10.1",
+  "1.11.0",
+  "1.11.1",
+  "1.13.0",
+  "1.13.1",
+  "1.14.0rc1",
+  "1.14.0",
+  "1.15.0rc1",
+  "1.15.0",
+  "1.15.1rc1",
+  "1.15.4",
+  "1.15.5",
+  "1.15.6",
+  "1.15.7",
+  "1.16.0",
+  "1.16.1",
+  "1.16.2",
+  "1.17.0",
+  "2.0.0",
+  "2.1.0",
+  "3.0.0",
+  "3.0.1",
+  "3.0.2",
+  "3.0.4",
+  "3.0.5",
+  "3.0.6",
+  "3.1.0",
+  "3.2.0",
+  "3.3.1",
+  "3.3.2",
+  "3.3.3",
+  "3.4.0",
+  "3.4.1",
+  "3.4.2",
+  "3.4.3",
+  "3.5.0",
+  "4.0.0",
+  "4.1.0",
+  "4.1.1",
+  "4.1.2",
+  "5.0.0",
+  "5.0.1",
+  "5.0.2",
+  "6.0.0",
+  "6.0.1",
+  "6.1.0.dev0",
+  "6.1.0",
+  "6.1.1",
+  "6.2.0",
+  "6.3.0",
+  "6.3.1",
+  "6.3.2",
+  "6.4.0",
+  "6.4.1",
+  "6.4.2",
+  "7.0.0",
+  "7.0.1",
+  "7.0.2",
+  "7.0.3",
+  "7.0.4",
+  "7.0.5",
+  "7.1.0",
+  "8.0.0",
+  "8.0.1",
+  "8.0.2",
+  "8.0.3",
+  "8.0.4",
+  "8.1.0",
+  "8.2.0",
+  "8.2.1",
+  "8.3.0",
+  "8.3.1",
+  "9.0.0",
+  "9.0.1",
+  "9.0.2",
+  "9.0.3",
+  "9.1.0",
+  "9.1.1",
+  "9.2.0",
+  "9.2.1",
+  "9.2.2",
+  "10.0.1",
+  "10.0.2",
+  "10.0.3",
+  "10.0.4",
+  "10.0.5",
+  "10.1.1",
+  "10.1.2",
+  "10.2.0",
+  "10.2.1",
+  "10.2.2",
+  "10.2.3",
+  "10.3.0",
+  "10.3.1",
+  "10.3.2",
+  "10.3.3",
+  "10.3.4"
+ ]
+}

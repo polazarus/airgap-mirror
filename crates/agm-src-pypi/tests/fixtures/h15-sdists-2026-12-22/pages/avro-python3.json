@@ -1,0 +1,68 @@
+{
+ "files": [
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "avro-python3-1.10.0.tar.gz",
+   "hashes": {
+    "sha256": "a455c215540b1fceb1823e2a918e94959b54cb363307c97869aa46b5b55bde05"
+   },
+   "provenance": null,
+   "requires-python": ">=3.5",
+   "size": 37542,
+   "upload-time": "2020-06-29T15:09:47.930949Z",
+   "url": "https://files.pythonhosted.org/packages/b2/5a/819537be46d65a01f8b8c6046ed05603fb9ef88c663b8cca840263788d58/avro-python3-1.10.0.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "avro-python3-1.10.1.tar.gz",
+   "hashes": {
+    "sha256": "9027abeab63dd9b66bd3c564fa0670c70f78027ecb1978d96c6af7ed415b626b"
+   },
+   "provenance": null,
+   "requires-python": ">=3.5",
+   "size": 38192,
+   "upload-time": "2020-12-03T15:33:54.035029Z",
+   "url": "https://files.pythonhosted.org/packages/3f/84/ef37f882a7d93674d6fe1aa6e99f18cf2f34e9b775952f3d85587c11c92e/avro-python3-1.10.1.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "avro-python3-1.10.2.tar.gz",
+   "hashes": {
+    "sha256": "3b63f24e6b04368c3e4a6f923f484be0230d821aad65ac36108edbff29e9aaab"
+   },
+   "provenance": null,
+   "requires-python": ">=3.5",
+   "size": 38701,
+   "upload-time": "2021-03-17T10:43:56.970253Z",
+   "url": "https://files.pythonhosted.org/packages/cc/97/7a6970380ca8db9139a3cc0b0e3e0dd3e4bc584fb3644e1d06e71e1a55f0/avro-python3-1.10.2.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 30529646,
+  "api-version": "1.4"
+ },
+ "name": "avro-python3",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "1.7.6",
+  "1.7.7",
+  "1.8.0",
+  "1.8.1",
+  "1.8.2",
+  "1.9.0",
+  "1.9.1",
+  "1.9.2",
+  "1.9.2.1",
+  "1.10.0",
+  "1.10.1",
+  "1.10.2"
+ ]
+}

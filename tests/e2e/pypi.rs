@@ -398,3 +398,123 @@ fn a_pypi_popularity_view_takes_what_fits_its_budget() {
         ]
     );
 }
+
+/// A `.tar.gz` sdist of these files, below `<top>/`.
+fn sdist(top: &str, files: &[(&str, &str)]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::fast(),
+    ));
+    for (name, text) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(text.len() as u64);
+        header.set_mode(0o644);
+        header.set_mtime(0);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, format!("{top}/{name}"), text.as_bytes())
+            .unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap()
+}
+
+#[test]
+fn a_pypi_sync_reads_an_sdist_and_follows_what_it_declares() {
+    // H15: `demo` publishes only an sdist. Its `[project]` depends on
+    // markupsafe, and its build on six, which every target needs, as no
+    // wheel of it fits any.
+    let dir = agm_testutil::TestDir::new("e2e-pypi-sdist");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.pypi]\nkind = \"pypi\"\n\
+         targets = [{ python = [\"3.13\"], platform = [\"manylinux_2_41_x86_64\"] },\n\
+                    { python = [\"3.12\"], platform = [\"macosx_14_0_arm64\"] }]\n\
+         pins = [\"demo\"]\n",
+    )
+    .unwrap();
+    let archive = sdist(
+        "demo-1.0",
+        &[
+            (
+                "PKG-INFO",
+                "Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n",
+            ),
+            (
+                "pyproject.toml",
+                "[build-system]\nrequires = [\"six\"]\nbuild-backend = \"poetry.core.masonry.api\"\n\
+                 [project]\nname = \"demo\"\nversion = \"1.0\"\ndependencies = [\"markupsafe>=3\"]\n",
+            ),
+        ],
+    );
+    let sha256 = Hash::of(&archive).to_hex();
+    let url_path = "files.pythonhosted.org/packages/de/mo/demo-1.0.tar.gz";
+    let mut files = pypi_upstream();
+    edit(
+        &mut files,
+        "pypi.org/simple/",
+        r#""projects":["#,
+        r#""projects":[{"_last-serial":7,"name":"demo"},"#,
+    );
+    let file = serde_json::json!({
+        "core-metadata": false, "filename": "demo-1.0.tar.gz",
+        "hashes": {"sha256": sha256}, "requires-python": null, "size": archive.len(),
+        "upload-time": "2026-12-22T00:00:00Z", "url": format!("https://{url_path}"), "yanked": false,
+    });
+    let page = serde_json::json!({
+        "files": [file], "meta": {"_last-serial": 7, "api-version": "1.4"}, "name": "demo",
+        "project-status": {"status": "active"}, "versions": ["1.0"],
+    });
+    files.push((
+        "pypi.org/simple/demo/".to_string(),
+        page.to_string().into_bytes(),
+    ));
+    let release = {
+        let (_, six) = files
+            .iter()
+            .find(|(path, _)| path == "pypi.org/pypi/six/1.17.0/json")
+            .unwrap();
+        let mut release: serde_json::Value = serde_json::from_slice(six).unwrap();
+        release["info"]["name"] = "demo".into();
+        release["info"]["version"] = "1.0".into();
+        release["info"]["requires_dist"] = serde_json::json!(["markupsafe>=3"]);
+        let mut sdist_url = release["urls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|url| url["packagetype"] == "sdist")
+            .unwrap()
+            .clone();
+        sdist_url["filename"] = "demo-1.0.tar.gz".into();
+        sdist_url["url"] = format!("https://{url_path}").into();
+        sdist_url["digests"]["sha256"] = sha256.clone().into();
+        sdist_url["size"] = archive.len().into();
+        release["urls"] = serde_json::json!([sdist_url]);
+        release.to_string().into_bytes()
+    };
+    files.push(("pypi.org/pypi/demo/1.0/json".to_string(), release));
+    files.push((url_path.to_string(), archive));
+    let upstream = Upstream::start_paths(&dir, 1, &files);
+    let online = Online::open(&online_dir).unwrap();
+    let time = SYNC_TIME.parse().unwrap();
+    let report = sync(&online, time, &upstream.fetcher()).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(
+        !report.notes.iter().any(|note| note.contains("demo")),
+        "{:?}",
+        report.notes
+    );
+    // demo's page, JSON API page and sdist; everything of six and
+    // markupsafe the H4 lockfile takes for the same targets.
+    let expected: BTreeSet<String> = files
+        .iter()
+        .map(|(path, _)| path.clone())
+        .filter(|path| path != "pypi.org/simple/")
+        .collect();
+    assert_eq!(leaf_paths(&online), expected);
+    // Again: the sdist is read from the store, nothing is fetched.
+    let report = sync(&online, time, &upstream.fetcher()).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!((report.fetched, report.unchanged), (0, 1), "{report:?}");
+}

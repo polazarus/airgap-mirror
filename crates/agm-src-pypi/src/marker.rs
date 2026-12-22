@@ -234,7 +234,24 @@ fn compare(left: &Side, op: Op, right: &Side, environment: &Environment) -> bool
         }
         kind => {
             let Some(value) = environment.value(field) else {
-                // Unknown: some value would make it hold.
+                // The patch release a target leaves open: some patch release
+                // of its version makes it hold, as for `requires-python`.
+                if matches!(
+                    field,
+                    Field::PythonFullVersion | Field::ImplementationVersion
+                ) && let Some(minor) = environment.python_version.as_deref()
+                {
+                    return (0..=40).any(|patch| {
+                        let value = format!("{minor}.{patch}");
+                        let (left, right) = if field_left {
+                            (value.as_str(), text)
+                        } else {
+                            (text, value.as_str())
+                        };
+                        compare_values(kind, left, op, right)
+                    });
+                }
+                // Unknown otherwise: some value would make it hold.
                 return true;
             };
             let (left, right) = if field_left {
@@ -618,6 +635,26 @@ mod tests {
             ("'tests' not in extras", true),
             ("'TEST' in dependency_groups", true),
             ("extras == 'security'", false),
+        ] {
+            assert_eq!(marker(text).evaluate(&environment), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_open_patch_release_holds_when_some_patch_makes_it_hold() {
+        let mut environment = linux_312();
+        environment.python_full_version = None;
+        environment.implementation_version = None;
+        environment.platform_release = None;
+        for (text, expected) in [
+            ("python_full_version < '3.11'", false),
+            ("python_full_version < '3.12.4'", true),
+            ("python_full_version >= '3.12.4'", true),
+            ("python_full_version == '3.12.*'", true),
+            ("python_full_version < '3.12.0rc1'", false),
+            ("'3.13' <= python_full_version", false),
+            ("implementation_version >= '3.13'", false),
+            ("platform_release >= '7'", true),
         ] {
             assert_eq!(marker(text).evaluate(&environment), expected, "{text}");
         }

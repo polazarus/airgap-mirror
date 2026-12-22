@@ -1,0 +1,152 @@
+{
+ "files": [
+  {
+   "core-metadata": {
+    "sha256": "cd7f3c9f149e3e07816bd1be770d476be339f8ad9a17fcab551c7e322d8f7cea"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "cd7f3c9f149e3e07816bd1be770d476be339f8ad9a17fcab551c7e322d8f7cea"
+   },
+   "filename": "pyasn1-0.6.3-py3-none-any.whl",
+   "hashes": {
+    "sha256": "a80184d120f0864a52a073acc6fc642847d0be408e7c7252f31390c0f4eadcde"
+   },
+   "provenance": null,
+   "requires-python": ">=3.8",
+   "size": 83997,
+   "upload-time": "2026-03-17T01:06:52.036000Z",
+   "url": "https://files.pythonhosted.org/packages/5d/a0/7d793dce3fa811fe047d6ae2431c672364b462850c6235ae306c0efd025f/pyasn1-0.6.3-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "pyasn1-0.6.3.tar.gz",
+   "hashes": {
+    "sha256": "697a8ecd6d98891189184ca1fa05d1bb00e2f84b5977c481452050549c8a72cf"
+   },
+   "provenance": null,
+   "requires-python": ">=3.8",
+   "size": 148685,
+   "upload-time": "2026-03-17T01:06:53.382518Z",
+   "url": "https://files.pythonhosted.org/packages/5c/5f/6583902b6f79b399c9c40674ac384fd9cd77805f9e6205075f828ef11fb2/pyasn1-0.6.3.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "a092d99fad1e3744d6aa26eef2598e8ee2343ea403137ca73d06dccef19d70e2"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "a092d99fad1e3744d6aa26eef2598e8ee2343ea403137ca73d06dccef19d70e2"
+   },
+   "filename": "pyasn1-0.6.4-py3-none-any.whl",
+   "hashes": {
+    "sha256": "deda9277cfd454080ec40b207fb6df82206a3a2688735233cdcd8d3d565f088b"
+   },
+   "provenance": null,
+   "requires-python": ">=3.8",
+   "size": 84410,
+   "upload-time": "2026-07-09T01:12:32.920042Z",
+   "url": "https://files.pythonhosted.org/packages/9a/3b/6163796d69c3977d1e4287bea4a6979161cbbdd170ebb430511e8e1999ce/pyasn1-0.6.4-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "pyasn1-0.6.4.tar.gz",
+   "hashes": {
+    "sha256": "9c447d8431c947fe4c8febc4ed9e760bc29011a5b01e5c74b67025bd9fb8ce81"
+   },
+   "provenance": null,
+   "requires-python": ">=3.8",
+   "size": 151262,
+   "upload-time": "2026-07-09T01:12:33.988388Z",
+   "url": "https://files.pythonhosted.org/packages/a4/9a/23310166d960def5897e91fe20e5b724601b02a22e84ba1f94232c0b7f67/pyasn1-0.6.4.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "946d39d6bba28dee7adb2c06f3087268281e9e801fbd0ee7b4405b440b3de304"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "946d39d6bba28dee7adb2c06f3087268281e9e801fbd0ee7b4405b440b3de304"
+   },
+   "filename": "pyasn1-0.6.5-py3-none-any.whl",
+   "hashes": {
+    "sha256": "4017b0fce125096b8573b39c989fdb1a4b19cf761e683398184550fea0e66587"
+   },
+   "provenance": null,
+   "requires-python": ">=3.8",
+   "size": 84807,
+   "upload-time": "2026-10-27T06:32:48.045712Z",
+   "url": "https://files.pythonhosted.org/packages/19/1f/3eefd5c84c35cae44549ce1c7f7e58f7945b34f5a6bce07a135438522073/pyasn1-0.6.5-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "pyasn1-0.6.5.tar.gz",
+   "hashes": {
+    "sha256": "6b11616a6bcf3a40e635f082bb232fa57b5e0dd7f517bd7ddd69ec3794508a47"
+   },
+   "provenance": null,
+   "requires-python": ">=3.8",
+   "size": 155152,
+   "upload-time": "2026-10-27T06:32:49.125917Z",
+   "url": "https://files.pythonhosted.org/packages/88/7e/3c0da41061a2021cac7cd524fd57092adbe5b515e8bf9005702e366802e2/pyasn1-0.6.5.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 42802405,
+  "api-version": "1.4"
+ },
+ "name": "pyasn1",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "0.0.9a",
+  "0.0.10a",
+  "0.0.11a",
+  "0.0.12a",
+  "0.0.13a",
+  "0.0.13b",
+  "0.0.13",
+  "0.1.1",
+  "0.1.2",
+  "0.1.3",
+  "0.1.4",
+  "0.1.5",
+  "0.1.6",
+  "0.1.7",
+  "0.1.8",
+  "0.1.9",
+  "0.2.1",
+  "0.2.2",
+  "0.2.3",
+  "0.3.1",
+  "0.3.2",
+  "0.3.3",
+  "0.3.4",
+  "0.3.5",
+  "0.3.6",
+  "0.3.7",
+  "0.4.1",
+  "0.4.2",
+  "0.4.3",
+  "0.4.4",
+  "0.4.5",
+  "0.4.6",
+  "0.4.7",
+  "0.4.8",
+  "0.5.0",
+  "0.5.1",
+  "0.6.0",
+  "0.6.1",
+  "0.6.2",
+  "0.6.3",
+  "0.6.4",
+  "0.6.5"
+ ]
+}

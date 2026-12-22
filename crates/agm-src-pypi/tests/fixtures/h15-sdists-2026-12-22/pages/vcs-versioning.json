@@ -1,0 +1,131 @@
+{
+ "files": [
+  {
+   "core-metadata": {
+    "sha256": "1bcc5840f449752f8cf5de0b7fd8fb3a501bd0a3f6034554efcffc2adea82ee1"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "1bcc5840f449752f8cf5de0b7fd8fb3a501bd0a3f6034554efcffc2adea82ee1"
+   },
+   "filename": "vcs_versioning-2.4.1-py3-none-any.whl",
+   "hashes": {
+    "sha256": "b7089ec9bef67b2cad82148366e8eac4d63173f440ec62628282b59eb96bbcb0"
+   },
+   "provenance": "https://pypi.org/integrity/vcs-versioning/2.4.1/vcs_versioning-2.4.1-py3-none-any.whl/provenance",
+   "requires-python": ">=3.8",
+   "size": 122157,
+   "upload-time": "2026-09-16T07:47:38.811830Z",
+   "url": "https://files.pythonhosted.org/packages/d7/20/29378edc8d7d2ce41892adc1356f4c6c6ae03b945d04ca6ade61afa3d5dc/vcs_versioning-2.4.1-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "vcs_versioning-2.4.1.tar.gz",
+   "hashes": {
+    "sha256": "d4575de3115ec9434393c87c80ffb0eb98a16056bfe2b11ce0f3a97aff67fe0a"
+   },
+   "provenance": "https://pypi.org/integrity/vcs-versioning/2.4.1/vcs_versioning-2.4.1.tar.gz/provenance",
+   "requires-python": ">=3.8",
+   "size": 164222,
+   "upload-time": "2026-09-16T07:47:40.267673Z",
+   "url": "https://files.pythonhosted.org/packages/3e/97/792a4ef20344f9af3e16098b58b45eb5d6202259b84fc80c43bc000a5e6c/vcs_versioning-2.4.1.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "2b1082648845164d6eed4e621da3904fc2ed368456a39dd1332ab75966fd4781"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "2b1082648845164d6eed4e621da3904fc2ed368456a39dd1332ab75966fd4781"
+   },
+   "filename": "vcs_versioning-2.5.0-py3-none-any.whl",
+   "hashes": {
+    "sha256": "dbf44f6303dc817e5792cb7d0e9cc90e3046ee1e32eaa357b20ad368811313d0"
+   },
+   "provenance": "https://pypi.org/integrity/vcs-versioning/2.5.0/vcs_versioning-2.5.0-py3-none-any.whl/provenance",
+   "requires-python": ">=3.8",
+   "size": 122897,
+   "upload-time": "2026-09-23T19:21:09.300277Z",
+   "url": "https://files.pythonhosted.org/packages/e4/e6/b4dedd1efea8a1e432123575896328dec83c26327164f7098db415d13f6f/vcs_versioning-2.5.0-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "vcs_versioning-2.5.0.tar.gz",
+   "hashes": {
+    "sha256": "956a796e31f80fe714d219d6d1df15a6bf247d10f6d851bf4b98279d0a42da55"
+   },
+   "provenance": "https://pypi.org/integrity/vcs-versioning/2.5.0/vcs_versioning-2.5.0.tar.gz/provenance",
+   "requires-python": ">=3.8",
+   "size": 165975,
+   "upload-time": "2026-09-23T19:21:10.795439Z",
+   "url": "https://files.pythonhosted.org/packages/6f/a0/6977bb418312ad30f27e522c5040604d4bbf7e40ccd5a11d333afe549354/vcs_versioning-2.5.0.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "10bc8293fc925b604592c40dacc5d10ae6b1767ce5e0479e42a182d6ebfb55f4"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "10bc8293fc925b604592c40dacc5d10ae6b1767ce5e0479e42a182d6ebfb55f4"
+   },
+   "filename": "vcs_versioning-2.6.0-py3-none-any.whl",
+   "hashes": {
+    "sha256": "f8bebd1302ebc12e67ceb30fc7dd698ec969414b6fa43b30c3f14ac9b1e72c41"
+   },
+   "provenance": "https://pypi.org/integrity/vcs-versioning/2.6.0/vcs_versioning-2.6.0-py3-none-any.whl/provenance",
+   "requires-python": ">=3.8",
+   "size": 123154,
+   "upload-time": "2026-10-06T22:21:53.267565Z",
+   "url": "https://files.pythonhosted.org/packages/73/1d/ad4064bf12f4503bf61e65d74c93c523672776d25ee0a06aaf42ae09ef3f/vcs_versioning-2.6.0-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "vcs_versioning-2.6.0.tar.gz",
+   "hashes": {
+    "sha256": "22e9159288e2d8bca2fa6f6c31c34c9c66aec157f60e9e526f5d160d2516d60f"
+   },
+   "provenance": "https://pypi.org/integrity/vcs-versioning/2.6.0/vcs_versioning-2.6.0.tar.gz/provenance",
+   "requires-python": ">=3.8",
+   "size": 166800,
+   "upload-time": "2026-10-06T22:21:55.024903Z",
+   "url": "https://files.pythonhosted.org/packages/ad/e7/2a691db7d076b75d099fdba1a14cd966931f2aeb591e77f6d22f15097326/vcs_versioning-2.6.0.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 41901168,
+  "api-version": "1.4"
+ },
+ "name": "vcs-versioning",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "0.0.1",
+  "1.0.1",
+  "1.1.0",
+  "1.1.1",
+  "2.0.1",
+  "2.1.0",
+  "2.1.1",
+  "2.1.2",
+  "2.2.0",
+  "2.2.1",
+  "2.2.2",
+  "2.2.3",
+  "2.2.4",
+  "2.3.0",
+  "2.3.1",
+  "2.3.2",
+  "2.3.4",
+  "2.4.0",
+  "2.4.1",
+  "2.5.0",
+  "2.6.0"
+ ]
+}

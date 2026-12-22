@@ -279,9 +279,11 @@ version = "0.1.0"
 dependencies = [
  "agm-core",
  "agm-plan",
+ "flate2",
  "jiff",
  "serde",
  "serde_json",
+ "tar",
  "toml",
 ]
 

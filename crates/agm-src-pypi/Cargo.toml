@@ -18,5 +18,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # `uv.lock` and `pylock.toml` (decision 59).
 toml = "0.9"
+# Sdists, read and never run (H15, decision 62): the crates already in
+# the tree for the db-dump and archives.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
 # Upload times (AGENTS.md: every time through jiff).
 jiff = { version = "1", default-features = false, features = ["std"] }
