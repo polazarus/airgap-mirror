@@ -418,7 +418,8 @@ Limit: if two pinned roots genuinely conflict (pip allows one version per packag
 **PyPI**
 
 - Environment markers are evaluated against a configured **target matrix** (Python versions × platforms), taking the union over targets. A field a target leaves open (the patch version) holds whichever way it is compared, so the union never misses a requirement; where the specifications let tools choose, `agm` chooses as `packaging` 26.4 does, which pip vendors (H3, `docs/refs/pypi.md` §5).
-- Extras: all, except those on a deny-list (for example `all`, `dev`, `test`, `docs`).
+- Extras: all, except those on a deny-list (`extras.deny`, by default `all`, `dev`, `doc`, `docs`, `test`, `tests`, `testing`), or none (`extras.default = "none"`); an extra a requirement names is followed even when denied.
+- **Pins are closed** (H5): `pins`, and the requirements of a requirement file without hashes. For each target, each requirement whose marker holds takes the newest version that matches it and has a file the target installs (an sdist, or a wheel of its tags; `requires-python` met by some patch release; yanked files only for one exact version, PEP 592; pre-releases as `packaging` allows them), then the `Requires-Dist` of the `.metadata` of its first such wheel on the page, or else of any wheel of that version. The union over the targets is selected; of each version, the files that fit a target and its sdists. Each requirement takes its own newest version, so two requirements of one project may take two, where a resolver takes one meeting both, not always among them. A version with no wheel metadata is a note, its dependencies not followed until sdists' metadata are read (H15). On recorded pages this selects exactly what a closure written apart with `packaging` 26.4 selects, and with no extras exactly what `uv pip compile` resolves (`crates/agm-src-pypi/tests/closure.rs`).
 - Wheels: only those whose tags match a target; the sdist is always included as a fallback.
 - sdists: their `build-system.requires` are also included (setuptools, hatchling, …).
 - Metadata comes from PEP 658 `.metadata` files, with `PKG-INFO` as a best-effort fallback. Packages that used the fallback are flagged in the report.
@@ -591,7 +592,7 @@ budget       = "200GiB"                                                     # H1
 targets      = [{ python = ["3.11", "3.12"], platform = ["manylinux_2_28_x86_64"] }]
 extras       = { default = "all", deny = ["all", "dev", "test", "docs"] }   # H5
 pins         = ["numpy==1.26.4", "django>=4.2,<5"]                           # H5
-requirements = ["inputs/**/requirements*.txt", "inputs/**/uv.lock"]         # H4
+requirements = ["inputs/**/requirements*.txt", "inputs/**/uv.lock"]         # H4, H5
 
 # Upstreams are what is downloaded, once (decision 38). Suites are templates:
 # `{release}` expands to each release; a suite without it is one suite.
@@ -1301,7 +1302,7 @@ Current evidence, rerun on 2026-12-19: **40 `agm-src-rustup` tests passed** with
 
 **Study (H1, 2026-12-21):** [`docs/refs/pypi.md`](docs/refs/pypi.md) and [`docs/refs/uv.md`](docs/refs/uv.md), with check C3 (below). It changes five things assumed here and in §7: a simple page is JSON or HTML by `Accept`, and pip before 22.2 (Ubuntu 22.04's) reads HTML only; Poetry reads `/pypi/<p>/<v>/json`, pip and uv no JSON API page; no sdist has a `.metadata` file, so its dependencies need the sdist itself, while every wheel measured has one; `uv.lock` names files and their SHA-256 like `Cargo.lock`, and `uv sync --frozen` fetches no page; uv downloads Python from `releases.astral.sh` before `github.com`. Tasks H2–H14 are in `docs/tasks.md`; the study's four questions are decided (decisions 59–62).
 
-**Status (2026-12-22):** H2–H4 done. `agm-src-pypi` reads the pages, Python's rules (H3) and the exact inputs; a `pypi` repository syncs `uv.lock`, `pylock.toml` and hashed requirement files for its targets into `pypi-selection/1` (§3.5), asking only the pages whose serial moved. A real `uv.lock` synced against a loopback PyPI fetched exactly the files its targets need, what `uv sync --frozen` downloaded on this machine among them (`tests/e2e/pypi.rs`). Not yet: pins (H5), snapshots and their exchange (H6), served pages (H7), `verify --online` repairs from the selection (H6).
+**Status (2026-12-22):** H2–H5 done. `agm-src-pypi` reads the pages, Python's rules (H3) and the exact inputs; a `pypi` repository syncs `uv.lock`, `pylock.toml` and hashed requirement files for its targets into `pypi-selection/1` (§3.5), asking only the pages whose serial moved (H4), and closes its pins and unhashed requirements over the dependencies the wheels' `.metadata` give (H5, §7.3). A real `uv.lock` synced against a loopback PyPI fetched exactly the files its targets need, what `uv sync --frozen` downloaded on this machine among them (`tests/e2e/pypi.rs`). Not yet: sdists' metadata and build requirements (H15, decision 62), snapshots and their exchange (H6), served pages (H7), `verify --online` repairs from the selection (H6).
 
 - simple pages in both forms and the JSON API pages Poetry reads, PEP 658 metadata, target matrix, extras, lockfiles taken exactly, sdist build requirements, `.agm-names`, filtered overlays; the PyPI part of the planner (phase 2c, decision 36);
 - `uv` versions and their Python builds;

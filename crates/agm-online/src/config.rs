@@ -66,9 +66,13 @@ pub struct PypiRepository {
     pub id: String,
     /// The targets: each `CPython` version on each platform of an entry.
     pub targets: Vec<agm_src_pypi::Target>,
-    /// Globs of the operator's `uv.lock`, `pylock.toml` and hashed
-    /// requirement files, relative to the online directory.
+    /// Globs of the operator's `uv.lock`, `pylock.toml` and requirement
+    /// files, relative to the online directory.
     pub requirements: Vec<String>,
+    /// Requirements closed over their dependencies (H5).
+    pub pins: Vec<agm_src_pypi::Requirement>,
+    /// The extras a closure follows.
+    pub extras: agm_src_pypi::ExtrasPolicy,
 }
 
 /// One independent `[repository.<id>]` of kind `rustup` (F3).
@@ -584,7 +588,22 @@ struct PypiFields {
     )]
     kind: String,
     targets: Vec<PypiTargetFields>,
+    #[serde(default)]
     requirements: Vec<String>,
+    #[serde(default)]
+    pins: Vec<String>,
+    #[serde(default)]
+    extras: Option<PypiExtrasFields>,
+}
+
+/// The `extras` of a `pypi` repository.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PypiExtrasFields {
+    #[serde(default)]
+    default: Option<String>,
+    #[serde(default)]
+    deny: Option<Vec<String>>,
 }
 
 /// One entry of `targets`: every version on every platform.
@@ -1793,6 +1812,37 @@ fn single_repositories(repositories: &BTreeMap<String, Repository>) -> Result<()
     Ok(())
 }
 
+/// The `extras` of a `pypi` repository: `default` is `"all"` (the
+/// default) or `"none"`; `deny` replaces the default deny-list.
+fn pypi_extras(
+    id: &str,
+    fields: Option<PypiExtrasFields>,
+) -> Result<agm_src_pypi::ExtrasPolicy, String> {
+    let mut policy = agm_src_pypi::ExtrasPolicy::default();
+    let Some(fields) = fields else {
+        return Ok(policy);
+    };
+    match fields.default.as_deref() {
+        None | Some("all") => {}
+        Some("none") => policy.all = false,
+        Some(other) => {
+            return Err(format!(
+                "repository {id}: extras default {other:?} is not \"all\" or \"none\""
+            ));
+        }
+    }
+    if let Some(deny) = fields.deny {
+        policy.deny = deny
+            .iter()
+            .map(|extra| {
+                agm_src_pypi::normalize_name(extra)
+                    .map_err(|error| format!("repository {id}: extras deny {error}"))
+            })
+            .collect::<Result<_, _>>()?;
+    }
+    Ok(policy)
+}
+
 /// Parse a `pypi` repository (H4).
 fn pypi(id: &str, table: toml::Table) -> Result<PypiRepository, String> {
     let fields: PypiFields = toml::Value::Table(table)
@@ -1825,9 +1875,9 @@ fn pypi(id: &str, table: toml::Table) -> Result<PypiRepository, String> {
             "repository {id}: `targets` must give 1 to {MAX_PYPI_TARGETS} targets"
         ));
     }
-    if fields.requirements.is_empty() {
+    if fields.requirements.is_empty() && fields.pins.is_empty() {
         return Err(format!(
-            "repository {id}: `requirements` names no file; pins come with H5"
+            "repository {id}: give `requirements`, `pins` or both"
         ));
     }
     let requirements = fields
@@ -1835,10 +1885,27 @@ fn pypi(id: &str, table: toml::Table) -> Result<PypiRepository, String> {
         .iter()
         .map(|glob| lockfile_glob(id, "requirements", glob))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut pins = Vec::with_capacity(fields.pins.len());
+    for pin in &fields.pins {
+        let requirement: agm_src_pypi::Requirement = pin
+            .parse()
+            .map_err(|error| format!("repository {id}: pin {error}"))?;
+        if matches!(
+            requirement.version_or_url,
+            agm_src_pypi::VersionOrUrl::Url(_)
+        ) {
+            return Err(format!(
+                "repository {id}: pin {pin:?} is a URL, which is not mirrored"
+            ));
+        }
+        pins.push(requirement);
+    }
     Ok(PypiRepository {
         id: id.to_string(),
         targets: targets.into_iter().collect(),
         requirements,
+        pins,
+        extras: pypi_extras(id, fields.extras)?,
     })
 }
 
@@ -1980,10 +2047,16 @@ fn show_rustup_toolchain(toolchain: &agm_src_rustup::Toolchain) -> String {
 /// The `config show` line of the pypi repository.
 fn show_pypi(repository: &PypiRepository) -> String {
     format!(
-        "repository {} (pypi), {} targets, requirements [{}]\n",
+        "repository {} (pypi), {} targets, requirements [{}], pins [{}]\n",
         repository.id,
         repository.targets.len(),
-        repository.requirements.join(", ")
+        repository.requirements.join(", "),
+        repository
+            .pins
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
     )
 }
 
@@ -2989,12 +3062,36 @@ base_url  = "https://static.crates.io"
         };
         let targets = "targets = [{ python = [\"3.12\"], platform = [\"win32\"] }]\n";
         assert!(error(targets).contains("requirements"));
-        assert!(error(&format!("{targets}requirements = []\n")).contains("pins come with H5"));
+        assert!(error(&format!("{targets}requirements = []\n")).contains("`pins` or both"));
+        assert!(
+            error(&format!(
+                "{targets}pins = [\"six @ https://x.org/six.whl\"]\n"
+            ))
+            .contains("is a URL")
+        );
+        assert!(error(&format!("{targets}pins = [\"six >\"]\n")).contains("pin"));
+        assert!(
+            error(&format!(
+                "{targets}pins = [\"six\"]\nextras = {{ default = \"some\" }}\n"
+            ))
+            .contains("not \"all\" or \"none\"")
+        );
+        let config = Config::parse(&format!(
+            "[repository.py]\nkind = \"pypi\"\n{targets}pins = [\"django>=4.2,<5\"]\n\
+             extras = {{ default = \"none\", deny = [\"Test_X\"] }}\n"
+        ))
+        .unwrap();
+        let pypi = config.repositories["py"].pypi().unwrap();
+        assert_eq!(pypi.pins[0].to_string(), "django>=4.2,<5");
+        assert!(!pypi.extras.all);
+        assert!(pypi.extras.deny.contains("test-x"));
         assert!(
             error(&format!("{targets}requirements = [\"../x\"]\n"))
                 .contains("requirements entry \"../x\" leaves the online directory")
         );
-        assert!(error(&format!("{targets}requirements = [\"r\"]\npins = []\n")).contains("pins"));
+        assert!(
+            error(&format!("{targets}requirements = [\"r\"]\nbudget = 1\n")).contains("budget")
+        );
         assert!(
             error("targets = [{ python = [\"3.12\"], platform = [\"any\"] }]\nrequirements = [\"r\"]\n")
                 .contains("target platform")

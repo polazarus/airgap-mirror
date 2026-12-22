@@ -32,6 +32,7 @@
 //! snapshot carries. There is no network code here: fetching, and
 //! bounding what is read, are the caller's part.
 
+mod closure;
 mod html;
 mod lock;
 mod marker;
@@ -45,6 +46,7 @@ mod specifier;
 mod tags;
 mod version;
 
+pub use closure::{Closed, Closure, ExtrasPolicy, NeededMetadata, Outcome};
 pub use html::parse_simple_html;
 pub use lock::{
     Inputs, LockedFile, Wanted, WantedFiles, file_version, fits, is_sdist, is_wheel,

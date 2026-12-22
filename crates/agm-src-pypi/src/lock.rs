@@ -51,6 +51,12 @@ pub enum WantedFiles {
     Locked(Vec<LockedFile>),
     /// The SHA-256s a hashed requirement allows; the files are the page's.
     Hashes(BTreeSet<String>),
+    /// Every file of the version on its page that fits a target: a pin's
+    /// closure. Yanked files only when `yanked`, for an exact pin.
+    Fitting {
+        /// Whether yanked files are taken.
+        yanked: bool,
+    },
 }
 
 /// One version an input wants.
@@ -69,6 +75,9 @@ pub struct Wanted {
 pub struct Inputs {
     /// The versions, in the input's order.
     pub wanted: Vec<Wanted>,
+    /// The requirements of a requirement file without hashes: pins, to
+    /// close over their dependencies.
+    pub pins: Vec<Requirement>,
     /// What was left out, and why, one line each.
     pub notes: Vec<String>,
 }
@@ -640,9 +649,10 @@ fn pylock_file(
 // requirement files with hashes
 // ---------------------------------------------------------------------------
 
-/// Read a requirement file whose every requirement is `name==version`
-/// with its `--hash=sha256:` options, as pip's `--require-hashes` reads
-/// one (what `uv pip compile --generate-hashes` and `uv export` write):
+/// Read a requirement file. A requirement with `--hash=sha256:` options
+/// is `name==version`, as pip's `--require-hashes` reads one (what `uv pip
+/// compile --generate-hashes` and `uv export` write), and taken exactly;
+/// one without is a pin ([`Inputs::pins`]). The file is read as pip does:
 /// lines joined at a final `\`, comments from a `#` at the start or after
 /// a space; of pip's options only `--require-hashes` and an index that is
 /// `PyPI`'s (`-i`, `--index-url`). A requirement whose marker holds for no
@@ -650,7 +660,8 @@ fn pylock_file(
 ///
 /// # Errors
 /// Returns [`Error::Lockfile`] naming the line of another option, of a
-/// requirement that is not one exact version, or of one without a hash.
+/// URL requirement, or of a requirement with hashes that is not one exact
+/// version.
 pub fn parse_hashed_requirements(text: &str, targets: &[Target]) -> Result<Inputs, Error> {
     let mut inputs = Inputs::default();
     let mut logical = String::new();
@@ -742,6 +753,14 @@ fn requirement_line(
         })?;
         hashes.insert(hex);
     }
+    let VersionOrUrl::Specifiers(specifiers) = &requirement.version_or_url else {
+        return Err(error(path, "a URL requirement is not mirrored"));
+    };
+    if hashes.is_empty() {
+        // A pin, closed over its dependencies for each target.
+        inputs.pins.push(requirement);
+        return Ok(());
+    }
     if !requirement
         .marker
         .as_ref()
@@ -749,9 +768,6 @@ fn requirement_line(
     {
         return Ok(());
     }
-    let VersionOrUrl::Specifiers(specifiers) = &requirement.version_or_url else {
-        return Err(error(path, "a URL requirement is not mirrored"));
-    };
     let exact = match specifiers.clauses() {
         [clause] if matches!(clause.operator(), Operator::Equal) => clause
             .version()
@@ -761,12 +777,9 @@ fn requirement_line(
     let Some(version) = exact else {
         return Err(error(
             path,
-            "not one exact version (==): requirements to resolve are pins",
+            "a requirement with hashes must be one exact version (==)",
         ));
     };
-    if hashes.is_empty() {
-        return Err(error(path, "no --hash: every requirement needs its hashes"));
-    }
     inputs.wanted.push(Wanted {
         project: normalize_name(&requirement.name)
             .map_err(|problem| error(path, problem.to_string()))?,

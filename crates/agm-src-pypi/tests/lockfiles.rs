@@ -81,7 +81,7 @@ fn a_uv_lock_gives_what_uv_sync_needs_on_each_target() {
         .iter()
         .flat_map(|wanted| match &wanted.files {
             WantedFiles::Locked(files) => files.iter().map(|file| file.url.as_str()),
-            WantedFiles::Hashes(_) => unreachable!(),
+            WantedFiles::Hashes(_) | WantedFiles::Fitting { .. } => unreachable!(),
         })
         .collect();
     for url in fixture("uv-sync-downloads.txt").lines() {
@@ -115,7 +115,7 @@ fn a_pylock_gives_what_its_uv_lock_gives() {
             .iter()
             .flat_map(|wanted| match &wanted.files {
                 WantedFiles::Locked(files) => files.clone(),
-                WantedFiles::Hashes(_) => unreachable!(),
+                WantedFiles::Hashes(_) | WantedFiles::Fitting { .. } => unreachable!(),
             })
             .collect();
         files.sort();
@@ -205,12 +205,12 @@ fn what_the_readers_do_not_know_is_refused() {
     );
     for (text, error) in [
         (
-            "six\n",
-            "line 1: not one exact version (==): requirements to resolve are pins",
+            "six @ https://example.org/six.tar.gz\n",
+            "line 1: a URL requirement is not mirrored",
         ),
         (
-            "six==1.17.0\n",
-            "line 1: no --hash: every requirement needs its hashes",
+            "six>=1 --hash=sha256:562042078c2752549f6d8a7c86dbc5dd708088a7be6d80672ec7b07100b72468\n",
+            "line 1: a requirement with hashes must be one exact version (==)",
         ),
         (
             "six>=1 --hash=sha256:00\n",
@@ -230,7 +230,7 @@ fn what_the_readers_do_not_know_is_refused() {
         ),
         (
             "six==1.* \\\n  --hash=sha256:562042078c2752549f6d8a7c86dbc5dd708088a7be6d80672ec7b07100b72468\n",
-            "line 1: not one exact version (==): requirements to resolve are pins",
+            "line 1: a requirement with hashes must be one exact version (==)",
         ),
     ] {
         assert_eq!(
@@ -245,6 +245,19 @@ fn what_the_readers_do_not_know_is_refused() {
                     six==1.17.0 ; python_version >= \"3\" \\\n    --hash=sha256:562042078c2752549f6d8a7c86dbc5dd708088a7be6d80672ec7b07100b72468\n    # via h4\n";
     let inputs = parse_hashed_requirements(accepted, &targets).unwrap();
     assert_eq!(inputs.wanted.len(), 1);
+    // Requirements without hashes are pins, their markers left to the
+    // closure.
+    let inputs = parse_hashed_requirements(
+        "requests>=2.31\nclick ; sys_platform == 'cygwin'\n",
+        &targets,
+    )
+    .unwrap();
+    assert_eq!(inputs.wanted, []);
+    let pins: Vec<String> = inputs.pins.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        pins,
+        ["requests>=2.31", "click; sys_platform == \"cygwin\""]
+    );
 }
 
 #[test]

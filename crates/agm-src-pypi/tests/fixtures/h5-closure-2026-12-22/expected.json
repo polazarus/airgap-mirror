@@ -1,0 +1,149 @@
+{
+ "deny": [
+  "all",
+  "dev",
+  "doc",
+  "docs",
+  "test",
+  "testing",
+  "tests"
+ ],
+ "pins": [
+  "requests>=2.31",
+  "click>=8.1"
+ ],
+ "targets": {
+  "cp312-manylinux_2_28_x86_64": {
+   "notes": [],
+   "selected": {
+    "backports-zstd": [
+     "1.9.0"
+    ],
+    "brotli": [
+     "1.2.1"
+    ],
+    "certifi": [
+     "2026.11.20"
+    ],
+    "chardet": [
+     "7.7.0"
+    ],
+    "charset-normalizer": [
+     "3.5.3"
+    ],
+    "click": [
+     "8.5.1"
+    ],
+    "h2": [
+     "4.4.1"
+    ],
+    "hpack": [
+     "4.2.0"
+    ],
+    "hyperframe": [
+     "6.2.1"
+    ],
+    "idna": [
+     "3.22"
+    ],
+    "pysocks": [
+     "1.7.1"
+    ],
+    "requests": [
+     "2.34.2"
+    ],
+    "urllib3": [
+     "2.8.1"
+    ]
+   }
+  },
+  "cp312-win_amd64": {
+   "notes": [],
+   "selected": {
+    "backports-zstd": [
+     "1.9.0"
+    ],
+    "brotli": [
+     "1.2.1"
+    ],
+    "certifi": [
+     "2026.11.20"
+    ],
+    "chardet": [
+     "7.7.0"
+    ],
+    "charset-normalizer": [
+     "3.5.3"
+    ],
+    "click": [
+     "8.5.1"
+    ],
+    "h2": [
+     "4.4.1"
+    ],
+    "hpack": [
+     "4.2.0"
+    ],
+    "hyperframe": [
+     "6.2.1"
+    ],
+    "idna": [
+     "3.22"
+    ],
+    "pysocks": [
+     "1.7.1"
+    ],
+    "requests": [
+     "2.34.2"
+    ],
+    "urllib3": [
+     "2.8.1"
+    ]
+   }
+  },
+  "cp313-macosx_14_0_arm64": {
+   "notes": [],
+   "selected": {
+    "backports-zstd": [
+     "1.9.0"
+    ],
+    "brotli": [
+     "1.2.1"
+    ],
+    "certifi": [
+     "2026.11.20"
+    ],
+    "chardet": [
+     "7.7.0"
+    ],
+    "charset-normalizer": [
+     "3.5.3"
+    ],
+    "click": [
+     "8.5.1"
+    ],
+    "h2": [
+     "4.4.1"
+    ],
+    "hpack": [
+     "4.2.0"
+    ],
+    "hyperframe": [
+     "6.2.1"
+    ],
+    "idna": [
+     "3.22"
+    ],
+    "pysocks": [
+     "1.7.1"
+    ],
+    "requests": [
+     "2.34.2"
+    ],
+    "urllib3": [
+     "2.8.1"
+    ]
+   }
+  }
+ }
+}

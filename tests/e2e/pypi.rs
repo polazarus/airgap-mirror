@@ -145,3 +145,37 @@ fn a_pypi_sync_fetches_what_a_lockfile_needs_then_only_changed_pages() {
     );
     assert_eq!(fs::read(online.selection_path("pypi")).unwrap(), kept);
 }
+
+#[test]
+fn a_pypi_sync_closes_its_pins_into_the_same_files() {
+    // H5: pins with no lockfile; markupsafe and six depend on nothing, so
+    // the closure takes what the lockfile names for the same targets.
+    let dir = agm_testutil::TestDir::new("e2e-pypi-pins");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.pypi]\nkind = \"pypi\"\n\
+         targets = [{ python = [\"3.13\"], platform = [\"manylinux_2_41_x86_64\"] },\n\
+                    { python = [\"3.12\"], platform = [\"macosx_14_0_arm64\"] }]\n\
+         pins = [\"markupsafe>=3\", \"six\"]\n",
+    )
+    .unwrap();
+    let files = pypi_upstream();
+    let upstream = Upstream::start_paths(&dir, 1, &files);
+    let online = Online::open(&online_dir).unwrap();
+    let time = SYNC_TIME.parse().unwrap();
+    let report = sync(&online, time, &upstream.fetcher()).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!((report.fetched, report.unchanged), (13, 0), "{report:?}");
+    let expected: BTreeSet<String> = files
+        .iter()
+        .map(|(path, _)| path.clone())
+        .filter(|path| path != "pypi.org/simple/")
+        .collect();
+    assert_eq!(leaf_paths(&online), expected);
+    // Again: the root alone is asked; pages and metadata are kept.
+    let report = sync(&online, time, &upstream.fetcher()).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!((report.fetched, report.unchanged), (0, 1), "{report:?}");
+}

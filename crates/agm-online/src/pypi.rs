@@ -32,6 +32,10 @@ use agm_core::cjson;
 use agm_core::store::Hash;
 use agm_src_http::{FetchIndex, IndexEntry};
 use agm_src_pypi::{
+    Closed, Closure, CoreMetadata, NeededMetadata, Outcome, Requirement, Yanked,
+    parse_core_metadata,
+};
+use agm_src_pypi::{
     Inputs, MetadataFile, SimpleFile, SimplePage, Target, Wanted, WantedFiles, file_version, fits,
     is_sdist, is_wheel, normalize_name, parse_hashed_requirements, parse_pylock,
     parse_release_json, parse_root_json, parse_simple_json, parse_uv_lock, release_url,
@@ -66,6 +70,8 @@ const MAX_METADATA: u64 = 16 * 1024 * 1024;
 const MAX_INPUT: u64 = 64 * 1024 * 1024;
 const MAX_SELECTION: u64 = 64 * 1024 * 1024;
 const MAX_LEAVES: usize = 1_000_000;
+/// The most rounds of pages and metadata a closure takes.
+const MAX_ROUNDS: usize = 1000;
 
 /// The URL of the root, in JSON.
 fn root_url() -> String {
@@ -409,11 +415,32 @@ struct Run<'a> {
     notes: Vec<String>,
 }
 
-/// The pages of the projects wanted, and the leaves they gave.
+/// The pages read, by project.
+#[derive(Default)]
 struct Pages {
     pages: BTreeMap<String, SimplePage>,
     /// The projects whose page was kept by its serial.
     kept: BTreeSet<String>,
+}
+
+/// What the metadata phase reads and builds.
+struct State {
+    index: FetchIndex,
+    /// Every project of the root and its serial, sorted by name.
+    serials: Vec<(String, u64)>,
+    previous: Option<Selection>,
+    leaves: BTreeMap<String, SelectedLeaf>,
+    pages: Pages,
+}
+
+impl State {
+    /// The root's serial of `project`; `None` when it is not on `PyPI`.
+    fn serial(&self, project: &str) -> Option<u64> {
+        self.serials
+            .binary_search_by(|(name, _)| name.as_str().cmp(project))
+            .ok()
+            .map(|at| self.serials[at].1)
+    }
 }
 
 impl<'a> Run<'a> {
@@ -435,44 +462,64 @@ impl<'a> Run<'a> {
 
     /// The metadata phase.
     async fn metadata(&mut self) -> Result<Pending, Error> {
-        let inputs = self.inputs()?;
+        let mut inputs = self.inputs()?;
+        let mut state = State {
+            index: self.online.fetch_index(&self.repository.id),
+            serials: Vec::new(),
+            previous: read_selection(self.online, self.repository)?,
+            leaves: BTreeMap::new(),
+            pages: Pages::default(),
+        };
+        let root = self.root(&mut state).await?;
+        let locked: BTreeSet<String> = inputs
+            .wanted
+            .iter()
+            .map(|wanted| wanted.project.clone())
+            .collect();
+        if let Some(missing) = locked.iter().find(|name| state.serial(name).is_none()) {
+            return Err(self.fail(format!("{missing} is not a project of PyPI")));
+        }
+        self.pages(&mut state, &locked).await?;
+        let mut roots = self.repository.pins.clone();
+        roots.append(&mut inputs.pins);
+        if !roots.is_empty() {
+            let closed = self.close(&mut state, &roots).await?;
+            for (project, versions) in closed.selected() {
+                for version in versions {
+                    let yanked = closed.exact.contains(&(project.clone(), version.clone()));
+                    inputs.wanted.push(Wanted {
+                        project: project.clone(),
+                        version,
+                        files: WantedFiles::Fitting { yanked },
+                    });
+                }
+            }
+            inputs.notes.extend(closed.notes);
+        }
         self.notes.extend(
             inputs
                 .notes
                 .iter()
                 .map(|note| format!("{}: {note}", self.repository.id)),
         );
-        let previous = read_selection(self.online, self.repository)?;
-        let mut index = self.online.fetch_index(&self.repository.id);
-        let mut leaves = BTreeMap::new();
-        let (root, serials) = self.root(&mut index, &inputs).await?;
-        let pages = self
-            .pages(&mut index, &serials, previous.as_ref(), &mut leaves)
-            .await?;
-        self.releases(
-            &mut index,
-            &inputs.wanted,
-            &pages,
-            previous.as_ref(),
-            &mut leaves,
-        )
-        .await?;
+        self.releases(&mut state, &inputs.wanted).await?;
         let mut data = BTreeMap::new();
         for wanted in &inputs.wanted {
-            let page = &pages.pages[&wanted.project];
+            let page = &state.pages.pages[&wanted.project];
             for file in self.files_of(page, wanted)? {
                 add_data(&mut data, file).map_err(|error| self.fail(error))?;
             }
         }
-        let projects = pages
+        let projects = state
+            .pages
             .pages
             .iter()
             .map(|(name, page)| (name.clone(), page.last_serial.unwrap_or(0)))
             .collect();
         Ok(Pending {
-            index,
+            index: state.index,
             projects,
-            leaves,
+            leaves: state.leaves,
             root,
             data: data.into_values().collect(),
         })
@@ -486,86 +533,162 @@ impl<'a> Run<'a> {
                 let read = read_input(&path, &self.repository.targets)
                     .map_err(|error| self.fail(format!("{}: {error}", path.display())))?;
                 inputs.wanted.extend(read.wanted);
+                inputs.pins.extend(read.pins);
                 inputs.notes.extend(read.notes);
             }
         }
         Ok(inputs)
     }
 
-    /// The root, and the serial of each project wanted.
-    async fn root(
-        &mut self,
-        index: &mut FetchIndex,
-        inputs: &Inputs,
-    ) -> Result<(OnlineInput, BTreeMap<String, u64>), Error> {
+    /// The root, and every project's serial into `state`.
+    async fn root(&mut self, state: &mut State) -> Result<OnlineInput, Error> {
         let url = root_url();
+        let previous = state.index.get(&url)?;
         let entry = self
-            .fetch_one(index, UrlJob::plain(&url, index.get(&url)?), MAX_ROOT)
+            .fetch_one(&mut state.index, UrlJob::plain(&url, previous), MAX_ROOT)
             .await?;
         let bytes = self.read(&entry, MAX_ROOT)?;
         let text = String::from_utf8(bytes).map_err(|_| self.fail("the root is not UTF-8"))?;
         let root =
             parse_root_json(&text).map_err(|error| self.fail(format!("the root: {error}")))?;
-        let wanted: BTreeSet<&str> = inputs
-            .wanted
-            .iter()
-            .map(|wanted| wanted.project.as_str())
+        drop(text);
+        state.serials = root
+            .projects
+            .into_iter()
+            .filter_map(|project| {
+                let name = normalize_name(&project.name).ok()?;
+                Some((name, project.last_serial.unwrap_or(0)))
+            })
             .collect();
-        let mut serials = BTreeMap::new();
-        for project in &root.projects {
-            if let Ok(name) = normalize_name(&project.name)
-                && wanted.contains(name.as_str())
-            {
-                serials.insert(name, project.last_serial.unwrap_or(0));
-            }
-        }
-        if let Some(missing) = wanted.iter().find(|name| !serials.contains_key(**name)) {
-            return Err(self.fail(format!("{missing} is not a project of PyPI")));
-        }
-        let input = OnlineInput {
+        state.serials.sort();
+        state.serials.dedup_by(|right, left| right.0 == left.0);
+        Ok(OnlineInput {
             url,
             sha256: entry.sha256,
             size: entry.size,
-        };
-        Ok((input, serials))
+        })
     }
 
-    /// The pages of the projects: kept when the previous selection read
-    /// them at the root's serial, asked otherwise.
-    async fn pages(
-        &mut self,
-        index: &mut FetchIndex,
-        serials: &BTreeMap<String, u64>,
-        previous: Option<&Selection>,
-        leaves: &mut BTreeMap<String, SelectedLeaf>,
-    ) -> Result<Pages, Error> {
-        let mut kept = BTreeSet::new();
+    /// The pages of `projects` not read yet: kept when the previous
+    /// selection read them at the root's serial, asked otherwise.
+    async fn pages(&mut self, state: &mut State, projects: &BTreeSet<String>) -> Result<(), Error> {
         let mut jobs = Vec::new();
-        for (project, serial) in serials {
+        let mut new = Vec::new();
+        for project in projects {
+            if state.pages.pages.contains_key(project) {
+                continue;
+            }
+            let serial = state.serial(project).unwrap_or(0);
             let url = page_url(project);
-            if let Some(leaf) = self.kept(previous, project, *serial, &url)? {
-                kept.insert(project.clone());
-                leaves.insert(leaf.path.clone(), leaf);
+            new.push(project.clone());
+            if let Some(leaf) = self.kept(state.previous.as_ref(), project, serial, &url)? {
+                state.pages.kept.insert(project.clone());
+                state.leaves.insert(leaf.path.clone(), leaf);
             } else {
-                jobs.push(UrlJob::plain(&url, index.get(&url)?));
+                jobs.push(UrlJob::plain(&url, state.index.get(&url)?));
             }
         }
-        for entry in self.fetch_all(index, jobs, MAX_PAGE).await? {
+        for entry in self.fetch_all(&mut state.index, jobs, MAX_PAGE).await? {
             let leaf = self.leaf(&entry)?;
-            leaves.insert(leaf.path.clone(), leaf);
+            state.leaves.insert(leaf.path.clone(), leaf);
         }
-        let mut pages = BTreeMap::new();
-        for project in serials.keys() {
-            let leaf = &leaves[&leaf_path(&page_url(project)).map_err(|error| self.fail(error))?];
+        for project in new {
+            let path = leaf_path(&page_url(&project)).map_err(|error| self.fail(error))?;
+            let leaf = &state.leaves[&path];
             let text = self.read_text(&leaf.url, leaf.sha256, leaf.size, MAX_PAGE)?;
             let page = parse_simple_json(&text)
                 .map_err(|error| self.fail(format!("{}: {error}", leaf.url)))?;
             if page.name.as_deref().is_some_and(|name| name != project) {
                 return Err(self.fail(format!("{}: the page of another project", leaf.url)));
             }
-            pages.insert(project.clone(), page);
+            state.pages.pages.insert(project, page);
         }
-        Ok(Pages { pages, kept })
+        Ok(())
+    }
+
+    /// The closure of `roots` (H5): rounds of pages and metadata files
+    /// until it has what it needs.
+    async fn close(&mut self, state: &mut State, roots: &[Requirement]) -> Result<Closed, Error> {
+        let mut closure = Closure::new(&self.repository.targets, self.repository.extras.clone());
+        let mut added = BTreeSet::new();
+        for _ in 0..MAX_ROUNDS {
+            for (project, page) in &state.pages.pages {
+                if added.insert(project.clone()) {
+                    closure.add_page(project, page.clone());
+                }
+            }
+            match closure.run(roots) {
+                Outcome::Done(closed) => return Ok(closed),
+                Outcome::Need { pages, metadata } => {
+                    let mut fetch = BTreeSet::new();
+                    for project in pages {
+                        if state.serial(&project).is_some() {
+                            fetch.insert(project);
+                        } else {
+                            closure.add_absent(&project);
+                        }
+                    }
+                    self.pages(state, &fetch).await?;
+                    for (url, metadata) in self.metadata_files(state, metadata).await? {
+                        closure.add_metadata(&url, metadata);
+                    }
+                }
+            }
+        }
+        Err(self.fail(format!("the closure did not end in {MAX_ROUNDS} rounds")))
+    }
+
+    /// Metadata files, from the store by their hash or fetched; each a
+    /// leaf.
+    async fn metadata_files(
+        &mut self,
+        state: &mut State,
+        needed: BTreeSet<NeededMetadata>,
+    ) -> Result<Vec<(String, CoreMetadata)>, Error> {
+        let mut found = Vec::new();
+        let mut jobs = Vec::new();
+        for needed in needed {
+            let expected = needed
+                .sha256
+                .as_deref()
+                .map(Hash::from_hex)
+                .transpose()
+                .map_err(|error| self.fail(error))?;
+            if let Some(hash) = expected
+                && let Some(size) = self.online.store.size(&hash)?
+            {
+                found.push((needed.url, hash, size));
+                continue;
+            }
+            jobs.push(UrlJob {
+                previous: state.index.get(&needed.url)?,
+                url: needed.url,
+                expected,
+                expected_size: None,
+                signed: None,
+            });
+        }
+        for entry in self.fetch_all(&mut state.index, jobs, MAX_METADATA).await? {
+            found.push((entry.url, entry.sha256, entry.size));
+        }
+        let mut read = Vec::with_capacity(found.len());
+        for (url, sha256, size) in found {
+            let text = self.read_text(&url, sha256, size, MAX_METADATA)?;
+            let metadata =
+                parse_core_metadata(&text).map_err(|error| self.fail(format!("{url}: {error}")))?;
+            let path = leaf_path(&url).map_err(|error| self.fail(error))?;
+            state.leaves.insert(
+                path.clone(),
+                SelectedLeaf {
+                    url: url.clone(),
+                    path,
+                    sha256,
+                    size,
+                },
+            );
+            read.push((url, metadata));
+        }
+        Ok(read)
     }
 
     /// The previous leaf of `url`, when its project's serial is
@@ -599,14 +722,15 @@ impl<'a> Run<'a> {
 
     /// The JSON API page of each version wanted, kept as its project's page
     /// is.
-    async fn releases(
-        &mut self,
-        index: &mut FetchIndex,
-        wanted: &[Wanted],
-        pages: &Pages,
-        previous: Option<&Selection>,
-        leaves: &mut BTreeMap<String, SelectedLeaf>,
-    ) -> Result<(), Error> {
+    async fn releases(&mut self, state: &mut State, wanted: &[Wanted]) -> Result<(), Error> {
+        let State {
+            index,
+            previous,
+            leaves,
+            pages,
+            ..
+        } = state;
+        let previous = previous.as_ref();
         let mut jobs = Vec::new();
         let mut asked = BTreeSet::new();
         for wanted in wanted {
@@ -675,6 +799,16 @@ impl<'a> Run<'a> {
                     chosen.insert(&file.url, file);
                 }
             }
+            WantedFiles::Fitting { yanked } => {
+                for file in page.files.iter().filter(of_version) {
+                    if (*yanked || file.yanked == Yanked::No)
+                        && fits(&file.filename, &self.repository.targets)
+                            .map_err(|error| self.fail(error))?
+                    {
+                        chosen.insert(&file.url, file);
+                    }
+                }
+            }
             WantedFiles::Hashes(hashes) => {
                 for file in page.files.iter().filter(of_version) {
                     if file
@@ -689,8 +823,9 @@ impl<'a> Run<'a> {
                 }
             }
         }
+        let yanked_too = !matches!(wanted.files, WantedFiles::Fitting { yanked: false });
         for file in page.files.iter().filter(of_version) {
-            if is_sdist(&file.filename) {
+            if is_sdist(&file.filename) && (yanked_too || file.yanked == Yanked::No) {
                 chosen.insert(&file.url, file);
             }
         }
