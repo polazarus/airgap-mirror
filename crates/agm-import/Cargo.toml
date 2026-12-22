@@ -15,6 +15,8 @@ jiff = { version = "1", default-features = false, features = ["std"] }
 agm-core = { path = "../agm-core" }
 # The filtered sparse index of a cargo overlay (A8, protocol §7.1.1).
 agm-src-cargo = { path = "../agm-src-cargo", default-features = false }
+# The pages of a pypi overlay (H7, DESIGN §7.2).
+agm-src-pypi = { path = "../agm-src-pypi" }
 # Git bundles, and the isolated system git (G4, protocol §3.4, §6.3).
 agm-src-git = { path = "../agm-src-git" }
 # The state document as a serde type (decision 43, R75).

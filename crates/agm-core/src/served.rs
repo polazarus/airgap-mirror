@@ -24,6 +24,18 @@ pub const CARGO_CONFIG: &str = "config.json";
 /// The `PyPI` host of the JSON API and the simple index (protocol §3.3).
 pub const PYPI_HOST: &str = "pypi.org";
 
+/// The name of a simple page's PEP 691 JSON form in a `pypi` overlay,
+/// beside its HTML form at `.`: hidden, so served only as the answer to
+/// a request whose `Accept` prefers JSON (H7, decision 60).
+pub const PYPI_JSON_ENTRY: &str = ".agm-json";
+
+/// The content type of a `PyPI` simple page in HTML, as `agm serve` and a
+/// static tree answer it: what every client measured reads (H7).
+pub const PYPI_HTML_TYPE: &str = "text/html; charset=utf-8";
+
+/// The content type of a `PyPI` simple page in PEP 691 JSON.
+pub const PYPI_JSON_TYPE: &str = "application/vnd.pypi.simple.v1+json";
+
 /// The first path segments below [`PYPI_HOST`] that are filtered.
 pub const PYPI_FILTERED: [&str; 2] = ["simple", "pypi"];
 
@@ -118,12 +130,32 @@ impl Kind {
         self == Kind::Apt
     }
 
+    /// The content type of the overlay leaf at `host`/`names`, which no
+    /// extension names (protocol §12): for `pypi`, a simple page's HTML
+    /// (`.`) and JSON ([`PYPI_JSON_ENTRY`]) forms, and the JSON API pages.
+    /// `None` for every other kind and path.
+    #[must_use]
+    pub fn overlay_content_type<S: AsRef<str>>(
+        self,
+        host: &str,
+        names: &[S],
+    ) -> Option<&'static str> {
+        if self != Kind::Pypi || host != PYPI_HOST {
+            return None;
+        }
+        Some(match names.last()?.as_ref() {
+            "." => PYPI_HTML_TYPE,
+            PYPI_JSON_ENTRY => PYPI_JSON_TYPE,
+            _ => "application/json",
+        })
+    }
+
     /// Whether the overlay of this kind is derived from the leaf at
     /// `host`/`names`: the raw files at the filtered paths, `agm`'s own
-    /// leaves aside. Only cargo has an overlay builder yet.
+    /// leaves aside: cargo's index files, `PyPI`'s pages (H7).
     #[must_use]
     pub fn is_overlay_input<S: AsRef<str>>(self, host: &str, names: &[S]) -> bool {
-        self == Kind::Cargo
+        matches!(self, Kind::Cargo | Kind::Pypi)
             && self.is_filtered(host, names)
             && !names.iter().any(|name| is_hidden(name.as_ref()))
     }
@@ -152,12 +184,10 @@ impl Kind {
     /// The extension of a structural upstream file of this kind whose
     /// served name has none (protocol §5.2).
     #[must_use]
-    pub fn index_extension(self, name: &str) -> &'static str {
+    pub fn index_extension(self) -> &'static str {
         match self {
-            // PyPI serves a page for the directory URL itself (`.`) and
-            // JSON metadata for every other file.
-            Kind::Pypi if name == "." => "html",
-            // crates.io index files and PyPI JSON.
+            // crates.io index files and PyPI's pages: a snapshot carries
+            // the simple pages (`.`) in JSON too (H4, decision 60).
             Kind::Cargo | Kind::Pypi => "json",
             _ => "txt",
         }
@@ -313,8 +343,8 @@ mod tests {
                     );
                 }
                 // A kind that filters has an overlay builder for every
-                // filtered raw file, or none at all yet (PyPI, phase 4).
-                if kind.is_filtered(host, &names) && !hidden && kind != Kind::Pypi {
+                // filtered raw file.
+                if kind.is_filtered(host, &names) && !hidden {
                     assert!(
                         kind.is_overlay_input(host, &names),
                         "{kind:?} {host} {names:?}"
@@ -362,6 +392,23 @@ mod tests {
             "linux", "debian", "dists", "trixie", "pool", "stable", "d.deb"
         ]));
         assert!(!Kind::Http.is_structural("deb.debian.org", &["debian", "dists", "x"]));
+    }
+
+    #[test]
+    fn pypi_overlay_leaves_have_their_types() {
+        let of = |names: &[&str]| Kind::Pypi.overlay_content_type(PYPI_HOST, names);
+        assert_eq!(of(&["simple", "six", "."]), Some(PYPI_HTML_TYPE));
+        assert_eq!(of(&["simple", PYPI_JSON_ENTRY]), Some(PYPI_JSON_TYPE));
+        assert_eq!(
+            of(&["pypi", "six", "1.17.0", "json"]),
+            Some("application/json")
+        );
+        assert_eq!(of(&[]), None);
+        assert_eq!(Kind::Cargo.overlay_content_type(PYPI_HOST, &["x"]), None);
+        assert_eq!(
+            Kind::Pypi.overlay_content_type("files.pythonhosted.org", &["x"]),
+            None
+        );
     }
 
     #[test]
@@ -493,9 +540,8 @@ mod tests {
             Kind::Apt.payload_name("deb.debian.org/debian/pool/c.deb"),
             "c.deb"
         );
-        assert_eq!(Kind::Pypi.index_extension("."), "html");
-        assert_eq!(Kind::Pypi.index_extension("numpy"), "json");
-        assert_eq!(Kind::Cargo.index_extension("serde"), "json");
-        assert_eq!(Kind::Apt.index_extension("Packages"), "txt");
+        assert_eq!(Kind::Pypi.index_extension(), "json");
+        assert_eq!(Kind::Cargo.index_extension(), "json");
+        assert_eq!(Kind::Apt.index_extension(), "txt");
     }
 }

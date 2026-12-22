@@ -10,8 +10,16 @@
 //! index file of the snapshot, cut to the versions the site can install
 //! ([`agm_src_cargo::IndexFilter`], the streaming form of
 //! [`agm_src_cargo::filter_index`]), at the same path. `config.json` is
-//! not filtered and stays the snapshot's. Other source types have no
-//! overlay yet.
+//! not filtered and stays the snapshot's.
+//!
+//! For `pypi` ([`pypi`], H7), the overlay holds the pages a site serves:
+//! each project's simple page cut to the files the site holds, as HTML at
+//! `pypi.org/simple/<p>/.` and as PEP 691 JSON at its hidden sibling
+//! [`agm_core::served::PYPI_JSON_ENTRY`], which `agm serve` answers by
+//! `Accept`; the root `pypi.org/simple/` listing the projects served, in
+//! both forms; and the JSON API page of each version served, its `urls`
+//! cut the same way. A project with no file left is not served. Other
+//! source types have no overlay yet.
 //!
 //! The walk keeps only each index file's path and hash; the filter reads
 //! one file at a time and holds compact line metadata (E13), and a second
@@ -57,8 +65,10 @@ pub fn build(store: &Store, root: &Hash, missing: &BTreeSet<Hash>) -> Result<Opt
     let text =
         std::str::from_utf8(&bytes).map_err(|_| fail("the root is not UTF-8".to_string()))?;
     let document = Root::from_cjson(text).map_err(|error| fail(error.to_string()))?;
-    if document.kind != Kind::Cargo {
-        return Ok(None);
+    match document.kind {
+        Kind::Cargo => {}
+        Kind::Pypi => return pypi::build(store, root, document.tree, missing).map(Some),
+        _ => return Ok(None),
     }
     let mut raw_files = Vec::new();
     let mut present = BTreeSet::new();
@@ -141,6 +151,181 @@ pub fn build(store: &Store, root: &Hash, missing: &BTreeSet<Hash>) -> Result<Opt
     }
     let tree = build_tree(store, &files).map_err(|error| fail(error.to_string()))?;
     Ok(Some(tree))
+}
+
+mod pypi {
+    //! The overlay of a `pypi` root (H7).
+
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use agm_core::build::{SnapshotFile, build_tree};
+    use agm_core::served::{PYPI_HOST, PYPI_JSON_ENTRY};
+    use agm_core::store::{Hash, Store};
+    use agm_core::tree::{EntryKind, Node};
+    use agm_src_pypi::{
+        Version, filter_page, filter_release_json, page_html, page_json, parse_simple_json,
+        root_html, root_json,
+    };
+
+    use crate::error::Error;
+
+    /// The overlay of the snapshot tree `tree` of the root `root`.
+    pub(super) fn build(
+        store: &Store,
+        root: &Hash,
+        tree: Hash,
+        missing: &BTreeSet<Hash>,
+    ) -> Result<Hash, Error> {
+        let fail = |message: String| Error::Overlay {
+            root: *root,
+            message,
+        };
+        let leaves = leaves(store, tree).map_err(&fail)?;
+        // The leaves a client can fetch: neither holes nor missing blobs.
+        let mut present = BTreeSet::new();
+        for (path, hash) in &leaves {
+            if !missing.contains(hash) && store.contains(hash)? {
+                present.insert(path.as_str());
+            }
+        }
+        let mut files = Vec::new();
+        let mut projects = Vec::new();
+        let mut served = BTreeMap::new();
+        let pages = format!("{PYPI_HOST}/simple/");
+        for (path, hash) in &leaves {
+            let Some(project) = path
+                .strip_prefix(&pages)
+                .and_then(|rest| rest.strip_suffix("/."))
+                .filter(|project| !project.contains('/'))
+            else {
+                continue;
+            };
+            let Some(text) = text(store, hash).map_err(&fail)? else {
+                // A page is structural: one the store lacks serves nothing.
+                continue;
+            };
+            let page =
+                parse_simple_json(&text).map_err(|error| fail(format!("{path}: {error}")))?;
+            let cut = filter_page(&page, project, |file| {
+                let path = agm_core::url::served_path(&file.url).ok()?;
+                present
+                    .contains(path)
+                    .then(|| present.contains(format!("{path}.metadata").as_str()))
+            });
+            if cut.files.is_empty() {
+                continue;
+            }
+            files.push(derived(
+                store,
+                format!("{pages}{project}/."),
+                &page_html(&cut, project),
+            )?);
+            files.push(derived(
+                store,
+                format!("{pages}{project}/{PYPI_JSON_ENTRY}"),
+                &page_json(&cut, project),
+            )?);
+            let versions: BTreeSet<Version> = cut
+                .versions
+                .iter()
+                .filter_map(|version| version.parse().ok())
+                .collect();
+            let urls: BTreeSet<String> = cut.files.iter().map(|file| file.url.clone()).collect();
+            served.insert(project.to_string(), (versions, urls));
+            projects.push(project.to_string());
+        }
+        files.push(derived(store, format!("{pages}."), &root_html(&projects))?);
+        files.push(derived(
+            store,
+            format!("{pages}{PYPI_JSON_ENTRY}"),
+            &root_json(&projects),
+        )?);
+        let releases = format!("{PYPI_HOST}/pypi/");
+        for (path, hash) in &leaves {
+            let Some([project, version, "json"]) = path
+                .strip_prefix(&releases)
+                .map(|rest| rest.split('/').collect::<Vec<_>>())
+                .as_deref()
+                .and_then(|names| <[&str; 3]>::try_from(names).ok())
+            else {
+                continue;
+            };
+            let Some((versions, urls)) = served.get(project) else {
+                continue;
+            };
+            if !version
+                .parse()
+                .is_ok_and(|version: Version| versions.contains(&version))
+            {
+                continue;
+            }
+            let Some(text) = text(store, hash).map_err(&fail)? else {
+                continue;
+            };
+            let cut = filter_release_json(&text, |url| urls.contains(url))
+                .map_err(|error| fail(format!("{path}: {error}")))?;
+            files.push(derived(store, path.clone(), &cut)?);
+        }
+        files.sort_by(|left, right| left.path.cmp(&right.path));
+        build_tree(store, &files).map_err(|error| fail(error.to_string()))
+    }
+
+    /// Store `bytes`, the derived file at `path`.
+    fn derived(store: &Store, path: String, bytes: &[u8]) -> Result<SnapshotFile, Error> {
+        let hash = store.insert(&Hash::of(bytes), bytes)?;
+        Ok(SnapshotFile {
+            path,
+            hash,
+            size: bytes.len() as u64,
+        })
+    }
+
+    /// The text of the blob `hash`, `None` when the store lacks it.
+    fn text(store: &Store, hash: &Hash) -> Result<Option<String>, String> {
+        let Some(bytes) = store.get(hash).map_err(|error| error.to_string())? else {
+            return Ok(None);
+        };
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| format!("{hash}: not UTF-8"))
+    }
+
+    /// Every leaf of `tree` by its path, `host/names…`.
+    fn leaves(store: &Store, tree: Hash) -> Result<BTreeMap<String, Hash>, String> {
+        let mut leaves = BTreeMap::new();
+        let mut stack = vec![(tree, String::new())];
+        while let Some((hash, prefix)) = stack.pop() {
+            let bytes = store
+                .get(&hash)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("the tree node {hash} is not in the store"))?;
+            match Node::decode(&bytes).map_err(|error| format!("{hash}: {error}"))? {
+                Node::Directory(entries) => {
+                    for entry in entries {
+                        let path = if prefix.is_empty() {
+                            entry.name.clone()
+                        } else {
+                            format!("{prefix}/{}", entry.name)
+                        };
+                        match entry.kind {
+                            EntryKind::Tree => stack.push((entry.hash, path)),
+                            EntryKind::File => {
+                                leaves.insert(path, entry.hash);
+                            }
+                        }
+                    }
+                }
+                Node::Bucket { children, .. } => {
+                    stack.extend(
+                        children
+                            .into_iter()
+                            .map(|child| (child.hash, prefix.clone())),
+                    );
+                }
+            }
+        }
+        Ok(leaves)
+    }
 }
 
 /// Whether the leaf at `path` (`host/names…`) is a raw file the overlay

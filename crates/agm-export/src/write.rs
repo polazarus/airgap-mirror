@@ -473,7 +473,7 @@ impl<'a> StructuralSet<'a> {
             Category::Structural,
             &hash,
             name,
-            Some(kind.index_extension(name)),
+            Some(kind.index_extension()),
             is_text,
         );
         insert_structural(&mut self.blobs, hash, path, &bytes);

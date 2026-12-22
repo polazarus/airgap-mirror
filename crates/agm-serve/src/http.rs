@@ -60,6 +60,83 @@ pub struct Request {
     pub if_range: Option<String>,
     /// The `If-None-Match` header (RFC 9110 §13.1.2).
     pub if_none_match: Option<String>,
+    /// The `Accept` header: which form of a `PyPI` simple page is answered
+    /// (PEP 691, [`Form::of`]).
+    pub accept: Option<String>,
+}
+
+/// The form of a page that comes in more than one: a `PyPI` simple page,
+/// HTML or PEP 691 JSON (H7, decision 60).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// HTML: the default, and what a static tree holds.
+    Html,
+    /// PEP 691 JSON.
+    Json,
+}
+
+impl Form {
+    /// The form an `Accept` header asks for (PEP 691): JSON when it names
+    /// `application/vnd.pypi.simple.v1+json` (or `latest+json`) with a
+    /// quality above 0 and at least that of every HTML form it names
+    /// (`text/html`, `application/vnd.pypi.simple.v1+html`, `latest+html`),
+    /// HTML otherwise, without the header or with `*/*` alone.
+    #[must_use]
+    pub fn of(accept: Option<&str>) -> Form {
+        let Some(accept) = accept else {
+            return Form::Html;
+        };
+        let mut json = 0u16;
+        let mut html = 0u16;
+        for item in accept.split(',') {
+            let mut parts = item.split(';');
+            let media = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
+            let quality = parts
+                .find_map(|parameter| {
+                    let (name, value) = parameter.split_once('=')?;
+                    (name.trim().eq_ignore_ascii_case("q")).then(|| quality(value.trim()))
+                })
+                .unwrap_or(1000);
+            match media.as_str() {
+                "application/vnd.pypi.simple.v1+json"
+                | "application/vnd.pypi.simple.latest+json" => {
+                    json = json.max(quality);
+                }
+                "text/html"
+                | "application/vnd.pypi.simple.v1+html"
+                | "application/vnd.pypi.simple.latest+html" => html = html.max(quality),
+                _ => {}
+            }
+        }
+        if json > 0 && json >= html {
+            Form::Json
+        } else {
+            Form::Html
+        }
+    }
+
+    /// The `Content-Type` of a simple page in this form.
+    #[must_use]
+    pub fn content_type(self) -> &'static str {
+        match self {
+            Form::Html => agm_core::served::PYPI_HTML_TYPE,
+            Form::Json => agm_core::served::PYPI_JSON_TYPE,
+        }
+    }
+}
+
+/// A quality value (RFC 9110 §12.4.2) in thousandths; 0 when malformed.
+fn quality(value: &str) -> u16 {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if fraction.len() > 3 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return 0;
+    }
+    let thousandths = format!("{fraction:0<3}").parse::<u16>().unwrap_or(0);
+    match whole {
+        "0" => thousandths,
+        "1" if thousandths == 0 => 1000,
+        _ => 0,
+    }
 }
 
 /// The request methods the server tells apart.
@@ -300,8 +377,33 @@ pub fn respond(
             body: Body::Empty,
         });
     }
-    let response = view.lookup(&request.host, &request.path)?;
-    Ok(match response {
+    let form = Form::of(request.accept.as_deref());
+    let response = view.lookup_form(&request.host, &request.path, form)?;
+    let negotiated = is_negotiated(&request.host, &request.path);
+    let mut answer = answer(request, response, log);
+    if negotiated {
+        // Caches keep one answer per form (RFC 9110 §12.5.5).
+        answer
+            .headers
+            .push(("vary".to_string(), "Accept".to_string()));
+    }
+    Ok(answer)
+}
+
+/// Whether the answer at `host`/`path` depends on `Accept`: a `PyPI`
+/// simple page.
+fn is_negotiated(host: &str, path: &str) -> bool {
+    host == crate::PYPI_HOST
+        && path
+            .trim_start_matches('/')
+            .split('/')
+            .next()
+            .is_some_and(|first| first == "simple")
+}
+
+/// The response for `response`, the lookup's answer to `request`.
+fn answer(request: &Request, response: Response, log: &dyn RequestLog) -> HttpResponse {
+    match response {
         Response::File {
             hash,
             size,
@@ -361,7 +463,7 @@ pub fn respond(
             }
         }
         Response::BadRequest => empty(BAD_REQUEST),
-    })
+    }
 }
 
 /// The response for the file leaf `hash`, of `size` bytes.
@@ -728,7 +830,44 @@ mod tests {
             range: None,
             if_range: None,
             if_none_match: None,
+            accept: None,
         }
+    }
+
+    #[test]
+    fn the_form_follows_accept_as_pep_691_says() {
+        // pip 26 and uv ask JSON first; pip 22.0.2 sends no index type.
+        for (accept, form) in [
+            (None, Form::Html),
+            (Some("*/*"), Form::Html),
+            (Some("text/html"), Form::Html),
+            (
+                Some(
+                    "application/vnd.pypi.simple.v1+json, \
+                     application/vnd.pypi.simple.v1+html; q=0.1, text/html; q=0.01",
+                ),
+                Form::Json,
+            ),
+            (Some("application/vnd.pypi.simple.v1+json"), Form::Json),
+            (
+                Some("Application/Vnd.PyPI.Simple.Latest+JSON;q=0.5"),
+                Form::Json,
+            ),
+            (
+                Some("application/vnd.pypi.simple.v1+json;q=0.2, text/html;q=0.3"),
+                Form::Html,
+            ),
+            (Some("application/vnd.pypi.simple.v1+json;q=0"), Form::Html),
+            (Some("application/vnd.pypi.simple.v1+json;q=2"), Form::Html),
+            (
+                Some("application/vnd.pypi.simple.v1+json;q=0.1234"),
+                Form::Html,
+            ),
+        ] {
+            assert_eq!(Form::of(accept), form, "{accept:?}");
+        }
+        assert_eq!(quality("1.000"), 1000);
+        assert_eq!(quality("0.05"), 50);
     }
 
     /// The value of the header `name`, if the response has it.

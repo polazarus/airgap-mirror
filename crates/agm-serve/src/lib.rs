@@ -30,6 +30,8 @@ use agm_core::root::{Kind, Root};
 use agm_core::store::{BlobReader, Hash, Store};
 use agm_core::tree::{Attr, AttrRef, EntryKind, NodeView, is_valid_name, name_prefix};
 
+pub use http::Form;
+
 pub use cache::NodeCache;
 
 /// The per-kind rules of protocol §3.3, from `agm-core`, where serving,
@@ -269,7 +271,18 @@ impl TreeView {
     /// Returns an error when the store cannot be read, when the store lacks
     /// a tree node the walk needed, or when a tree node is invalid.
     pub fn lookup(&self, host: &str, path: &str) -> Result<Response, Error> {
-        let answer = self.lookup_tree(host, path)?;
+        self.lookup_form(host, path, Form::Html)
+    }
+
+    /// [`TreeView::lookup`], a `PyPI` simple page answered in `form`: its
+    /// HTML at the directory's `.`, its JSON at
+    /// [`agm_core::served::PYPI_JSON_ENTRY`] beside it (H7). Every other
+    /// path is answered as [`TreeView::lookup`] answers it.
+    ///
+    /// # Errors
+    /// As [`TreeView::lookup`].
+    pub fn lookup_form(&self, host: &str, path: &str, form: Form) -> Result<Response, Error> {
+        let answer = self.lookup_tree(host, path, form)?;
         if answer != Response::NotFound || self.root.kind != Kind::Apt {
             return Ok(answer);
         }
@@ -365,7 +378,7 @@ impl TreeView {
     }
 
     /// [`TreeView::lookup`], from the tree alone.
-    fn lookup_tree(&self, host: &str, path: &str) -> Result<Response, Error> {
+    fn lookup_tree(&self, host: &str, path: &str, form: Form) -> Result<Response, Error> {
         let Some(requested) = RequestedPath::parse(path) else {
             return Ok(Response::BadRequest);
         };
@@ -375,7 +388,50 @@ impl TreeView {
         if is_hidden(host, &requested.segments) {
             return Ok(Response::NotFound);
         }
-        let top = if is_filtered_segments(self.root.kind, host, &requested.segments) {
+        let filtered = is_filtered_segments(self.root.kind, host, &requested.segments);
+        let pypi = filtered && self.root.kind == Kind::Pypi;
+        let answer = self.lookup_requested(host, path, &requested, filtered, pypi, form)?;
+        Ok(match answer {
+            Response::File {
+                hash,
+                size,
+                last_modified,
+                ..
+            } if pypi => Response::File {
+                hash,
+                size,
+                content_type: Some(
+                    if requested.directory_url {
+                        form.content_type()
+                    } else {
+                        // The JSON API pages (protocol §12).
+                        "application/json"
+                    }
+                    .to_string(),
+                ),
+                last_modified,
+            },
+            answer => answer,
+        })
+    }
+
+    /// [`TreeView::lookup_tree`] of a parsed request path.
+    fn lookup_requested(
+        &self,
+        host: &str,
+        path: &str,
+        requested: &RequestedPath,
+        filtered: bool,
+        pypi: bool,
+        form: Form,
+    ) -> Result<Response, Error> {
+        // A `PyPI` simple page's JSON form is its hidden sibling.
+        let entry_name = if pypi && form == Form::Json {
+            agm_core::served::PYPI_JSON_ENTRY
+        } else {
+            DIRECTORY_ENTRY
+        };
+        let top = if filtered {
             match self.overlay {
                 Some(overlay) => overlay,
                 None => return Ok(Response::NotFound),
@@ -391,7 +447,7 @@ impl TreeView {
         }
         let mut node = host_entry.hash;
         let Some((last, rest)) = requested.segments.split_last() else {
-            return self.directory_entry(node, path);
+            return self.directory_entry(node, entry_name, path);
         };
         for segment in rest {
             let Some(entry) = self.find(node, segment)? else {
@@ -408,7 +464,9 @@ impl TreeView {
         match entry.kind {
             EntryKind::File if requested.directory_url => Ok(Response::NotFound),
             EntryKind::File => Ok(self.leaf(&entry, path)),
-            EntryKind::Tree if requested.directory_url => self.directory_entry(entry.hash, path),
+            EntryKind::Tree if requested.directory_url => {
+                self.directory_entry(entry.hash, entry_name, path)
+            }
             EntryKind::Tree => Ok(Response::Redirect {
                 location: redirect_location(path),
             }),
@@ -443,8 +501,8 @@ impl TreeView {
     }
 
     /// The response for the content of the directory `node`.
-    fn directory_entry(&self, node: Hash, path: &str) -> Result<Response, Error> {
-        match self.find(node, DIRECTORY_ENTRY)? {
+    fn directory_entry(&self, node: Hash, name: &str, path: &str) -> Result<Response, Error> {
+        match self.find(node, name)? {
             Some(entry) if entry.kind == EntryKind::File => Ok(self.leaf(&entry, path)),
             _ => Ok(Response::NotFound),
         }
@@ -822,6 +880,17 @@ pub trait Lookup: Send + Sync {
     /// As [`TreeView::lookup`].
     fn lookup(&self, host: &str, path: &str) -> Result<Response, Error>;
 
+    /// The answer for `host` and `path` in `form`, as
+    /// [`TreeView::lookup_form`] gives it; by default the form is not
+    /// looked at.
+    ///
+    /// # Errors
+    /// As [`TreeView::lookup`].
+    fn lookup_form(&self, host: &str, path: &str, form: Form) -> Result<Response, Error> {
+        let _ = form;
+        self.lookup(host, path)
+    }
+
     /// The bytes `offset..offset + len` of the blob `hash`, as
     /// [`TreeView::open_range`] gives them.
     ///
@@ -843,6 +912,10 @@ pub trait Lookup: Send + Sync {
 impl Lookup for TreeView {
     fn lookup(&self, host: &str, path: &str) -> Result<Response, Error> {
         TreeView::lookup(self, host, path)
+    }
+
+    fn lookup_form(&self, host: &str, path: &str, form: Form) -> Result<Response, Error> {
+        TreeView::lookup_form(self, host, path, form)
     }
 
     fn open_range(
@@ -1012,6 +1085,10 @@ impl SiteView {
 
 impl Lookup for SiteView {
     fn lookup(&self, host: &str, path: &str) -> Result<Response, Error> {
+        self.lookup_form(host, path, Form::Html)
+    }
+
+    fn lookup_form(&self, host: &str, path: &str, form: Form) -> Result<Response, Error> {
         if let Some(answer) = self.setup_lookup(host, path)? {
             return Ok(answer);
         }
@@ -1019,7 +1096,7 @@ impl Lookup for SiteView {
         // shared host: it answers only if no view serves the path.
         let mut not_carried = None;
         for view in &self.views {
-            match view.lookup(host, path)? {
+            match view.lookup_form(host, path, form)? {
                 Response::NotFound => {}
                 answer @ Response::NotCarried { .. } => {
                     not_carried.get_or_insert(answer);

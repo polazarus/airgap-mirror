@@ -55,6 +55,7 @@ Each logged against `pypi.org` and against a loopback index that answers `404` (
 ## 5. Consequences for `agm`
 
 - **Served pages are derived.** A page that lists a file the site lacks makes pip and uv pick it and fail (DESIGN §7.2): the simple page, in both forms, is computed offline from the raw page and the store, with `versions` and `files` cut to what is present. `provenance` is dropped (the site does not carry it); `core-metadata` stays where the `.metadata` file is there.
+- **Served pages** (H7, protocol §3.3, §12): derived from the parsed page at import, cut to the files the site holds; JSON declares API version 1.1 and writes both `core-metadata` and `dist-info-metadata` (PEP 714), HTML both `data-core-metadata` and `data-dist-info-metadata`, so pip before 22.3 and after read what they know. A `versions` entry stays only with a file kept, so no client sees a version it cannot fetch.
 - **Negotiation:** `agm serve` must answer JSON or HTML by `Accept`, as `pypi.org` does: pip before 22.2 reads HTML alone. A static tree cannot negotiate; HTML is the form every client measured reads.
 - **Metadata files** of every wheel travel with it: small, and what pip and uv read first. An sdist has none.
 - **The JSON API** is needed by Poetry, per version only. The project page lists every release, so it would need filtering too; no measured client reads it.
@@ -98,6 +99,7 @@ The study's questions are decided (DESIGN §12, decisions 59–62).
 
 ## 9. Verification log
 
+- 2026-12-22, L1 (H7): pip 26.3.1 (Python 3.13), pip 22.0.2 (Python 3.10), `uv pip install` 0.13.9 and `poetry install` 2.5.3 installed six and markupsafe from a site of the H4 fixture with no index setting (`tests/e2e/pypi_clients.rs`); Poetry first failed on Python 3.13's strict verification of the site's certificates, which lacked an authority key identifier.
 - 2026-12-22, L1 (H6): the H4 fixture planned, exported and imported, whole and without its payload, and a lost wheel fetched again by `verify --online` (`tests/e2e/pypi.rs`).
 - 2026-12-22, L1 (H5): the closure of two pins recorded with `packaging` 26.4 and `uv pip compile` (§6); `agm` selects the same.
 - 2026-12-22, L1 (H4): `?format=` and the root measured (§2); `uv sync --frozen` logged (§3); the fixtures of §6 recorded.

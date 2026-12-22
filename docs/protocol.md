@@ -238,9 +238,9 @@ count × entry, sorted by name bytes, strictly increasing:
   - the other source types declare theirs with their phase.
 - **Filtered paths:** a source declares the paths whose served content is derived offline. Only the overlay answers there; the raw upstream file is never served (§12).
   - `cargo`: everything under `index.crates.io` except `config.json`;
-  - `pypi`: `pypi.org/simple/` and `pypi.org/pypi/`;
+  - `pypi`: `pypi.org/simple/` and `pypi.org/pypi/`. The overlay (H7) holds each project's simple page cut to the files the site holds (a file is kept when its leaf, at its URL's path, is neither a hole nor missing; its `.metadata` file is listed only when that leaf is too; `versions` keeps the versions of the files kept), in HTML (PEP 503, with PEP 592, 629, 658 and 714 attributes) at `simple/<p>/.` and in PEP 691 JSON, API version 1.1, at `simple/<p>/.agm-json`; the root `simple/` listing the projects served, in both forms likewise; and the JSON API page `pypi/<p>/<v>/json` of each version served, its `urls` cut to the files kept and every other key as upstream wrote it. A project with no file kept is not in the overlay, so its page is a `404`. The pages are written from the parsed upstream page: what `agm` does not read (other hashes, serials, project status) is not served;
   - `rustup` and `github-release`: none; manifests and assets are served raw.
-- **Entry names starting with `.agm-`** are metadata for `agm` and are never served.
+- **Entry names starting with `.agm-`** are metadata for `agm` and are never served by their name; a `pypi` overlay's `.agm-json` is a simple page's JSON form, served at its directory URL by `Accept` (§12).
 
 ### 3.4 Git snapshots
 
@@ -478,7 +478,7 @@ agm-<bundle-id>-v<k>/
   - characters outside `[A-Za-z0-9._+-]` become `_`;
   - trailing dots and spaces are removed (NTFS);
   - Windows reserved names (`CON`, `NUL`, `COM1`, …) get a leading `_`;
-  - **if it has no extension, one is added:** the source type's (`.json` for crates.io index files and PyPI JSON, `.html` for PyPI simple pages); otherwise `.txt` for valid UTF-8 text, else `.bin`;
+  - **if it has no extension, one is added:** the source type's (`.json` for crates.io index files and PyPI's pages, which a snapshot carries in JSON, simple pages included); otherwise `.txt` for valid UTF-8 text, else `.bin`;
   - the whole file name `<h12>-<name>` is cut to **64 characters**, keeping the extension (the ISO 9660 Joliet limit).
 
 For the rustup installer script only, `<name>` is the fixed readable name **`rustup-init.sh`**, so its payload logical path ends in `-rustup-init.sh`. This is an **export-only** scanner/transport name: the snapshot still serves the script at `https://sh.rustup.rs/`, stored as the host directory's `.` entry. The export walk may present that root-relative path with a leading `/` and as either `sh.rustup.rs/` or `sh.rustup.rs/.`; both normalize to the same readable name without changing the served URL (F3 review correction).
@@ -1046,7 +1046,8 @@ candidate-<id>/
   - `.txt` → `text/plain`
   - `.deb` → `application/vnd.debian.binary-package`
   - `.crate` → `application/x-tar` (a crate at its download path, `…/<n>/<v>/download`, has no extension, so it gets the default)
-  - PyPI `.`-entries → `text/html`
+  - PyPI simple pages (`pypi.org/simple/…/`, H7): answered by the request's `Accept` (PEP 691): the overlay's JSON form, `application/vnd.pypi.simple.v1+json`, when `Accept` names `application/vnd.pypi.simple.v1+json` or `…latest+json` with a quality above 0 and no lower than that of every HTML form it names (`text/html`, `…v1+html`, `…latest+html`); otherwise, and without `Accept`, the HTML form, `text/html; charset=utf-8`. Both answers carry `Vary: Accept`. A static tree holds the HTML form;
+  - PyPI JSON API pages (`pypi.org/pypi/<p>/<v>/json`) → `application/json`
   - anything else → `application/octet-stream`
   - the setup page's files carry their own types (decision 34): `index.html` → `text/html; charset=utf-8`, `ca.pem` → `application/x-pem-file`, `trust-setup.txt`, apt `.sources`/`.apt.conf` and a `github-release` repository's `.assets.txt` → `text/plain; charset=utf-8`, a `.keyring` → `application/octet-stream`
 - **`ETag`** is the quoted leaf hash, a strong validator: it names the bytes.

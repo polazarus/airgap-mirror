@@ -32,6 +32,7 @@
 //! bounding what is read, are the caller's part.
 
 mod closure;
+mod derived;
 mod html;
 mod lock;
 mod marker;
@@ -46,6 +47,7 @@ mod tags;
 mod version;
 
 pub use closure::{Closed, Closure, ExtrasPolicy, NeededMetadata, Outcome};
+pub use derived::{filter_page, filter_release_json, page_html, page_json, root_html, root_json};
 pub use html::parse_simple_html;
 pub use lock::{
     Inputs, LockedFile, Wanted, WantedFiles, file_version, fits, is_sdist, is_wheel,

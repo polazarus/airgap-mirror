@@ -108,6 +108,7 @@ dependencies = [
  "agm-core",
  "agm-src-cargo",
  "agm-src-git",
+ "agm-src-pypi",
  "agm-testutil",
  "jiff",
  "serde",

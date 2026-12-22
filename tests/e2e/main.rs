@@ -43,6 +43,7 @@ mod github_release;
 mod landing;
 mod popularity;
 mod pypi;
+mod pypi_clients;
 mod releases;
 mod rustup;
 mod rustup_clients;

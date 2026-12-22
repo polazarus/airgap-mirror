@@ -162,6 +162,9 @@ impl Ca {
         let (not_before, not_after) = validity_window(validity_days)?;
         params.not_before = not_before;
         params.not_after = not_after;
+        // RFC 5280 §4.2.1.1: the CA's key identifier. Python 3.13 verifies
+        // with `VERIFY_X509_STRICT`, which refuses a leaf without it (H7).
+        params.use_authority_key_identifier_extension = true;
 
         let key = KeyPair::generate()?;
         let cert = params.self_signed(&key)?;
@@ -241,6 +244,9 @@ impl Ca {
         let (not_before, not_after) = validity_window(validity_days)?;
         params.not_before = not_before;
         params.not_after = not_after;
+        // RFC 5280 §4.2.1.1: the CA's key identifier. Python 3.13 verifies
+        // with `VERIFY_X509_STRICT`, which refuses a leaf without it (H7).
+        params.use_authority_key_identifier_extension = true;
 
         let key = KeyPair::generate()?;
         let issuer = Issuer::from_ca_cert_pem(&self.cert_pem, KeyPair::from_pem(&self.key_pem)?)?;
@@ -517,6 +523,29 @@ mod tests {
             "the leaf must have the serverAuth EKU"
         );
         assert!(!cert.is_ca(), "the leaf must not be a CA");
+        // Its authority key identifier is the CA's subject key identifier,
+        // as a strict verifier (Python 3.13) requires.
+        let ca_der = single_certificate(&ca.certificate_pem()).expect("a CA PEM");
+        let (_, ca_cert) = x509_parser::parse_x509_certificate(&ca_der).expect("a CA certificate");
+        let subject_key = ca_cert
+            .extensions()
+            .iter()
+            .find_map(|extension| match extension.parsed_extension() {
+                x509_parser::extensions::ParsedExtension::SubjectKeyIdentifier(id) => Some(id.0),
+                _ => None,
+            })
+            .expect("the CA's subjectKeyIdentifier");
+        let authority = cert
+            .extensions()
+            .iter()
+            .find_map(|extension| match extension.parsed_extension() {
+                x509_parser::extensions::ParsedExtension::AuthorityKeyIdentifier(id) => {
+                    id.key_identifier.as_ref().map(|id| id.0)
+                }
+                _ => None,
+            })
+            .expect("the leaf's authorityKeyIdentifier");
+        assert_eq!(authority, subject_key);
         assert!(verify_leaf(&leaf.certificate_pem, &ca.certificate_pem()).is_ok());
     }
 

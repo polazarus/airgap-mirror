@@ -24,7 +24,7 @@ const LOCK_CONFIG: &str = "[repository.pypi]\nkind = \"pypi\"\n\
     requirements = [\"inputs/*.lock\"]\n";
 
 /// An online directory with the fixture's `uv.lock` and [`LOCK_CONFIG`].
-fn lock_online(dir: &Path) -> PathBuf {
+pub(super) fn lock_online(dir: &Path) -> PathBuf {
     let online_dir = dir.join("online");
     fs::create_dir_all(online_dir.join("inputs")).unwrap();
     fs::copy(
@@ -42,7 +42,7 @@ fn fixture_dir() -> PathBuf {
 }
 
 /// The upstream's files at their served paths, as `served.txt` lists them.
-fn pypi_upstream() -> Vec<(String, Vec<u8>)> {
+pub(super) fn pypi_upstream() -> Vec<(String, Vec<u8>)> {
     let dir = fixture_dir().join("upstream");
     fs::read_to_string(dir.join("served.txt"))
         .unwrap()
@@ -188,7 +188,7 @@ fn a_pypi_sync_closes_its_pins_into_the_same_files() {
 }
 
 /// A site subscribed to the `pypi` repository.
-fn pypi_site(dir: &Path, name: &str) -> PathBuf {
+pub(super) fn pypi_site(dir: &Path, name: &str) -> PathBuf {
     let site = dir.join(name);
     agm_site::site::init(&site, name).unwrap();
     agm_site::testing::trust(&site);

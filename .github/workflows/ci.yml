@@ -41,6 +41,22 @@ jobs:
           --features crypto-rust,sequoia-openpgp/allow-experimental-crypto,sequoia-openpgp/allow-variable-time-crypto
       - name: Use the cached sqv
         run: echo "AGM_SQV=$HOME/sqv/bin/sqv" >> "$GITHUB_ENV"
+      # The Python clients the pypi site is checked with (H7): uv, the pip
+      # its virtual environments seed, pip 22.0.2 on Python 3.10 as Ubuntu
+      # 22.04 has them, and Poetry; each named for the tests.
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.9"
+      - name: Install pip, pip 22.0.2 and Poetry
+        run: |
+          uv venv --seed --python 3.13 ~/py/pip
+          uv venv --seed --python 3.10 ~/py/pip-old
+          ~/py/pip-old/bin/python -m pip install pip==22.0.2
+          uv venv --python 3.13 ~/py/poetry
+          uv pip install --python ~/py/poetry/bin/python poetry==2.5.3
+          echo "AGM_PIP=$HOME/py/pip/bin/python" >> "$GITHUB_ENV"
+          echo "AGM_PIP_OLD=$HOME/py/pip-old/bin/python" >> "$GITHUB_ENV"
+          echo "AGM_POETRY=$HOME/py/poetry/bin/poetry" >> "$GITHUB_ENV"
       # Tests use committed small fixtures and loopback servers only. Live
       # apt L2 and the ignored B9/B11/B29 checks are in heavyweight-apt.yml,
       # which is manual-only; build-tool and action downloads above are not

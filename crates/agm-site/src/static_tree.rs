@@ -321,6 +321,18 @@ fn collect(
         );
         for (path, hash, content_type) in derived {
             if is_served_path(document.kind, &path, true) && !answers.claimed(&path) {
+                let content_type = content_type.or_else(|| {
+                    let mut names = path.split('/');
+                    let host = names.next().unwrap_or_default();
+                    // The walk names the `.` entry `.agm-index`.
+                    let names: Vec<&str> = names
+                        .map(|name| if name == INDEX_NAME { "." } else { name })
+                        .collect();
+                    document
+                        .kind
+                        .overlay_content_type(host, &names)
+                        .map(str::to_string)
+                });
                 answers.files.insert(
                     path,
                     Served {
@@ -805,12 +817,6 @@ mod tests {
         Kind::Http,
     ];
 
-    /// R57: for every kind, on one tree with every kind's paths, the rules
-    /// of `agm_core::served` as serving, the static tree, export and the
-    /// import overlay apply them: a raw path is served by both servers
-    /// unless it is filtered or `agm`'s own; a filtered one only from the
-    /// overlay; the files the overlay derives from travel structural; and
-    /// cargo's overlay serves its index file filtered.
     /// `static-tree/1`, in its declared order (DESIGN §3.3): a map of the
     /// repositories by id, each `root` then `overlay`.
     #[test]
@@ -849,10 +855,9 @@ mod tests {
         assert!(is_served_path(Kind::Http, "example.org/index.html", false));
     }
 
-    #[test]
-    fn serving_the_static_tree_export_and_the_overlay_agree_for_every_kind() {
-        let dir = agm_testutil::TestDir::new("served-rules");
-        let store = Arc::new(Store::open(dir.path()).unwrap());
+    /// A leaf of every kind's paths: cargo's and pypi's real enough for
+    /// their overlays.
+    fn rule_paths() -> Vec<(String, Vec<u8>)> {
         let crate_bytes = b"serde 1.0.0".to_vec();
         let line = format!(
             "{{\"name\":\"serde\",\"vers\":\"1.0.0\",\"deps\":[],\"cksum\":\"{}\",\
@@ -862,10 +867,7 @@ mod tests {
         let mut paths: Vec<(String, Vec<u8>)> = [
             "index.crates.io/config.json",
             "index.crates.io/.agm-names",
-            "pypi.org/simple/numpy/index.html",
-            "pypi.org/pypi/numpy/json",
             "pypi.org/api/x",
-            "files.pythonhosted.org/packages/aa/a.tar.gz",
             "deb.debian.org/debian/dists/trixie/InRelease",
             "deb.debian.org/debian/pool/main/c/curl/c.deb",
             "static.rust-lang.org/dist/channel-rust-stable.toml",
@@ -875,10 +877,45 @@ mod tests {
         .map(|path| ((*path).to_string(), path.as_bytes().to_vec()))
         .collect();
         paths.push(("index.crates.io/se/rd/serde".to_string(), line.into_bytes()));
+        // A PyPI page, the JSON API page of its version, and its file.
+        let sdist = b"numpy 1.0".to_vec();
+        let url = "https://files.pythonhosted.org/packages/aa/numpy-1.0.tar.gz";
+        paths.push((
+            "pypi.org/simple/numpy/".to_string(),
+            format!(
+                "{{\"meta\":{{\"api-version\":\"1.1\"}},\"name\":\"numpy\",\"versions\":[\"1.0\"],\
+                 \"files\":[{{\"filename\":\"numpy-1.0.tar.gz\",\"url\":\"{url}\",\
+                 \"hashes\":{{\"sha256\":\"{}\"}},\"size\":9}}]}}",
+                Hash::of(&sdist)
+            )
+            .into_bytes(),
+        ));
+        paths.push((
+            "pypi.org/pypi/numpy/1.0/json".to_string(),
+            format!("{{\"info\":{{}},\"urls\":[{{\"url\":\"{url}\"}}]}}").into_bytes(),
+        ));
+        paths.push((
+            "files.pythonhosted.org/packages/aa/numpy-1.0.tar.gz".to_string(),
+            sdist,
+        ));
         paths.push((
             "static.crates.io/crates/serde/1.0.0/download".to_string(),
             crate_bytes,
         ));
+        paths
+    }
+
+    /// R57: for every kind, on one tree with every kind's paths, the rules
+    /// of `agm_core::served` as serving, the static tree, export and the
+    /// import overlay apply them: a raw path is served by both servers
+    /// unless it is filtered or `agm`'s own; a filtered one only from the
+    /// overlay; the files the overlay derives from travel structural; and
+    /// cargo's and pypi's overlays serve what they derive.
+    #[test]
+    fn serving_the_static_tree_export_and_the_overlay_agree_for_every_kind() {
+        let dir = agm_testutil::TestDir::new("served-rules");
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let paths = rule_paths();
         let mut files = Vec::new();
         for (path, bytes) in &paths {
             let hash = store.insert(&Hash::of(bytes), bytes).unwrap();
@@ -914,7 +951,11 @@ mod tests {
             let raw = TreeView::open(Arc::clone(&store), root).unwrap();
             let structural = agm_export::declared_structural(&*store, root).unwrap();
             let overlay = agm_import::overlay::build(&store, &root, &BTreeSet::new()).unwrap();
-            assert_eq!(overlay.is_some(), kind == Kind::Cargo, "{kind:?}");
+            assert_eq!(
+                overlay.is_some(),
+                matches!(kind, Kind::Cargo | Kind::Pypi),
+                "{kind:?}"
+            );
             let filtered_view = overlay.map(|tree| {
                 TreeView::open(Arc::clone(&store), root)
                     .unwrap()

@@ -626,6 +626,7 @@ fn http_request(
         if_range: header_value(request, &hyper::header::IF_RANGE).map(ToString::to_string),
         if_none_match: header_value(request, &hyper::header::IF_NONE_MATCH)
             .map(ToString::to_string),
+        accept: header_value(request, &hyper::header::ACCEPT).map(ToString::to_string),
     })
 }
 
