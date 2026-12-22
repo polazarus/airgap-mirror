@@ -315,3 +315,86 @@ fn a_pypi_snapshot_crosses_whole_and_with_a_hole() {
     assert_eq!(scrub.repaired, [lost]);
     assert!(online.store.contains(&lost).unwrap());
 }
+
+#[test]
+fn a_pypi_popularity_view_takes_what_fits_its_budget() {
+    // H10: the list ranks markupsafe first, but its three files for the
+    // two targets (115,313 bytes) do not fit 60,000 bytes; six's two
+    // (45,081) do.
+    let dir = agm_testutil::TestDir::new("e2e-pypi-popular");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.pypi]\nkind = \"pypi\"\n\
+         targets = [{ python = [\"3.13\"], platform = [\"manylinux_2_41_x86_64\"] },\n\
+                    { python = [\"3.12\"], platform = [\"macosx_14_0_arm64\"] }]\n\
+         roots = [{ rank = \"recent\", top = 3 }]\n\
+         versions = { policy = \"latest\" }\n\
+         exclude = [\"types-*\"]\n\
+         budget = \"60000B\"\n",
+    )
+    .unwrap();
+    let mut files = pypi_upstream();
+    files.push((
+        "hugovk.dev/top-pypi-packages/top-pypi-packages.min.json".to_string(),
+        br#"{"last_update":"2026-12-01 06:58:41","rows":[
+            {"download_count":1000,"project":"MarkupSafe"},
+            {"download_count":900,"project":"types-six"},
+            {"download_count":10,"project":"six"},
+            {"download_count":5,"project":"not-on-pypi"}]}"#
+            .to_vec(),
+    ));
+    let upstream = Upstream::start_paths(&dir, 1, &files);
+    let online = Online::open(&online_dir).unwrap();
+    let time = SYNC_TIME.parse().unwrap();
+    let report = sync(&online, time, &upstream.fetcher()).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let notes = report.notes.join("\n");
+    assert!(
+        notes.contains("2 roots, 1 excluded, 0 not on PyPI"),
+        "{notes}"
+    );
+    assert!(
+        notes.contains("1 roots taken, 1 cut by the budget (markupsafe)"),
+        "{notes}"
+    );
+    assert!(
+        notes.contains("45081 bytes of files of a budget of 60000"),
+        "{notes}"
+    );
+    let leaves = leaf_paths(&online);
+    let named = |name: &str| leaves.iter().filter(|path| path.contains(name)).count();
+    // six's files, its metadata and pages; of markupsafe, cut, only the
+    // metadata files its closure read (H17).
+    assert!(leaves.contains("pypi.org/simple/six/"), "{leaves:?}");
+    assert_eq!(named("/six-1.17.0"), 3, "{leaves:?}");
+    let markupsafe: Vec<&String> = leaves
+        .iter()
+        .filter(|path| path.contains("/markupsafe-"))
+        .collect();
+    assert!(
+        markupsafe.iter().all(|path| {
+            Path::new(path.as_str())
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("metadata"))
+        }),
+        "{markupsafe:?}"
+    );
+    // The list is an online input, beside the root.
+    let text = fs::read_to_string(online.selection_path("pypi")).unwrap();
+    let selection: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let inputs: Vec<&str> = selection["online_inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|input| input["url"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        inputs,
+        [
+            "https://pypi.org/simple/?format=application/vnd.pypi.simple.v1+json",
+            "https://hugovk.dev/top-pypi-packages/top-pypi-packages.min.json"
+        ]
+    );
+}

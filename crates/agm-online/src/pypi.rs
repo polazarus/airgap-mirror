@@ -34,8 +34,8 @@ use agm_core::root::Kind;
 use agm_core::store::Hash;
 use agm_src_http::{FetchIndex, IndexEntry};
 use agm_src_pypi::{
-    Closed, Closure, CoreMetadata, NeededMetadata, Outcome, Requirement, Yanked,
-    parse_core_metadata,
+    Closed, Closure, CoreMetadata, NeededMetadata, Outcome, PopularRoot, Requirement, Yanked,
+    fitting_files, parse_core_metadata, parse_top_list, plan_popular, root_requirements,
 };
 use agm_src_pypi::{
     Inputs, MetadataFile, SimpleFile, SimplePage, Target, Wanted, WantedFiles, file_version, fits,
@@ -44,7 +44,7 @@ use agm_src_pypi::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::config::PypiRepository;
+use crate::config::{PypiPopularity, PypiRepository};
 use crate::dir::Online;
 use crate::error::Error;
 use crate::kind::{Local, Missing, UpstreamSync};
@@ -76,6 +76,11 @@ const MAX_LEAVES: usize = 1_000_000;
 const NAMES_PATH: &str = "pypi.org/.agm-names";
 /// The most rounds of pages and metadata a closure takes.
 const MAX_ROUNDS: usize = 1000;
+/// The popularity list (H10, `docs/refs/pypi.md` §2).
+pub(crate) const TOP_LIST_URL: &str =
+    "https://hugovk.dev/top-pypi-packages/top-pypi-packages.min.json";
+/// The largest popularity list read: the real one is 787,638 bytes.
+const MAX_TOP_LIST: u64 = 16 * 1024 * 1024;
 
 /// The URL of the root, in JSON.
 fn root_url() -> String {
@@ -132,9 +137,11 @@ impl Selection {
         projects: BTreeMap<String, u64>,
         leaves: BTreeMap<String, SelectedLeaf>,
         root: OnlineInput,
+        list: Option<OnlineInput>,
     ) -> Self {
         let leaves: Vec<SelectedLeaf> = leaves.into_values().collect();
-        let online_inputs = vec![root];
+        let mut online_inputs = vec![root];
+        online_inputs.extend(list);
         Self {
             agm: SELECTION_FORMAT.to_string(),
             repository: repository.to_string(),
@@ -153,7 +160,8 @@ impl Selection {
         &self.leaves
     }
 
-    /// The root this selection read.
+    /// The root this selection read, and the popularity list when it
+    /// read one.
     pub(crate) fn online_inputs(&self) -> &[OnlineInput] {
         &self.online_inputs
     }
@@ -191,8 +199,16 @@ impl Selection {
                 return Err(format!("{}: not the path of its URL", leaf.url));
             }
         }
-        if self.online_inputs.len() != 1 || self.online_inputs[0].url != root_url() {
-            return Err("the online input is not the root".to_string());
+        let root = root_url();
+        match self.online_inputs.as_slice() {
+            [first] if first.url == root => {}
+            [first, list] if first.url == root && list.url == TOP_LIST_URL => {}
+            _ => {
+                return Err(
+                    "the online inputs are not the root and, for roots, the popularity list"
+                        .to_string(),
+                );
+            }
         }
         if self.upstream_point != point(&self.leaves, &self.online_inputs) {
             return Err("upstream_point does not match the selection".to_string());
@@ -284,6 +300,7 @@ struct Pending {
     projects: BTreeMap<String, u64>,
     leaves: BTreeMap<String, SelectedLeaf>,
     root: OnlineInput,
+    list: Option<OnlineInput>,
     data: Vec<DataFile>,
 }
 
@@ -558,10 +575,40 @@ impl<'a> Run<'a> {
             return Err(self.fail(format!("{missing} is not a project of PyPI")));
         }
         self.pages(&mut state, &locked).await?;
-        let mut roots = self.repository.pins.clone();
-        roots.append(&mut inputs.pins);
-        if !roots.is_empty() {
-            let closed = self.close(&mut state, &roots).await?;
+        let mut pins = self.repository.pins.clone();
+        pins.append(&mut inputs.pins);
+        let (list, roots) = match &self.repository.popularity {
+            Some(view) => {
+                let (list, roots) = self.popular_roots(&mut state, view).await?;
+                (Some(list), roots)
+            }
+            None => (None, Vec::new()),
+        };
+        // Every root and pin closed together, so each one's closure is
+        // read before the budget decides (H10).
+        let mut requirements = pins.clone();
+        if let Some(view) = &self.repository.popularity {
+            for root in &roots {
+                let page = &state.pages.pages[&root.project];
+                requirements.extend(
+                    root_requirements(page, &root.project, &self.repository.targets, view.versions)
+                        .map_err(|error| self.fail(error))?,
+                );
+            }
+        }
+        let closure = if requirements.is_empty() {
+            None
+        } else {
+            let (closure, closed) = self.close(&mut state, &requirements).await?;
+            inputs.notes.extend(closed.notes);
+            Some(closure)
+        };
+        if let Some(closure) = &closure
+            && !pins.is_empty()
+        {
+            let Outcome::Done(closed) = closure.run(&pins) else {
+                return Err(self.fail("the pins' closure is not complete"));
+            };
             for (project, versions) in closed.selected() {
                 for version in versions {
                     let yanked = closed.exact.contains(&(project.clone(), version.clone()));
@@ -572,7 +619,9 @@ impl<'a> Run<'a> {
                     });
                 }
             }
-            inputs.notes.extend(closed.notes);
+        }
+        if let (Some(view), Some(closure)) = (&self.repository.popularity, &closure) {
+            self.plan_roots(&state, &mut inputs, closure, view, &roots)?;
         }
         self.notes.extend(
             inputs
@@ -581,13 +630,7 @@ impl<'a> Run<'a> {
                 .map(|note| format!("{}: {note}", self.repository.id)),
         );
         self.releases(&mut state, &inputs.wanted).await?;
-        let mut data = BTreeMap::new();
-        for wanted in &inputs.wanted {
-            let page = &state.pages.pages[&wanted.project];
-            for file in self.files_of(page, wanted)? {
-                add_data(&mut data, file).map_err(|error| self.fail(error))?;
-            }
-        }
+        let data = self.wanted_data(&state, &inputs.wanted)?;
         let projects = state
             .pages
             .pages
@@ -599,8 +642,137 @@ impl<'a> Run<'a> {
             projects,
             leaves: state.leaves,
             root,
+            list,
             data: data.into_values().collect(),
         })
+    }
+
+    /// The files of `wanted`, each once.
+    fn wanted_data(
+        &mut self,
+        state: &State,
+        wanted: &[Wanted],
+    ) -> Result<BTreeMap<String, DataFile>, Error> {
+        let mut data = BTreeMap::new();
+        for wanted in wanted {
+            let page = &state.pages.pages[&wanted.project];
+            for file in self.files_of(page, wanted)? {
+                add_data(&mut data, file).map_err(|error| self.fail(error))?;
+            }
+        }
+        Ok(data)
+    }
+
+    /// The popularity list, and the roots of `view` from it (H10): its top
+    /// N, less those `exclude` matches and those `PyPI`'s root does not
+    /// list, each worth its downloads plus one; their pages read.
+    async fn popular_roots(
+        &mut self,
+        state: &mut State,
+        view: &PypiPopularity,
+    ) -> Result<(OnlineInput, Vec<PopularRoot>), Error> {
+        let previous = state.index.get(TOP_LIST_URL)?;
+        let entry = self
+            .fetch_one(
+                &mut state.index,
+                UrlJob::plain(TOP_LIST_URL, previous),
+                MAX_TOP_LIST,
+            )
+            .await?;
+        let text = self.read_text(&entry.url, entry.sha256, entry.size, MAX_TOP_LIST)?;
+        let list =
+            parse_top_list(&text).map_err(|error| self.fail(format!("{TOP_LIST_URL}: {error}")))?;
+        drop(text);
+        let (mut excluded, mut absent) = (0, 0);
+        let mut roots = Vec::new();
+        for row in list
+            .rows
+            .iter()
+            .take(usize::try_from(view.top).unwrap_or(usize::MAX))
+        {
+            if view
+                .exclude
+                .iter()
+                .any(|pattern| crate::glob::matches(pattern, &row.project))
+            {
+                excluded += 1;
+            } else if state.serial(&row.project).is_none() {
+                absent += 1;
+            } else {
+                roots.push(PopularRoot {
+                    project: row.project.clone(),
+                    score: row.downloads.saturating_add(1),
+                });
+            }
+        }
+        self.notes.push(format!(
+            "{}: the popularity list of {}: {} roots, {excluded} excluded, {absent} not on PyPI",
+            self.repository.id,
+            list.last_update,
+            roots.len()
+        ));
+        let projects: BTreeSet<String> = roots.iter().map(|root| root.project.clone()).collect();
+        self.pages(state, &projects).await?;
+        Ok((
+            OnlineInput {
+                url: TOP_LIST_URL.to_string(),
+                sha256: entry.sha256,
+                size: entry.size,
+            },
+            roots,
+        ))
+    }
+
+    /// The budget's loop over the roots (H10, DESIGN §6.2): what the exact
+    /// inputs and the pins select first, then the roots by score per
+    /// marginal cost; what it takes into `inputs`.
+    fn plan_roots(
+        &mut self,
+        state: &State,
+        inputs: &mut Inputs,
+        closure: &Closure,
+        view: &PypiPopularity,
+        roots: &[PopularRoot],
+    ) -> Result<(), Error> {
+        let mandatory: Vec<(String, u64)> = self
+            .wanted_data(state, &inputs.wanted)?
+            .into_values()
+            .map(|file| (file.url, file.size.unwrap_or(0)))
+            .collect();
+        let popular = plan_popular(
+            closure,
+            &self.repository.targets,
+            roots,
+            view.versions,
+            &mandatory,
+            self.repository.budget,
+        )
+        .map_err(|_| self.fail("the roots' closure is not complete"))?;
+        for ((project, version), yanked) in &popular.selected {
+            inputs.wanted.push(Wanted {
+                project: project.clone(),
+                version: version.clone(),
+                files: WantedFiles::Fitting { yanked: *yanked },
+            });
+        }
+        let budget = self
+            .repository
+            .budget
+            .map_or(String::new(), |budget| format!(" of a budget of {budget}"));
+        inputs.notes.push(format!(
+            "{} roots taken, {} cut by the budget{}, {} with no version a target installs; {} \
+             bytes of files{budget}",
+            popular.taken.len(),
+            popular.cut.len(),
+            if popular.cut.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", popular.cut.join(", "))
+            },
+            popular.unresolved.len(),
+            popular.bytes
+        ));
+        Ok(())
     }
 
     /// The inputs `requirements` names, each read by its name.
@@ -686,7 +858,11 @@ impl<'a> Run<'a> {
 
     /// The closure of `roots` (H5): rounds of pages and metadata files
     /// until it has what it needs.
-    async fn close(&mut self, state: &mut State, roots: &[Requirement]) -> Result<Closed, Error> {
+    async fn close(
+        &mut self,
+        state: &mut State,
+        roots: &[Requirement],
+    ) -> Result<(Closure, Closed), Error> {
         let mut closure = Closure::new(&self.repository.targets, self.repository.extras.clone());
         let mut added = BTreeSet::new();
         for _ in 0..MAX_ROUNDS {
@@ -696,7 +872,7 @@ impl<'a> Run<'a> {
                 }
             }
             match closure.run(roots) {
-                Outcome::Done(closed) => return Ok(closed),
+                Outcome::Done(closed) => return Ok((closure, closed)),
                 Outcome::Need { pages, metadata } => {
                     let mut fetch = BTreeSet::new();
                     for project in pages {
@@ -878,13 +1054,16 @@ impl<'a> Run<'a> {
                 }
             }
             WantedFiles::Fitting { yanked } => {
-                for file in page.files.iter().filter(of_version) {
-                    if (*yanked || file.yanked == Yanked::No)
-                        && fits(&file.filename, &self.repository.targets)
-                            .map_err(|error| self.fail(error))?
-                    {
-                        chosen.insert(&file.url, file);
-                    }
+                for file in fitting_files(
+                    page,
+                    project,
+                    &wanted.version,
+                    &self.repository.targets,
+                    *yanked,
+                )
+                .map_err(|error| self.fail(error))?
+                {
+                    chosen.insert(&file.url, file);
                 }
             }
             WantedFiles::Hashes(hashes) => {
@@ -954,6 +1133,7 @@ impl<'a> Run<'a> {
             projects,
             mut leaves,
             root,
+            list,
             data,
         } = pending;
         let mut files = Vec::new();
@@ -998,7 +1178,7 @@ impl<'a> Run<'a> {
             let leaf = self.leaf(&entry)?;
             leaves.insert(leaf.path.clone(), leaf);
         }
-        let selection = Selection::new(&self.repository.id, projects, leaves, root);
+        let selection = Selection::new(&self.repository.id, projects, leaves, root, list);
         self.online.save_fetch_index(&mut index)?;
         write_selection(self.online, &selection)?;
         Ok(selection)
@@ -1198,7 +1378,7 @@ mod tests {
             size: 4,
         };
         let projects = BTreeMap::from([("six".to_string(), 7)]);
-        let selection = Selection::new("py", projects, leaves, root);
+        let selection = Selection::new("py", projects, leaves, root, None);
         selection.validate("py").unwrap();
         assert!(selection.upstream_point.starts_with("pypi "));
         let text = cjson::to_string(&selection).unwrap();

@@ -8,7 +8,7 @@ use crate::Error;
 use crate::version::Version;
 
 /// The operator of a clause.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Operator {
     /// `~=`, compatible release.
     Compatible,
@@ -54,7 +54,7 @@ impl Operator {
 }
 
 /// What a clause compares with.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Value {
     /// A version, with `.*` after it for a prefix match.
     Version { version: Version, wildcard: bool },
@@ -63,7 +63,7 @@ enum Value {
 }
 
 /// One clause: an operator and a version.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Specifier {
     operator: Operator,
     value: Value,
@@ -240,7 +240,7 @@ impl fmt::Display for Specifier {
 
 /// A set of clauses, all of which a version must satisfy: what
 /// `Requires-Python` and a requirement give.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Specifiers(Vec<Specifier>);
 
 impl Specifiers {

@@ -87,6 +87,24 @@ pub struct PypiRepository {
     pub pins: Vec<agm_src_pypi::Requirement>,
     /// The extras a closure follows.
     pub extras: agm_src_pypi::ExtrasPolicy,
+    /// The popularity roots, when the view has any (H10, DESIGN §6).
+    pub popularity: Option<PypiPopularity>,
+    /// The size of one snapshot at most, in bytes (DESIGN §6.2); `None`
+    /// for no budget. Only with `popularity`.
+    pub budget: Option<u64>,
+}
+
+/// The popularity part of a `pypi` view (H10, DESIGN §6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PypiPopularity {
+    /// How many of the list's projects, from the top.
+    pub top: u32,
+    /// The versions each root keeps: `latest`, `latest-n` or
+    /// `latest-per-major`, [`VersionPolicy::NAMED`] by default.
+    pub versions: VersionPolicy,
+    /// Name patterns that are never a root; a project they match still
+    /// comes in as a dependency.
+    pub exclude: Vec<String>,
 }
 
 /// One independent `[repository.<id>]` of kind `rustup` (F3).
@@ -1125,24 +1143,7 @@ fn show_popularity(cargo: &CargoRepository) -> String {
             })
             .collect();
         let _ = writeln!(text, "  roots: {}", roots.join(", "));
-        let versions = match view.versions {
-            VersionPolicy::Latest => "latest".to_string(),
-            VersionPolicy::LatestPerMajor { max } => format!(
-                "latest-per-major, {}",
-                max.map_or("every line".to_string(), |max| format!("max {max}"))
-            ),
-            VersionPolicy::LatestN(n) => format!("latest-n, n {n}"),
-            VersionPolicy::CoverRecent {
-                numerator,
-                denominator,
-                max,
-            } => format!(
-                "cover-recent {}‰ of recent downloads, {}",
-                numerator * 1000 / denominator.max(1),
-                max.map_or("no max".to_string(), |max| format!("max {max}"))
-            ),
-        };
-        let _ = writeln!(text, "  versions: {versions}");
+        let _ = writeln!(text, "  versions: {}", show_policy(view.versions));
         if !view.exclude.is_empty() {
             let _ = writeln!(text, "  never a root: {}", view.exclude.join(", "));
         }
@@ -1156,6 +1157,27 @@ fn show_popularity(cargo: &CargoRepository) -> String {
         cargo.stick
     );
     text
+}
+
+/// A version policy, for `agm config show`.
+fn show_policy(policy: VersionPolicy) -> String {
+    match policy {
+        VersionPolicy::Latest => "latest".to_string(),
+        VersionPolicy::LatestPerMajor { max } => format!(
+            "latest-per-major, {}",
+            max.map_or("every line".to_string(), |max| format!("max {max}"))
+        ),
+        VersionPolicy::LatestN(n) => format!("latest-n, n {n}"),
+        VersionPolicy::CoverRecent {
+            numerator,
+            denominator,
+            max,
+        } => format!(
+            "cover-recent {}‰ of recent downloads, {}",
+            numerator * 1000 / denominator.max(1),
+            max.map_or("no max".to_string(), |max| format!("max {max}"))
+        ),
+    }
 }
 
 /// The popularity and full-mode fields of a cargo view, as parsed (E5, E7).
@@ -1965,7 +1987,8 @@ fn pypi_extras(
 }
 
 /// Parse a `pypi` repository (H4).
-fn pypi(id: &str, table: toml::Table) -> Result<PypiRepository, String> {
+fn pypi(id: &str, mut table: toml::Table) -> Result<PypiRepository, String> {
+    let (popularity, budget) = pypi_popularity(id, &mut table)?;
     let fields: PypiFields = toml::Value::Table(table)
         .try_into()
         .map_err(|error| format!("repository {id}: {error}"))?;
@@ -1996,9 +2019,9 @@ fn pypi(id: &str, table: toml::Table) -> Result<PypiRepository, String> {
             "repository {id}: `targets` must give 1 to {MAX_PYPI_TARGETS} targets"
         ));
     }
-    if fields.requirements.is_empty() && fields.pins.is_empty() {
+    if fields.requirements.is_empty() && fields.pins.is_empty() && popularity.is_none() {
         return Err(format!(
-            "repository {id}: give `requirements`, `pins` or both"
+            "repository {id}: give `requirements`, `pins` or `roots`"
         ));
     }
     let requirements = fields
@@ -2027,7 +2050,80 @@ fn pypi(id: &str, table: toml::Table) -> Result<PypiRepository, String> {
         requirements,
         pins,
         extras: pypi_extras(id, fields.extras)?,
+        popularity,
+        budget,
     })
+}
+
+/// The popularity fields of a `pypi` repository (H10): `roots`, one entry
+/// of rank `recent`, the list's 30 days; `versions` without
+/// `cover-recent`, as the list has no per-version downloads; `exclude`;
+/// and `budget`, which bounds popularity roots.
+fn pypi_popularity(
+    id: &str,
+    table: &mut toml::Table,
+) -> Result<(Option<PypiPopularity>, Option<u64>), String> {
+    let roots = table
+        .remove("roots")
+        .map(|value| roots(id, value))
+        .transpose()?;
+    let versions = table
+        .remove("versions")
+        .map(|value| versions(id, value))
+        .transpose()?;
+    let exclude = table
+        .remove("exclude")
+        .map(|value| exclude(id, value))
+        .transpose()?;
+    let budget = match table.remove("budget") {
+        None => None,
+        Some(toml::Value::String(text)) => {
+            Some(size(&text).map_err(|error| format!("repository {id}: budget: {error}"))?)
+        }
+        Some(_) => {
+            return Err(format!(
+                "repository {id}: `budget` is a size, such as \"200GiB\""
+            ));
+        }
+    };
+    let Some(roots) = roots else {
+        if versions.is_some() || exclude.is_some() || budget.is_some() {
+            return Err(format!(
+                "repository {id}: `versions`, `exclude` and `budget` go with popularity \
+                 `roots`, and there is none"
+            ));
+        }
+        return Ok((None, None));
+    };
+    let top = match roots.as_slice() {
+        [
+            RootsFrom {
+                rank: Rank::Recent,
+                top,
+            },
+        ] => *top,
+        _ => {
+            return Err(format!(
+                "repository {id}: PyPI's list ranks by 30-day downloads alone: `roots` is \
+                 [{{ rank = \"recent\", top = N }}]"
+            ));
+        }
+    };
+    let versions = versions.unwrap_or(VersionPolicy::NAMED);
+    if matches!(versions, VersionPolicy::CoverRecent { .. }) {
+        return Err(format!(
+            "repository {id}: versions: \"cover-recent\" needs per-version downloads, which \
+             PyPI's list does not give; use \"latest\", \"latest-n\" or \"latest-per-major\""
+        ));
+    }
+    Ok((
+        Some(PypiPopularity {
+            top,
+            versions,
+            exclude: exclude.unwrap_or_default(),
+        }),
+        budget,
+    ))
 }
 
 /// Check a configured list's bound and distinctness before typed parsing.
@@ -2167,7 +2263,8 @@ fn show_rustup_toolchain(toolchain: &agm_src_rustup::Toolchain) -> String {
 
 /// The `config show` line of the pypi repository.
 fn show_pypi(repository: &PypiRepository) -> String {
-    format!(
+    use std::fmt::Write as _;
+    let mut text = format!(
         "repository {} (pypi), {} targets, requirements [{}], pins [{}]\n",
         repository.id,
         repository.targets.len(),
@@ -2178,7 +2275,19 @@ fn show_pypi(repository: &PypiRepository) -> String {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(", ")
-    )
+    );
+    if let Some(view) = &repository.popularity {
+        let _ = writeln!(text, "  roots: top {} by 30-day downloads", view.top);
+        let _ = writeln!(text, "  versions: {}", show_policy(view.versions));
+        if !view.exclude.is_empty() {
+            let _ = writeln!(text, "  never a root: {}", view.exclude.join(", "));
+        }
+        let budget = repository
+            .budget
+            .map_or("none".to_string(), |bytes| format!("{bytes} bytes"));
+        let _ = writeln!(text, "  budget: {budget}");
+    }
+    text
 }
 
 /// What `agm config show` prints of a `uv` repository.
@@ -3187,6 +3296,66 @@ base_url  = "https://static.crates.io"
     }
 
     #[test]
+    fn a_pypi_popularity_view_takes_the_30_day_list_and_a_budget() {
+        let targets = "targets = [{ python = [\"3.12\"], platform = [\"win_amd64\"] }]\n";
+        let config = Config::parse(&format!(
+            "[repository.py]\nkind = \"pypi\"\n{targets}\
+             roots = [{{ rank = \"recent\", top = 50 }}]\nbudget = \"2GiB\"\n\
+             exclude = [\"types-*\"]\n"
+        ))
+        .unwrap();
+        let pypi = config.repositories["py"].pypi().unwrap();
+        assert_eq!(
+            pypi.popularity,
+            Some(PypiPopularity {
+                top: 50,
+                versions: VersionPolicy::NAMED,
+                exclude: vec!["types-*".to_string()],
+            })
+        );
+        assert_eq!(pypi.budget, Some(2 << 30));
+        let show = config.show();
+        assert!(
+            show.contains("  roots: top 50 by 30-day downloads\n"),
+            "{show}"
+        );
+        assert!(
+            show.contains("  versions: latest-per-major, max 2\n"),
+            "{show}"
+        );
+        assert!(show.contains("  budget: 2147483648 bytes\n"), "{show}");
+        let latest = Config::parse(&format!(
+            "[repository.py]\nkind = \"pypi\"\n{targets}roots = [{{ rank = \"recent\" }}]\n\
+             versions = {{ policy = \"latest-n\", n = 3 }}\n"
+        ))
+        .unwrap();
+        let view = latest.repositories["py"]
+            .pypi()
+            .unwrap()
+            .popularity
+            .clone()
+            .unwrap();
+        assert_eq!(
+            (view.top, view.versions),
+            (agm_plan::DEFAULT_TOP, VersionPolicy::LatestN(3))
+        );
+        let error = |body: &str| {
+            Config::parse(&format!(
+                "[repository.py]\nkind = \"pypi\"\n{targets}{body}"
+            ))
+            .unwrap_err()
+            .to_string()
+        };
+        assert!(error("roots = [{ rank = \"all-time\" }]\n").contains("30-day downloads alone"));
+        assert!(
+            error("roots = [{ rank = \"recent\" }]\nversions = { policy = \"cover-recent\" }\n")
+                .contains("per-version downloads")
+        );
+        assert!(error("pins = [\"six\"]\nbudget = \"1GiB\"\n").contains("go with popularity"));
+        assert!(error("roots = [{ rank = \"recent\" }]\nstick = 3\n").contains("unknown field"));
+    }
+
+    #[test]
     fn a_pypi_repository_names_its_targets_and_inputs() {
         let config = Config::parse(
             "[repository.py]\nkind = \"pypi\"\n\
@@ -3205,7 +3374,7 @@ base_url  = "https://static.crates.io"
         };
         let targets = "targets = [{ python = [\"3.12\"], platform = [\"win32\"] }]\n";
         assert!(error(targets).contains("requirements"));
-        assert!(error(&format!("{targets}requirements = []\n")).contains("`pins` or both"));
+        assert!(error(&format!("{targets}requirements = []\n")).contains("`pins` or `roots`"));
         assert!(
             error(&format!(
                 "{targets}pins = [\"six @ https://x.org/six.whl\"]\n"

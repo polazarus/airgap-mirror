@@ -320,7 +320,7 @@ fn python_meets(requires_python: Option<&str>, target: &Target) -> bool {
 }
 
 /// The version of a file the target installs, and whether it is a wheel.
-fn installs(
+pub(crate) fn installs(
     file: &SimpleFile,
     project: &str,
     target: &Target,

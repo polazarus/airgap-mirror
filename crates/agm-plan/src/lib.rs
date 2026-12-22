@@ -18,6 +18,7 @@ use std::fmt::Debug;
 use std::hash::Hash as StdHash;
 
 pub mod explain;
+pub mod greedy;
 
 /// A package name.
 pub type Name = String;

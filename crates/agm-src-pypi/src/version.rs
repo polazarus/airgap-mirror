@@ -13,7 +13,7 @@ use crate::Error;
 const WHITESPACE: [char; 6] = [' ', '\t', '\n', '\r', '\x0c', '\x0b'];
 
 /// A pre-release phase, with its number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PreRelease {
     /// `aN`, also spelled `alpha`.
     Alpha(u64),
@@ -24,7 +24,7 @@ pub enum PreRelease {
 }
 
 /// One segment of a local version label.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum LocalPart {
     /// A segment of digits only, compared as a number.
     Number(u64),
@@ -209,6 +209,24 @@ impl PartialEq for Version {
 }
 
 impl Eq for Version {}
+
+impl std::hash::Hash for Version {
+    /// What the order compares: the release without its trailing zeros,
+    /// so `1.0` and `1.0.0` hash alike, as they are equal.
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let end = self
+            .release
+            .iter()
+            .rposition(|number| *number != 0)
+            .map_or(0, |last| last + 1);
+        self.epoch.hash(state);
+        self.release[..end].hash(state);
+        self.pre_key().hash(state);
+        self.post.hash(state);
+        self.dev.hash(state);
+        self.local.hash(state);
+    }
+}
 
 impl fmt::Display for Version {
     /// The normal form.

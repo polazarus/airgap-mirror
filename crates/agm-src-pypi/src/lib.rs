@@ -39,6 +39,7 @@ mod marker;
 mod metadata;
 mod name;
 mod plan;
+mod popular;
 mod release;
 mod requirement;
 mod simple;
@@ -57,6 +58,10 @@ pub use marker::{Environment, Marker};
 pub use metadata::{CoreMetadata, parse_core_metadata};
 pub use name::{is_valid_name, normalize_name};
 pub use plan::{names_bytes, release_url, simple_url};
+pub use popular::{
+    Lacking, Popular, PopularRoot, Pypi, TopList, TopRow, fitting_files, parse_top_list,
+    plan_popular, policy_versions, root_requirements,
+};
 pub use release::{ReleaseFile, ReleasePage, parse_release_json};
 pub use requirement::{Requirement, VersionOrUrl};
 pub use simple::{
