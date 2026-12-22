@@ -312,6 +312,100 @@ impl Target {
     }
 }
 
+impl FromStr for Platform {
+    type Err = Error;
+
+    /// Parse the platform tag of a target, as a configuration names it:
+    /// `manylinux_2_28_x86_64` (or `manylinux1`, `manylinux2010`,
+    /// `manylinux2014` with an arch), `musllinux_1_2_aarch64`,
+    /// `macosx_14_0_arm64` (`x86_64` or `arm64`), `win_amd64`, `win32`,
+    /// `win_arm64`.
+    ///
+    /// # Errors
+    /// Returns [`Error::Syntax`] for another text.
+    fn from_str(text: &str) -> Result<Self, Error> {
+        let wrong = || {
+            Error::syntax(
+                "target platform",
+                text,
+                "expected a platform tag such as manylinux_2_28_x86_64, musllinux_1_2_x86_64, macosx_14_0_arm64 or win_amd64",
+            )
+        };
+        let linux_arch = |name: &str| {
+            [
+                Arch::X86_64,
+                Arch::Aarch64,
+                Arch::I686,
+                Arch::Armv7l,
+                Arch::Ppc64le,
+                Arch::S390x,
+                Arch::Riscv64,
+            ]
+            .into_iter()
+            .find(|arch| arch.linux() == name)
+        };
+        match text {
+            "win_amd64" => return Ok(Platform::Windows(Arch::X86_64)),
+            "win32" => return Ok(Platform::Windows(Arch::I686)),
+            "win_arm64" => return Ok(Platform::Windows(Arch::Aarch64)),
+            _ => {}
+        }
+        if let Some(rest) = text.strip_prefix("manylinux_") {
+            let (major, minor, arch) = versioned(rest).ok_or_else(wrong)?;
+            let arch = linux_arch(arch).ok_or_else(wrong)?;
+            return Ok(Platform::Linux(arch, Libc::Glibc(major, minor)));
+        }
+        if let Some(rest) = text.strip_prefix("musllinux_") {
+            let (major, minor, arch) = versioned(rest).ok_or_else(wrong)?;
+            let arch = linux_arch(arch).ok_or_else(wrong)?;
+            return Ok(Platform::Linux(arch, Libc::Musl(major, minor)));
+        }
+        if let Some(rest) = text.strip_prefix("macosx_") {
+            let (major, minor, arch) = versioned(rest).ok_or_else(wrong)?;
+            let arch = match arch {
+                "x86_64" => Arch::X86_64,
+                "arm64" => Arch::Aarch64,
+                _ => return Err(wrong()),
+            };
+            return Ok(Platform::MacOs(arch, major, minor));
+        }
+        let (legacy, arch) = text.split_once('_').ok_or_else(wrong)?;
+        let glibc = match legacy {
+            "manylinux1" => 5,
+            "manylinux2010" => 12,
+            "manylinux2014" => 17,
+            _ => return Err(wrong()),
+        };
+        let arch = linux_arch(arch).ok_or_else(wrong)?;
+        Ok(Platform::Linux(arch, Libc::Glibc(2, glibc)))
+    }
+}
+
+impl Target {
+    /// The target of a `CPython` version, as a configuration names it
+    /// (`3.12`, or `3.13t` when free-threaded), on `platform`.
+    ///
+    /// # Errors
+    /// Returns [`Error::Syntax`] for a version that is not `3.<minor>`,
+    /// with an optional `t`.
+    pub fn new(python: &str, platform: Platform) -> Result<Self, Error> {
+        let wrong = || Error::syntax("target Python", python, "expected 3.<minor>, or 3.<minor>t");
+        let (version, free_threaded) = python
+            .strip_suffix('t')
+            .map_or((python, false), |version| (version, true));
+        let minor = version.strip_prefix("3.").ok_or_else(wrong)?;
+        if minor.is_empty() || !minor.bytes().all(|byte| byte.is_ascii_digit()) || minor.len() > 3 {
+            return Err(wrong());
+        }
+        let minor = minor.parse().map_err(|_| wrong())?;
+        Ok(Target {
+            python: (3, minor),
+            free_threaded,
+            platform,
+        })
+    }
+}
+
 /// Whether a Linux target supports `platform`: `linux_<arch>`, and the
 /// `manylinux` (glibc) or `musllinux` (musl) tags of its C library's
 /// version or an earlier one. `manylinux` goes down to glibc 2.5 on x86
@@ -533,5 +627,45 @@ mod tests {
         assert_eq!(environment.platform_machine.as_deref(), Some("AMD64"));
         assert_eq!(environment.python_version.as_deref(), Some("3.12"));
         assert_eq!(environment.python_full_version, None);
+    }
+
+    #[test]
+    fn configured_targets_parse() {
+        let platform = |text: &str| text.parse::<Platform>().unwrap();
+        assert_eq!(
+            platform("manylinux_2_28_x86_64"),
+            Platform::Linux(Arch::X86_64, Libc::Glibc(2, 28))
+        );
+        assert_eq!(
+            platform("manylinux2014_aarch64"),
+            Platform::Linux(Arch::Aarch64, Libc::Glibc(2, 17))
+        );
+        assert_eq!(
+            platform("musllinux_1_2_x86_64"),
+            Platform::Linux(Arch::X86_64, Libc::Musl(1, 2))
+        );
+        assert_eq!(
+            platform("macosx_14_0_arm64"),
+            Platform::MacOs(Arch::Aarch64, 14, 0)
+        );
+        assert_eq!(platform("win_amd64"), Platform::Windows(Arch::X86_64));
+        assert_eq!(platform("win32"), Platform::Windows(Arch::I686));
+        for text in [
+            "any",
+            "linux_x86_64",
+            "manylinux_2_28_amd64",
+            "macosx_14_0_aarch64",
+            "manylinux_2_x86_64",
+            "win64",
+        ] {
+            assert!(text.parse::<Platform>().is_err(), "{text}");
+        }
+        let linux = platform("manylinux_2_28_x86_64");
+        let target = Target::new("3.13t", linux).unwrap();
+        assert_eq!((target.python, target.free_threaded), ((3, 13), true));
+        assert_eq!(Target::new("3.12", linux).unwrap().python, (3, 12));
+        for text in ["3", "3.", "2.7", "3.12.1", "3.x", "3.12tt"] {
+            assert!(Target::new(text, linux).is_err(), "{text}");
+        }
     }
 }

@@ -12,6 +12,9 @@
 //!   ([`parse_root_json`]), which tells a sync what changed;
 //! - a version's **JSON API page**, `/pypi/<project>/<version>/json`
 //!   ([`parse_release_json`]), which Poetry reads (decision 60);
+//! - the operator's **exact inputs**: `uv.lock` ([`parse_uv_lock`]),
+//!   `pylock.toml` ([`parse_pylock`]) and requirement files with hashes
+//!   ([`parse_hashed_requirements`]), each read for a target matrix;
 //! - a wheel's **core metadata**, `<file>.metadata` (PEP 658,
 //!   [`parse_core_metadata`]).
 //!
@@ -30,6 +33,7 @@
 //! bounding what is read, are the caller's part.
 
 mod html;
+mod lock;
 mod marker;
 mod metadata;
 mod name;
@@ -42,6 +46,10 @@ mod tags;
 mod version;
 
 pub use html::parse_simple_html;
+pub use lock::{
+    Inputs, LockedFile, Wanted, WantedFiles, file_version, fits, is_sdist, is_wheel,
+    parse_hashed_requirements, parse_pylock, parse_uv_lock,
+};
 pub use marker::{Environment, Marker};
 pub use metadata::{CoreMetadata, parse_core_metadata};
 pub use name::{is_valid_name, normalize_name};
@@ -107,6 +115,16 @@ pub enum Error {
         /// What is wrong with it.
         what: &'static str,
     },
+    /// A lockfile or requirement file is not TOML.
+    Toml(String),
+    /// A lockfile or requirement file has a key or line this reader
+    /// refuses.
+    Lockfile {
+        /// Where: a key's path, e.g. `package[3].source`, or `line 7`.
+        path: String,
+        /// What is wrong there.
+        what: String,
+    },
     /// A line of core metadata is not a header.
     Metadata {
         /// The line, counted from 1.
@@ -149,6 +167,8 @@ impl fmt::Display for Error {
             Error::MissingField { field } => write!(f, "missing {field:?}"),
             Error::Field { field, what } => write!(f, "{field:?}: {what}"),
             Error::Html { at, what } => write!(f, "HTML at byte {at}: {what}"),
+            Error::Toml(error) => write!(f, "TOML: {error}"),
+            Error::Lockfile { path, what } => write!(f, "{path}: {what}"),
             Error::Metadata { line, what } => write!(f, "metadata line {line}: {what}"),
             Error::Syntax { kind, text, what } => {
                 // A requirement may be long: say where, not all of it.

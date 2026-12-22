@@ -8,7 +8,8 @@
 //!   `overlap` releases of a channel name, whatever their age, since the
 //!   next release lists them as bases;
 //! - the bodies the fetch indexes name for kinds whose plans use them, every
-//!   leaf and online input of each authoritative rustup selection, and the
+//!   leaf and online input of each authoritative rustup selection and of
+//!   the pypi selection, and the
 //!   name and popularity lists of each cargo upstream;
 //! - the ref lists the `git` selections name, and the git bundles the
 //!   recorded transitions list, for a resend;
@@ -206,6 +207,18 @@ fn mark(online: &Online, retired: &Retired) -> Result<BTreeSet<Hash>, Error> {
         .filter_map(crate::config::Repository::rustup)
     {
         if let Some(selection) = crate::rustup::read_selection(online, repository)? {
+            marked.extend(selection.leaves().iter().map(|leaf| leaf.sha256));
+            marked.extend(selection.online_inputs().iter().map(|input| input.sha256));
+        }
+    }
+    // The pypi selection, on the same rule (H4).
+    for repository in online
+        .config
+        .repositories
+        .values()
+        .filter_map(crate::config::Repository::pypi)
+    {
+        if let Some(selection) = crate::pypi::read_selection(online, repository)? {
             marked.extend(selection.leaves().iter().map(|leaf| leaf.sha256));
             marked.extend(selection.online_inputs().iter().map(|input| input.sha256));
         }

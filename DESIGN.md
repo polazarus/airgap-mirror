@@ -206,6 +206,8 @@ The online side uses the same sha256-named blob store as the offline side.
   - `apt-selection/2`: `agm`, `repository`, `upstream`, `mode`, `versions` with `newest`, `keyring` (`sha256`, `size`), `suites`, each as `archive`, `suite`, `release` when configured, `files` and `pool`, each file as `path`, `sha256`, `size`; suites sorted by archive and suite. Its hash is the snapshot's upstream point.
   - `rustup-selection/1` (F3, online-only and never a gap-crossing format): `agm`, `repository`, `upstream_point`, `leaves`, `online_inputs`; each leaf has actual `url`, `path`, `sha256`, `size`, and each online input actual `url`, `sha256`, `size`. Its point is `rustup <64hex>` over those canonical resolved records. It is bounded to 64 MiB, 1,000,000 leaves and 16 online inputs. The fetch index is only its revalidation cache: sync saves the index first and atomically renames the selection last, and planning reads only the selection (§9.2).
 
+  - `pypi-selection/1` (H4, online-only, never a gap-crossing format): `agm`, `repository`, `upstream_point`, `projects`, each `name` and the `serial` its page had, `leaves`, each `url`, `path`, `sha256`, `size` as rustup's, and `online_inputs`, the root alone. A simple page's leaf records the URL it was asked at, with `?format=`, and the path without it. Its point is `pypi <64hex>` over the leaves and the root. It is bounded to 64 MiB and 1,000,000 leaves, written after the fetch index and renamed whole, and GC roots what it names.
+
   An optional field present as `null` is refused, as is `locked: false`.
 - **Snapshots and export:** tree nodes and roots are built as blobs in the same store. Export reads archive entries straight from the store, taking logical paths from the trees.
 - **No eviction, only GC of history.** There are several offline sites. A new site needs every current blob, a site that falls behind needs older ones, and upstream may delete or change files. So a blob is never dropped just because it was delivered. GC removes only **payload** blobs unreachable from:
@@ -420,6 +422,8 @@ Limit: if two pinned roots genuinely conflict (pip allows one version per packag
 - Wheels: only those whose tags match a target; the sdist is always included as a fallback.
 - sdists: their `build-system.requires` are also included (setuptools, hatchling, …).
 - Metadata comes from PEP 658 `.metadata` files, with `PKG-INFO` as a best-effort fallback. Packages that used the fallback are flagged in the report.
+- **Exact inputs** (H4, decision 30): `uv.lock`, `pylock.toml` and requirement files whose every requirement is `==` with its hashes are taken as they are, with no closure. Each is read for the targets: `uv.lock` from the workspace's own packages through every dependency, extra and group whose marker holds for a target; `pylock.toml` by each package's `marker`; a requirement file by each line's. A marker naming `extra` or `dependency_groups`, which no target decides, holds. Of each version: the wheels a target installs, its sdists, and each wheel's `.metadata`; a lockfile's file must be on its page with the same SHA-256. Keys these readers do not know are refused, as for `Cargo.lock`; PEP 751 says nothing of unknown keys (`docs/refs/pypi.md` §5).
+- **Incremental sync:** the root gives each project's serial; a project whose serial is the one its page had at the last sync is not asked again, nor are its JSON API pages.
 
 **apt**
 
@@ -583,11 +587,11 @@ lockfiles = ["inputs/**/Cargo.lock"]                          # operator-provide
 
 [repository.pypi-main]
 kind         = "pypi"
-budget       = "200GiB"
+budget       = "200GiB"                                                     # H10
 targets      = [{ python = ["3.11", "3.12"], platform = ["manylinux_2_28_x86_64"] }]
-extras       = { default = "all", deny = ["all", "dev", "test", "docs"] }
-pins         = ["numpy==1.26.4", "django>=4.2,<5"]
-requirements = ["inputs/**/requirements*.txt", "inputs/**/uv.lock"]
+extras       = { default = "all", deny = ["all", "dev", "test", "docs"] }   # H5
+pins         = ["numpy==1.26.4", "django>=4.2,<5"]                           # H5
+requirements = ["inputs/**/requirements*.txt", "inputs/**/uv.lock"]         # H4
 
 # Upstreams are what is downloaded, once (decision 38). Suites are templates:
 # `{release}` expands to each release; a suite without it is one suite.
@@ -745,7 +749,7 @@ Layered CI budgets (normal CI offline/loopback only with committed small fixture
 | bundle and upstream signatures | `pgp` (rPGP) with `default-features = false, features = ["pqc"]`; upstream RSA and EdDSA need no other feature (check C4) | OpenPGP v6, ML-DSA-65+Ed25519 (§4). About 157 crates in total, no C. Chosen over `sequoia-openpgp` (about 172 crates), whose pure-Rust backend Sequoia itself still calls "not production ready" |
 | formats | `serde` and `serde_json` for CJSON (§1 of the protocol, decision 43): documents are serde types, written through `agm_core::cjson::Formatter` and read with derived strict types | the formatter is `agm-core`'s own, so no document is ever written in a non-canonical form: it refuses floats, negative integers and integers from 2^53, writes no whitespace and escapes as JCS; the field order is the type's, which is the format's |
 | version requirements | `semver` (no dependencies) | the Cargo rules of §6; other ecosystems plug in through the planner's `Ecosystem` trait |
-| Python's rules | `agm`'s own code, with `regex` and `url` allowed (decision 59); H3 needed neither | PEP 440 versions and specifiers, PEP 508 requirements and markers, wheel tags; `toml` (already here) reads `uv.lock`, `pylock.toml` and `pyproject.toml` |
+| Python's rules | `agm`'s own code, with `regex` and `url` allowed (decision 59); H3 needed neither, and H4 reads the lockfiles with `toml` | PEP 440 versions and specifiers, PEP 508 requirements and markers, wheel tags; `toml` (already here) reads `uv.lock`, `pylock.toml` and `pyproject.toml` |
 | decompression | `flate2` (miniz_oxide backend); `lzma-rust2` with `default-features = false, features = ["std", "xz"]`, decoding only (the owner's choice, 2026-12-14; its one dependency is `sha2` 0.11, beside the tree's 0.10, with `digest` 0.11 and its four small helpers, all pure Rust; `cargo deny` passes) | Debian ships `.gz` indexes; rustup `.tar.xz` and Python archives are stored as-is, never unpacked; xz because Debian's security suite lists `Packages` only as `.xz` (`docs/refs/apt.md` §1.2). bz2 is never decoded: only Debian's translations use it, and they are carried, not read |
 | transport archives | `zip` with only pure-Rust deflate (about 20 crates); `tar` for reading and writing (about 5); `infer` for magic-byte detection | ZIP is the default; entries are stored or deflated at level 1, decided per entry; the list of already-compressed types stays ours |
 | CLI | `clap` (derive) + `clap_complete` | `--help` everywhere, and shell completions (bash, zsh, fish, PowerShell) from `agm completions <shell>` |
@@ -1296,6 +1300,8 @@ Current evidence, rerun on 2026-12-19: **40 `agm-src-rustup` tests passed** with
 **Execution order under decision 32:** after phase 3 without `uv`, phase 5 (git) and D5 come first; see the execution-order note at the start of §11.3. This section is listed here for numbering.
 
 **Study (H1, 2026-12-21):** [`docs/refs/pypi.md`](docs/refs/pypi.md) and [`docs/refs/uv.md`](docs/refs/uv.md), with check C3 (below). It changes five things assumed here and in §7: a simple page is JSON or HTML by `Accept`, and pip before 22.2 (Ubuntu 22.04's) reads HTML only; Poetry reads `/pypi/<p>/<v>/json`, pip and uv no JSON API page; no sdist has a `.metadata` file, so its dependencies need the sdist itself, while every wheel measured has one; `uv.lock` names files and their SHA-256 like `Cargo.lock`, and `uv sync --frozen` fetches no page; uv downloads Python from `releases.astral.sh` before `github.com`. Tasks H2–H14 are in `docs/tasks.md`; the study's four questions are decided (decisions 59–62).
+
+**Status (2026-12-22):** H2–H4 done. `agm-src-pypi` reads the pages, Python's rules (H3) and the exact inputs; a `pypi` repository syncs `uv.lock`, `pylock.toml` and hashed requirement files for its targets into `pypi-selection/1` (§3.5), asking only the pages whose serial moved. A real `uv.lock` synced against a loopback PyPI fetched exactly the files its targets need, what `uv sync --frozen` downloaded on this machine among them (`tests/e2e/pypi.rs`). Not yet: pins (H5), snapshots and their exchange (H6), served pages (H7), `verify --online` repairs from the selection (H6).
 
 - simple pages in both forms and the JSON API pages Poetry reads, PEP 658 metadata, target matrix, extras, lockfiles taken exactly, sdist build requirements, `.agm-names`, filtered overlays; the PyPI part of the planner (phase 2c, decision 36);
 - `uv` versions and their Python builds;

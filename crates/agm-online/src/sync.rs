@@ -302,7 +302,13 @@ impl Fetch<'_> {
     /// is done on the writer thread, one file at a time, while the other
     /// requests go on.
     pub(crate) async fn urls(&self, jobs: &[UrlJob]) -> Vec<UrlResult> {
-        self.via.urls(jobs).await
+        self.via.urls(jobs, None).await
+    }
+
+    /// [`Fetch::urls`], each body refused past `max_size` bytes while it
+    /// streams: for pages whose size is not published in advance.
+    pub(crate) async fn urls_within(&self, jobs: &[UrlJob], max_size: u64) -> Vec<UrlResult> {
+        self.via.urls(jobs, Some(max_size)).await
     }
 
     /// One URL into the store: `None` when it is unchanged, and on a
@@ -370,8 +376,8 @@ impl Fetch<'_> {
 
 /// What [`Fetch`] calls, without the fetcher's type.
 trait Fetching {
-    /// [`Fetch::urls`].
-    fn urls<'s>(&'s self, jobs: &'s [UrlJob]) -> Local<'s, Vec<UrlResult>>;
+    /// [`Fetch::urls`] and [`Fetch::urls_within`].
+    fn urls<'s>(&'s self, jobs: &'s [UrlJob], max_size: Option<u64>) -> Local<'s, Vec<UrlResult>>;
     /// [`Fetch::url_bounded`].
     fn url_bounded<'s>(
         &'s self,
@@ -396,14 +402,14 @@ struct Session<'w, F> {
 }
 
 impl<F: Fetcher> Fetching for Session<'_, F> {
-    fn urls<'s>(&'s self, jobs: &'s [UrlJob]) -> Local<'s, Vec<UrlResult>> {
+    fn urls<'s>(&'s self, jobs: &'s [UrlJob], max_size: Option<u64>) -> Local<'s, Vec<UrlResult>> {
         Box::pin(self.engine.batch(
             jobs,
             self.online.config.fetch_concurrency,
             |job| agm_fetch::host_of(&job.url),
-            |job| {
+            move |job| {
                 // A server that signs its URLs may be anyone's.
-                let limit = job.signed.as_ref().and(job.expected_size);
+                let limit = max_size.or(job.signed.as_ref().and(job.expected_size));
                 fetch_url_limited(self.online, self.engine.fetcher(), &self.writer, job, limit)
             },
         ))
@@ -484,6 +490,20 @@ pub(crate) struct UrlJob {
     pub expected_size: Option<u64>,
     /// Set when the URL may hold a credential (G8).
     pub signed: Option<SignedUrl>,
+}
+
+impl UrlJob {
+    /// A job for `url` with its fetch index entry, nothing known in
+    /// advance.
+    pub(crate) fn plain(url: &str, previous: Option<IndexEntry>) -> Self {
+        Self {
+            url: url.to_string(),
+            previous,
+            expected: None,
+            expected_size: None,
+            signed: None,
+        }
+    }
 }
 
 /// What stands for a URL that is used once, and neither logged nor stored.

@@ -1,0 +1,1008 @@
+//! `agm sync` for a `pypi` repository (H4, DESIGN §7.3, decision 30): the
+//! operator's exact inputs, for a target matrix.
+//!
+//! The metadata phase reads the `uv.lock`, `pylock.toml` and hashed
+//! requirement files that `requirements` names (`agm_src_pypi`), then asks
+//!
+//! 1. the root of the simple API, every project with its serial: an
+//!    online input, never a snapshot leaf;
+//! 2. the simple page of each project an input names, as PEP 691 JSON
+//!    (`?format=`, `docs/refs/pypi.md` §2), unless the previous selection
+//!    holds it at the serial the root gives: an unchanged project is not
+//!    asked at all;
+//! 3. the JSON API page of each version wanted (decision 60), on the same
+//!    rule.
+//!
+//! The data phase fetches the files each input names that fit a target,
+//! each version's sdist, and each wheel's `.metadata`, every one checked
+//! against the SHA-256 its page gives on arrival; one the store holds by
+//! that hash is not asked. A lockfile's file must be on its project's page
+//! with the same hash.
+//!
+//! The selection, `pypi-selection/1`, is written last and whole, after the
+//! fetch index: a sync that fails keeps the previous one (as rustup's and
+//! git's). It is online-only state, never a gap-crossing format.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Read as _;
+use std::path::Path;
+
+use agm_core::cjson;
+use agm_core::store::Hash;
+use agm_src_http::{FetchIndex, IndexEntry};
+use agm_src_pypi::{
+    Inputs, MetadataFile, SimpleFile, SimplePage, Target, Wanted, WantedFiles, file_version, fits,
+    is_sdist, is_wheel, normalize_name, parse_hashed_requirements, parse_pylock,
+    parse_release_json, parse_root_json, parse_simple_json, parse_uv_lock, release_url,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::config::PypiRepository;
+use crate::dir::Online;
+use crate::error::Error;
+use crate::kind::{Local, Missing, UpstreamSync};
+use crate::release::Built;
+use crate::rustup::{OnlineInput, SelectedLeaf};
+use crate::sync::{Fetch, SyncReport, UrlJob};
+
+/// The format of the selection document.
+pub(crate) const SELECTION_FORMAT: &str = "pypi-selection/1";
+
+/// The base of `PyPI`'s pages.
+const BASE: &str = "https://pypi.org";
+
+/// What makes `pypi.org` answer a simple page in JSON, whatever the
+/// `Accept` (`docs/refs/pypi.md` §2): a literal `+`, as `%2B` gives HTML.
+const JSON_QUERY: &str = "?format=application/vnd.pypi.simple.v1+json";
+
+/// The hosts a leaf may be on (protocol §3.3).
+const HOSTS: [&str; 2] = ["pypi.org", "files.pythonhosted.org"];
+
+const MAX_ROOT: u64 = 256 * 1024 * 1024;
+const MAX_PAGE: u64 = 64 * 1024 * 1024;
+const MAX_RELEASE: u64 = 16 * 1024 * 1024;
+const MAX_METADATA: u64 = 16 * 1024 * 1024;
+const MAX_INPUT: u64 = 64 * 1024 * 1024;
+const MAX_SELECTION: u64 = 64 * 1024 * 1024;
+const MAX_LEAVES: usize = 1_000_000;
+
+/// The URL of the root, in JSON.
+fn root_url() -> String {
+    format!("{BASE}/simple/{JSON_QUERY}")
+}
+
+/// The URL a project's simple page is asked at, in JSON.
+fn page_url(project: &str) -> String {
+    format!("{BASE}/simple/{project}/{JSON_QUERY}")
+}
+
+/// The snapshot path of a leaf's URL: a simple page's without its query.
+fn leaf_path(url: &str) -> Result<String, String> {
+    let url = url.strip_suffix(JSON_QUERY).unwrap_or(url);
+    let path = agm_core::url::served_path(url).map_err(|error| error.to_string())?;
+    let host = path.split_once('/').map_or(path, |(host, _)| host);
+    if !HOSTS.contains(&host) {
+        return Err(format!("{url}: not on a PyPI host"));
+    }
+    if path.split('/').any(|segment| segment.starts_with(".agm-")) {
+        return Err(format!("{url}: a hidden name"));
+    }
+    Ok(path.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// the selection document
+// ---------------------------------------------------------------------------
+
+/// One project of a selection and its serial when its page was read.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Project {
+    name: String,
+    #[serde(deserialize_with = "cjson::int53")]
+    serial: u64,
+}
+
+/// A complete `pypi-selection/1`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Selection {
+    agm: String,
+    repository: String,
+    upstream_point: String,
+    projects: Vec<Project>,
+    leaves: Vec<SelectedLeaf>,
+    online_inputs: Vec<OnlineInput>,
+}
+
+impl Selection {
+    fn new(
+        repository: &str,
+        projects: BTreeMap<String, u64>,
+        leaves: BTreeMap<String, SelectedLeaf>,
+        root: OnlineInput,
+    ) -> Self {
+        let leaves: Vec<SelectedLeaf> = leaves.into_values().collect();
+        let online_inputs = vec![root];
+        Self {
+            agm: SELECTION_FORMAT.to_string(),
+            repository: repository.to_string(),
+            upstream_point: point(&leaves, &online_inputs),
+            projects: projects
+                .into_iter()
+                .map(|(name, serial)| Project { name, serial })
+                .collect(),
+            leaves,
+            online_inputs,
+        }
+    }
+
+    /// Every leaf, sorted by path.
+    pub(crate) fn leaves(&self) -> &[SelectedLeaf] {
+        &self.leaves
+    }
+
+    /// The root this selection read.
+    pub(crate) fn online_inputs(&self) -> &[OnlineInput] {
+        &self.online_inputs
+    }
+
+    fn validate(&self, repository: &str) -> Result<(), String> {
+        if self.agm != SELECTION_FORMAT {
+            return Err(format!("expected {SELECTION_FORMAT}, found {:?}", self.agm));
+        }
+        if self.repository != repository {
+            return Err(format!("selection is for {:?}", self.repository));
+        }
+        if self.leaves.len() > MAX_LEAVES || self.projects.len() > MAX_LEAVES {
+            return Err(format!("more than {MAX_LEAVES} leaves or projects"));
+        }
+        if self
+            .projects
+            .windows(2)
+            .any(|pair| pair[0].name >= pair[1].name)
+            || self
+                .projects
+                .iter()
+                .any(|project| normalize_name(&project.name).ok().as_ref() != Some(&project.name))
+        {
+            return Err("projects are not sorted unique normalized names".to_string());
+        }
+        if self
+            .leaves
+            .windows(2)
+            .any(|pair| pair[0].path >= pair[1].path)
+        {
+            return Err("leaves are not sorted by unique path".to_string());
+        }
+        for leaf in &self.leaves {
+            if leaf_path(&leaf.url)? != leaf.path {
+                return Err(format!("{}: not the path of its URL", leaf.url));
+            }
+        }
+        if self.online_inputs.len() != 1 || self.online_inputs[0].url != root_url() {
+            return Err("the online input is not the root".to_string());
+        }
+        if self.upstream_point != point(&self.leaves, &self.online_inputs) {
+            return Err("upstream_point does not match the selection".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// `pypi <hex>` over the resolved records, NUL between fields.
+fn point(leaves: &[SelectedLeaf], online_inputs: &[OnlineInput]) -> String {
+    let mut hasher = Hash::hasher();
+    for leaf in leaves {
+        for part in [
+            "L",
+            &leaf.url,
+            &leaf.path,
+            &leaf.sha256.to_hex(),
+            &leaf.size.to_string(),
+        ] {
+            hasher.update(part.as_bytes());
+            hasher.update(&[0]);
+        }
+    }
+    for input in online_inputs {
+        for part in [
+            "I",
+            &input.url,
+            &input.sha256.to_hex(),
+            &input.size.to_string(),
+        ] {
+            hasher.update(part.as_bytes());
+            hasher.update(&[0]);
+        }
+    }
+    format!("pypi {}", hasher.finish().0.to_hex())
+}
+
+/// The selection of `repository`, if there is one.
+///
+/// # Errors
+/// Returns an error when it cannot be read or is not a valid selection.
+pub(crate) fn read_selection(
+    online: &Online,
+    repository: &PypiRepository,
+) -> Result<Option<Selection>, Error> {
+    let path = online.selection_path(&repository.id);
+    let file = match fs::File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(Error::io(format!("reading {}", path.display()), error)),
+    };
+    let selection: Selection =
+        cjson::from_reader(agm_core::fsio::Bounded::new(file, MAX_SELECTION))
+            .map_err(|error| Error::state(path.display().to_string(), error))?;
+    selection
+        .validate(&repository.id)
+        .map_err(|error| Error::state(path.display().to_string(), error))?;
+    Ok(Some(selection))
+}
+
+/// Replace the selection, atomically.
+fn write_selection(online: &Online, selection: &Selection) -> Result<(), Error> {
+    selection
+        .validate(&selection.repository)
+        .map_err(|error| Error::selection(&selection.repository, error))?;
+    let path = online.selection_path(&selection.repository);
+    agm_core::fsio::write_atomic_with(&path, |out| {
+        cjson::to_writer(out, selection).map_err(std::io::Error::other)
+    })
+    .map_err(|error| Error::io(format!("writing {}", path.display()), error))
+}
+
+// ---------------------------------------------------------------------------
+// the adapter
+// ---------------------------------------------------------------------------
+
+/// One file of the data phase, its hash known from its page.
+#[derive(Clone, Debug)]
+struct DataFile {
+    url: String,
+    path: String,
+    expected: Option<Hash>,
+    size: Option<u64>,
+}
+
+/// What the metadata phase leaves for the data phase.
+struct Pending {
+    index: FetchIndex,
+    projects: BTreeMap<String, u64>,
+    leaves: BTreeMap<String, SelectedLeaf>,
+    root: OnlineInput,
+    data: Vec<DataFile>,
+}
+
+/// The adapter of the one `pypi` repository.
+pub(crate) struct Adapter<'a> {
+    repository: &'a PypiRepository,
+    pending: Option<Pending>,
+    fetched: u64,
+    unchanged: u64,
+    notes: Vec<String>,
+    failed: Vec<String>,
+}
+
+impl<'a> Adapter<'a> {
+    pub(crate) fn new(repository: &'a PypiRepository) -> Self {
+        Self {
+            repository,
+            pending: None,
+            fetched: 0,
+            unchanged: 0,
+            notes: Vec::new(),
+            failed: Vec::new(),
+        }
+    }
+}
+
+/// A view's failure, which keeps its previous selection.
+fn view_message(error: &Error) -> String {
+    format!("{error}; previous selection stays")
+}
+
+impl UpstreamSync for Adapter<'_> {
+    fn metadata<'a>(
+        &'a mut self,
+        online: &'a Online,
+        fetch: &'a Fetch<'a>,
+        _now: jiff::Timestamp,
+    ) -> Local<'a, Result<(), Error>> {
+        Box::pin(async move {
+            let mut run = Run::new(online, fetch, self.repository);
+            let result = run.metadata().await;
+            self.fetched += run.fetched;
+            self.unchanged += run.unchanged;
+            self.notes.append(&mut run.notes);
+            match result {
+                Ok(pending) => {
+                    self.pending = Some(pending);
+                    Ok(())
+                }
+                Err(error) if error.is_view() => {
+                    Err(Error::selection(&self.repository.id, view_message(&error)))
+                }
+                Err(error) => Err(error),
+            }
+        })
+    }
+
+    fn missing(&self, online: &Online) -> Result<Missing, Error> {
+        let mut missing = Missing::default();
+        for file in self.pending.iter().flat_map(|pending| &pending.data) {
+            if let Some(hash) = file.expected
+                && online.store.contains(&hash)?
+            {
+                continue;
+            }
+            match file.size {
+                Some(size) => missing.bytes = missing.bytes.saturating_add(size),
+                None => missing.unknown += 1,
+            }
+        }
+        Ok(missing)
+    }
+
+    fn data<'a>(
+        &'a mut self,
+        online: &'a Online,
+        fetch: &'a Fetch<'a>,
+        view: &'a str,
+    ) -> Local<'a, Result<(), Error>> {
+        Box::pin(async move {
+            if view != self.repository.id {
+                return Err(Error::Config(format!("{view}: not the pypi repository")));
+            }
+            let Some(pending) = self.pending.take() else {
+                return Ok(());
+            };
+            let mut run = Run::new(online, fetch, self.repository);
+            let result = run.data(pending).await;
+            self.fetched += run.fetched;
+            self.unchanged += run.unchanged;
+            match result {
+                Ok(selection) => self.notes.push(format!(
+                    "{view}: {} projects, {} files and pages selected, {} already in the store",
+                    selection.projects.len(),
+                    selection.leaves.len(),
+                    run.known
+                )),
+                Err(error) if error.is_view() => self.failed.push(view_message(&error)),
+                Err(error) => return Err(error),
+            }
+            Ok(())
+        })
+    }
+
+    fn finish(self: Box<Self>, report: &mut SyncReport) {
+        report.fetched += self.fetched;
+        report.unchanged += self.unchanged;
+        report.notes.extend(self.notes);
+        report.failed.extend(self.failed);
+    }
+
+    fn plan(&self, _: &Online, _: &str) -> Result<Built, Error> {
+        Ok(Built::Skip(format!(
+            "{}: synced only: pypi snapshots are planned from H6",
+            self.repository.id
+        )))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// one sync
+// ---------------------------------------------------------------------------
+
+/// One phase of one sync.
+struct Run<'a> {
+    online: &'a Online,
+    fetch: &'a Fetch<'a>,
+    repository: &'a PypiRepository,
+    fetched: u64,
+    unchanged: u64,
+    /// Files the store held by their hash, not asked.
+    known: u64,
+    notes: Vec<String>,
+}
+
+/// The pages of the projects wanted, and the leaves they gave.
+struct Pages {
+    pages: BTreeMap<String, SimplePage>,
+    /// The projects whose page was kept by its serial.
+    kept: BTreeSet<String>,
+}
+
+impl<'a> Run<'a> {
+    fn new(online: &'a Online, fetch: &'a Fetch<'a>, repository: &'a PypiRepository) -> Self {
+        Self {
+            online,
+            fetch,
+            repository,
+            fetched: 0,
+            unchanged: 0,
+            known: 0,
+            notes: Vec::new(),
+        }
+    }
+
+    fn fail(&self, message: impl std::fmt::Display) -> Error {
+        Error::selection(&self.repository.id, message)
+    }
+
+    /// The metadata phase.
+    async fn metadata(&mut self) -> Result<Pending, Error> {
+        let inputs = self.inputs()?;
+        self.notes.extend(
+            inputs
+                .notes
+                .iter()
+                .map(|note| format!("{}: {note}", self.repository.id)),
+        );
+        let previous = read_selection(self.online, self.repository)?;
+        let mut index = self.online.fetch_index(&self.repository.id);
+        let mut leaves = BTreeMap::new();
+        let (root, serials) = self.root(&mut index, &inputs).await?;
+        let pages = self
+            .pages(&mut index, &serials, previous.as_ref(), &mut leaves)
+            .await?;
+        self.releases(
+            &mut index,
+            &inputs.wanted,
+            &pages,
+            previous.as_ref(),
+            &mut leaves,
+        )
+        .await?;
+        let mut data = BTreeMap::new();
+        for wanted in &inputs.wanted {
+            let page = &pages.pages[&wanted.project];
+            for file in self.files_of(page, wanted)? {
+                add_data(&mut data, file).map_err(|error| self.fail(error))?;
+            }
+        }
+        let projects = pages
+            .pages
+            .iter()
+            .map(|(name, page)| (name.clone(), page.last_serial.unwrap_or(0)))
+            .collect();
+        Ok(Pending {
+            index,
+            projects,
+            leaves,
+            root,
+            data: data.into_values().collect(),
+        })
+    }
+
+    /// The inputs `requirements` names, each read by its name.
+    fn inputs(&self) -> Result<Inputs, Error> {
+        let mut inputs = Inputs::default();
+        for pattern in &self.repository.requirements {
+            for path in crate::cargo::expand(&self.online.dir, pattern)? {
+                let read = read_input(&path, &self.repository.targets)
+                    .map_err(|error| self.fail(format!("{}: {error}", path.display())))?;
+                inputs.wanted.extend(read.wanted);
+                inputs.notes.extend(read.notes);
+            }
+        }
+        Ok(inputs)
+    }
+
+    /// The root, and the serial of each project wanted.
+    async fn root(
+        &mut self,
+        index: &mut FetchIndex,
+        inputs: &Inputs,
+    ) -> Result<(OnlineInput, BTreeMap<String, u64>), Error> {
+        let url = root_url();
+        let entry = self
+            .fetch_one(index, UrlJob::plain(&url, index.get(&url)?), MAX_ROOT)
+            .await?;
+        let bytes = self.read(&entry, MAX_ROOT)?;
+        let text = String::from_utf8(bytes).map_err(|_| self.fail("the root is not UTF-8"))?;
+        let root =
+            parse_root_json(&text).map_err(|error| self.fail(format!("the root: {error}")))?;
+        let wanted: BTreeSet<&str> = inputs
+            .wanted
+            .iter()
+            .map(|wanted| wanted.project.as_str())
+            .collect();
+        let mut serials = BTreeMap::new();
+        for project in &root.projects {
+            if let Ok(name) = normalize_name(&project.name)
+                && wanted.contains(name.as_str())
+            {
+                serials.insert(name, project.last_serial.unwrap_or(0));
+            }
+        }
+        if let Some(missing) = wanted.iter().find(|name| !serials.contains_key(**name)) {
+            return Err(self.fail(format!("{missing} is not a project of PyPI")));
+        }
+        let input = OnlineInput {
+            url,
+            sha256: entry.sha256,
+            size: entry.size,
+        };
+        Ok((input, serials))
+    }
+
+    /// The pages of the projects: kept when the previous selection read
+    /// them at the root's serial, asked otherwise.
+    async fn pages(
+        &mut self,
+        index: &mut FetchIndex,
+        serials: &BTreeMap<String, u64>,
+        previous: Option<&Selection>,
+        leaves: &mut BTreeMap<String, SelectedLeaf>,
+    ) -> Result<Pages, Error> {
+        let mut kept = BTreeSet::new();
+        let mut jobs = Vec::new();
+        for (project, serial) in serials {
+            let url = page_url(project);
+            if let Some(leaf) = self.kept(previous, project, *serial, &url)? {
+                kept.insert(project.clone());
+                leaves.insert(leaf.path.clone(), leaf);
+            } else {
+                jobs.push(UrlJob::plain(&url, index.get(&url)?));
+            }
+        }
+        for entry in self.fetch_all(index, jobs, MAX_PAGE).await? {
+            let leaf = self.leaf(&entry)?;
+            leaves.insert(leaf.path.clone(), leaf);
+        }
+        let mut pages = BTreeMap::new();
+        for project in serials.keys() {
+            let leaf = &leaves[&leaf_path(&page_url(project)).map_err(|error| self.fail(error))?];
+            let text = self.read_text(&leaf.url, leaf.sha256, leaf.size, MAX_PAGE)?;
+            let page = parse_simple_json(&text)
+                .map_err(|error| self.fail(format!("{}: {error}", leaf.url)))?;
+            if page.name.as_deref().is_some_and(|name| name != project) {
+                return Err(self.fail(format!("{}: the page of another project", leaf.url)));
+            }
+            pages.insert(project.clone(), page);
+        }
+        Ok(Pages { pages, kept })
+    }
+
+    /// The previous leaf of `url`, when its project's serial is
+    /// `serial` and the store still has it.
+    fn kept(
+        &self,
+        previous: Option<&Selection>,
+        project: &str,
+        serial: u64,
+        url: &str,
+    ) -> Result<Option<SelectedLeaf>, Error> {
+        let Some(previous) = previous else {
+            return Ok(None);
+        };
+        let same = previous
+            .projects
+            .iter()
+            .any(|known| known.name == project && known.serial == serial && serial != 0);
+        if !same {
+            return Ok(None);
+        }
+        let Some(leaf) = previous.leaves.iter().find(|leaf| leaf.url == url) else {
+            return Ok(None);
+        };
+        Ok(self
+            .online
+            .store
+            .contains(&leaf.sha256)?
+            .then(|| leaf.clone()))
+    }
+
+    /// The JSON API page of each version wanted, kept as its project's page
+    /// is.
+    async fn releases(
+        &mut self,
+        index: &mut FetchIndex,
+        wanted: &[Wanted],
+        pages: &Pages,
+        previous: Option<&Selection>,
+        leaves: &mut BTreeMap<String, SelectedLeaf>,
+    ) -> Result<(), Error> {
+        let mut jobs = Vec::new();
+        let mut asked = BTreeSet::new();
+        for wanted in wanted {
+            let page = &pages.pages[&wanted.project];
+            let version = page
+                .versions
+                .iter()
+                .find(|text| text.parse().ok().as_ref() == Some(&wanted.version))
+                .cloned()
+                .unwrap_or_else(|| wanted.version.to_string());
+            let url = release_url(BASE, &wanted.project, &version);
+            if !asked.insert(url.clone()) {
+                continue;
+            }
+            let serial = page.last_serial.unwrap_or(0);
+            let kept = if pages.kept.contains(&wanted.project) {
+                self.kept(previous, &wanted.project, serial, &url)?
+            } else {
+                None
+            };
+            match kept {
+                Some(leaf) => {
+                    leaves.insert(leaf.path.clone(), leaf);
+                }
+                None => jobs.push(UrlJob::plain(&url, index.get(&url)?)),
+            }
+        }
+        for entry in self.fetch_all(index, jobs, MAX_RELEASE).await? {
+            let text = self.read_text(&entry.url, entry.sha256, entry.size, MAX_RELEASE)?;
+            parse_release_json(&text)
+                .map_err(|error| self.fail(format!("{}: {error}", entry.url)))?;
+            let leaf = self.leaf(&entry)?;
+            leaves.insert(leaf.path.clone(), leaf);
+        }
+        Ok(())
+    }
+
+    /// The files of a wanted version: those its input names that fit a
+    /// target, found on its page, its sdists, and each wheel's metadata.
+    fn files_of(&mut self, page: &SimplePage, wanted: &Wanted) -> Result<Vec<DataFile>, Error> {
+        let project = &wanted.project;
+        let of_version = |file: &&SimpleFile| {
+            file_version(&file.filename, project).as_ref() == Some(&wanted.version)
+        };
+        let mut chosen: BTreeMap<&str, &SimpleFile> = BTreeMap::new();
+        match &wanted.files {
+            WantedFiles::Locked(files) => {
+                for locked in files {
+                    let file = page
+                        .files
+                        .iter()
+                        .find(|file| file.url == locked.url)
+                        .ok_or_else(|| {
+                            self.fail(format!("{}: not on the page of {project}", locked.url))
+                        })?;
+                    if file.sha256.as_deref() != Some(locked.sha256.as_str())
+                        || locked
+                            .size
+                            .is_some_and(|size| file.size.is_some_and(|other| other != size))
+                    {
+                        return Err(self.fail(format!(
+                            "{}: the lockfile's hash or size is not the page's",
+                            locked.url
+                        )));
+                    }
+                    chosen.insert(&file.url, file);
+                }
+            }
+            WantedFiles::Hashes(hashes) => {
+                for file in page.files.iter().filter(of_version) {
+                    if file
+                        .sha256
+                        .as_ref()
+                        .is_some_and(|hash| hashes.contains(hash))
+                        && fits(&file.filename, &self.repository.targets)
+                            .map_err(|error| self.fail(error))?
+                    {
+                        chosen.insert(&file.url, file);
+                    }
+                }
+            }
+        }
+        for file in page.files.iter().filter(of_version) {
+            if is_sdist(&file.filename) {
+                chosen.insert(&file.url, file);
+            }
+        }
+        if chosen.is_empty() {
+            self.notes.push(format!(
+                "{}: no file of {project} {} fits a target",
+                self.repository.id, wanted.version
+            ));
+        }
+        let mut data = Vec::new();
+        for file in chosen.into_values() {
+            data.extend(self.data_files(file)?);
+        }
+        Ok(data)
+    }
+
+    /// A file of a page and its metadata file, as data.
+    fn data_files(&self, file: &SimpleFile) -> Result<Vec<DataFile>, Error> {
+        let hash = |text: &str| Hash::from_hex(text).map_err(|error| self.fail(error));
+        let sha256 = file
+            .sha256
+            .as_deref()
+            .ok_or_else(|| self.fail(format!("{}: the page gives no SHA-256", file.url)))?;
+        let path = leaf_path(&file.url).map_err(|error| self.fail(error))?;
+        let mut data = vec![DataFile {
+            url: file.url.clone(),
+            path: path.clone(),
+            expected: Some(hash(sha256)?),
+            size: file.size,
+        }];
+        if is_wheel(&file.filename)
+            && let MetadataFile::Present(metadata) = &file.metadata
+        {
+            data.push(DataFile {
+                url: format!("{}.metadata", file.url),
+                path: format!("{path}.metadata"),
+                expected: metadata.as_deref().map(hash).transpose()?,
+                size: None,
+            });
+        }
+        Ok(data)
+    }
+
+    /// The data phase: every file the store lacks, then the selection.
+    async fn data(&mut self, pending: Pending) -> Result<Selection, Error> {
+        let Pending {
+            mut index,
+            projects,
+            mut leaves,
+            root,
+            data,
+        } = pending;
+        let mut files = Vec::new();
+        let mut metadata = Vec::new();
+        for file in &data {
+            if let Some(hash) = file.expected
+                && let Some(size) = self.online.store.size(&hash)?
+            {
+                if file.size.is_some_and(|expected| expected != size) {
+                    return Err(
+                        self.fail(format!("{}: the store's size is not the page's", file.url))
+                    );
+                }
+                self.known += 1;
+                leaves.insert(
+                    file.path.clone(),
+                    SelectedLeaf {
+                        url: file.url.clone(),
+                        path: file.path.clone(),
+                        sha256: hash,
+                        size,
+                    },
+                );
+                continue;
+            }
+            let job = UrlJob {
+                url: file.url.clone(),
+                previous: index.get(&file.url)?,
+                expected: file.expected,
+                expected_size: file.size,
+                signed: None,
+            };
+            if file.size.is_some() {
+                files.push(job);
+            } else {
+                metadata.push(job);
+            }
+        }
+        let mut entries = self.fetch_all(&mut index, files, u64::MAX).await?;
+        entries.extend(self.fetch_all(&mut index, metadata, MAX_METADATA).await?);
+        for entry in entries {
+            let leaf = self.leaf(&entry)?;
+            leaves.insert(leaf.path.clone(), leaf);
+        }
+        let selection = Selection::new(&self.repository.id, projects, leaves, root);
+        self.online.save_fetch_index(&mut index)?;
+        write_selection(self.online, &selection)?;
+        Ok(selection)
+    }
+
+    /// Fetch one URL into `index`.
+    async fn fetch_one(
+        &mut self,
+        index: &mut FetchIndex,
+        job: UrlJob,
+        max_size: u64,
+    ) -> Result<IndexEntry, Error> {
+        let mut entries = self.fetch_all(index, vec![job], max_size).await?;
+        entries.pop().ok_or_else(|| self.fail("nothing fetched"))
+    }
+
+    /// Fetch `jobs` into `index`, each within `max_size`: their entries, in
+    /// order; a failure of any fails the phase, after all were asked.
+    async fn fetch_all(
+        &mut self,
+        index: &mut FetchIndex,
+        jobs: Vec<UrlJob>,
+        max_size: u64,
+    ) -> Result<Vec<IndexEntry>, Error> {
+        let results = if max_size == u64::MAX {
+            self.fetch.urls(&jobs).await
+        } else {
+            self.fetch.urls_within(&jobs, max_size).await
+        };
+        let mut entries = Vec::with_capacity(jobs.len());
+        let mut failed = Vec::new();
+        for (job, result) in jobs.into_iter().zip(results) {
+            match result {
+                Ok(Some(entry)) => {
+                    self.fetched += 1;
+                    index.insert(entry.clone());
+                    entries.push(entry);
+                }
+                Ok(None) => {
+                    let entry = job
+                        .previous
+                        .ok_or_else(|| Error::state(&job.url, "304 without a validator"))?;
+                    self.unchanged += 1;
+                    entries.push(entry);
+                }
+                Err(error) if error.is_view() => failed.push(error.to_string()),
+                Err(error) => return Err(error),
+            }
+        }
+        if let Some(first) = failed.first() {
+            return Err(self.fail(format!("{} failed: {first}", failed.len())));
+        }
+        Ok(entries)
+    }
+
+    /// The leaf of a fetched entry.
+    fn leaf(&self, entry: &IndexEntry) -> Result<SelectedLeaf, Error> {
+        Ok(SelectedLeaf {
+            url: entry.url.clone(),
+            path: leaf_path(&entry.url).map_err(|error| self.fail(error))?,
+            sha256: entry.sha256,
+            size: entry.size,
+        })
+    }
+
+    /// A stored body, its size and hash checked.
+    fn read(&self, entry: &IndexEntry, max_size: u64) -> Result<Vec<u8>, Error> {
+        read_blob(self.online, &entry.url, entry.sha256, entry.size, max_size)
+    }
+
+    /// A stored body as UTF-8.
+    fn read_text(
+        &self,
+        url: &str,
+        sha256: Hash,
+        size: u64,
+        max_size: u64,
+    ) -> Result<String, Error> {
+        let bytes = read_blob(self.online, url, sha256, size, max_size)?;
+        String::from_utf8(bytes).map_err(|_| self.fail(format!("{url}: not UTF-8")))
+    }
+}
+
+/// Merge one data file, refusing two hashes for one path.
+fn add_data(data: &mut BTreeMap<String, DataFile>, file: DataFile) -> Result<(), String> {
+    if let Some(known) = data.get(&file.path) {
+        if known.url != file.url || known.expected != file.expected {
+            return Err(format!("{}: named with two hashes", file.url));
+        }
+        return Ok(());
+    }
+    data.insert(file.path.clone(), file);
+    Ok(())
+}
+
+/// Read an input by its file name: `uv.lock`, `pylock.toml` or
+/// `pylock.<name>.toml` (PEP 751), or a requirement file.
+fn read_input(path: &Path, targets: &[Target]) -> Result<Inputs, String> {
+    let size = fs::metadata(path).map_err(|error| error.to_string())?.len();
+    if size > MAX_INPUT {
+        return Err(format!("larger than {MAX_INPUT} bytes"));
+    }
+    let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let read = if name == "uv.lock" {
+        parse_uv_lock(&text, targets)
+    } else if name == "pylock.toml"
+        || name
+            .strip_prefix("pylock.")
+            .is_some_and(|rest| rest.strip_suffix(".toml").is_some())
+    {
+        parse_pylock(&text, targets)
+    } else {
+        parse_hashed_requirements(&text, targets)
+    };
+    read.map_err(|error| error.to_string())
+}
+
+/// A stored body, read within `max_size`, its size and hash checked.
+fn read_blob(
+    online: &Online,
+    url: &str,
+    sha256: Hash,
+    size: u64,
+    max_size: u64,
+) -> Result<Vec<u8>, Error> {
+    if size > max_size {
+        return Err(Error::selection(
+            url,
+            format!("larger than {max_size} bytes"),
+        ));
+    }
+    let blob = online
+        .store
+        .open_blob(&sha256)?
+        .ok_or_else(|| Error::state(url, "not in the store"))?;
+    let mut bytes = Vec::new();
+    blob.take(size.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| Error::io(format!("reading {url}"), error))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) != size || Hash::of(&bytes) != sha256 {
+        return Err(Error::state(url, "the stored body is not the one recorded"));
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_is_asked_in_json_and_kept_at_its_path() {
+        assert_eq!(
+            page_url("six"),
+            "https://pypi.org/simple/six/?format=application/vnd.pypi.simple.v1+json"
+        );
+        assert_eq!(leaf_path(&page_url("six")).unwrap(), "pypi.org/simple/six/");
+        assert_eq!(leaf_path(&root_url()).unwrap(), "pypi.org/simple/");
+        assert_eq!(
+            leaf_path("https://files.pythonhosted.org/packages/aa/six.whl").unwrap(),
+            "files.pythonhosted.org/packages/aa/six.whl"
+        );
+        for url in [
+            "https://example.org/six.whl",
+            "https://pypi.org/simple/six/?format=text/html",
+            "https://pypi.org/.agm-names",
+            "http://pypi.org/simple/six/",
+        ] {
+            assert!(leaf_path(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_selection_is_checked_whole() {
+        let leaf = |url: &str, body: &[u8]| SelectedLeaf {
+            url: url.to_string(),
+            path: leaf_path(url).unwrap(),
+            sha256: Hash::of(body),
+            size: body.len() as u64,
+        };
+        let leaves: BTreeMap<String, SelectedLeaf> = [
+            leaf(&page_url("six"), b"page"),
+            leaf(
+                "https://files.pythonhosted.org/packages/aa/six-1.0.tar.gz",
+                b"sdist",
+            ),
+        ]
+        .into_iter()
+        .map(|leaf| (leaf.path.clone(), leaf))
+        .collect();
+        let root = OnlineInput {
+            url: root_url(),
+            sha256: Hash::of(b"root"),
+            size: 4,
+        };
+        let projects = BTreeMap::from([("six".to_string(), 7)]);
+        let selection = Selection::new("py", projects, leaves, root);
+        selection.validate("py").unwrap();
+        assert!(selection.upstream_point.starts_with("pypi "));
+        let text = cjson::to_string(&selection).unwrap();
+        let back: Selection = cjson::from_reader(text.as_bytes()).unwrap();
+        assert_eq!(back, selection);
+        assert!(selection.validate("other").is_err());
+        let mut bad = selection.clone();
+        bad.leaves[0].sha256 = Hash::of(b"other");
+        assert_eq!(
+            bad.validate("py").unwrap_err(),
+            "upstream_point does not match the selection"
+        );
+        let mut bad = selection.clone();
+        bad.projects[0].name = "Six".to_string();
+        assert!(bad.validate("py").is_err());
+        let mut bad = selection;
+        bad.leaves.reverse();
+        assert!(bad.validate("py").is_err());
+    }
+}

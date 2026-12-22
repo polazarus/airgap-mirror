@@ -129,6 +129,7 @@ dependencies = [
  "agm-src-ghrel",
  "agm-src-git",
  "agm-src-http",
+ "agm-src-pypi",
  "agm-src-rustup",
  "agm-testutil",
  "flate2",
@@ -276,6 +277,7 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

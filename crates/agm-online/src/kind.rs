@@ -2,7 +2,7 @@
 //! call for an upstream and its views, whatever its kind.
 //!
 //! Each kind implements [`UpstreamSync`] once, in its own module (`http`,
-//! `apt`, `cargo`), and [`adapter`] is the one place that maps a kind of
+//! `apt`, `cargo`, …), and [`adapter`] is the one place that maps a kind of
 //! configuration to it. The sync loop ([`crate::sync::run`]) and the plan
 //! ([`crate::release::plan`]) only order upstreams and views and call it.
 
@@ -157,6 +157,7 @@ fn adapter<'a>(name: &'a str, views: &[&'a Repository]) -> Box<dyn UpstreamSync 
         Repository::Http(http) => Box::new(crate::http::Adapter::new(http)),
         Repository::GithubRelease(github) => Box::new(crate::github_release::Adapter::new(github)),
         Repository::Rustup(rustup) => Box::new(crate::rustup::Adapter::new(rustup)),
+        Repository::Pypi(pypi) => Box::new(crate::pypi::Adapter::new(pypi)),
         Repository::Git(git) => Box::new(crate::git::Adapter::new(git)),
     }
 }

@@ -2010,7 +2010,7 @@ pub(crate) struct Requested {
 /// Only the directory before the pattern's first wildcard is walked, so
 /// `inputs/**/Cargo.lock` never looks at the store. The walk is bounded:
 /// [`MAX_DEPTH`] levels and [`MAX_FILES`] files.
-fn expand(dir: &Path, pattern: &str) -> Result<Vec<PathBuf>, Error> {
+pub(crate) fn expand(dir: &Path, pattern: &str) -> Result<Vec<PathBuf>, Error> {
     // The directory before the pattern's first wildcard: `inputs` for
     // `inputs/**/Cargo.lock`, the online directory for `Cargo.lock` or
     // `*/Cargo.lock`. The walk never enters the store that way.

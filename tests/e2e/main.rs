@@ -5,7 +5,7 @@
 //! import. The flows are its modules:
 //! `git` (bundles and bare repositories), `releases` (weekly releases, split
 //! volumes, holes, key rotation),
-//! `landing` (the landing directory, media, bootstrap), `cargo`, `serving`
+//! `landing` (the landing directory, media, bootstrap), `cargo`, `pypi`, `serving`
 //! (the static tree, nginx, the proxy), `apt_site` and `apt_clients` (the
 //! real `apt`). Beside them, run on purpose in release mode: the scale
 //! checks (`scale`, C5, B9, B11), over the shrunk Debian suites
@@ -42,6 +42,7 @@ mod git;
 mod github_release;
 mod landing;
 mod popularity;
+mod pypi;
 mod releases;
 mod rustup;
 mod rustup_clients;

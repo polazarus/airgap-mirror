@@ -58,6 +58,19 @@ impl LfsPolicies {
     }
 }
 
+/// The one `[repository.<id>]` of kind `pypi` (H4): exact inputs for a
+/// target matrix (DESIGN §7.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PypiRepository {
+    /// The repository id.
+    pub id: String,
+    /// The targets: each `CPython` version on each platform of an entry.
+    pub targets: Vec<agm_src_pypi::Target>,
+    /// Globs of the operator's `uv.lock`, `pylock.toml` and hashed
+    /// requirement files, relative to the online directory.
+    pub requirements: Vec<String>,
+}
+
 /// One independent `[repository.<id>]` of kind `rustup` (F3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RustupRepository {
@@ -269,6 +282,8 @@ pub enum Repository {
     GithubRelease(GithubReleaseRepository),
     /// A `rustup` repository: one independent toolchain selection.
     Rustup(RustupRepository),
+    /// A `pypi` repository: projects of `PyPI` for a target matrix.
+    Pypi(PypiRepository),
     /// A `git` repository: a group of git repos.
     Git(GitRepository),
 }
@@ -283,6 +298,7 @@ impl Repository {
             Self::Apt(repository) => &repository.id,
             Self::GithubRelease(repository) => &repository.id,
             Self::Rustup(repository) => &repository.id,
+            Self::Pypi(repository) => &repository.id,
             Self::Git(repository) => &repository.id,
         }
     }
@@ -293,7 +309,11 @@ impl Repository {
     #[must_use]
     pub fn is_subset(&self) -> bool {
         match self {
-            Self::Http(_) | Self::GithubRelease(_) | Self::Rustup(_) | Self::Git(_) => false,
+            Self::Http(_)
+            | Self::GithubRelease(_)
+            | Self::Rustup(_)
+            | Self::Pypi(_)
+            | Self::Git(_) => false,
             Self::Cargo(repository) => !repository.full,
             Self::Apt(repository) => repository.mode == AptMode::Subset,
         }
@@ -303,7 +323,11 @@ impl Repository {
     #[must_use]
     pub fn upstream(&self) -> Option<&str> {
         match self {
-            Self::Http(_) | Self::GithubRelease(_) | Self::Rustup(_) | Self::Git(_) => None,
+            Self::Http(_)
+            | Self::GithubRelease(_)
+            | Self::Rustup(_)
+            | Self::Pypi(_)
+            | Self::Git(_) => None,
             Self::Cargo(repository) => Some(&repository.upstream),
             Self::Apt(repository) => Some(&repository.upstream),
         }
@@ -318,6 +342,7 @@ impl Repository {
             | Self::Apt(_)
             | Self::GithubRelease(_)
             | Self::Rustup(_)
+            | Self::Pypi(_)
             | Self::Git(_) => None,
         }
     }
@@ -331,6 +356,7 @@ impl Repository {
             | Self::Cargo(_)
             | Self::GithubRelease(_)
             | Self::Rustup(_)
+            | Self::Pypi(_)
             | Self::Git(_) => None,
         }
     }
@@ -346,6 +372,7 @@ impl Repository {
             | Self::Apt(_)
             | Self::GithubRelease(_)
             | Self::Rustup(_)
+            | Self::Pypi(_)
             | Self::Git(_) => None,
         }
     }
@@ -355,7 +382,12 @@ impl Repository {
     pub fn github_release(&self) -> Option<&GithubReleaseRepository> {
         match self {
             Self::GithubRelease(repository) => Some(repository),
-            Self::Http(_) | Self::Cargo(_) | Self::Apt(_) | Self::Rustup(_) | Self::Git(_) => None,
+            Self::Http(_)
+            | Self::Cargo(_)
+            | Self::Apt(_)
+            | Self::Rustup(_)
+            | Self::Pypi(_)
+            | Self::Git(_) => None,
         }
     }
 
@@ -368,6 +400,21 @@ impl Repository {
             | Self::Cargo(_)
             | Self::Apt(_)
             | Self::GithubRelease(_)
+            | Self::Pypi(_)
+            | Self::Git(_) => None,
+        }
+    }
+
+    /// The `pypi` repository, when this is one.
+    #[must_use]
+    pub fn pypi(&self) -> Option<&PypiRepository> {
+        match self {
+            Self::Pypi(repository) => Some(repository),
+            Self::Http(_)
+            | Self::Cargo(_)
+            | Self::Apt(_)
+            | Self::GithubRelease(_)
+            | Self::Rustup(_)
             | Self::Git(_) => None,
         }
     }
@@ -381,7 +428,8 @@ impl Repository {
             | Self::Cargo(_)
             | Self::Apt(_)
             | Self::GithubRelease(_)
-            | Self::Rustup(_) => None,
+            | Self::Rustup(_)
+            | Self::Pypi(_) => None,
         }
     }
 }
@@ -525,6 +573,30 @@ struct HttpFields {
     kind: String,
     urls: Vec<String>,
 }
+
+/// The fields of a `pypi` repository (H4).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PypiFields {
+    #[allow(
+        dead_code,
+        reason = "read to be refused when unknown, and checked by the caller"
+    )]
+    kind: String,
+    targets: Vec<PypiTargetFields>,
+    requirements: Vec<String>,
+}
+
+/// One entry of `targets`: every version on every platform.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PypiTargetFields {
+    python: Vec<String>,
+    platform: Vec<String>,
+}
+
+/// The most targets a `pypi` repository may have.
+const MAX_PYPI_TARGETS: usize = 256;
 
 /// The fields of an independent `rustup` repository (F3).
 #[derive(Deserialize)]
@@ -1358,7 +1430,7 @@ fn cargo_view(
     let lockfiles = fields
         .lockfiles
         .iter()
-        .map(|glob| lockfile_glob(id, glob))
+        .map(|glob| lockfile_glob(id, "lockfiles", glob))
         .collect::<Result<Vec<_>, _>>()?;
     let dropped = dropped_names(id, &fields.drop)?;
     Ok(CargoRepository {
@@ -1412,25 +1484,26 @@ fn selection(id: &str, which: &str, entries: &[String]) -> Result<Vec<Dep<Cargo>
     Ok(selection)
 }
 
-/// A `lockfiles` entry: a glob relative to the online directory.
+/// A `lockfiles` entry of a `cargo` repository, or a `requirements` entry
+/// of a `pypi` one (`field`): a glob relative to the online directory.
 ///
 /// The operator's lockfiles are files placed in the online directory by
 /// hand (DESIGN §10), so an absolute path or one that leaves the directory
 /// is refused. The syntax is a plain glob: `*`, `?` and `[...]`, with `/`
 /// between segments, which is all the expansion needs.
-fn lockfile_glob(id: &str, glob: &str) -> Result<String, String> {
+fn lockfile_glob(id: &str, field: &str, glob: &str) -> Result<String, String> {
     if glob.is_empty() {
-        return Err(format!("repository {id}: a lockfiles entry is empty"));
+        return Err(format!("repository {id}: a {field} entry is empty"));
     }
     if glob.starts_with('/') {
         return Err(format!(
-            "repository {id}: lockfiles entry {glob:?} is absolute; lockfiles are relative to the \
+            "repository {id}: {field} entry {glob:?} is absolute; {field} are relative to the \
              online directory"
         ));
     }
     if glob.split('/').any(|component| component == "..") {
         return Err(format!(
-            "repository {id}: lockfiles entry {glob:?} leaves the online directory"
+            "repository {id}: {field} entry {glob:?} leaves the online directory"
         ));
     }
     let plain = glob.bytes().all(|byte| {
@@ -1442,7 +1515,7 @@ fn lockfile_glob(id: &str, glob: &str) -> Result<String, String> {
     });
     if !plain {
         return Err(format!(
-            "repository {id}: lockfiles entry {glob:?} is not a plain glob (*, ?, [...], /)"
+            "repository {id}: {field} entry {glob:?} is not a plain glob (*, ?, [...], /)"
         ));
     }
     // A `[...]` set must be closed, so a typo is refused here rather than
@@ -1452,13 +1525,13 @@ fn lockfile_glob(id: &str, glob: &str) -> Result<String, String> {
         match byte {
             b'[' if open => {
                 return Err(format!(
-                    "repository {id}: lockfiles entry {glob:?} nests a character set"
+                    "repository {id}: {field} entry {glob:?} nests a character set"
                 ));
             }
             b'[' => open = true,
             b']' if !open => {
                 return Err(format!(
-                    "repository {id}: lockfiles entry {glob:?} closes a set that never opened"
+                    "repository {id}: {field} entry {glob:?} closes a set that never opened"
                 ));
             }
             b']' => open = false,
@@ -1467,7 +1540,7 @@ fn lockfile_glob(id: &str, glob: &str) -> Result<String, String> {
     }
     if open {
         return Err(format!(
-            "repository {id}: lockfiles entry {glob:?} has an unterminated set"
+            "repository {id}: {field} entry {glob:?} has an unterminated set"
         ));
     }
     Ok(glob.to_string())
@@ -1692,6 +1765,83 @@ fn git(id: &str, table: toml::Table) -> Result<GitRepository, String> {
     })
 }
 
+/// The kinds a configuration has at most one repository of: rustup and
+/// pypi, whose roots always overlap.
+fn single_repositories(repositories: &BTreeMap<String, Repository>) -> Result<(), String> {
+    let rustups: Vec<&str> = repositories
+        .values()
+        .filter_map(Repository::rustup)
+        .map(|repository| repository.id.as_str())
+        .collect();
+    if rustups.len() > 1 {
+        return Err(format!(
+            "exactly one online rustup repository is allowed; found {}",
+            rustups.join(", ")
+        ));
+    }
+    let pypis: Vec<&str> = repositories
+        .values()
+        .filter_map(Repository::pypi)
+        .map(|repository| repository.id.as_str())
+        .collect();
+    if pypis.len() > 1 {
+        return Err(format!(
+            "at most one pypi repository is allowed; found {}",
+            pypis.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// Parse a `pypi` repository (H4).
+fn pypi(id: &str, table: toml::Table) -> Result<PypiRepository, String> {
+    let fields: PypiFields = toml::Value::Table(table)
+        .try_into()
+        .map_err(|error| format!("repository {id}: {error}"))?;
+    let mut targets = BTreeSet::new();
+    for entry in &fields.targets {
+        if entry.python.is_empty() || entry.platform.is_empty() {
+            return Err(format!(
+                "repository {id}: each of `targets` needs a `python` and a `platform`"
+            ));
+        }
+        for platform in &entry.platform {
+            let platform: agm_src_pypi::Platform = platform
+                .parse()
+                .map_err(|error| format!("repository {id}: {error}"))?;
+            for python in &entry.python {
+                let target = agm_src_pypi::Target::new(python, platform)
+                    .map_err(|error| format!("repository {id}: {error}"))?;
+                if !targets.insert(target) {
+                    return Err(format!(
+                        "repository {id}: `targets` names Python {python} on a platform twice"
+                    ));
+                }
+            }
+        }
+    }
+    if targets.is_empty() || targets.len() > MAX_PYPI_TARGETS {
+        return Err(format!(
+            "repository {id}: `targets` must give 1 to {MAX_PYPI_TARGETS} targets"
+        ));
+    }
+    if fields.requirements.is_empty() {
+        return Err(format!(
+            "repository {id}: `requirements` names no file; pins come with H5"
+        ));
+    }
+    let requirements = fields
+        .requirements
+        .iter()
+        .map(|glob| lockfile_glob(id, "requirements", glob))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(PypiRepository {
+        id: id.to_string(),
+        targets: targets.into_iter().collect(),
+        requirements,
+    })
+}
+
 /// Check a configured list's bound and distinctness before typed parsing.
 fn rustup_names(id: &str, field: &str, names: &[String], required: bool) -> Result<(), String> {
     if names.len() > MAX_RUSTUP_NAMES || (required && names.is_empty()) {
@@ -1827,7 +1977,17 @@ fn show_rustup_toolchain(toolchain: &agm_src_rustup::Toolchain) -> String {
     }
 }
 
-/// The `config show` lines of one rustup repository.
+/// The `config show` line of the pypi repository.
+fn show_pypi(repository: &PypiRepository) -> String {
+    format!(
+        "repository {} (pypi), {} targets, requirements [{}]\n",
+        repository.id,
+        repository.targets.len(),
+        repository.requirements.join(", ")
+    )
+}
+
+/// What `agm config show` prints of a rustup repository.
 fn show_rustup(repository: &RustupRepository) -> String {
     use std::fmt::Write as _;
     let mut text = String::new();
@@ -1928,7 +2088,6 @@ fn phase_of(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "cargo" => "phase 2a",
         "uv" => "phase 3",
-        "pypi" => "phase 4",
         _ => return None,
     })
 }
@@ -1981,6 +2140,7 @@ impl Config {
                 }
                 "github-release" => (None, Repository::GithubRelease(github_release(&id, table)?)),
                 "rustup" => (None, Repository::Rustup(rustup(&id, table)?)),
+                "pypi" => (None, Repository::Pypi(pypi(&id, table)?)),
                 "git" => (None, Repository::Git(git(&id, table)?)),
                 _ => {
                     return Err(match phase_of(&kind) {
@@ -2006,17 +2166,7 @@ impl Config {
             let repository = view(&id, table, &upstreams)?;
             repositories.insert(id, repository);
         }
-        let rustups: Vec<&str> = repositories
-            .values()
-            .filter_map(Repository::rustup)
-            .map(|repository| repository.id.as_str())
-            .collect();
-        if rustups.len() > 1 {
-            return Err(format!(
-                "exactly one online rustup repository is allowed; found {}",
-                rustups.join(", ")
-            ));
-        }
+        single_repositories(&repositories)?;
         for (name, channel) in &file.channel {
             if !agm_core::root::is_repository_id(name) {
                 return Err(format!("channel name {name:?} is not a valid key"));
@@ -2106,6 +2256,7 @@ impl Config {
                 Repository::Rustup(rustup) => {
                     text.push_str(&show_rustup(rustup));
                 }
+                Repository::Pypi(pypi) => text.push_str(&show_pypi(pypi)),
                 Repository::Git(git) => {
                     let _ = writeln!(
                         text,
@@ -2817,6 +2968,52 @@ base_url  = "https://static.crates.io"
                     pins = [\"serde@1\"]\nhold = [\"serde@=1.0.210\"]\n";
         let error = Config::parse_text(text).expect_err("pinned and held");
         assert!(error.contains("pinned and held"), "{error}");
+    }
+
+    #[test]
+    fn a_pypi_repository_names_its_targets_and_inputs() {
+        let config = Config::parse(
+            "[repository.py]\nkind = \"pypi\"\n\
+             targets = [{ python = [\"3.12\", \"3.13t\"], platform = [\"manylinux_2_28_x86_64\", \"win_amd64\"] }]\n\
+             requirements = [\"inputs/**/uv.lock\"]\n",
+        )
+        .unwrap();
+        let pypi = config.repositories["py"].pypi().unwrap();
+        assert_eq!(pypi.targets.len(), 4);
+        assert_eq!(pypi.requirements, ["inputs/**/uv.lock"]);
+        assert!(config.show().contains("repository py (pypi), 4 targets"));
+        let error = |body: &str| {
+            Config::parse(&format!("[repository.py]\nkind = \"pypi\"\n{body}"))
+                .unwrap_err()
+                .to_string()
+        };
+        let targets = "targets = [{ python = [\"3.12\"], platform = [\"win32\"] }]\n";
+        assert!(error(targets).contains("requirements"));
+        assert!(error(&format!("{targets}requirements = []\n")).contains("pins come with H5"));
+        assert!(
+            error(&format!("{targets}requirements = [\"../x\"]\n"))
+                .contains("requirements entry \"../x\" leaves the online directory")
+        );
+        assert!(error(&format!("{targets}requirements = [\"r\"]\npins = []\n")).contains("pins"));
+        assert!(
+            error("targets = [{ python = [\"3.12\"], platform = [\"any\"] }]\nrequirements = [\"r\"]\n")
+                .contains("target platform")
+        );
+        assert!(
+            error("targets = [{ python = [\"3.12\", \"3.12\"], platform = [\"win32\"] }]\nrequirements = [\"r\"]\n")
+                .contains("twice")
+        );
+        assert!(error("targets = []\nrequirements = [\"r\"]\n").contains("1 to 256 targets"));
+        let two = format!(
+            "[repository.a]\nkind = \"pypi\"\n{targets}requirements = [\"r\"]\n\
+             [repository.b]\nkind = \"pypi\"\n{targets}requirements = [\"r\"]\n"
+        );
+        assert!(
+            Config::parse(&two)
+                .unwrap_err()
+                .to_string()
+                .contains("at most one pypi repository")
+        );
     }
 
     #[test]

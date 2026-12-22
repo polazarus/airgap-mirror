@@ -20,6 +20,7 @@ mod github_release;
 mod glob;
 mod http;
 mod kind;
+mod pypi;
 pub mod release;
 mod rustup;
 pub mod statements;

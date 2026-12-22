@@ -18,6 +18,7 @@ agm-plan = { path = "../agm-plan" }
 agm-src-apt = { path = "../agm-src-apt" }
 agm-src-cargo = { path = "../agm-src-cargo" }
 agm-src-http = { path = "../agm-src-http" }
+agm-src-pypi = { path = "../agm-src-pypi" }
 agm-src-ghrel = { path = "../agm-src-ghrel" }
 agm-src-git = { path = "../agm-src-git" }
 agm-src-rustup = { path = "../agm-src-rustup" }
