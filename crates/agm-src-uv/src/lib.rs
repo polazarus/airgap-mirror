@@ -188,6 +188,43 @@ impl fmt::Display for PythonSpec {
     }
 }
 
+/// What a python-build-standalone file name says, as the setup page lists
+/// a site's Pythons (H9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildName {
+    /// The Python version, `3.12.16`.
+    pub version: String,
+    /// The triple, one [`is_known_triple`] accepts.
+    pub triple: String,
+    /// Whether it is a free-threaded build.
+    pub freethreaded: bool,
+}
+
+/// The Python, triple and threading of a `CPython` build's file name,
+/// `cpython-<version>+<build>-<triple>-<flavor>.tar.gz`; `None` for any
+/// other name.
+#[must_use]
+pub fn parse_build_name(name: &str) -> Option<BuildName> {
+    let rest = name.strip_prefix("cpython-")?;
+    let (version, rest) = rest.split_once('+')?;
+    let (_build, rest) = rest.split_once('-')?;
+    let (triple, ..) = TRIPLES.iter().find(|(triple, ..)| {
+        rest.strip_prefix(triple)
+            .is_some_and(|flavor| flavor.starts_with('-'))
+    })?;
+    let flavor = &rest[triple.len() + 1..];
+    let digits =
+        |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    if version.is_empty() || !version.split('.').all(digits) {
+        return None;
+    }
+    Some(BuildName {
+        version: version.to_string(),
+        triple: (*triple).to_string(),
+        freethreaded: flavor.starts_with("freethreaded"),
+    })
+}
+
 /// What [`select_builds`] chose.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Selected {
@@ -555,6 +592,42 @@ mod tests {
             download_metadata_urls("0.13.9")[0],
             "https://raw.githubusercontent.com/astral-sh/uv/0.13.9/crates/uv-python-managed/download-metadata.json"
         );
+    }
+
+    #[test]
+    fn build_names_give_their_python_and_triple() {
+        let name = |version: &str, triple: &str, freethreaded| BuildName {
+            version: version.to_string(),
+            triple: triple.to_string(),
+            freethreaded,
+        };
+        assert_eq!(
+            parse_build_name(
+                "cpython-3.12.16+20261110-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+            ),
+            Some(name("3.12.16", "x86_64-unknown-linux-gnu", false))
+        );
+        assert_eq!(
+            parse_build_name(
+                "cpython-3.14.11+20261215-aarch64-apple-darwin-freethreaded-install_only_stripped.tar.gz"
+            ),
+            Some(name("3.14.11", "aarch64-apple-darwin", true))
+        );
+        assert_eq!(
+            parse_build_name(
+                "cpython-3.15.0a2+20261215-x86_64-pc-windows-msvc-install_only.tar.gz"
+            ),
+            Some(name("3.15.0a2", "x86_64-pc-windows-msvc", false))
+        );
+        for other in [
+            "uv-x86_64-unknown-linux-gnu.tar.gz",
+            "cpython-3.12.16+20261110-sparc-sun-solaris-install_only.tar.gz",
+            "cpython-3.12.16+20261110-x86_64-unknown-linux-gnu",
+            "cpython-+1-x86_64-unknown-linux-gnu-x.tar.gz",
+            "pypy-3.11+1-x86_64-unknown-linux-gnu-x.tar.gz",
+        ] {
+            assert_eq!(parse_build_name(other), None, "{other}");
+        }
     }
 
     #[test]

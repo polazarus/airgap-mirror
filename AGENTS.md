@@ -49,7 +49,7 @@ cargo test --release --test e2e the_shrunk_suites -- --ignored          # B9, ne
 cargo test --release --test e2e shrunk_suite_pipeline -- --ignored --nocapture   # B11, the same
 cargo test --release --test e2e real_apt_build_dep -- --ignored --nocapture      # B29, the same, and apt
 cargo test --release --test e2e cargo_full_pipeline -- --ignored --nocapture     # E8, needs AGM_CRATES_INDEX and AGM_POPULARITY
-cargo test --release --test e2e real_uv_python_install -- --ignored               # H8, needs AGM_UV_FIXTURES and uv 0.13.9
+cargo test --release --test e2e real_uv_python_install -- --ignored               # H8, H9, needs AGM_UV_FIXTURES, curl
 ```
 
 ## Git

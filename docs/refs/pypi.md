@@ -86,6 +86,7 @@ Each logged against `pypi.org` and against a loopback index that answers `404` (
 - **Exact inputs:** [`crates/agm-src-pypi/tests/fixtures/h4-lock-2026-12-22/`](../../crates/agm-src-pypi/tests/fixtures/h4-lock-2026-12-22/README.md) (H4): a `uv.lock` of uv 0.13.9 with the `pylock.toml` and requirement file it exported, what `uv sync --frozen` downloaded, and the pages and files of a loopback PyPI; `tests/e2e/pypi.rs` syncs from it.
 - **Closures:** [`crates/agm-src-pypi/tests/fixtures/h5-closure-2026-12-22/`](../../crates/agm-src-pypi/tests/fixtures/h5-closure-2026-12-22/README.md) (H5): pages and `.metadata` files read by `record.py`, with what it selects and what `uv pip compile` resolves for each target; `record.py` records them again.
 - **L3:** `pip install` (a current pip and 22.0.2), `uv pip install`, `uv sync --frozen` and `poetry install` against `agm serve`, with no index URL set, and pip from the static tree.
+- **The setup page (H9):** `tests/e2e/pypi_clients.rs`, `pip_installs_from_the_setup_page_alone`: the site's `/.agm/` page fetched from `pypi.org`, its `python -m pip install <project>` run as shown with `PIP_CERT`, the variable it names, and the project imported.
 - **Build requirements, again:** take the newest sdist of the most downloaded projects, keep `pyproject.toml`, `setup.cfg`, `setup.py` and `requirements*.txt` from its top directory, read `setup_requires` with Python's `ast` (parsing only, never running) and compare with what `agm` reads; read each backend's `get_requires_for_build_wheel` in its newest wheel.
 - **Again, by hand:** the headers and forms of §2 with `curl -sS -D - -H 'Accept: …' https://pypi.org/simple/<name>/`; a client's requests with `pip download -vvv` (urllib3's lines), `RUST_LOG=uv_client=debug uv pip install`, `poetry lock -vvv`; its `Accept` from a loopback index that logs headers.
 
@@ -99,6 +100,7 @@ The study's questions are decided (DESIGN §12, decisions 59–62).
 
 ## 9. Verification log
 
+- 2026-12-22 (H9): pip 26.3.1 installed `markupsafe` 3.0.3 with the setup page's command, from a site, with only `PIP_CERT` set.
 - 2026-12-22, L1 (H7): pip 26.3.1 (Python 3.13), pip 22.0.2 (Python 3.10), `uv pip install` 0.13.9 and `poetry install` 2.5.3 installed six and markupsafe from a site of the H4 fixture with no index setting (`tests/e2e/pypi_clients.rs`); Poetry first failed on Python 3.13's strict verification of the site's certificates, which lacked an authority key identifier.
 - 2026-12-22, L1 (H6): the H4 fixture planned, exported and imported, whole and without its payload, and a lost wheel fetched again by `verify --online` (`tests/e2e/pypi.rs`).
 - 2026-12-22, L1 (H5): the closure of two pins recorded with `packaging` 26.4 and `uv pip compile` (§6); `agm` selects the same.

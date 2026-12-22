@@ -275,22 +275,30 @@ fn text(output: &Output) -> String {
     )
 }
 
-/// H8: uv 0.13.9 installs `CPython` 3.12 from a site, and uv's installer,
-/// fetched from `astral.sh/uv/install.sh`, installs uv from it; neither
-/// is told of the site. Needs the real files in `AGM_UV_FIXTURES`
-/// (`docs/refs/uv.md` §7), uv 0.13.9 as `AGM_UV` or on the `PATH`, and
-/// curl.
+/// The text of each `<pre>` block of `page`, unescaped as far as the
+/// page's commands need.
+fn commands(page: &str) -> Vec<String> {
+    page.split("<pre>")
+        .skip(1)
+        .filter_map(|rest| rest.split("</pre>").next())
+        .map(|text| {
+            text.replace("&quot;", "\"")
+                .replace("&amp;", "&")
+                .replace("&#39;", "'")
+        })
+        .collect()
+}
+
+/// H8, H9: a client set up from the site's setup page alone, as its
+/// commands say and with only the variables it names: the installer
+/// fetched from `astral.sh/uv/install.sh` installs uv 0.13.9 from the
+/// site, and that uv installs `CPython` 3.12 from it; neither is told of
+/// the site. Needs the real files in `AGM_UV_FIXTURES`
+/// (`docs/refs/uv.md` §6), curl and sh.
 #[test]
 #[ignore = "needs AGM_UV_FIXTURES, the real uv 0.13.9 files"]
 fn real_uv_python_install_and_installer_from_a_site() {
     let fixtures = PathBuf::from(std::env::var_os("AGM_UV_FIXTURES").expect("AGM_UV_FIXTURES"));
-    let uv = std::env::var_os("AGM_UV").unwrap_or_else(|| OsString::from("uv"));
-    let version = Command::new(&uv).arg("--version").output().unwrap();
-    assert!(
-        String::from_utf8_lossy(&version.stdout).starts_with("uv 0.13.9"),
-        "the list is uv 0.13.9's: {}",
-        text(&version)
-    );
     let dir = agm_testutil::TestDir::new("e2e-uv-real");
     let (notes, volume) = sync_and_export(&dir, CONFIG, real_upstream(&fixtures));
     assert!(
@@ -305,8 +313,55 @@ fn real_uv_python_install_and_installer_from_a_site() {
     let work = dir.join("work");
     fs::create_dir_all(work.join("home")).unwrap();
 
-    let installed = run(&uv, &["python", "install", "3.12"], &work, &ca, proxy);
-    assert!(installed.status.success(), "{}", text(&installed));
+    let page = super::serving::https_get(
+        &super::serving::tls_client(&ca),
+        https,
+        "astral.sh",
+        ".agm/",
+    )
+    .unwrap()
+    .1;
+    let page = String::from_utf8(page).unwrap();
+    // The variables the page names where the CA is not in the system's
+    // store, which `run` sets.
+    assert!(
+        page.contains("<code>SSL_CERT_FILE</code>") && page.contains("<code>CURL_CA_BUNDLE</code>")
+    );
+    let shown = commands(&page);
+    let install_uv = shown
+        .iter()
+        .find(|command| command.starts_with("curl "))
+        .expect("the page shows the installer");
+    assert_eq!(
+        install_uv,
+        "curl -LsSf https://astral.sh/uv/install.sh | sh"
+    );
+    let output = run(
+        &OsString::from("sh"),
+        &["-c", install_uv],
+        &work,
+        &ca,
+        proxy,
+    );
+    assert!(output.status.success(), "{}", text(&output));
+    // The installer puts uv in `XDG_BIN_HOME`.
+    let uv = work.join("home/bin/uv");
+    let version = Command::new(&uv).arg("--version").output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&version.stdout).starts_with("uv 0.13.9"),
+        "{}",
+        text(&version)
+    );
+
+    let python = shown
+        .iter()
+        .find(|command| command.starts_with("uv python install "))
+        .expect("the page shows a Python");
+    assert_eq!(python, "uv python install 3.12");
+    let args: Vec<&str> = python.split(' ').skip(1).collect();
+    let uv = uv.into_os_string();
+    let output = run(&uv, &args, &work, &ca, proxy);
+    assert!(output.status.success(), "{}", text(&output));
     let found = run(
         &uv,
         &["python", "find", "--managed-python", "3.12"],
@@ -325,72 +380,4 @@ fn real_uv_python_install_and_installer_from_a_site() {
         "{}",
         text(&ran)
     );
-
-    // The installer as users run it: fetched from its short URL, then run
-    // by sh; it installs into a directory of its own.
-    let curl = OsString::from("curl");
-    let script = work.join("install.sh");
-    let fetched = run(
-        &curl,
-        &[
-            "-q",
-            "-sSf",
-            "-o",
-            script.to_str().unwrap(),
-            "https://astral.sh/uv/install.sh",
-        ],
-        &work,
-        &ca,
-        proxy,
-    );
-    assert!(fetched.status.success(), "{}", text(&fetched));
-    let target = work.join("installed");
-    let output = run_installer(&script, &work, &ca, proxy, &target);
-    assert!(output.status.success(), "{}", text(&output));
-    let version = Command::new(target.join("uv"))
-        .arg("--version")
-        .output()
-        .unwrap();
-    assert!(
-        String::from_utf8_lossy(&version.stdout).starts_with("uv 0.13.9"),
-        "{}",
-        text(&version)
-    );
-}
-
-/// The installer `script`, run by `sh` as [`run`] runs a client, told only
-/// to install into `target` and leave the shell's files alone.
-fn run_installer(
-    script: &Path,
-    work: &Path,
-    ca: &Path,
-    proxy: SocketAddr,
-    target: &Path,
-) -> Output {
-    let mut command = Command::new("sh");
-    let proxy_url = format!("http://{proxy}");
-    command
-        .arg(script)
-        .current_dir(work)
-        .env("HOME", work.join("home"))
-        .env("UV_UNMANAGED_INSTALL", target)
-        .env("UV_NO_MODIFY_PATH", "1")
-        .env("SSL_CERT_FILE", ca)
-        .env("CURL_CA_BUNDLE", ca)
-        .env("NO_PROXY", "")
-        .env("no_proxy", "");
-    for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
-        command.env(name, &proxy_url);
-    }
-    for name in [
-        "HTTP_PROXY",
-        "http_proxy",
-        "UV_INSTALLER_GITHUB_BASE_URL",
-        "UV_INSTALLER_GHE_BASE_URL",
-        "UV_DOWNLOAD_URL",
-        "INSTALLER_DOWNLOAD_URL",
-    ] {
-        command.env_remove(name);
-    }
-    command.output().unwrap()
 }

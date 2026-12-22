@@ -593,6 +593,16 @@ impl TreeView {
         Ok(self.store.get(&found.hash)?)
     }
 
+    /// The hash of the file leaf at `host`/`names` of the snapshot tree, if
+    /// it is there, whether or not the store holds its blob: the setup page
+    /// tells which uv release the latest installer is (H9).
+    ///
+    /// # Errors
+    /// Returns an error when the store cannot be read or a node is invalid.
+    pub fn leaf_hash(&self, host: &str, names: &[String]) -> Result<Option<Hash>, Error> {
+        Ok(self.leaf_at(host, names)?.map(|found| found.hash))
+    }
+
     /// The entries of the directory at `host`/`names` of the snapshot tree,
     /// sorted by name, or `None` when it is not a tree node. A bucket node
     /// is walked to its children. The setup page reads the components,

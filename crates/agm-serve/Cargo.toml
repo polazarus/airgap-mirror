@@ -19,6 +19,10 @@ agm-src-apt = { path = "../agm-src-apt" }
 agm-src-git = { path = "../agm-src-git" }
 # The setup page lists the toolchains of the live manifests (F5).
 agm-src-rustup = { path = "../agm-src-rustup" }
+# The setup page lists a pypi repository's projects in version order, and
+# a uv repository's Pythons from its builds' names (H9).
+agm-src-pypi = { path = "../agm-src-pypi" }
+agm-src-uv = { path = "../agm-src-uv" }
 # The offline CA and leaf certificates the SNI resolver serves (DESIGN §5.1).
 agm-pki = { path = "../agm-pki" }
 # The messages of the LFS batch API (G8).

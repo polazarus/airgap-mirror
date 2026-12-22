@@ -150,6 +150,8 @@ impl Setup {
                 }
                 Kind::Rustup => sections.push(Section::Rustup(rustup_section(view)?)),
                 Kind::GithubRelease => sections.push(assets_section(view, &mut setup)?),
+                Kind::Pypi => sections.push(pypi_section(view, &mut setup)?),
+                Kind::Uv => sections.push(Section::Uv(uv_section(view)?)),
                 Kind::Git => sections.push(Section::Git {
                     repository,
                     repos: view
@@ -158,7 +160,7 @@ impl Setup {
                         .as_ref()
                         .map_or_else(Vec::new, |view| view.repositories.clone()),
                 }),
-                _ => {}
+                Kind::Http => {}
             }
         }
         setup.insert(
@@ -242,6 +244,16 @@ enum Section {
         /// `owner/repository` to the number of assets carried.
         counts: BTreeMap<String, usize>,
     },
+    /// A pypi repository: its projects, listed in a file.
+    Pypi {
+        repository: String,
+        /// The first project, the commands' example.
+        example: Option<String>,
+        projects: usize,
+        versions: usize,
+    },
+    /// A uv repository: its uv releases and Pythons.
+    Uv(UvSection),
     /// A git repository: the repos to clone.
     Git {
         repository: String,
@@ -366,6 +378,167 @@ fn assets_section(view: &TreeView, setup: &mut Setup) -> Result<Section, String>
         CONTENT_TYPE_TEXT,
     );
     Ok(Section::Assets { repository, counts })
+}
+
+/// Publish `<repository>.projects.txt`, each project the snapshot has a
+/// JSON API page of, with its versions in version order, one project a
+/// line, and count them for the index page (H9).
+fn pypi_section(view: &TreeView, setup: &mut Setup) -> Result<Section, String> {
+    let repository = view.root().repository.clone();
+    let host = agm_core::served::PYPI_HOST;
+    let entries = |names: &[String]| {
+        view.directory_entries(host, names)
+            .map(Option::unwrap_or_default)
+            .map_err(|error| format!("{repository}: {error}"))
+    };
+    let mut list = String::new();
+    let (mut projects, mut versions, mut example) = (0, 0, None);
+    for (project, kind) in entries(&["pypi".to_string()])? {
+        if kind != EntryKind::Tree {
+            continue;
+        }
+        let mut found: Vec<String> = entries(&["pypi".to_string(), project.clone()])?
+            .into_iter()
+            .filter(|(_, kind)| *kind == EntryKind::Tree)
+            .map(|(version, _)| version)
+            .collect();
+        found.sort_by(|left, right| {
+            match (
+                left.parse::<agm_src_pypi::Version>(),
+                right.parse::<agm_src_pypi::Version>(),
+            ) {
+                (Ok(left), Ok(right)) => left.cmp(&right),
+                _ => left.cmp(right),
+            }
+        });
+        if found.is_empty() {
+            continue;
+        }
+        projects += 1;
+        versions += found.len();
+        example.get_or_insert_with(|| project.clone());
+        let _ = writeln!(list, "{project} {}", found.join(" "));
+    }
+    setup.insert(
+        format!("{repository}.projects.txt"),
+        list.into_bytes(),
+        CONTENT_TYPE_TEXT,
+    );
+    Ok(Section::Pypi {
+        repository,
+        example,
+        projects,
+        versions,
+    })
+}
+
+/// What the index page says of one uv repository.
+struct UvSection {
+    repository: String,
+    /// Each uv version carried, with the triples of its archives.
+    versions: BTreeMap<String, BTreeSet<String>>,
+    /// The version whose installer is at `astral.sh/uv/install.sh`.
+    latest: Option<String>,
+    /// Whether the latest has its PowerShell installer.
+    powershell: bool,
+    /// Each Python, `3.12.16` or `3.14.11t`, in version order, with the
+    /// triples of its builds.
+    pythons: Vec<(String, BTreeSet<String>)>,
+}
+
+/// The uv releases and Pythons of a uv snapshot, from its tree (H9).
+fn uv_section(view: &TreeView) -> Result<UvSection, String> {
+    let repository = view.root().repository.clone();
+    let failed = |error: crate::Error| format!("{repository}: {error}");
+    let below = |repo: &str| -> Result<BTreeSet<Vec<String>>, String> {
+        files_below(
+            view,
+            "github.com",
+            vec![
+                "astral-sh".to_string(),
+                repo.to_string(),
+                "releases".to_string(),
+                "download".to_string(),
+            ],
+        )
+    };
+    let mut versions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut installers = BTreeMap::new();
+    let mut powershells = BTreeSet::new();
+    for names in below("uv")? {
+        let [.., version, name] = &names[..] else {
+            continue;
+        };
+        let entry = versions.entry(version.clone()).or_default();
+        if let Some(triple) = name
+            .strip_prefix("uv-")
+            .and_then(|rest| {
+                rest.strip_suffix(".tar.gz")
+                    .or_else(|| rest.strip_suffix(".zip"))
+            })
+            .filter(|triple| agm_src_uv::is_known_triple(triple))
+        {
+            entry.insert(triple.to_string());
+        } else if name == "uv-installer.sh" {
+            installers.insert(version.clone(), names.clone());
+        } else if name == "uv-installer.ps1" {
+            powershells.insert(version.clone());
+        }
+    }
+    let latest_hash = view
+        .leaf_hash(
+            agm_src_uv::ASTRAL_HOST,
+            &["uv".to_string(), "install.sh".to_string()],
+        )
+        .map_err(failed)?;
+    let mut latest = None;
+    for (version, names) in &installers {
+        if latest_hash.is_some()
+            && view.leaf_hash("github.com", names).map_err(failed)? == latest_hash
+        {
+            latest = Some(version.clone());
+        }
+    }
+    let mut pythons: BTreeMap<(String, bool), BTreeSet<String>> = BTreeMap::new();
+    for names in below("python-build-standalone")? {
+        if let Some(build) = names
+            .last()
+            .and_then(|name| agm_src_uv::parse_build_name(name))
+        {
+            pythons
+                .entry((build.version, build.freethreaded))
+                .or_default()
+                .insert(build.triple);
+        }
+    }
+    let mut pythons: Vec<((String, bool), BTreeSet<String>)> = pythons.into_iter().collect();
+    pythons.sort_by(|((left, left_t), _), ((right, right_t), _)| {
+        match (
+            left.parse::<agm_src_pypi::Version>(),
+            right.parse::<agm_src_pypi::Version>(),
+        ) {
+            (Ok(left), Ok(right)) => left.cmp(&right),
+            _ => left.cmp(right),
+        }
+        .then(left_t.cmp(right_t))
+    });
+    Ok(UvSection {
+        repository,
+        powershell: latest
+            .as_ref()
+            .is_some_and(|latest| powershells.contains(latest)),
+        versions,
+        latest,
+        pythons: pythons
+            .into_iter()
+            .map(|((version, freethreaded), triples)| {
+                (
+                    format!("{version}{}", if freethreaded { "t" } else { "" }),
+                    triples,
+                )
+            })
+            .collect(),
+    })
 }
 
 /// The names below `host` of every file under the directory `dir`, sorted.
@@ -916,6 +1089,19 @@ fn index_html(ca: &agm_pki::Ca, hosts: &BTreeSet<String>, sections: &[Section]) 
                 );
             }
             Section::Rustup(section) => rustup_html(&mut html, section),
+            Section::Pypi {
+                repository,
+                example,
+                projects,
+                versions,
+            } => pypi_html(
+                &mut html,
+                repository,
+                example.as_deref(),
+                *projects,
+                *versions,
+            ),
+            Section::Uv(section) => uv_html(&mut html, section),
             Section::Assets { repository, counts } => {
                 let repository = escape_html(repository);
                 let _ = writeln!(
@@ -1115,6 +1301,124 @@ fn rustup_html(html: &mut String, section: &RustupSection) {
             html,
             "<li><code>rustup target add</code>: {}</li>\n</ul></li>",
             code(&mut toolchain.mirrored.targets.iter().map(String::as_str))
+        );
+    }
+    html.push_str("</ul>\n");
+}
+
+/// The index page's part for one pypi repository.
+fn pypi_html(
+    html: &mut String,
+    repository: &str,
+    example: Option<&str>,
+    projects: usize,
+    versions: usize,
+) {
+    let repository = escape_html(repository);
+    let _ = writeln!(
+        html,
+        "\n<h3>PyPI: {repository}</h3>\n\
+         <p>No index setting is needed: with the site CA trusted (step 1), pip, uv and Poetry \
+         use <code>https://pypi.org/simple/</code> as they do by default. Leave \
+         <code>PIP_INDEX_URL</code>, <code>UV_INDEX_URL</code> and \
+         <code>UV_DEFAULT_INDEX</code> unset. Where <code>ca.pem</code> is not in the \
+         system's store, name it to each tool: <code>PIP_CERT</code> for pip, \
+         <code>SSL_CERT_FILE</code> for uv, <code>REQUESTS_CA_BUNDLE</code> for Poetry.</p>"
+    );
+    if let Some(example) = example {
+        let example = escape_html(example);
+        let _ = writeln!(
+            html,
+            "<p>For example:</p>\n<pre>python -m pip install {example}</pre>\n\
+             <pre>uv pip install {example}</pre>"
+        );
+    }
+    let _ = writeln!(
+        html,
+        "<p>Only the versions listed are here, and of each only the files for the Pythons \
+         and platforms the mirror was set up for: pip and uv pick among those or report that \
+         no version fits. A project not listed is a <code>404</code>, as a project PyPI \
+         lacks.</p>\n<ul>\n\
+         <li><a href=\"/.agm/{repository}.projects.txt\">{repository}.projects.txt</a> \
+         &mdash; every project and its versions, one project a line: {projects} {}, \
+         {versions} {}</li>\n</ul>",
+        if projects == 1 { "project" } else { "projects" },
+        if versions == 1 { "version" } else { "versions" },
+    );
+}
+
+/// The index page's part for one uv repository.
+fn uv_html(html: &mut String, section: &UvSection) {
+    let _ = writeln!(
+        html,
+        "\n<h3>uv: {}</h3>\n\
+         <p>No configuration is needed: with the site CA trusted (step 1), uv and its \
+         installer use their default addresses. Do not set \
+         <code>UV_PYTHON_INSTALL_MIRROR</code> or <code>UV_INSTALLER_GITHUB_BASE_URL</code>. \
+         Where <code>ca.pem</code> is not in the system's store, name it in \
+         <code>SSL_CERT_FILE</code> for uv and <code>CURL_CA_BUNDLE</code> for curl and the \
+         installer.</p>",
+        escape_html(&section.repository)
+    );
+    if let Some(latest) = &section.latest {
+        let latest = escape_html(latest);
+        let _ = writeln!(
+            html,
+            "<p>Without uv yet, on Linux or macOS (uv {latest}):</p>\n\
+             <pre>curl -LsSf https://{}/uv/install.sh | sh</pre>",
+            agm_src_uv::ASTRAL_HOST
+        );
+        if section.powershell {
+            let _ = writeln!(
+                html,
+                "<p>On Windows:</p>\n<pre>powershell -ExecutionPolicy ByPass -c \
+                 \"irm https://github.com/{}/releases/download/{latest}/uv-installer.ps1 | iex\"</pre>",
+                agm_src_uv::UV_REPO
+            );
+        }
+    }
+    // The example: the newest Python that is not free-threaded, by its
+    // minor version, which installs its newest patch release.
+    let example = section
+        .pythons
+        .iter()
+        .rev()
+        .map(|(version, _)| version)
+        .find(|version| !version.ends_with('t'))
+        .map(|version| version.split('.').take(2).collect::<Vec<_>>().join("."));
+    if let Some(example) = example {
+        let _ = writeln!(
+            html,
+            "<p>A Python:</p>\n<pre>uv python install {}</pre>",
+            escape_html(&example)
+        );
+    }
+    html.push_str(
+        "<p>Each uv installs the builds its own version knows: use one of these. A newer uv \
+         asks for builds this site may not have.</p>\n<ul>\n",
+    );
+    let code = |names: &BTreeSet<String>| {
+        names
+            .iter()
+            .map(|name| format!("<code>{}</code>", escape_html(name)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    for (version, triples) in &section.versions {
+        let _ = writeln!(
+            html,
+            "<li>uv <code>{}</code>: {}</li>",
+            escape_html(version),
+            code(triples)
+        );
+    }
+    html.push_str("</ul>\n<p>The Pythons carried (<code>t</code>: free-threaded):</p>\n<ul>\n");
+    for (python, triples) in &section.pythons {
+        let _ = writeln!(
+            html,
+            "<li><code>{}</code>: {}</li>",
+            escape_html(python),
+            code(triples)
         );
     }
     html.push_str("</ul>\n");
@@ -1653,6 +1957,105 @@ mod tests {
             "<a href=\"/.agm/tools.assets.txt\">",
             "<li><code>BurntSushi/ripgrep</code>: 2 assets</li>",
             "<li><code>o/r</code>: 1 asset</li>",
+        ] {
+            assert!(page.contains(part), "{part}\n{page}");
+        }
+    }
+
+    #[test]
+    fn pypi_projects_are_listed_with_their_versions_and_commands() {
+        let (_dir, pypi) = view(
+            "pypi",
+            "pypi",
+            Kind::Pypi,
+            None,
+            &[
+                ("pypi.org/simple/six/.", b"{}"),
+                ("pypi.org/pypi/six/1.17.0/json", b"{}"),
+                ("pypi.org/pypi/six/1.9.0/json", b"{}"),
+                ("pypi.org/pypi/six/1.10.0/json", b"{}"),
+                ("pypi.org/pypi/markupsafe/3.0.3/json", b"{}"),
+                ("pypi.org/.agm-names", b"markupsafe\nsix\n"),
+                (
+                    "files.pythonhosted.org/packages/a/b/six-1.17.0-py2.py3-none-any.whl",
+                    b"w",
+                ),
+            ],
+        );
+        let setup = Setup::build(&ca(), &[pypi]).unwrap();
+        let list = setup.get("pypi.projects.txt").unwrap();
+        // Versions in version order, not by their text.
+        assert_eq!(
+            std::str::from_utf8(&list.bytes).unwrap(),
+            "markupsafe 3.0.3\nsix 1.9.0 1.10.0 1.17.0\n"
+        );
+        let page = index(&setup);
+        for part in [
+            "<li><code>files.pythonhosted.org</code></li>",
+            "<li><code>pypi.org</code></li>",
+            "<h3>PyPI: pypi</h3>",
+            "<pre>python -m pip install markupsafe</pre>",
+            "<pre>uv pip install markupsafe</pre>",
+            "<code>PIP_CERT</code>",
+            "<a href=\"/.agm/pypi.projects.txt\">",
+            "2 projects, 4 versions",
+        ] {
+            assert!(page.contains(part), "{part}\n{page}");
+        }
+    }
+
+    #[test]
+    fn uv_releases_and_pythons_are_listed_with_their_commands() {
+        let uv = "github.com/astral-sh/uv/releases/download";
+        let builds = "github.com/astral-sh/python-build-standalone/releases/download/20261110";
+        let linux = "x86_64-unknown-linux-gnu";
+        let mac = "aarch64-apple-darwin";
+        let files: Vec<(String, &[u8])> = vec![
+            (format!("{uv}/0.13.9/uv-{linux}.tar.gz"), b"a"),
+            (format!("{uv}/0.13.9/uv-{mac}.tar.gz"), b"b"),
+            (format!("{uv}/0.13.9/uv-{mac}.tar.gz.sha256"), b"c"),
+            (format!("{uv}/0.13.9/uv-installer.sh"), b"new installer"),
+            (format!("{uv}/0.13.9/uv-installer.ps1"), b"ps"),
+            (format!("{uv}/0.13.8/uv-{linux}.tar.gz"), b"d"),
+            (format!("{uv}/0.13.8/uv-installer.sh"), b"old installer"),
+            ("astral.sh/uv/install.sh".to_string(), b"new installer"),
+            (
+                format!("{builds}/cpython-3.12.16+20261110-{linux}-install_only_stripped.tar.gz"),
+                b"e",
+            ),
+            (
+                format!("{builds}/cpython-3.12.16+20261110-{mac}-install_only_stripped.tar.gz"),
+                b"f",
+            ),
+            (
+                format!("{builds}/cpython-3.9.25+20261110-{linux}-install_only_stripped.tar.gz"),
+                b"g",
+            ),
+            (
+                format!(
+                    "{builds}/cpython-3.14.2+20261110-{linux}-freethreaded-install_only_stripped.tar.gz"
+                ),
+                b"h",
+            ),
+        ];
+        let files: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), *bytes))
+            .collect();
+        let (_dir, view) = view("uv", "uv", Kind::Uv, None, &files);
+        let page = index(&Setup::build(&ca(), &[view]).unwrap());
+        for part in [
+            "<li><code>astral.sh</code></li>",
+            "<h3>uv: uv</h3>",
+            "<p>Without uv yet, on Linux or macOS (uv 0.13.9):</p>",
+            "<pre>curl -LsSf https://astral.sh/uv/install.sh | sh</pre>",
+            "irm https://github.com/astral-sh/uv/releases/download/0.13.9/uv-installer.ps1 | iex",
+            // The newest Python that is not free-threaded, 3.12 before 3.9.
+            "<pre>uv python install 3.12</pre>",
+            "<li>uv <code>0.13.8</code>: <code>x86_64-unknown-linux-gnu</code></li>",
+            "<li>uv <code>0.13.9</code>: <code>aarch64-apple-darwin</code>, <code>x86_64-unknown-linux-gnu</code></li>",
+            "<li><code>3.9.25</code>: <code>x86_64-unknown-linux-gnu</code></li>\n<li><code>3.12.16</code>: <code>aarch64-apple-darwin</code>, <code>x86_64-unknown-linux-gnu</code></li>\n<li><code>3.14.2t</code>:",
+            "<code>SSL_CERT_FILE</code>",
         ] {
             assert!(page.contains(part), "{part}\n{page}");
         }

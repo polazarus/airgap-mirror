@@ -67,8 +67,18 @@ fn client(variable: &str, default: Option<&str>, args: &[&str]) -> Option<OsStri
 /// `program args…` with only the site's CA trusted and every host reached
 /// through `proxy`; no index, mirror or configuration variable.
 fn run(program: &OsString, args: &[&str], dir: &Path, ca: &Path, proxy: SocketAddr) -> Output {
+    run_command(Command::new(program), args, dir, ca, proxy)
+}
+
+/// [`run`] of a command already made, with variables of its own.
+fn run_command(
+    mut command: Command,
+    args: &[&str],
+    dir: &Path,
+    ca: &Path,
+    proxy: SocketAddr,
+) -> Output {
     let proxy = format!("http://{proxy}");
-    let mut command = Command::new(program);
     command
         .args(args)
         .current_dir(dir)
@@ -158,6 +168,56 @@ fn the_site_serves_cut_pages_in_both_forms() {
     assert!(page(&holed, "/simple/six/", Form::Html).is_none());
     let (root, _) = page(&holed, "/simple/", Form::Html).unwrap();
     assert_eq!(root.matches("<a href=").count(), 0);
+}
+
+/// H9: pip, set up from the site's setup page alone: the command it
+/// shows, in a fresh virtual environment, with `PIP_CERT`, the variable it
+/// names where the CA is not in the system's store.
+#[test]
+fn pip_installs_from_the_setup_page_alone() {
+    let Some(python) = client("AGM_PIP", None, &["-m", "pip", "--version"]) else {
+        interop_skipped("AGM_PIP does not run: the setup page's pip test is skipped");
+        return;
+    };
+    let dir = agm_testutil::TestDir::new("e2e-pypi-setup-page");
+    let volume = volume(&dir);
+    let site = pypi_site(&dir, "site");
+    import(&volume, &site);
+    let ca = site.join(agm_site::site::CA_DIR).join("ca.pem");
+    let (https, _http, _runtime) = super::setup::serve_site(&site);
+    let proxy = connect_proxy(https);
+    let page =
+        super::serving::https_get(&super::serving::tls_client(&ca), https, PYPI_HOST, ".agm/")
+            .unwrap()
+            .1;
+    let page = String::from_utf8(page).unwrap();
+    assert!(page.contains("<code>PIP_CERT</code>"), "{page}");
+    let shown = page
+        .split("<pre>python -m pip install ")
+        .nth(1)
+        .and_then(|rest| rest.split("</pre>").next())
+        .expect("the page shows a pip command");
+    assert_eq!(shown, "markupsafe");
+    let work = dir.join("work");
+    fs::create_dir_all(work.join("home")).unwrap();
+    // The page's command as it is; `PIP_TARGET` keeps the install out of
+    // the Python's own environment.
+    let target = work.join("installed");
+    let mut command = Command::new(&python);
+    command.env("PIP_TARGET", &target);
+    let output = run_command(command, &["-m", "pip", "install", shown], &work, &ca, proxy);
+    assert!(output.status.success(), "{}", text(&output));
+    let imported = Command::new(&python)
+        .args(["-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import markupsafe; print(markupsafe.escape('<'))"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&imported.stdout).trim(),
+        "&lt;",
+        "{}",
+        text(&imported)
+    );
 }
 
 #[test]
