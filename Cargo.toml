@@ -99,6 +99,20 @@ lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", 
 name = "agm"
 path = "src/main.rs"
 
+# Builds for tests and development are optimised, with line tables only
+# (R86): the tests run fast, a backtrace still names files and lines, and
+# the build directory stays small. Not incremental, which costs disk for
+# no gain on a full rebuild. Dependencies, built once, are optimised more
+# and carry no debug information. Debug assertions stay on.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
 # The hedge's SLH-DSA-SHAKE-128s (protocol §9.1) signs by hashing hundreds of
 # thousands of times: unoptimised, one test signature takes minutes. These
 # crates are optimised in test builds too; nothing else changes.

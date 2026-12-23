@@ -106,6 +106,7 @@ Each line is one commit; `git log` has the details.
 - **R78** `agm status` reads the validity suites from the open store: `validity::suites` takes the site's `ImportStore` instead of opening it again, so a site with an imported apt snapshot prints its repository line and suite dates instead of redb's `InUse`; an end-to-end test imports an apt snapshot and checks both.
 - **R84** no compatibility before the first release (decision 64): a store of an older format is refused, its migrations from formats 1–3 gone; the `fetch-index/1` documents no longer moved into the store, their reader gone; `cargo-selection/1` refused, as is `git-selection/1`, which was read as none; the budget test of a document without a class gone; DESIGN, `docs/operator.md` and the golden test say so.
 - **R85** every format at version 1 until the first release (decision 64): `cargo-selection`, `apt-selection`, `git-selection` and `pypi-selection` at 1, the store at format 1, a view's root `snapshot/1` with `upstream` (no `snapshot/2`), the golden root ids recomputed with Python's `hashlib`; protocol §3.1, DESIGN, `docs/operator.md`, the refs and `AGENTS.md` say so.
+- **R86** test and development builds optimised, with line tables only (the owner's ask): `[profile.dev]` at `opt-level = 1`, `debug = "line-tables-only"`, not incremental, its dependencies at `opt-level = 2` without debug information; the hashing and signature crates stay at 3.
 
 ### Review of 2026-12-11 and the store at scale (R1–R50)
 
