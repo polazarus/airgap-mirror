@@ -1,0 +1,152 @@
+{
+ "files": [
+  {
+   "core-metadata": {
+    "sha256": "fef3b5de3d1f2213c8183d488c75130b2d4f509885600b51f0f303d0a2db301f"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "fef3b5de3d1f2213c8183d488c75130b2d4f509885600b51f0f303d0a2db301f"
+   },
+   "filename": "cloudpickle-3.1.1-py3-none-any.whl",
+   "hashes": {
+    "sha256": "c8c5a44295039331ee9dad40ba100a9c7297b6f988e50e87ccdf3765a668350e"
+   },
+   "provenance": "https://pypi.org/integrity/cloudpickle/3.1.1/cloudpickle-3.1.1-py3-none-any.whl/provenance",
+   "requires-python": ">=3.8",
+   "size": 20992,
+   "upload-time": "2025-01-14T17:02:02.417233Z",
+   "url": "https://files.pythonhosted.org/packages/7e/e8/64c37fadfc2816a7701fa8a6ed8d87327c7d54eacfbfb6edab14a2f2be75/cloudpickle-3.1.1-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "cloudpickle-3.1.1.tar.gz",
+   "hashes": {
+    "sha256": "b216fa8ae4019d5482a8ac3c95d8f6346115d8835911fd4aefd1a445e4242c64"
+   },
+   "provenance": "https://pypi.org/integrity/cloudpickle/3.1.1/cloudpickle-3.1.1.tar.gz/provenance",
+   "requires-python": ">=3.8",
+   "size": 22113,
+   "upload-time": "2025-01-14T17:02:05.085813Z",
+   "url": "https://files.pythonhosted.org/packages/52/39/069100b84d7418bc358d81669d5748efb14b9cceacd2f9c75f550424132f/cloudpickle-3.1.1.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "3d0263bfe9ee4f23b244bdcaff73acbe7a1957ebf82743b6ae42693adc48d721"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "3d0263bfe9ee4f23b244bdcaff73acbe7a1957ebf82743b6ae42693adc48d721"
+   },
+   "filename": "cloudpickle-3.1.2-py3-none-any.whl",
+   "hashes": {
+    "sha256": "9acb47f6afd73f60dc1df93bb801b472f05ff42fa6c84167d25cb206be1fbf4a"
+   },
+   "provenance": "https://pypi.org/integrity/cloudpickle/3.1.2/cloudpickle-3.1.2-py3-none-any.whl/provenance",
+   "requires-python": ">=3.8",
+   "size": 22228,
+   "upload-time": "2025-11-03T09:25:25.534602Z",
+   "url": "https://files.pythonhosted.org/packages/88/39/799be3f2f0f38cc727ee3b4f1445fe6d5e4133064ec2e4115069418a5bb6/cloudpickle-3.1.2-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "cloudpickle-3.1.2.tar.gz",
+   "hashes": {
+    "sha256": "7fda9eb655c9c230dab534f1983763de5835249750e85fbcef43aaa30a9a2414"
+   },
+   "provenance": "https://pypi.org/integrity/cloudpickle/3.1.2/cloudpickle-3.1.2.tar.gz/provenance",
+   "requires-python": ">=3.8",
+   "size": 22330,
+   "upload-time": "2025-11-03T09:25:26.604186Z",
+   "url": "https://files.pythonhosted.org/packages/27/fb/576f067976d320f5f0114a8d9fa1215425441bb35627b1993e5afd8111e5/cloudpickle-3.1.2.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "29419274b4938274ce7d4f3f8fc392aa7033a0be25bfbf185e846e797c5c8c9e"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "29419274b4938274ce7d4f3f8fc392aa7033a0be25bfbf185e846e797c5c8c9e"
+   },
+   "filename": "cloudpickle-3.1.3-py3-none-any.whl",
+   "hashes": {
+    "sha256": "1654f4f18e416447210a63c5c25a135d65a292156aa5fa519dfa4baf7726dddb"
+   },
+   "provenance": "https://pypi.org/integrity/cloudpickle/3.1.3/cloudpickle-3.1.3-py3-none-any.whl/provenance",
+   "requires-python": ">=3.8",
+   "size": 22399,
+   "upload-time": "2026-11-18T10:27:17.534446Z",
+   "url": "https://files.pythonhosted.org/packages/a4/42/3b121b42b114919ffc6195a81c1c7065a465f62f46477fbdb87a07699e51/cloudpickle-3.1.3-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "cloudpickle-3.1.3.tar.gz",
+   "hashes": {
+    "sha256": "cbe9fde14429a5db009ea05ce94e5182cf998c97b96918d50c10f73f9c2f4f33"
+   },
+   "provenance": "https://pypi.org/integrity/cloudpickle/3.1.3/cloudpickle-3.1.3.tar.gz/provenance",
+   "requires-python": ">=3.8",
+   "size": 22576,
+   "upload-time": "2026-11-18T10:27:18.820726Z",
+   "url": "https://files.pythonhosted.org/packages/59/df/0bf7ef6c2534c140bb4c3d787e1557542e50a96b393659efaa4f39f9a45a/cloudpickle-3.1.3.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 43827305,
+  "api-version": "1.4"
+ },
+ "name": "cloudpickle",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "0.1.0",
+  "0.1.1",
+  "0.2.1",
+  "0.2.2",
+  "0.3.0",
+  "0.3.1",
+  "0.4.0",
+  "0.4.1",
+  "0.4.2",
+  "0.4.3",
+  "0.4.4",
+  "0.5.0",
+  "0.5.1",
+  "0.5.2",
+  "0.5.3",
+  "0.5.4",
+  "0.5.5",
+  "0.5.6",
+  "0.6.0",
+  "0.6.1",
+  "0.7.0",
+  "0.8.0",
+  "0.8.1",
+  "1.0.0",
+  "1.1.1",
+  "1.2.0",
+  "1.2.1",
+  "1.2.2",
+  "1.3.0",
+  "1.4.0",
+  "1.4.1",
+  "1.5.0",
+  "1.6.0",
+  "2.0.0",
+  "2.1.0",
+  "2.2.0",
+  "2.2.1",
+  "3.0.0",
+  "3.1.0",
+  "3.1.1",
+  "3.1.2",
+  "3.1.3"
+ ]
+}

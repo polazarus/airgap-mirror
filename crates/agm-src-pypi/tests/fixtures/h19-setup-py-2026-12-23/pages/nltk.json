@@ -1,0 +1,171 @@
+{
+ "files": [
+  {
+   "core-metadata": {
+    "sha256": "aaf94fa3aeaf88cabc2f8042dc3c55b570ac404ff33d4d124c9c5aea418f9391"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "aaf94fa3aeaf88cabc2f8042dc3c55b570ac404ff33d4d124c9c5aea418f9391"
+   },
+   "filename": "nltk-3.10.2-py3-none-any.whl",
+   "hashes": {
+    "sha256": "2c7ccacb765c5e26b0cb60fb1b57080af522c6924d12a714a243305ba3637412"
+   },
+   "provenance": null,
+   "requires-python": ">=3.10",
+   "size": 1725815,
+   "upload-time": "2026-08-05T09:56:09.657067Z",
+   "url": "https://files.pythonhosted.org/packages/1f/2b/bf677eb32ca6684b270c0d19ab133c2271e9f3375997e5a8dd2b08e3152d/nltk-3.10.2-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "nltk-3.10.2.tar.gz",
+   "hashes": {
+    "sha256": "fcfd80fb77931868cea8357573c79838b8abc609942ef9914d1c9f6070d4645c"
+   },
+   "provenance": null,
+   "requires-python": ">=3.10",
+   "size": 3101716,
+   "upload-time": "2026-08-05T09:56:20.657075Z",
+   "url": "https://files.pythonhosted.org/packages/72/16/24d639531e73cbc6884fb251d116dfe469df9c595e0dcf24668c54d0e8d3/nltk-3.10.2.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "78584b6194873a677ecc029634f2178e6b962fababd4188a0049d76e6b64ba1e"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "78584b6194873a677ecc029634f2178e6b962fababd4188a0049d76e6b64ba1e"
+   },
+   "filename": "nltk-3.10.3-py3-none-any.whl",
+   "hashes": {
+    "sha256": "ff9598a8e20518ee0d557745890cc4435b9578489e2dcbc69c4f81fa060caf7c"
+   },
+   "provenance": null,
+   "requires-python": ">=3.10",
+   "size": 1798643,
+   "upload-time": "2026-08-12T23:44:13.478418Z",
+   "url": "https://files.pythonhosted.org/packages/b6/6d/ebd2af4640b12168fdf0cb74b6118df2f32a2f62ec7e0c06fbfd80706639/nltk-3.10.3-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "nltk-3.10.3.tar.gz",
+   "hashes": {
+    "sha256": "bb9327a461c3811c2fa4900e03840401f2126adfb30c0072827c433bd2444ea4"
+   },
+   "provenance": null,
+   "requires-python": ">=3.10",
+   "size": 5137152,
+   "upload-time": "2026-08-12T23:46:37.258487Z",
+   "url": "https://files.pythonhosted.org/packages/e0/e6/fe51d2bb1a3b446f59c5c8165999a9fee208bc346af90a7cbf7657bc0d75/nltk-3.10.3.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e16d23706d2d2ea0bfe1bd2afb1e7c07a8505b7a0aff470ed121e140c9b089c3"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e16d23706d2d2ea0bfe1bd2afb1e7c07a8505b7a0aff470ed121e140c9b089c3"
+   },
+   "filename": "nltk-3.10.4-py3-none-any.whl",
+   "hashes": {
+    "sha256": "769ba5413f265b7d3e87cd163cc28efa01e29eeef8bb6080bc907949d9fcfb51"
+   },
+   "provenance": null,
+   "requires-python": ">=3.10",
+   "size": 1722994,
+   "upload-time": "2026-10-21T11:34:27.975737Z",
+   "url": "https://files.pythonhosted.org/packages/a2/04/e7816813e409ca874ba2fcc35455db0e4130b79eb277e1f9edd270ca3c69/nltk-3.10.4-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "nltk-3.10.4.tar.gz",
+   "hashes": {
+    "sha256": "44679f4e9220abfd496d2c8cdb22f8425ccbe557604f9aa5cacb1c44003dabc1"
+   },
+   "provenance": null,
+   "requires-python": ">=3.10",
+   "size": 4300570,
+   "upload-time": "2026-10-21T11:34:35.851871Z",
+   "url": "https://files.pythonhosted.org/packages/3a/cb/bbaa9be58e95d21729c6b9194376610230e0755f6de0bf38b6acc0dce079/nltk-3.10.4.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 42539063,
+  "api-version": "1.4"
+ },
+ "name": "nltk",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "2.0.1rc2-git",
+  "2.0b4",
+  "2.0b5",
+  "2.0b6",
+  "2.0b7",
+  "2.0b8",
+  "2.0b9",
+  "2.0.1rc1",
+  "2.0.1rc3",
+  "2.0.1rc4",
+  "2.0.1",
+  "2.0.2",
+  "2.0.3",
+  "2.0.4",
+  "2.0.5",
+  "3.0.0b1",
+  "3.0.0b2",
+  "3.0.0",
+  "3.0.1",
+  "3.0.2",
+  "3.0.3",
+  "3.0.4",
+  "3.0.5",
+  "3.1",
+  "3.2",
+  "3.2.1",
+  "3.2.2",
+  "3.2.3",
+  "3.2.4",
+  "3.2.5",
+  "3.3",
+  "3.4",
+  "3.4.1",
+  "3.4.2",
+  "3.4.3",
+  "3.4.4",
+  "3.4.5",
+  "3.5b1",
+  "3.5",
+  "3.6",
+  "3.6.1",
+  "3.6.2",
+  "3.6.3",
+  "3.6.4",
+  "3.6.5",
+  "3.6.6",
+  "3.6.7",
+  "3.7",
+  "3.8",
+  "3.8.1",
+  "3.9b1",
+  "3.9",
+  "3.9.1",
+  "3.9.2",
+  "3.9.3",
+  "3.9.4",
+  "3.10.0",
+  "3.10.1",
+  "3.10.2",
+  "3.10.3",
+  "3.10.4"
+ ]
+}

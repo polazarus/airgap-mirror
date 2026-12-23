@@ -1,0 +1,143 @@
+{
+ "files": [
+  {
+   "core-metadata": {
+    "sha256": "d25dbd09b39758cd5cebe518701012a6278731986cd384fc4a7f25e78f7de929"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "d25dbd09b39758cd5cebe518701012a6278731986cd384fc4a7f25e78f7de929"
+   },
+   "filename": "dnspython-2.9.0-py3-none-any.whl",
+   "hashes": {
+    "sha256": "9a4aedb833c3c1b49214d04d44d3032ab7a9135f7c1d29a549b4ff78fd82fda9"
+   },
+   "provenance": "https://pypi.org/integrity/dnspython/2.9.0/dnspython-2.9.0-py3-none-any.whl/provenance",
+   "requires-python": ">=3.11",
+   "size": 354822,
+   "upload-time": "2026-10-09T00:07:22.622887Z",
+   "url": "https://files.pythonhosted.org/packages/10/02/cdcc9b7c051786a103c3b09e1003a82fa0c66bcb91ffbdabcfbf7b4163b9/dnspython-2.9.0-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "dnspython-2.9.0.tar.gz",
+   "hashes": {
+    "sha256": "b44dc6b18f07a8b1c56676a19fbfdb5209415b046a9cece286baafa87ff3f7f1"
+   },
+   "provenance": "https://pypi.org/integrity/dnspython/2.9.0/dnspython-2.9.0.tar.gz/provenance",
+   "requires-python": ">=3.11",
+   "size": 423560,
+   "upload-time": "2026-10-09T00:07:24.352654Z",
+   "url": "https://files.pythonhosted.org/packages/ef/4a/50822184bd67cc6493f0fb6a880749158fcd31ab3fa07409acfd91f9fc85/dnspython-2.9.0.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "d36157d7d327d451650072a4f4b805d1f251533de836f08e7542f2cb7d56badd"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "d36157d7d327d451650072a4f4b805d1f251533de836f08e7542f2cb7d56badd"
+   },
+   "filename": "dnspython-2.9.1-py3-none-any.whl",
+   "hashes": {
+    "sha256": "7c81caf8de1ed57b8cfc7e0ad4f528a0b8ceace473c7eb946df195dc9def751f"
+   },
+   "provenance": "https://pypi.org/integrity/dnspython/2.9.1/dnspython-2.9.1-py3-none-any.whl/provenance",
+   "requires-python": ">=3.11",
+   "size": 360364,
+   "upload-time": "2026-10-29T18:05:10.206681Z",
+   "url": "https://files.pythonhosted.org/packages/61/55/f90405bbbbd3dd8f788e92cec2d39964f5c09783f0570fc35f3bb3381485/dnspython-2.9.1-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "dnspython-2.9.1.tar.gz",
+   "hashes": {
+    "sha256": "9a6d30e55f8dc63e6052597666112bff0586b95a2474a9deda03afbbf820d37a"
+   },
+   "provenance": "https://pypi.org/integrity/dnspython/2.9.1/dnspython-2.9.1.tar.gz/provenance",
+   "requires-python": ">=3.11",
+   "size": 455302,
+   "upload-time": "2026-10-29T18:05:12.156173Z",
+   "url": "https://files.pythonhosted.org/packages/91/21/7fcd6780f61e9756aafaea760560509bb4111375daa2e23c1be7a89f33f1/dnspython-2.9.1.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "dffafe5b3b88a9637d04b3f399b5b8efec3be6c771e65bc80cde97d90c6e8f7d"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "dffafe5b3b88a9637d04b3f399b5b8efec3be6c771e65bc80cde97d90c6e8f7d"
+   },
+   "filename": "dnspython-2.9.2-py3-none-any.whl",
+   "hashes": {
+    "sha256": "af15f7d385a6ae2fb35a796fde2138004c8c42c7389090e2addc83e3b3340fd8"
+   },
+   "provenance": "https://pypi.org/integrity/dnspython/2.9.2/dnspython-2.9.2-py3-none-any.whl/provenance",
+   "requires-python": ">=3.11",
+   "size": 360455,
+   "upload-time": "2026-11-03T23:56:52.088419Z",
+   "url": "https://files.pythonhosted.org/packages/1e/0c/5346358b3a20275d256978c35203ddc2c8617f78c1b23795b79ba22ced6d/dnspython-2.9.2-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "dnspython-2.9.2.tar.gz",
+   "hashes": {
+    "sha256": "8d4d39a513e649d634004ce4d39ade2352efcea472a0247535a5c2d18a9d7ba9"
+   },
+   "provenance": "https://pypi.org/integrity/dnspython/2.9.2/dnspython-2.9.2.tar.gz/provenance",
+   "requires-python": ">=3.11",
+   "size": 455484,
+   "upload-time": "2026-11-03T23:56:53.601170Z",
+   "url": "https://files.pythonhosted.org/packages/76/49/900383b471c645a3c397f47b3211d1fcecb3a540c98f683494cdf86b33de/dnspython-2.9.2.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 43166637,
+  "api-version": "1.4"
+ },
+ "name": "dnspython",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "1.11.0",
+  "1.11.1",
+  "1.12.0",
+  "1.13.0",
+  "1.14.0",
+  "1.15.0",
+  "1.16.0",
+  "2.0.0rc1",
+  "2.0.0rc2",
+  "2.0.0",
+  "2.1.0rc1",
+  "2.1.0",
+  "2.2.0rc1",
+  "2.2.0",
+  "2.2.1",
+  "2.3.0rc1",
+  "2.3.0",
+  "2.4.0rc1",
+  "2.4.0",
+  "2.4.1",
+  "2.4.2",
+  "2.5.0rc1",
+  "2.5.0",
+  "2.6.0rc1",
+  "2.6.0",
+  "2.6.1",
+  "2.7.0rc1",
+  "2.7.0",
+  "2.8.0rc1",
+  "2.8.0",
+  "2.9.0",
+  "2.9.1",
+  "2.9.2"
+ ]
+}

@@ -1,0 +1,7 @@
+DEBUG Installing build requirement: setuptools==84.2.1
+ + certifi==2026.11.20
+ + kfp-server-api==2.18.3
+ + python-dateutil==4.0.0
+ + six==1.17.0
+ + tzdata==2026.6
+ + urllib3==2.8.1

@@ -418,36 +418,9 @@ fn sdist(top: &str, files: &[(&str, &str)]) -> Vec<u8> {
     builder.into_inner().unwrap().finish().unwrap()
 }
 
-#[test]
-fn a_pypi_sync_reads_an_sdist_and_follows_what_it_declares() {
-    // H15: `demo` publishes only an sdist. Its `[project]` depends on
-    // markupsafe, and its build on six, which every target needs, as no
-    // wheel of it fits any.
-    let dir = agm_testutil::TestDir::new("e2e-pypi-sdist");
-    let online_dir = dir.join("online");
-    fs::create_dir_all(&online_dir).unwrap();
-    fs::write(
-        online_dir.join(CONFIG_FILE),
-        "[repository.pypi]\nkind = \"pypi\"\n\
-         targets = [{ python = [\"3.13\"], platform = [\"manylinux_2_41_x86_64\"] },\n\
-                    { python = [\"3.12\"], platform = [\"macosx_14_0_arm64\"] }]\n\
-         pins = [\"demo\"]\n",
-    )
-    .unwrap();
-    let archive = sdist(
-        "demo-1.0",
-        &[
-            (
-                "PKG-INFO",
-                "Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n",
-            ),
-            (
-                "pyproject.toml",
-                "[build-system]\nrequires = [\"six\"]\nbuild-backend = \"poetry.core.masonry.api\"\n\
-                 [project]\nname = \"demo\"\nversion = \"1.0\"\ndependencies = [\"markupsafe>=3\"]\n",
-            ),
-        ],
-    );
+/// H5's upstream with `demo` 1.0 added, which publishes only `archive`,
+/// an sdist whose dependency is markupsafe.
+fn sdist_upstream(archive: Vec<u8>) -> Vec<(String, Vec<u8>)> {
     let sha256 = Hash::of(&archive).to_hex();
     let url_path = "files.pythonhosted.org/packages/de/mo/demo-1.0.tar.gz";
     let mut files = pypi_upstream();
@@ -495,6 +468,25 @@ fn a_pypi_sync_reads_an_sdist_and_follows_what_it_declares() {
     };
     files.push(("pypi.org/pypi/demo/1.0/json".to_string(), release));
     files.push((url_path.to_string(), archive));
+    files
+}
+
+/// Sync `demo`'s sdist for two targets: it brings markupsafe, and six to
+/// build with, which every target needs, as no wheel of it fits any; then
+/// again, reading the sdist from the store and fetching nothing.
+fn sync_demo_sdist(name: &str, archive: Vec<u8>) {
+    let dir = agm_testutil::TestDir::new(name);
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.pypi]\nkind = \"pypi\"\n\
+         targets = [{ python = [\"3.13\"], platform = [\"manylinux_2_41_x86_64\"] },\n\
+                    { python = [\"3.12\"], platform = [\"macosx_14_0_arm64\"] }]\n\
+         pins = [\"demo\"]\n",
+    )
+    .unwrap();
+    let files = sdist_upstream(archive);
     let upstream = Upstream::start_paths(&dir, 1, &files);
     let online = Online::open(&online_dir).unwrap();
     let time = SYNC_TIME.parse().unwrap();
@@ -517,4 +509,50 @@ fn a_pypi_sync_reads_an_sdist_and_follows_what_it_declares() {
     let report = sync(&online, time, &upstream.fetcher()).unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert_eq!((report.fetched, report.unchanged), (0, 1), "{report:?}");
+}
+
+#[test]
+fn a_pypi_sync_reads_an_sdist_and_follows_what_it_declares() {
+    // H15: `demo`'s `[project]` depends on markupsafe, and its build on six.
+    let archive = sdist(
+        "demo-1.0",
+        &[
+            (
+                "PKG-INFO",
+                "Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n",
+            ),
+            (
+                "pyproject.toml",
+                "[build-system]\nrequires = [\"six\"]\nbuild-backend = \"poetry.core.masonry.api\"\n\
+                 [project]\nname = \"demo\"\nversion = \"1.0\"\ndependencies = [\"markupsafe>=3\"]\n",
+            ),
+        ],
+    );
+    sync_demo_sdist("e2e-pypi-sdist", archive);
+}
+
+#[test]
+fn a_pypi_sync_reads_a_setup_py_and_the_files_it_names() {
+    // H19: `demo`'s setup.py reads its dependencies from requirements.txt
+    // and its build requirements from a module beside it, files a first
+    // pass over the archive does not keep: a second pass, from the store,
+    // reads them.
+    let archive = sdist(
+        "demo-1.0",
+        &[
+            (
+                "PKG-INFO",
+                "Metadata-Version: 2.1\nName: demo\nVersion: 1.0\n",
+            ),
+            (
+                "setup.py",
+                "from setuptools import setup\nfrom demo_build import BUILD\n\
+                 with open('requirements.txt') as f:\n    requires = [line.strip() for line in f]\n\
+                 setup(name='demo', install_requires=requires, setup_requires=BUILD)\n",
+            ),
+            ("demo_build.py", "BUILD = ['six']\n"),
+            ("requirements.txt", "# what demo needs\nmarkupsafe>=3\n"),
+        ],
+    );
+    sync_demo_sdist("e2e-pypi-setup-py", archive);
 }

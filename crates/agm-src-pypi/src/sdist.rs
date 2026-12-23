@@ -1,31 +1,44 @@
-//! What an sdist declares, read and never run (H15, decision 62, DESIGN
-//! §7.3, `docs/refs/pypi.md` §2): its dependencies when it states them
-//! statically, and what a build of it installs first.
+//! What an sdist declares, read and never run (H15 and H19, decisions 62
+//! and 63, DESIGN §7.3, `docs/refs/pypi.md` §2): its dependencies, and
+//! what a build of it installs first.
 //!
-//! [`sdist_files`] streams a `.tar.gz`, `.tgz` or `.tar` and keeps four
-//! files of its top directory; [`read_sdist`] reads them:
+//! [`sdist_files`] streams a `.tar.gz`, `.tgz` or `.tar`, lists the files
+//! of its top directory and keeps four of them, and those asked for;
+//! [`read_sdist`] reads them and asks for the files it would read that
+//! were not kept; [`read_sdist_passes`] streams the archive again for
+//! them, at most four times:
 //!
 //! - **Dependencies:** `PKG-INFO` of metadata 2.2 or later whose
 //!   `Requires-Dist` and `Provides-Extra` are not `Dynamic` (PEP 643);
 //!   else `pyproject.toml`'s `[project]` when its `dependencies` and
 //!   `optional-dependencies` are not dynamic (PEP 621); else, for
-//!   setuptools, `setup.cfg`'s `install_requires` and
-//!   `[options.extras_require]` when `setup.py` names neither (none when
-//!   there is no `setup.cfg`); else a note, `setup.py` being H19's.
+//!   setuptools, each of the two from the first that states it: the
+//!   `[project]` field, the files `[tool.setuptools.dynamic]` names for
+//!   it, what `setup.py` passes to `setup()` (read by
+//!   [`crate::pyread`]), `setup.cfg`; else a note.
 //! - **Build requirements:** `[build-system].requires`, or
 //!   `setuptools>=40.8.0` without it (pip's and uv's default), and what
 //!   the backend's `get_requires_for_build_wheel` adds, by the table the
-//!   study read in each backend's source; an unknown or in-tree backend is
-//!   a note.
+//!   study read in each backend's source, `setup_requires` from
+//!   `setup.py` or `setup.cfg` for setuptools; an in-tree backend's hook
+//!   is read as `setup.py` is, and a known backend's hook it calls adds
+//!   what the table says; another backend is a note.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 
 use crate::Error;
 use crate::metadata::{CoreMetadata, parse_core_metadata};
+use crate::pyread::{self, Reading, SetupPy, Tree};
 
-/// The largest of the four files read.
+/// The largest file kept.
 const MAX_MEMBER: u64 = 4 * 1024 * 1024;
+/// The most bytes kept of one archive.
+const MAX_KEPT: u64 = 64 * 1024 * 1024;
+/// The most passes over one archive.
+pub const MAX_PASSES: usize = 4;
+/// The files always kept.
+const BASE: [&str; 4] = ["PKG-INFO", "pyproject.toml", "setup.cfg", "setup.py"];
 /// The most bytes an archive may unpack to.
 const MAX_UNPACKED: u64 = 4 * 1024 * 1024 * 1024;
 /// The most entries an archive may have.
@@ -36,17 +49,28 @@ pub const DEFAULT_BUILD_REQUIRES: &str = "setuptools>=40.8.0";
 /// The backend without `build-backend` (PEP 517).
 const LEGACY_BACKEND: &str = "setuptools.build_meta:__legacy__";
 
-/// The files of an sdist's top directory this reading uses.
+/// The files of an sdist's top directory: those kept, by path below it,
+/// and every file's path.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SdistFiles {
-    /// `PKG-INFO`.
-    pub pkg_info: Option<String>,
-    /// `pyproject.toml`.
-    pub pyproject: Option<String>,
-    /// `setup.cfg`.
-    pub setup_cfg: Option<String>,
-    /// `setup.py`.
-    pub setup_py: Option<String>,
+    /// `PKG-INFO`, `pyproject.toml`, `setup.cfg`, `setup.py`, and those a
+    /// reading asked for.
+    pub files: BTreeMap<String, String>,
+    /// Every file's path, those kept among them.
+    pub paths: BTreeSet<String>,
+}
+
+impl SdistFiles {
+    /// Files all kept: those of a directory already unpacked.
+    #[must_use]
+    pub fn whole(files: BTreeMap<String, String>) -> Self {
+        let paths = files.keys().cloned().collect();
+        SdistFiles { files, paths }
+    }
+
+    fn get(&self, path: &str) -> Option<&str> {
+        self.files.get(path).map(String::as_str)
+    }
 }
 
 /// What an sdist declares.
@@ -58,6 +82,9 @@ pub struct SdistRead {
     pub build: Vec<String>,
     /// What could not be read, one line each.
     pub notes: Vec<String>,
+    /// Files of the sdist the reading would read, not kept: another pass
+    /// keeps them.
+    pub wants: BTreeSet<String>,
 }
 
 /// Whether an sdist of this name can be read: a `.tar.gz`, `.tgz` or
@@ -79,22 +106,81 @@ fn tar_stem(filename: &str) -> Option<(&str, bool)> {
         })
 }
 
-/// Stream an sdist and keep the files [`read_sdist`] reads, from its top
-/// directory: the one its name gives, or else its only one.
+/// Read an sdist in passes: `pass` streams it keeping the files asked
+/// for, [`read_sdist`] reads them and may ask for more, at most four
+/// times. An archive that cannot be read is a note; `pass`'s own error is
+/// returned.
+///
+/// # Errors
+/// What `pass` returns as its own.
+pub fn read_sdist_passes<E>(
+    filename: &str,
+    mut pass: impl FnMut(&BTreeSet<String>) -> Result<Result<SdistFiles, Error>, E>,
+) -> Result<SdistRead, E> {
+    let mut wanted = BTreeSet::new();
+    for _ in 0..MAX_PASSES {
+        let files = match pass(&wanted)? {
+            Ok(files) => files,
+            Err(error) => {
+                return Ok(SdistRead {
+                    notes: vec![format!("{filename} is not read: {error}")],
+                    ..SdistRead::default()
+                });
+            }
+        };
+        let mut read = read_sdist(&files);
+        let more: Vec<String> = read.wants.difference(&wanted).cloned().collect();
+        if more.is_empty() {
+            return Ok(read);
+        }
+        wanted.extend(more);
+        if wanted.len() > MAX_PASSES * 64 {
+            read.notes
+                .push(format!("{filename}: too many files to read"));
+            return Ok(read);
+        }
+    }
+    let files = match pass(&wanted)? {
+        Ok(files) => files,
+        Err(error) => {
+            return Ok(SdistRead {
+                notes: vec![format!("{filename} is not read: {error}")],
+                ..SdistRead::default()
+            });
+        }
+    };
+    let mut read = read_sdist(&files);
+    if !read.wants.is_empty() {
+        read.notes.push(format!(
+            "{filename}: files still to read after {MAX_PASSES} passes"
+        ));
+    }
+    Ok(read)
+}
+
+/// Stream an sdist, list the files of its top directory, the one its name
+/// gives or else its only one, and keep four of them and those `wanted`.
 ///
 /// # Errors
 /// [`Error::Archive`] for an archive that is not one, unpacks beyond 4
-/// GiB or 500,000 entries, has one of those files over 4 MiB or not UTF-8,
-/// or several top directories and none its name's.
-pub fn sdist_files(filename: &str, reader: impl Read) -> Result<SdistFiles, Error> {
+/// GiB or 500,000 entries, has a file kept over 4 MiB or not UTF-8, keeps
+/// more than 64 MiB, or has several top directories and none its name's.
+pub fn sdist_files(
+    filename: &str,
+    reader: impl Read,
+    wanted: &BTreeSet<String>,
+) -> Result<SdistFiles, Error> {
     let Some((stem, gzip)) = tar_stem(filename) else {
         return Err(Error::archive(format!("{filename}: not a tar sdist")));
     };
     let bounded = reader.take(MAX_UNPACKED + 1);
-    let found = if gzip {
-        members(tar::Archive::new(flate2::read::GzDecoder::new(bounded)))?
+    let mut found = if gzip {
+        members(
+            tar::Archive::new(flate2::read::GzDecoder::new(bounded)),
+            wanted,
+        )?
     } else {
-        members(tar::Archive::new(bounded))?
+        members(tar::Archive::new(bounded), wanted)?
     };
     let top = if found.contains_key(stem) {
         stem.to_string()
@@ -110,22 +196,18 @@ pub fn sdist_files(filename: &str, reader: impl Read) -> Result<SdistFiles, Erro
             }
         }
     };
-    let mut files = found.get(&top).cloned().unwrap_or_default();
-    Ok(SdistFiles {
-        pkg_info: files.remove("PKG-INFO"),
-        pyproject: files.remove("pyproject.toml"),
-        setup_cfg: files.remove("setup.cfg"),
-        setup_py: files.remove("setup.py"),
-    })
+    Ok(found.remove(&top).unwrap_or_default())
 }
 
-/// The files read, by top directory and name.
+/// The files of each top directory, listed and kept.
 fn members<R: Read>(
     mut archive: tar::Archive<R>,
-) -> Result<BTreeMap<String, BTreeMap<String, String>>, Error> {
+    wanted: &BTreeSet<String>,
+) -> Result<BTreeMap<String, SdistFiles>, Error> {
     let broken = |error: std::io::Error| Error::archive(format!("not a tar archive: {error}"));
-    let mut found: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut found: BTreeMap<String, SdistFiles> = BTreeMap::new();
     let mut unpacked: u64 = 0;
+    let mut kept: u64 = 0;
     for (count, entry) in archive.entries().map_err(broken)?.enumerate() {
         if count >= MAX_ENTRIES {
             return Err(Error::archive(format!("more than {MAX_ENTRIES} entries")));
@@ -139,23 +221,34 @@ fn members<R: Read>(
             continue;
         }
         let path = entry.path().map_err(broken)?.into_owned();
-        let parts: Vec<&str> = path
+        // A path of names only, each UTF-8: `..` and others are skipped.
+        let parts: Option<Vec<&str>> = path
             .components()
-            .filter_map(|part| match part {
+            .filter(|part| *part != std::path::Component::CurDir)
+            .map(|part| match part {
                 std::path::Component::Normal(name) => name.to_str(),
                 _ => None,
             })
             .collect();
-        let [top, name] = parts.as_slice() else {
+        let Some([top, rest @ ..]) = parts.as_deref() else {
             continue;
         };
-        if !["PKG-INFO", "pyproject.toml", "setup.cfg", "setup.py"].contains(name) {
+        if rest.is_empty() {
+            continue;
+        }
+        let (top, name) = ((*top).to_string(), rest.join("/"));
+        let files = found.entry(top.clone()).or_default();
+        files.paths.insert(name.clone());
+        if !BASE.contains(&name.as_str()) && !wanted.contains(&name) {
             continue;
         }
         if entry.size() > MAX_MEMBER {
             return Err(Error::archive(format!("{top}/{name}: over 4 MiB")));
         }
-        let (top, name) = ((*top).to_string(), (*name).to_string());
+        kept = kept.saturating_add(entry.size());
+        if kept > MAX_KEPT {
+            return Err(Error::archive("keeps more than 64 MiB".to_string()));
+        }
         let mut bytes = Vec::new();
         entry
             .take(MAX_MEMBER)
@@ -163,7 +256,7 @@ fn members<R: Read>(
             .map_err(broken)?;
         let text = String::from_utf8(bytes)
             .map_err(|_| Error::archive(format!("{top}/{name}: not UTF-8")))?;
-        found.entry(top).or_default().insert(name, text);
+        files.files.insert(name, text);
     }
     Ok(found)
 }
@@ -173,7 +266,7 @@ fn members<R: Read>(
 #[must_use]
 pub fn read_sdist(files: &SdistFiles) -> SdistRead {
     let mut read = SdistRead::default();
-    let pyproject = match files.pyproject.as_deref().map(str::parse::<toml::Table>) {
+    let pyproject = match files.get("pyproject.toml").map(str::parse::<toml::Table>) {
         None => toml::Table::new(),
         Some(Ok(table)) => table,
         Some(Err(error)) => {
@@ -184,7 +277,7 @@ pub fn read_sdist(files: &SdistFiles) -> SdistRead {
             toml::Table::new()
         }
     };
-    let setup_cfg = match files.setup_cfg.as_deref().map(parse_ini) {
+    let setup_cfg = match files.get("setup.cfg").map(parse_ini) {
         None => Ini::new(),
         Some(Ok(ini)) => ini,
         Some(Err(error)) => {
@@ -202,14 +295,36 @@ pub fn read_sdist(files: &SdistFiles) -> SdistRead {
             .unwrap_or(LEGACY_BACKEND),
         None => LEGACY_BACKEND,
     };
-    let sources = Sources {
+    let tree = Tree {
+        texts: &files.files,
+        listed: &files.paths,
+    };
+    let mut reading = Reading::default();
+    let mut sources = Sources {
         files,
+        tree,
         pyproject: &pyproject,
         setup_cfg: &setup_cfg,
         backend,
+        hook: None,
+        setup_py: None,
     };
-    read.metadata = sources.metadata(&mut read.notes);
-    read.build = sources.build(build_system, &mut read.notes);
+    if let Some(paths) = build_system.and_then(|table| table.get("backend-path"))
+        && !is_known_backend(sources.module())
+    {
+        let roots: Vec<String> = strings(Some(paths))
+            .iter()
+            .filter_map(|path| pyread::normal_path(path))
+            .collect();
+        sources.hook = pyread::read_hook(tree, &roots, backend, &mut reading);
+    }
+    if sources.is_setuptools() {
+        sources.setup_py = pyread::read_setup_py(tree, &mut reading);
+    }
+    read.metadata = sources.metadata(&mut reading);
+    read.build = sources.build(build_system, &mut reading);
+    read.notes.extend(reading.notes);
+    read.wants = reading.wants;
     read
 }
 
@@ -221,9 +336,14 @@ fn first_line(text: &str) -> &str {
 /// The parsed files of one sdist.
 struct Sources<'a> {
     files: &'a SdistFiles,
+    tree: Tree<'a>,
     pyproject: &'a toml::Table,
     setup_cfg: &'a Ini,
     backend: &'a str,
+    /// What an in-tree backend's hook returns.
+    hook: Option<pyread::Hook>,
+    /// What `setup.py` passes to `setup()`, for setuptools.
+    setup_py: Option<SetupPy>,
 }
 
 impl Sources<'_> {
@@ -235,9 +355,15 @@ impl Sources<'_> {
             .trim()
     }
 
-    /// Whether the backend is setuptools'.
+    /// Whether the backend is setuptools' (or pbr's, which runs it), or
+    /// an in-tree one whose hook calls setuptools'.
     fn is_setuptools(&self) -> bool {
-        self.module() == "setuptools.build_meta"
+        is_setuptools_module(self.module())
+            || self.hook.as_ref().is_some_and(|hook| {
+                hook.backends
+                    .iter()
+                    .any(|backend| is_setuptools_module(backend))
+            })
     }
 
     /// `[project]`, when there is one.
@@ -256,7 +382,7 @@ impl Sources<'_> {
 
     /// Whether `setup.py` names a word, outside its comments.
     fn setup_py_names(&self, word: &str) -> bool {
-        self.files.setup_py.as_deref().is_some_and(|text| {
+        self.files.get("setup.py").is_some_and(|text| {
             text.lines()
                 .map(|line| line.split_once('#').map_or(line, |(code, _)| code))
                 .any(|code| code.contains(word))
@@ -264,11 +390,10 @@ impl Sources<'_> {
     }
 
     /// The dependencies, by the first source that states them.
-    fn metadata(&self, notes: &mut Vec<String>) -> Option<CoreMetadata> {
+    fn metadata(&self, reading: &mut Reading) -> Option<CoreMetadata> {
         let pkg_info = self
             .files
-            .pkg_info
-            .as_deref()
+            .get("PKG-INFO")
             .and_then(|text| parse_core_metadata(text).ok());
         if let Some(metadata) = &pkg_info
             && at_least_2_2(&metadata.metadata_version)
@@ -290,106 +415,185 @@ impl Sources<'_> {
         });
         base.dynamic.clear();
         let dynamic = self.dynamic();
-        if let Some(project) = self.project()
+        let (install, extras) = if let Some(project) = self.project()
             && !dynamic.contains("dependencies")
             && !dynamic.contains("optional-dependencies")
         {
-            base.requires_dist = strings(project.get("dependencies"));
-            base.provides_extra.clear();
-            if let Some(optional) = project
-                .get("optional-dependencies")
-                .and_then(toml::Value::as_table)
+            (
+                strings(project.get("dependencies")),
+                project_extras(project),
+            )
+        } else if self.is_setuptools() {
+            self.setuptools_dependencies(&dynamic, reading)?
+        } else {
+            reading.notes.push(format!(
+                "its dependencies are not stated statically (backend {})",
+                self.backend
+            ));
+            return None;
+        };
+        base.requires_dist = install;
+        base.provides_extra.clear();
+        for (extra, dependencies) in extras {
+            for dependency in &dependencies {
+                base.requires_dist.push(with_extra(dependency, &extra));
+            }
+            base.provides_extra.push(extra);
+        }
+        Some(base)
+    }
+
+    /// setuptools' dependencies and extras, each from the first source
+    /// that states it: `[project]`, the files `[tool.setuptools.dynamic]`
+    /// names, `setup.py`, `setup.cfg`. `None`, with a note, when `setup.py`
+    /// names them and is not read, or `setup.cfg` is not; while a file is
+    /// not kept, what is known.
+    fn setuptools_dependencies(
+        &self,
+        dynamic: &BTreeSet<String>,
+        reading: &mut Reading,
+    ) -> Option<(Vec<String>, Extras)> {
+        let (mut install, mut extras) = (None, None);
+        if let Some(project) = self.project() {
+            if !dynamic.contains("dependencies") {
+                install = Some(strings(project.get("dependencies")));
+            }
+            if !dynamic.contains("optional-dependencies") {
+                extras = Some(project_extras(project));
+            }
+            install = install.or_else(|| self.dynamic_files(&["dependencies"], reading));
+            extras = extras.or_else(|| self.dynamic_extras(reading));
+        }
+        match &self.setup_py {
+            Some(read) if read.calls > 0 => {
+                // Passed and not known at all: not known (the reading
+                // noted why).
+                if (install.is_none() && read.unread.contains("install_requires"))
+                    || (extras.is_none() && read.unread.contains("extras_require"))
+                {
+                    return None;
+                }
+                install = install.or_else(|| {
+                    read.install_requires
+                        .clone()
+                        .filter(|found| !found.is_empty())
+                });
+                extras = extras.or_else(|| {
+                    read.extras_require
+                        .clone()
+                        .filter(|found| !found.is_empty())
+                });
+            }
+            _ if self.setup_py_names("install_requires")
+                || self.setup_py_names("extras_require") =>
             {
-                for (extra, dependencies) in optional {
-                    base.provides_extra.push(extra.clone());
-                    for dependency in strings(Some(dependencies)) {
-                        base.requires_dist.push(with_extra(&dependency, extra));
-                    }
-                }
+                reading.notes.push(format!(
+                    "its dependencies are not stated statically (backend {})",
+                    self.backend
+                ));
+                return None;
             }
-            return Some(base);
+            _ => {}
         }
-        if self.is_setuptools()
-            && !self.setup_py_names("install_requires")
-            && !self.setup_py_names("extras_require")
-            && !dynamic.contains("dependencies")
-            && !dynamic.contains("optional-dependencies")
-        {
+        if install.is_none() || extras.is_none() {
             match self.setup_cfg_dependencies() {
-                Ok((requires_dist, provides_extra)) => {
-                    base.requires_dist = requires_dist;
-                    base.provides_extra = provides_extra;
-                    return Some(base);
+                Ok((from_cfg, extras_from_cfg)) => {
+                    install = install.or(Some(from_cfg));
+                    extras = extras.or(Some(extras_from_cfg));
                 }
-                Err(note) => notes.push(note),
+                Err(note) => {
+                    reading.notes.push(note);
+                    return None;
+                }
             }
         }
-        notes.push(format!(
-            "its dependencies are not stated statically (backend {})",
-            self.backend
-        ));
-        None
+        Some((install.unwrap_or_default(), extras.unwrap_or_default()))
+    }
+
+    /// The requirements of the files `[tool.setuptools.dynamic]` names
+    /// at `path`.
+    fn dynamic_files(&self, path: &[&str], reading: &mut Reading) -> Option<Vec<String>> {
+        let mut at = vec!["tool", "setuptools", "dynamic"];
+        at.extend_from_slice(path);
+        let file = lookup(self.pyproject, &at)?.as_table()?.get("file")?;
+        let paths = match file {
+            toml::Value::String(path) => vec![path.clone()],
+            other => strings(Some(other)),
+        };
+        let key = format!("[tool.setuptools.dynamic] {}", path.join("."));
+        pyread::requirement_files(self.tree, &key, &paths, reading)
+    }
+
+    /// The extras `[tool.setuptools.dynamic].optional-dependencies` names.
+    fn dynamic_extras(&self, reading: &mut Reading) -> Option<Extras> {
+        let table = lookup(
+            self.pyproject,
+            &["tool", "setuptools", "dynamic", "optional-dependencies"],
+        )?
+        .as_table()?;
+        let mut extras = Vec::new();
+        for extra in table.keys() {
+            extras.push((
+                extra.clone(),
+                self.dynamic_files(&["optional-dependencies", extra], reading)?,
+            ));
+        }
+        Some(extras)
     }
 
     /// `install_requires` and `[options.extras_require]` of `setup.cfg`.
-    fn setup_cfg_dependencies(&self) -> Result<(Vec<String>, Vec<String>), String> {
-        let mut requires_dist = match self.setup_cfg.get("options", "install_requires") {
+    fn setup_cfg_dependencies(&self) -> Result<(Vec<String>, Extras), String> {
+        let install = match self.setup_cfg.get("options", "install_requires") {
             Some(value) => list_semi("install_requires", value)?,
             None => Vec::new(),
         };
-        let mut provides_extra = Vec::new();
-        if let Some(extras) = self.setup_cfg.sections.get("options.extras_require") {
-            for (extra, value) in extras {
-                provides_extra.push(extra.clone());
-                for dependency in list_semi(extra, value)? {
-                    requires_dist.push(with_extra(&dependency, extra));
-                }
+        let mut extras = Vec::new();
+        if let Some(found) = self.setup_cfg.sections.get("options.extras_require") {
+            for (extra, value) in found {
+                extras.push((extra.clone(), list_semi(extra, value)?));
             }
         }
-        Ok((requires_dist, provides_extra))
+        Ok((install, extras))
     }
 
     /// `[build-system].requires` and what the backend adds.
-    fn build(&self, build_system: Option<&toml::Table>, notes: &mut Vec<String>) -> Vec<String> {
+    fn build(&self, build_system: Option<&toml::Table>, reading: &mut Reading) -> Vec<String> {
         let mut build = match build_system {
             None => vec![DEFAULT_BUILD_REQUIRES.to_string()],
             Some(table) => {
                 if table.get("requires").is_none() {
-                    notes.push("[build-system] has no `requires`".to_string());
+                    reading
+                        .notes
+                        .push("[build-system] has no `requires`".to_string());
                 }
                 strings(table.get("requires"))
             }
         };
-        if let Some(paths) = build_system.and_then(|table| table.get("backend-path")) {
-            notes.push(format!(
-                "in-tree backend {} at {}: what it adds is not read (H19)",
-                self.backend,
-                strings(Some(paths)).join(", ")
-            ));
+        // An in-tree backend the table knows is the backend itself, built
+        // from its own sdist (setuptools', flit-core's).
+        if build_system.is_some_and(|table| table.contains_key("backend-path"))
+            && !is_known_backend(self.module())
+        {
+            if let Some(hook) = &self.hook {
+                build.extend(hook.requires.iter().cloned());
+                for backend in &hook.backends {
+                    self.backend_additions(backend, &mut build, reading);
+                }
+            }
             return build;
         }
-        self.backend_additions(&mut build, notes);
+        self.backend_additions(self.module(), &mut build, reading);
         build
     }
 
-    /// What the backend's `get_requires_for_build_wheel` adds
+    /// What a backend's `get_requires_for_build_wheel` adds
     /// (`docs/refs/pypi.md` §2).
-    fn backend_additions(&self, build: &mut Vec<String>, notes: &mut Vec<String>) {
+    fn backend_additions(&self, module: &str, build: &mut Vec<String>, reading: &mut Reading) {
         let tool = |path: &[&str]| {
             lookup(self.pyproject, &["tool"]).and_then(|tool| lookup_in(tool, path))
         };
-        match self.module() {
-            "setuptools.build_meta" | "pbr.build" => {
-                if let Some(value) = self.setup_cfg.get("options", "setup_requires") {
-                    match list_semi("setup_requires", value) {
-                        Ok(more) => build.extend(more),
-                        Err(note) => notes.push(note),
-                    }
-                }
-                if self.setup_py_names("setup_requires") {
-                    notes.push("setup.py's setup_requires is not read (H19)".to_string());
-                }
-            }
+        match module {
+            module if is_setuptools_module(module) => self.setup_requires(build, reading),
             "hatchling.build" => self.hatch_additions(build),
             "flit_core.buildapi" | "flit.buildapi" => {
                 let dynamic = self.dynamic();
@@ -422,7 +626,38 @@ impl Sources<'_> {
                 }
             }
             "poetry.core.masonry.api" | "uv_build" | "flot.buildapi" => {}
-            other => notes.push(format!("build backend {other}: what it adds is not known")),
+            other => reading
+                .notes
+                .push(format!("build backend {other}: what it adds is not known")),
+        }
+    }
+
+    /// setuptools' `setup_requires`: what `setup.py` passes, else
+    /// `setup.cfg`'s, as setuptools keeps the first it is given.
+    fn setup_requires(&self, build: &mut Vec<String>, reading: &mut Reading) {
+        match &self.setup_py {
+            Some(read) if read.calls > 0 => {
+                if let Some(found) = read
+                    .setup_requires
+                    .as_ref()
+                    .filter(|found| !found.is_empty())
+                {
+                    build.extend(found.iter().cloned());
+                    return;
+                }
+            }
+            _ if self.setup_py_names("setup_requires") => {
+                reading
+                    .notes
+                    .push("setup.py's setup_requires is not read".to_string());
+            }
+            _ => {}
+        }
+        if let Some(value) = self.setup_cfg.get("options", "setup_requires") {
+            match list_semi("setup_requires", value) {
+                Ok(more) => build.extend(more),
+                Err(note) => reading.notes.push(note),
+            }
         }
     }
 
@@ -480,6 +715,49 @@ impl Sources<'_> {
             build.push("ninja".to_string());
         }
     }
+}
+
+/// Each extra's requirements.
+type Extras = Vec<(String, Vec<String>)>;
+
+/// Whether the table gives what a backend module adds.
+fn is_known_backend(module: &str) -> bool {
+    is_setuptools_module(module)
+        || matches!(
+            module,
+            "hatchling.build"
+                | "flit_core.buildapi"
+                | "flit.buildapi"
+                | "maturin"
+                | "mesonpy"
+                | "scikit_build_core.build"
+                | "py_build_cmake.build"
+                | "pdm.backend"
+                | "poetry.core.masonry.api"
+                | "uv_build"
+                | "flot.buildapi"
+        )
+}
+
+/// Whether a backend module is setuptools' or pbr's.
+fn is_setuptools_module(module: &str) -> bool {
+    matches!(
+        module,
+        "setuptools.build_meta" | "setuptools.build_meta.__legacy__" | "pbr.build"
+    )
+}
+
+/// `[project]`'s `optional-dependencies`.
+fn project_extras(project: &toml::Table) -> Extras {
+    project
+        .get("optional-dependencies")
+        .and_then(toml::Value::as_table)
+        .map_or_else(Vec::new, |optional| {
+            optional
+                .iter()
+                .map(|(extra, dependencies)| (extra.clone(), strings(Some(dependencies))))
+                .collect()
+        })
 }
 
 /// Whether a `Metadata-Version` is 2.2 or later.
@@ -665,12 +943,22 @@ mod tests {
         setup_cfg: Option<&str>,
         setup_py: Option<&str>,
     ) -> SdistFiles {
-        SdistFiles {
-            pkg_info: pkg_info.map(str::to_string),
-            pyproject: pyproject.map(str::to_string),
-            setup_cfg: setup_cfg.map(str::to_string),
-            setup_py: setup_py.map(str::to_string),
+        let mut files = BTreeMap::new();
+        for (name, text) in [
+            ("PKG-INFO", pkg_info),
+            ("pyproject.toml", pyproject),
+            ("setup.cfg", setup_cfg),
+            ("setup.py", setup_py),
+        ] {
+            if let Some(text) = text {
+                files.insert(name.to_string(), text.to_string());
+            }
         }
+        SdistFiles::whole(files)
+    }
+
+    fn none() -> BTreeSet<String> {
+        BTreeSet::new()
     }
 
     #[test]
@@ -687,21 +975,36 @@ mod tests {
             ),
             ("demo-1.0/src/pyproject.toml", "nested"),
         ]);
-        let found = sdist_files("demo-1.0.tar.gz", bytes.as_slice()).unwrap();
-        assert!(found.pkg_info.unwrap().starts_with("Metadata-Version: 2.4"));
-        assert!(found.setup_py.is_some());
-        assert_eq!((found.pyproject, found.setup_cfg), (None, None));
+        let found = sdist_files("demo-1.0.tar.gz", bytes.as_slice(), &none()).unwrap();
+        assert!(found.files["PKG-INFO"].starts_with("Metadata-Version: 2.4"));
+        assert_eq!(
+            found.files.keys().collect::<Vec<_>>(),
+            ["PKG-INFO", "setup.py"]
+        );
+        assert_eq!(
+            found.paths.iter().collect::<Vec<_>>(),
+            [
+                "PKG-INFO",
+                "demo.egg-info/PKG-INFO",
+                "setup.py",
+                "src/pyproject.toml"
+            ]
+        );
+        // Asked for, a file below the top is kept too.
+        let wanted = BTreeSet::from(["src/pyproject.toml".to_string()]);
+        let found = sdist_files("demo-1.0.tar.gz", bytes.as_slice(), &wanted).unwrap();
+        assert_eq!(found.files["src/pyproject.toml"], "nested");
         // An old sdist whose directory is not its name's, the only one.
         let bytes = tar_gz(&[("Demo-1.0/setup.cfg", "[metadata]\nname = demo\n")]);
-        let found = sdist_files("demo-1.0.tar.gz", bytes.as_slice()).unwrap();
-        assert!(found.setup_cfg.is_some());
+        let found = sdist_files("demo-1.0.tar.gz", bytes.as_slice(), &none()).unwrap();
+        assert!(found.files.contains_key("setup.cfg"));
         // A `.tgz` is gzip too.
-        let found = sdist_files("Demo-1.0.TGZ", bytes.as_slice()).unwrap();
-        assert!(found.setup_cfg.is_some());
+        let found = sdist_files("Demo-1.0.TGZ", bytes.as_slice(), &none()).unwrap();
+        assert!(found.files.contains_key("setup.cfg"));
         let bytes = tar_gz(&[("a/setup.cfg", "x"), ("b/setup.cfg", "y")]);
-        assert!(sdist_files("demo-1.0.tar.gz", bytes.as_slice()).is_err());
-        assert!(sdist_files("demo-1.0.tar.gz", &b"not gzip"[..]).is_err());
-        assert!(sdist_files("demo-1.0.zip", &b""[..]).is_err());
+        assert!(sdist_files("demo-1.0.tar.gz", bytes.as_slice(), &none()).is_err());
+        assert!(sdist_files("demo-1.0.tar.gz", &b"not gzip"[..], &none()).is_err());
+        assert!(sdist_files("demo-1.0.zip", &b""[..], &none()).is_err());
         assert!(is_readable_sdist("Demo-1.0.TAR.GZ") && is_readable_sdist("demo-1.0.tgz"));
         assert!(!is_readable_sdist("demo-1.0.zip") && !is_readable_sdist("demo-1.0.tar.bz2"));
     }
@@ -759,15 +1062,24 @@ mod tests {
             Some("setup(name='demo')  # install_requires"),
         ));
         assert_eq!(read.metadata.unwrap().requires_dist, Vec::<String>::new());
-        // setup.py names them: not read here.
+        // setup.py passes them: read, before setup.cfg's.
+        let read = read_sdist(&files(
+            Some(pkg_info),
+            None,
+            Some("[options]\ninstall_requires = idna\n"),
+            Some("from setuptools import setup\nsetup(install_requires=['six'])"),
+        ));
+        assert_eq!(read.metadata.unwrap().requires_dist, ["six"]);
+        assert!(read.notes.is_empty(), "{:?}", read.notes);
+        // setup.py names them and no call of setup() is read: not known.
         let read = read_sdist(&files(
             Some(pkg_info),
             None,
             None,
-            Some("setup(install_requires=['six'])"),
+            Some("kw = dict(install_requires=['six'])\nrun(**kw)\n"),
         ));
         assert_eq!(read.metadata, None);
-        assert_eq!(read.notes.len(), 1, "{:?}", read.notes);
+        assert_eq!(read.notes.len(), 2, "{:?}", read.notes);
         // Another backend without static dependencies: not read.
         let pyproject =
             "[build-system]\nrequires = [\"flit_core\"]\nbuild-backend = \"flit_core.buildapi\"\n";
@@ -859,21 +1171,48 @@ mod tests {
         );
         let (requires, notes) = build(&in_tree);
         assert_eq!(requires, ["packaging>=24"]);
-        assert!(
-            notes[0].contains("in-tree backend _dbt_sa_build at _build"),
-            "{notes:?}"
+        assert_eq!(
+            notes,
+            ["in-tree backend _dbt_sa_build: its module is not in the sdist"]
         );
+    }
+
+    #[test]
+    fn setup_requires_from_setup_py_then_setup_cfg() {
         let read = read_sdist(&files(
             None,
             None,
             None,
             Some("setup(setup_requires=['cython'])"),
         ));
+        assert_eq!(read.build, ["setuptools>=40.8.0", "cython"]);
+        // setup.py's, when it passes some, before setup.cfg's.
+        let read = read_sdist(&files(
+            None,
+            None,
+            Some("[options]\nsetup_requires = wheel\n"),
+            Some("setup(setup_requires=[] if x else ['cython'])"),
+        ));
+        assert_eq!(read.build, ["setuptools>=40.8.0", "cython"]);
+        let read = read_sdist(&files(
+            None,
+            None,
+            Some("[options]\nsetup_requires = wheel\n"),
+            Some("setup(name='x')"),
+        ));
+        assert_eq!(read.build, ["setuptools>=40.8.0", "wheel"]);
+        // Not read, it is a note.
+        let read = read_sdist(&files(
+            None,
+            None,
+            None,
+            Some("run(setup_requires=['cython'])"),
+        ));
         assert_eq!(read.build, ["setuptools>=40.8.0"]);
         assert!(
             read.notes
                 .iter()
-                .any(|note| note.contains("setup_requires")),
+                .any(|note| note.contains("setup_requires is not read")),
             "{:?}",
             read.notes
         );

@@ -1,0 +1,62 @@
+{
+ "files": [
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "protobuf3-to-dict-0.1.3.tar.gz",
+   "hashes": {
+    "sha256": "0ed679fd44f601a902399527fca43c0b96d95635b75fcb8c1fd89b45f2cc8452"
+   },
+   "provenance": null,
+   "requires-python": null,
+   "size": 3535,
+   "upload-time": "2016-11-14T15:16:56.765704Z",
+   "url": "https://files.pythonhosted.org/packages/61/ec/888f9e31365909dcf18fcd7994a2a7015c0b976b7178f056c7c2634c2097/protobuf3-to-dict-0.1.3.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "protobuf3-to-dict-0.1.4.tar.gz",
+   "hashes": {
+    "sha256": "0083362a3753052334863cb6b06fa952eb5d6e75f55aa8825554060fab4b255e"
+   },
+   "provenance": null,
+   "requires-python": null,
+   "size": 3497,
+   "upload-time": "2016-11-22T09:09:39.143879Z",
+   "url": "https://files.pythonhosted.org/packages/52/b3/0a80bc159a396cc5f69fbaff06367254d7656cd93152a0ff42f8962c165c/protobuf3-to-dict-0.1.4.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "protobuf3-to-dict-0.1.5.tar.gz",
+   "hashes": {
+    "sha256": "1e42c25b5afb5868e3a9b1962811077e492c17557f9c66f0fe40d821375d2b5a"
+   },
+   "provenance": null,
+   "requires-python": null,
+   "size": 3508,
+   "upload-time": "2017-02-23T04:43:57.047050Z",
+   "url": "https://files.pythonhosted.org/packages/6b/55/522bb43539fed463275ee803d79851faaebe86d17e7e3dbc89870d0322b9/protobuf3-to-dict-0.1.5.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 2662506,
+  "api-version": "1.4"
+ },
+ "name": "protobuf3-to-dict",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "0.1.0",
+  "0.1.1",
+  "0.1.2",
+  "0.1.3",
+  "0.1.4",
+  "0.1.5"
+ ]
+}

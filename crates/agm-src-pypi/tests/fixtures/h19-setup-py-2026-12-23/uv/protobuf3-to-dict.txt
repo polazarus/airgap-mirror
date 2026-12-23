@@ -1,0 +1,4 @@
+DEBUG Installing build requirement: setuptools==84.2.1
+ + protobuf==7.37.1
+ + protobuf3-to-dict==0.1.5
+ + six==1.17.0

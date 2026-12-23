@@ -1,0 +1,786 @@
+{
+ "files": [
+  {
+   "core-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "filename": "numpy-2.5.3-cp312-cp312-macosx_10_13_x86_64.whl",
+   "hashes": {
+    "sha256": "cb189f09db39283b26bfd061ec16189e14f71c6755207f72a0f7540867afe5b9"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.3/numpy-2.5.3-cp312-cp312-macosx_10_13_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16994982,
+   "upload-time": "2026-09-06T16:24:29.244371Z",
+   "url": "https://files.pythonhosted.org/packages/d6/50/8fdbb16af64895706a45f06a4068e29db732ec180f3c1375f14123359138/numpy-2.5.3-cp312-cp312-macosx_10_13_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "filename": "numpy-2.5.3-cp312-cp312-macosx_11_0_arm64.whl",
+   "hashes": {
+    "sha256": "f59a878c33d6b88122d80d239bb3b845d58708750b0cb06a09aebb9b18ec696c"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.3/numpy-2.5.3-cp312-cp312-macosx_11_0_arm64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 12009327,
+   "upload-time": "2026-09-06T16:24:32.491625Z",
+   "url": "https://files.pythonhosted.org/packages/60/39/789131c1188c078dcb3a1692e72e1e050c68b88ffe72c9ccaac9bcd7a9cd/numpy-2.5.3-cp312-cp312-macosx_11_0_arm64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "filename": "numpy-2.5.3-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "b7e18c623bb5c95acb3b3328861272816ba199fb531921c5d6d0b675f1fde9e3"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.3/numpy-2.5.3-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16717410,
+   "upload-time": "2026-09-06T16:24:42.745905Z",
+   "url": "https://files.pythonhosted.org/packages/65/af/aa78d1a88805456e212b65461354cd943197fb9acecc4c90fd12295123a3/numpy-2.5.3-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "filename": "numpy-2.5.3-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "a5fa86b80fd24bcd1aff83ad23be44ea323de3f787be8f8b15d4a65621e25321"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.3/numpy-2.5.3-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16708577,
+   "upload-time": "2026-09-06T16:25:14.171616Z",
+   "url": "https://files.pythonhosted.org/packages/3a/1b/3b16a9bc514a440a7a0883684111dcb1ef1aee960af2ca95da8fc775f124/numpy-2.5.3-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "filename": "numpy-2.5.3-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "b0521d0f4aebb6e06189451025fa17a913287b13c03d5fe05c017333b654ea5b"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.3/numpy-2.5.3-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16711928,
+   "upload-time": "2026-09-06T16:25:48.461222Z",
+   "url": "https://files.pythonhosted.org/packages/45/8f/9beacf79ca7c650688ad0baa80931adb988fe6e6e5d5903c23cc3dbd70eb/numpy-2.5.3-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "filename": "numpy-2.5.3-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "93e1f5447e2b1e479d7bd74701e84746b86450cff1fc368b132d195e2b8f8211"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.3/numpy-2.5.3-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16746748,
+   "upload-time": "2026-09-06T16:26:18.430610Z",
+   "url": "https://files.pythonhosted.org/packages/59/08/9df04103947b95e3b6b1f2ed1a70521f325647a31b82da6a2aae3a485508/numpy-2.5.3-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "filename": "numpy-2.5.3-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "ffdc76bfcae6b255dff75202c5e7feaf95b40246bc0a17944facc1fecf9f79ab"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.3/numpy-2.5.3-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16708995,
+   "upload-time": "2026-09-06T16:26:53.127136Z",
+   "url": "https://files.pythonhosted.org/packages/55/49/bbad5335fb4996a16881f853ff3e0ba582f01720e55c89b1c06b8fc42a90/numpy-2.5.3-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "451a9b8028000588e66b0b415587b6aef0bbc51a96d8e8a0cba0dc23acf64f99"
+   },
+   "filename": "numpy-2.5.3-cp315-cp315t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "6f24021b9f22bc6301c37b196974a92c1c18dccedb6fef3dd252e95f2d6adbe4"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.3/numpy-2.5.3-cp315-cp315t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16746949,
+   "upload-time": "2026-09-06T16:27:28.576541Z",
+   "url": "https://files.pythonhosted.org/packages/4a/9e/4e7a07fd0776dc2210cdacf2010be8665194d094defc10c419d7dea794cc/numpy-2.5.3-cp315-cp315t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "numpy-2.5.3.tar.gz",
+   "hashes": {
+    "sha256": "df2d5874ff183595a4ba404edd04f6bd9b5505c1d7708573f6a6c17489a67563"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.3/numpy-2.5.3.tar.gz/provenance",
+   "requires-python": ">=3.12",
+   "size": 20791231,
+   "upload-time": "2026-09-06T16:27:47.073273Z",
+   "url": "https://files.pythonhosted.org/packages/13/01/11703282db468b85f6f7b8c7f22d058de5970d5c7e60a3a8aaa313c3de36/numpy-2.5.3.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "filename": "numpy-2.5.4-cp312-cp312-macosx_10_13_x86_64.whl",
+   "hashes": {
+    "sha256": "c6342f54c67093cae5c0227eb0eb772fdb79f2a2c37a6eb278b9909ee06aa356"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.4/numpy-2.5.4-cp312-cp312-macosx_10_13_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 17001609,
+   "upload-time": "2026-10-10T20:02:40.843976Z",
+   "url": "https://files.pythonhosted.org/packages/d0/97/ba2074e92b7befea137e77ea8471e768bbd87c339b7e8c9f5a931949f977/numpy-2.5.4-cp312-cp312-macosx_10_13_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "filename": "numpy-2.5.4-cp312-cp312-macosx_11_0_arm64.whl",
+   "hashes": {
+    "sha256": "b11e8fda06a7d69f15ebf542660b74466c2e51094800c1fb794f47ad4faeef17"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.4/numpy-2.5.4-cp312-cp312-macosx_11_0_arm64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 12015718,
+   "upload-time": "2026-10-10T20:02:43.450403Z",
+   "url": "https://files.pythonhosted.org/packages/ff/a9/bac826765e971d8e16e2064e9ac7525fd69b40ac17c905033a7f5442023f/numpy-2.5.4-cp312-cp312-macosx_11_0_arm64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "filename": "numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "fbde6962867ee75b48b0ee29b2b9372ec5d617799dbaf38e82dc0596f2f7738a"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.4/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16727283,
+   "upload-time": "2026-10-10T20:02:53.186780Z",
+   "url": "https://files.pythonhosted.org/packages/43/a3/c799c62e19c337e6d3770b08e475887fb30ce8477d3c09efca6b2f0228a6/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "filename": "numpy-2.5.4-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "6ffa07666f8da0eef81d149934a626d0d95fbd6838432a33e66245423a9062c0"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.4/numpy-2.5.4-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16718044,
+   "upload-time": "2026-10-10T20:03:21.386135Z",
+   "url": "https://files.pythonhosted.org/packages/da/24/3bd070f3269dc609d8f26b2643f62ef91bb415841c0b294805aaf7fe06da/numpy-2.5.4-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "filename": "numpy-2.5.4-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "d549420b8858885cea8838a727842249218b9c1da24dd517e25c9c7a948310a3"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.4/numpy-2.5.4-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16721710,
+   "upload-time": "2026-10-10T20:03:49.489443Z",
+   "url": "https://files.pythonhosted.org/packages/16/d5/928078d2b28f26829b138b4a6c3980045022fb409f570657a224ae60ef4e/numpy-2.5.4-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "filename": "numpy-2.5.4-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "c9b80cdf5cedba0e90d93fa5f9a333c4d65bd545cd669b71bb97ce2b703c9d73"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.4/numpy-2.5.4-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16757212,
+   "upload-time": "2026-10-10T20:04:14.799183Z",
+   "url": "https://files.pythonhosted.org/packages/34/88/16c5f12f86f5ad2817c4d103205131fc6c8acb3d1878af05a1a4f23ec859/numpy-2.5.4-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "filename": "numpy-2.5.4-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "56733449d2544178beaa4545cee357370440cf056c197f9c7bfb19dbfdd0e86d"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.4/numpy-2.5.4-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16718648,
+   "upload-time": "2026-10-10T20:04:42.383171Z",
+   "url": "https://files.pythonhosted.org/packages/93/3a/01360c8036822ed9f7aa32189a77d1476567ec1e8e1383522389e4faac45/numpy-2.5.4-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2b909d6a37d76c2bc130f528d7fed0c517322bce16dc7846b6a6df30e200403"
+   },
+   "filename": "numpy-2.5.4-cp315-cp315t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "80d6ef6e8620eb2c2b4c4caad50b5935d6db3cde2d51581b55dcc79e14016d1d"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.4/numpy-2.5.4-cp315-cp315t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16757675,
+   "upload-time": "2026-10-10T20:05:11.393270Z",
+   "url": "https://files.pythonhosted.org/packages/57/7a/648254290d0c504faa8f2d07aa206660c728802c781a6f3fc68ab7cb5d71/numpy-2.5.4-cp315-cp315t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "numpy-2.5.4.tar.gz",
+   "hashes": {
+    "sha256": "9a94cf751c9ad8ebaa835bcd3d40dacf8534ad086b88c38029b65123c7999d2a"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.4/numpy-2.5.4.tar.gz/provenance",
+   "requires-python": ">=3.12",
+   "size": 20866315,
+   "upload-time": "2026-10-10T20:05:31.422199Z",
+   "url": "https://files.pythonhosted.org/packages/95/b0/c7453d0b6e2073c3264468b106ee1563750cecc910965e67357e3698c83e/numpy-2.5.4.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "filename": "numpy-2.5.5-cp312-cp312-macosx_10_13_x86_64.whl",
+   "hashes": {
+    "sha256": "7da9a248f149cfbb220c6da964a59c8d051d516704f7758acfb81eb382a05d97"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.5/numpy-2.5.5-cp312-cp312-macosx_10_13_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 14750374,
+   "upload-time": "2026-11-15T21:30:10.113098Z",
+   "url": "https://files.pythonhosted.org/packages/20/74/5b99f425938870958d43dc9f7b17c684e793ce47ec46b7885cdc7acea285/numpy-2.5.5-cp312-cp312-macosx_10_13_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "filename": "numpy-2.5.5-cp312-cp312-macosx_11_0_arm64.whl",
+   "hashes": {
+    "sha256": "b96e9ee49ccbdb5676359f852a4497f7a9c5df6c377d8877f5330d6fd3ff42e4"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.5/numpy-2.5.5-cp312-cp312-macosx_11_0_arm64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 10749920,
+   "upload-time": "2026-11-15T21:30:13.092872Z",
+   "url": "https://files.pythonhosted.org/packages/5c/f4/06db317e93dd6d618786004c1761214b113832bb77294c8513776956702a/numpy-2.5.5-cp312-cp312-macosx_11_0_arm64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "filename": "numpy-2.5.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.5/numpy-2.5.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 15720599,
+   "upload-time": "2026-11-15T21:30:21.273988Z",
+   "url": "https://files.pythonhosted.org/packages/99/61/522b973ba38987b22a4a71beaed2ea6ac9fd4f687baaa2bc9a45100625e0/numpy-2.5.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "filename": "numpy-2.5.5-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.5/numpy-2.5.5-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 15713899,
+   "upload-time": "2026-11-15T21:30:44.066162Z",
+   "url": "https://files.pythonhosted.org/packages/40/d6/68dd5a83914bbcaf32b3165993f7955979916708cb0156d1e28231e18803/numpy-2.5.5-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "filename": "numpy-2.5.5-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.5/numpy-2.5.5-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 15718051,
+   "upload-time": "2026-11-15T21:31:08.120574Z",
+   "url": "https://files.pythonhosted.org/packages/a4/1f/fcdce1061fba2bfb2e9bfda01fbd8132d5f7522a4f7c8e2b2f629d54ee38/numpy-2.5.5-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "filename": "numpy-2.5.5-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "479e43c183049ec1a820eeb36549e493924f56b3e893a1d5865d0fff12abad47"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.5/numpy-2.5.5-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 15751077,
+   "upload-time": "2026-11-15T21:31:29.851516Z",
+   "url": "https://files.pythonhosted.org/packages/93/43/85cfae380e4e2fe1d246c39a12c88c7a224e751604b6fa13236df3b86600/numpy-2.5.5-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "filename": "numpy-2.5.5-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "9c3e1ac3cd5d3329f4d38709ff4c21f0621bbe8779c094d6de8ec8347246fcdc"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.5/numpy-2.5.5-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 15713633,
+   "upload-time": "2026-11-15T21:31:53.261394Z",
+   "url": "https://files.pythonhosted.org/packages/d0/ce/ef0ca1a7dbf657a68ec52ce150cc477a7cdd8d09c7ef77662cdecbca39e4/numpy-2.5.5-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "b184c8d5951f32a8b8b080ff80744e0b80523783061402446a5dcaf52dc40bff"
+   },
+   "filename": "numpy-2.5.5-cp315-cp315t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "b6e30929e3443f46aa7be2749fb003fefbbad6b6a1e2168bf8850a55b657914a"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.5/numpy-2.5.5-cp315-cp315t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 15752447,
+   "upload-time": "2026-11-15T21:32:15.629381Z",
+   "url": "https://files.pythonhosted.org/packages/39/d8/60a70cb61b8063e4dfc5b8b55f93c247cb7f1a36515d810e70ca94446396/numpy-2.5.5-cp315-cp315t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "numpy-2.5.5.tar.gz",
+   "hashes": {
+    "sha256": "5cddc243c75114ba845f01b1f87aca1572dbf7b6c2d88636ed3e1d2bccd7f1bf"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.5.5/numpy-2.5.5.tar.gz/provenance",
+   "requires-python": ">=3.12",
+   "size": 20873892,
+   "upload-time": "2026-11-15T21:32:28.607313Z",
+   "url": "https://files.pythonhosted.org/packages/4e/3a/8770c288c47f0b5c2a786d3c20e79f66fd245f2d42cd232d7cd5e00e83e5/numpy-2.5.5.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "filename": "numpy-2.6.0rc1-cp312-cp312-macosx_10_13_x86_64.whl",
+   "hashes": {
+    "sha256": "88995df11160402594a4dad6817c895132aa3e387ca19a2ebd357f7cf9ecc048"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.6.0rc1/numpy-2.6.0rc1-cp312-cp312-macosx_10_13_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 15645332,
+   "upload-time": "2026-12-08T10:05:07.976658Z",
+   "url": "https://files.pythonhosted.org/packages/6a/f9/24a20c196088028111f2d36b3847f8e4d11a002ef283cacd7174b0faf3fd/numpy-2.6.0rc1-cp312-cp312-macosx_10_13_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "filename": "numpy-2.6.0rc1-cp312-cp312-macosx_11_0_arm64.whl",
+   "hashes": {
+    "sha256": "c901475dfd9098a1cc5508e543e8035acd69247df9d76baa0eb90a012e84a879"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.6.0rc1/numpy-2.6.0rc1-cp312-cp312-macosx_11_0_arm64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 11337720,
+   "upload-time": "2026-12-08T10:05:12.107725Z",
+   "url": "https://files.pythonhosted.org/packages/21/f6/bf00d12ca529d6f542728d2165998c60ce2d338a6553556dc8132413177e/numpy-2.6.0rc1-cp312-cp312-macosx_11_0_arm64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "filename": "numpy-2.6.0rc1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "f3ded66e30c618eca2017d506c4ea247e608b724a9b9d0c0647db30035b05d7f"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.6.0rc1/numpy-2.6.0rc1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16397206,
+   "upload-time": "2026-12-08T10:05:21.953839Z",
+   "url": "https://files.pythonhosted.org/packages/bf/bd/f355de2b0692cc081bc90a0bafd65873c4aac24695cc912740a118a69808/numpy-2.6.0rc1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "filename": "numpy-2.6.0rc1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "de33b1507e0105a076191be03856171714c40d36e8863f00e7bc1395e0b95bb6"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.6.0rc1/numpy-2.6.0rc1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16390461,
+   "upload-time": "2026-12-08T10:05:58.453932Z",
+   "url": "https://files.pythonhosted.org/packages/4f/fc/bbc387c089dcf87449cfd4d7a33780f950566e3b598b603aedc07cee603a/numpy-2.6.0rc1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "filename": "numpy-2.6.0rc1-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "ac74c58ca79bff3914192f62643abcaca290605e4b4761a82696a718615e1b9b"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.6.0rc1/numpy-2.6.0rc1-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16393885,
+   "upload-time": "2026-12-08T10:06:37.911305Z",
+   "url": "https://files.pythonhosted.org/packages/e0/14/39803e826127d4d07aed046f5fc5a5932e7953de9ebf80fdad6d9281a0f8/numpy-2.6.0rc1-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "filename": "numpy-2.6.0rc1-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "d6803a0965790a3fedf9a8c9d106ddfffc07a2c9a77a8f7e6f2c216d128dc9a7"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.6.0rc1/numpy-2.6.0rc1-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16427188,
+   "upload-time": "2026-12-08T10:07:07.899768Z",
+   "url": "https://files.pythonhosted.org/packages/f5/e0/4caa909cc665780eac5f8a3d38561643af7711141269c105b9904cea5654/numpy-2.6.0rc1-cp314-cp314t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "filename": "numpy-2.6.0rc1-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "6d57e3ccbee779994bc3b1c3db5f6e366cc85d279d5b5a3fafdca40c8af065cd"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.6.0rc1/numpy-2.6.0rc1-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16389828,
+   "upload-time": "2026-12-08T10:07:46.615764Z",
+   "url": "https://files.pythonhosted.org/packages/36/cf/008e07f99cd1f85610748044fa53125afe8d169f50103d2c225db4c19f75/numpy-2.6.0rc1-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "cfbc71b53ae6a9d75a49bc0d0aba483a6f18b323e757d1c8d17ed91af2932720"
+   },
+   "filename": "numpy-2.6.0rc1-cp315-cp315t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "6879ce906ed3e601e0f4ab4371db6fa4fc740598822cea83fdc1bf087bdb3c0e"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.6.0rc1/numpy-2.6.0rc1-cp315-cp315t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.12",
+   "size": 16428693,
+   "upload-time": "2026-12-08T10:08:16.482056Z",
+   "url": "https://files.pythonhosted.org/packages/51/33/1e1daa704a4625bac5c9da3e3172188a0fa46aa6b51ca827ba6814cf35f8/numpy-2.6.0rc1-cp315-cp315t-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "numpy-2.6.0rc1.tar.gz",
+   "hashes": {
+    "sha256": "879ec155e9c6b8acb4d80547785fb43254c5a0fbb7e3f6386713ecc3584c9b32"
+   },
+   "provenance": "https://pypi.org/integrity/numpy/2.6.0rc1/numpy-2.6.0rc1.tar.gz/provenance",
+   "requires-python": ">=3.12",
+   "size": 14158672,
+   "upload-time": "2026-12-08T10:08:30.785087Z",
+   "url": "https://files.pythonhosted.org/packages/1f/89/d1c6cea2b2ab19c44f6fef6c16076c96a9a735b44301564683cf1b0dea6b/numpy-2.6.0rc1.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 44771769,
+  "api-version": "1.4"
+ },
+ "name": "numpy",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "1.0",
+  "1.3.0",
+  "1.4.1",
+  "1.5.0",
+  "1.5.1",
+  "1.6.0",
+  "1.6.1",
+  "1.6.2",
+  "1.7.0",
+  "1.7.1",
+  "1.7.2",
+  "1.8.0",
+  "1.8.1",
+  "1.8.2",
+  "1.9.0",
+  "1.9.1",
+  "1.9.2",
+  "1.9.3",
+  "1.10.0",
+  "1.10.1",
+  "1.10.2",
+  "1.10.3",
+  "1.10.4",
+  "1.11.0",
+  "1.11.1",
+  "1.11.2",
+  "1.11.3",
+  "1.12.0",
+  "1.12.1",
+  "1.13.0",
+  "1.13.1",
+  "1.13.3",
+  "1.14.0",
+  "1.14.1",
+  "1.14.2",
+  "1.14.3",
+  "1.14.4",
+  "1.14.5",
+  "1.14.6",
+  "1.15.0",
+  "1.15.1",
+  "1.15.2",
+  "1.15.3",
+  "1.15.4",
+  "1.16.0",
+  "1.16.1",
+  "1.16.2",
+  "1.16.3",
+  "1.16.4",
+  "1.16.5",
+  "1.16.6",
+  "1.17.0",
+  "1.17.1",
+  "1.17.2",
+  "1.17.3",
+  "1.17.4",
+  "1.17.5",
+  "1.18.0",
+  "1.18.1",
+  "1.18.2",
+  "1.18.3",
+  "1.18.4",
+  "1.18.5",
+  "1.19.0",
+  "1.19.1",
+  "1.19.2",
+  "1.19.3",
+  "1.19.4",
+  "1.19.5",
+  "1.20.0",
+  "1.20.1",
+  "1.20.2",
+  "1.20.3",
+  "1.21.0",
+  "1.21.1",
+  "1.21.2",
+  "1.21.3",
+  "1.21.4",
+  "1.21.5",
+  "1.21.6",
+  "1.22.0",
+  "1.22.1",
+  "1.22.2",
+  "1.22.3",
+  "1.22.4",
+  "1.23.0",
+  "1.23.1",
+  "1.23.2",
+  "1.23.3",
+  "1.23.4",
+  "1.23.5",
+  "1.24.0",
+  "1.24.1",
+  "1.24.2",
+  "1.24.3",
+  "1.24.4",
+  "1.25.0",
+  "1.25.1",
+  "1.25.2",
+  "1.26.0",
+  "1.26.1",
+  "1.26.2",
+  "1.26.3",
+  "1.26.4",
+  "2.0.0",
+  "2.0.1",
+  "2.0.2",
+  "2.1.0",
+  "2.1.1",
+  "2.1.2",
+  "2.1.3",
+  "2.2.0",
+  "2.2.1",
+  "2.2.2",
+  "2.2.3",
+  "2.2.4",
+  "2.2.5",
+  "2.2.6",
+  "2.3.0",
+  "2.3.1",
+  "2.3.2",
+  "2.3.3",
+  "2.3.4",
+  "2.3.5",
+  "2.4.0rc1",
+  "2.4.0",
+  "2.4.1",
+  "2.4.2",
+  "2.4.3",
+  "2.4.4",
+  "2.4.5",
+  "2.4.6",
+  "2.5.0rc1",
+  "2.5.0",
+  "2.5.1",
+  "2.5.2",
+  "2.5.3",
+  "2.5.4",
+  "2.5.5",
+  "2.6.0rc1"
+ ]
+}

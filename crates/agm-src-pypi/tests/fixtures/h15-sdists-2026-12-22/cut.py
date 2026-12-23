@@ -2,6 +2,10 @@
 import json, os, re, sys
 here = sys.argv[1]
 selected = {}
+# Pins the closure selects that uv's logs do not name, as name==version.
+for pin in sys.argv[2:]:
+    name, version = pin.split('==')
+    selected.setdefault(name, set()).add(version)
 for f in os.listdir(f'{here}/uv'):
     for line in open(f'{here}/uv/{f}'):
         for m in re.finditer(r'([A-Za-z0-9_.-]+)==([^\s,]+)', line):

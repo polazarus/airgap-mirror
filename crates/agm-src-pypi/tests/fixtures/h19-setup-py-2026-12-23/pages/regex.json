@@ -1,0 +1,980 @@
+{
+ "files": [
+  {
+   "core-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "filename": "regex-2026.12.8-cp311-cp311-macosx_10_9_universal2.whl",
+   "hashes": {
+    "sha256": "e6a969ace6f8594686d9f5d8d92a34bc53a3887327f221216a98f2ca13b6322c"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 501860,
+   "upload-time": "2026-12-08T20:01:18.356380Z",
+   "url": "https://files.pythonhosted.org/packages/b8/8a/040671bef6d4585966b445d38566da73b194061df5494e0fd9f7fb202562/regex-2026.12.8-cp311-cp311-macosx_10_9_universal2.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "filename": "regex-2026.12.8-cp311-cp311-macosx_10_9_x86_64.whl",
+   "hashes": {
+    "sha256": "0b3ce7882b73ef47bba70535f42fc9c6b8f7f9f34b51358eee2c88ef55a6a4e6"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 300860,
+   "upload-time": "2026-12-08T20:01:22.521179Z",
+   "url": "https://files.pythonhosted.org/packages/78/ea/31381acaf313dd0462a4e2d2fd68048d85e652874bcc70e233d0e048e653/regex-2026.12.8-cp311-cp311-macosx_10_9_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "filename": "regex-2026.12.8-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "2724986cb3ed6657bf13a26ff60714c87d8ed0faa43429fcec9900a98abb0fd3"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 815212,
+   "upload-time": "2026-12-08T20:01:29.029444Z",
+   "url": "https://files.pythonhosted.org/packages/f8/24/60aa75979c7c52a3b9abfd45d5f9097776d6e8c162cb25272682212f68de/regex-2026.12.8-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "filename": "regex-2026.12.8-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+   "hashes": {
+    "sha256": "2a5f495cc23a2a5ddf33bdfb5bfda135c52f3caf1f76e0e36dbcc803d0f2d4de"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 822033,
+   "upload-time": "2026-12-08T20:01:30.224374Z",
+   "url": "https://files.pythonhosted.org/packages/e1/d0/57ce048cfcdcf2efc8b9b351ea35486c1d94ac4df5838ba4cdfa1f90c001/regex-2026.12.8-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "filename": "regex-2026.12.8-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "4077043aec66d3144495c851b77447e9ea519883c5d745f7cfd2a75632458c6a"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 823701,
+   "upload-time": "2026-12-08T20:01:49.746432Z",
+   "url": "https://files.pythonhosted.org/packages/c8/91/1810bdc15644c6e6aa3da884c84f4ccc88c20ff5d06978d4263391479e73/regex-2026.12.8-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "filename": "regex-2026.12.8-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "a4be20f0062b190d5465d3c2f6f98b9cd4d6ac242975b24ea5186cb9ce379640"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 823736,
+   "upload-time": "2026-12-08T20:02:08.476362Z",
+   "url": "https://files.pythonhosted.org/packages/d0/3a/d0446ca46aa3044451ceae55b40d1a92f42161e697276df1930b5ac3c470/regex-2026.12.8-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "filename": "regex-2026.12.8-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "35688121cbf5d5d64703ebc4f7f76097b97ff23e563057ece54f3d4442b49e5b"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 823060,
+   "upload-time": "2026-12-08T20:02:28.382313Z",
+   "url": "https://files.pythonhosted.org/packages/77/4f/4e678d04f4938a372625b7cd37a45b33aaeba11209a9f57284602077e0f0/regex-2026.12.8-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "filename": "regex-2026.12.8-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "2493949b513ca367d36056149d90b2bb1b3f74571a42b228c119adef45371609"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 837737,
+   "upload-time": "2026-12-08T20:02:48.074686Z",
+   "url": "https://files.pythonhosted.org/packages/98/e1/3683d6165b3a173716df910507471a3defdabf92a23216b37894b1493e06/regex-2026.12.8-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "filename": "regex-2026.12.8-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "ec739ebad249f1f4396697ad5800da439668130268dfaad7a9d00e4d50eacd54"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 824979,
+   "upload-time": "2026-12-08T20:03:06.498787Z",
+   "url": "https://files.pythonhosted.org/packages/69/23/2a99e792951003937d224f07f638a90f1fc0306af840c7b493d53166aaf4/regex-2026.12.8-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "724d3551e652803a5eae6145fb6826954d073196473a128376c906a3b550e210"
+   },
+   "filename": "regex-2026.12.8-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "86ee268cd410c9a5e0216b0df5e6ade546d8fc8cc87f1d3e909957c4a1e43ee0"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 839207,
+   "upload-time": "2026-12-08T20:03:26.863907Z",
+   "url": "https://files.pythonhosted.org/packages/ca/c0/af74b24afae88efc589422ce4acc455fb698d3d401bc06c68b63bb4b3530/regex-2026.12.8-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "regex-2026.12.8.tar.gz",
+   "hashes": {
+    "sha256": "1fe00ea3db025f9e659ae54effd018fe88f24c4935794ed3a9444be7d7c45459"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 428021,
+   "upload-time": "2026-12-08T20:03:39.430794Z",
+   "url": "https://files.pythonhosted.org/packages/39/cf/07491202f8d68f879107319bf5cce7fff868b2fef58536644fc3701ff7e4/regex-2026.12.8.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "filename": "regex-2026.12.10-cp311-cp311-macosx_10_9_universal2.whl",
+   "hashes": {
+    "sha256": "9c2df6b8411de799b2ad32a2b62f128e410a51936c6898ca535925100b569742"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 502623,
+   "upload-time": "2026-12-10T19:42:46.084454Z",
+   "url": "https://files.pythonhosted.org/packages/7c/c6/adce8e27d749e8f8dd41a5e8b6a916f8d71b17ed073c56fa215e72d2222e/regex-2026.12.10-cp311-cp311-macosx_10_9_universal2.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "filename": "regex-2026.12.10-cp311-cp311-macosx_10_9_x86_64.whl",
+   "hashes": {
+    "sha256": "bccd3a19bb3676401d307f4f86144e969fe73ea1a02f2e2984d5e124a5179725"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 301546,
+   "upload-time": "2026-12-10T19:42:49.222586Z",
+   "url": "https://files.pythonhosted.org/packages/f4/90/d4b01636e1845e27889e67e007d9e8a417fc35c7c2215e00598c457d1165/regex-2026.12.10-cp311-cp311-macosx_10_9_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "filename": "regex-2026.12.10-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "df5b6948bd7fe173fdb83f07a28906fa24bcd799f621b77f60d2540d0fb84cc5"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 817042,
+   "upload-time": "2026-12-10T19:42:56.131506Z",
+   "url": "https://files.pythonhosted.org/packages/78/1f/d861f903714517fbf245b4a7fbf8ef3a6ef3f29b331aab4fc713c2e11706/regex-2026.12.10-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "filename": "regex-2026.12.10-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+   "hashes": {
+    "sha256": "113192f44b92db7db5e7256e904542cb7d4b238f359c82d9b3d2067ab320fcaa"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 823211,
+   "upload-time": "2026-12-10T19:42:57.475889Z",
+   "url": "https://files.pythonhosted.org/packages/86/9c/9c6bc5554ced38ecd4f20300b70e5541f553cb3ac95b874c5db975e0da3f/regex-2026.12.10-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "filename": "regex-2026.12.10-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "dd1e49a1e6739678cf4769f1976e6795171313747e0210308da7a722b570b04b"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 824506,
+   "upload-time": "2026-12-10T19:43:17.585091Z",
+   "url": "https://files.pythonhosted.org/packages/aa/c3/b3577bec897034d69596968beffa047ac058c972709f2a8f4e0941293245/regex-2026.12.10-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "filename": "regex-2026.12.10-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "a8abbac4b1665dbdf20b8bce25e70aa75f4b2b9d6bb74b38e5a87811b12bb74a"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 824555,
+   "upload-time": "2026-12-10T19:43:39.072263Z",
+   "url": "https://files.pythonhosted.org/packages/3c/65/b73be335bde18643a5f07f5e959c8f5573dfda48f8b247c676b4afc7edd5/regex-2026.12.10-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "filename": "regex-2026.12.10-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "a8343c877f150cca57609fd3801fbeee0760d9b879512581794cfa13bdffd181"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 823917,
+   "upload-time": "2026-12-10T19:43:59.537590Z",
+   "url": "https://files.pythonhosted.org/packages/23/e2/6d589664696c0a2535476c9a7555bf2e91109d912ad6ff5c16366f739f3f/regex-2026.12.10-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "filename": "regex-2026.12.10-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "c68d3f58ce06c0fdca8e9a88af16f654ed1f973030fb96d26d3181d50aeb06e6"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 838275,
+   "upload-time": "2026-12-10T19:44:18.969300Z",
+   "url": "https://files.pythonhosted.org/packages/d1/97/b48af7c72804c5ceac58eda1b6bb5724269d185ef1f408c577e659d435bc/regex-2026.12.10-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "filename": "regex-2026.12.10-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "fdc511eee291e796b3892d0e6678466edbf90afbb097cfa94f05dd6a47ab2503"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 826409,
+   "upload-time": "2026-12-10T19:44:38.137482Z",
+   "url": "https://files.pythonhosted.org/packages/ba/4a/5955d421a4ae1097984ada096dd502a58758e48b63ee0780cb8e85b31ff2/regex-2026.12.10-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "5ea9142e94c8f67071ae74d9dda39756a4039ee9e4527d4a3b565cdb8f269f47"
+   },
+   "filename": "regex-2026.12.10-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "4e59455d2135cad26966dd82145909df3b4f8bdceb96cf944b2f490967a61fc6"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 837661,
+   "upload-time": "2026-12-10T19:44:58.261243Z",
+   "url": "https://files.pythonhosted.org/packages/6d/ba/a79873956bed7bc461866567fe1a3ce8d8508813aa5be18e994c63445a19/regex-2026.12.10-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "regex-2026.12.10.tar.gz",
+   "hashes": {
+    "sha256": "85c33bab61df950b78b0084d72bd1ef636da68aaab453bd7a9852d3cbdb98c0f"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 428808,
+   "upload-time": "2026-12-10T19:45:10.053598Z",
+   "url": "https://files.pythonhosted.org/packages/d0/26/2cd27250d7c1734919a02a3a4db7212e4ea3615ccf24109d9f5bc4258692/regex-2026.12.10.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "filename": "regex-2026.12.19-cp311-cp311-macosx_10_9_universal2.whl",
+   "hashes": {
+    "sha256": "9c40ca28ae358b042377e19fcf95c745c38a93314c93d8bedce7cbd9b852ee93"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 503899,
+   "upload-time": "2026-12-19T01:26:43.428095Z",
+   "url": "https://files.pythonhosted.org/packages/29/1c/9e49aab1f91e02607c59c1a7ea7cadbd86fba78d2568da2193a6f849c6b0/regex-2026.12.19-cp311-cp311-macosx_10_9_universal2.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "filename": "regex-2026.12.19-cp311-cp311-macosx_10_9_x86_64.whl",
+   "hashes": {
+    "sha256": "85de43366116e14b185e6ca26652b218d30bac65d14584b71d3613c640f7f846"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 302183,
+   "upload-time": "2026-12-19T01:26:46.769329Z",
+   "url": "https://files.pythonhosted.org/packages/a9/d7/fcd9b9b5e70f3c796f053893cf6da7ecb256121f89a0151127dfae6439b2/regex-2026.12.19-cp311-cp311-macosx_10_9_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "filename": "regex-2026.12.19-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "0a1e11c5934adc7b08bc5c7f7fe18066e9d8a18df1a233ac8b2a1a327556d7f7"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 820942,
+   "upload-time": "2026-12-19T01:26:53.091420Z",
+   "url": "https://files.pythonhosted.org/packages/2c/83/9512268c75fea899d2115b9f21075de47f53a92053ed9b944b96004df55f/regex-2026.12.19-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "filename": "regex-2026.12.19-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+   "hashes": {
+    "sha256": "11842a5182d48cf763a57ec9f0a2197576c23ca461405f06581142f1869e6c9a"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 827533,
+   "upload-time": "2026-12-19T01:26:55.169223Z",
+   "url": "https://files.pythonhosted.org/packages/c2/d2/49cda59f90424b9a24bf9fd809a638581818f4380ef016d1bf09c7ed3ee4/regex-2026.12.19-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "filename": "regex-2026.12.19-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "9b2c14356473e044153e9ace989b9c10f64e0dce26bd6b919f2e799727e51ba7"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 829393,
+   "upload-time": "2026-12-19T01:27:15.003188Z",
+   "url": "https://files.pythonhosted.org/packages/a9/46/ebf3ddced122a9b687e50e95840e124b164b6481de0c65ca197ae4dc8e69/regex-2026.12.19-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "filename": "regex-2026.12.19-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "a3d9ec5df552d452adc9a1357e0c6f622b9089a4eb5ae6ed1bad3053c985e6fd"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 829306,
+   "upload-time": "2026-12-19T01:27:36.840272Z",
+   "url": "https://files.pythonhosted.org/packages/22/ef/1e98aaf324fb6b8aca3b0db622908330a2b739df0ad5d074f69f01938e3d/regex-2026.12.19-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "filename": "regex-2026.12.19-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "a7a0ece8d79beeadf571e1e00c8582517a0c2f32dc54af62d07376c440976945"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 828980,
+   "upload-time": "2026-12-19T01:27:58.514584Z",
+   "url": "https://files.pythonhosted.org/packages/8f/e6/b0bfeca72f72033cba5b6a9801bdbe0909187314807ce25cd70e3ed10ed4/regex-2026.12.19-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "filename": "regex-2026.12.19-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "dc2e8e5f8c6c34b75173cf4cfca2838307f266214238b6671d0d4ca010c7f826"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 842102,
+   "upload-time": "2026-12-19T01:28:17.829143Z",
+   "url": "https://files.pythonhosted.org/packages/d0/c4/80960fe86a9eeb212fece5abc6e3172c2bf63c3a5a0ea92632a1d00018d3/regex-2026.12.19-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "filename": "regex-2026.12.19-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "4ba1cded996d0cce1871d173f6a8a64f12cd10acaf56d31470a1ad006b507bd6"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 831230,
+   "upload-time": "2026-12-19T01:28:36.939717Z",
+   "url": "https://files.pythonhosted.org/packages/f1/98/b66b07893469190478410b6b6fefd9eb56703d32c27fd4c2d0f6de55e789/regex-2026.12.19-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "31ef5e76d48942732108afc170a991fa5b2f445c73a085a520213429de05ec30"
+   },
+   "filename": "regex-2026.12.19-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "d43c2cef73d5e1e0a2cc6c57dc9987b09101a30d69d7633b5ff5fdf4973ef711"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 841626,
+   "upload-time": "2026-12-19T01:28:54.450350Z",
+   "url": "https://files.pythonhosted.org/packages/3e/56/1454b83b0740aeef3e82b06d1db2730e78eecfa046ac5bbcb66c2a819e16/regex-2026.12.19-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "regex-2026.12.19.tar.gz",
+   "hashes": {
+    "sha256": "a37cc60c211acc3964e62acea22188636f90c6d4a017e0b1adf171219f7ae724"
+   },
+   "provenance": null,
+   "requires-python": ">=3.11",
+   "size": 429681,
+   "upload-time": "2026-12-19T01:29:07.885848Z",
+   "url": "https://files.pythonhosted.org/packages/d9/ba/c90ca0c8ab62bd547a9d200c2402c19147c2247f5deb4e21701474398be0/regex-2026.12.19.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 45356487,
+  "api-version": "1.4"
+ },
+ "name": "regex",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "2013-02-16",
+  "2013-02-23",
+  "2013-03-11",
+  "2013-05-21",
+  "2013-06-05",
+  "2013-06-26",
+  "2013-08-04",
+  "2013-10-04",
+  "2013-10-12",
+  "2013-10-21",
+  "2013-10-22",
+  "2013-10-23",
+  "2013-10-24",
+  "2013-10-25",
+  "2013-10-26",
+  "2013-11-29",
+  "2013-12-31",
+  "0.1.20100217",
+  "0.1.20100226",
+  "0.1.20100305",
+  "0.1.20100323",
+  "0.1.20100331",
+  "0.1.20100706",
+  "0.1.20100706.1",
+  "0.1.20100709",
+  "0.1.20100709.1",
+  "0.1.20100719",
+  "0.1.20100725",
+  "0.1.20100814",
+  "0.1.20100816",
+  "0.1.20100824",
+  "0.1.20100912",
+  "0.1.20100913",
+  "0.1.20100918",
+  "0.1.20101009",
+  "0.1.20101029",
+  "0.1.20101030b",
+  "0.1.20101030",
+  "0.1.20101101",
+  "0.1.20101102a",
+  "0.1.20101102",
+  "0.1.20101106",
+  "0.1.20101113",
+  "0.1.20101120",
+  "0.1.20101121",
+  "0.1.20101123",
+  "0.1.20101130",
+  "0.1.20101207",
+  "0.1.20101210",
+  "0.1.20101224",
+  "0.1.20101228a",
+  "0.1.20101228",
+  "0.1.20101229",
+  "0.1.20101230",
+  "0.1.20101231",
+  "0.1.20110104",
+  "0.1.20110106",
+  "0.1.20110124",
+  "0.1.20110313",
+  "0.1.20110314",
+  "0.1.20110315",
+  "0.1.20110429",
+  "0.1.20110502",
+  "0.1.20110504",
+  "0.1.20110510",
+  "0.1.20110514",
+  "0.1.20110524",
+  "0.1.20110608a",
+  "0.1.20110608",
+  "0.1.20110609",
+  "0.1.20110610",
+  "0.1.20110616",
+  "0.1.20110623a",
+  "0.1.20110623",
+  "0.1.20110627",
+  "0.1.20110702",
+  "0.1.20110717",
+  "0.1.20110917a",
+  "0.1.20110917",
+  "0.1.20110922a",
+  "0.1.20110922",
+  "0.1.20110927",
+  "0.1.20110929",
+  "0.1.20111004",
+  "0.1.20111005",
+  "0.1.20111006",
+  "0.1.20111014",
+  "0.1.20111103",
+  "0.1.20111223",
+  "0.1.20120103",
+  "0.1.20120105",
+  "0.1.20120112",
+  "0.1.20120114",
+  "0.1.20120115",
+  "0.1.20120119",
+  "0.1.20120122",
+  "0.1.20120123",
+  "0.1.20120126",
+  "0.1.20120128",
+  "0.1.20120129",
+  "0.1.20120208",
+  "0.1.20120209",
+  "0.1.20120301",
+  "0.1.20120303",
+  "0.1.20120316",
+  "0.1.20120317",
+  "0.1.20120323",
+  "0.1.20120416",
+  "0.1.20120502",
+  "0.1.20120503",
+  "0.1.20120504",
+  "0.1.20120506",
+  "0.1.20120611",
+  "0.1.20120613",
+  "0.1.20120705",
+  "0.1.20120708",
+  "0.1.20120709",
+  "0.1.20120710",
+  "0.1.20120803",
+  "0.1.20120825",
+  "0.1.20120904",
+  "0.1.20121008",
+  "0.1.20121017",
+  "0.1.20121031",
+  "0.1.20121105",
+  "0.1.20121113",
+  "0.1.20121120",
+  "0.1.20121216",
+  "0.1.20130120",
+  "0.1.20130124",
+  "0.1.20130125",
+  "2014.01.10",
+  "2014.01.20",
+  "2014.01.30",
+  "2014.02.16",
+  "2014.02.19",
+  "2014.04.10",
+  "2014.05.17",
+  "2014.05.23",
+  "2014.06.28",
+  "2014.08.15",
+  "2014.08.28",
+  "2014.09.18",
+  "2014.09.22",
+  "2014.10.01",
+  "2014.10.02",
+  "2014.10.07",
+  "2014.10.09",
+  "2014.10.23",
+  "2014.10.24",
+  "2014.11.03",
+  "2014.11.13",
+  "2014.11.14",
+  "2014.12.15",
+  "2014.12.24",
+  "2015.03.18",
+  "2015.05.07",
+  "2015.05.10",
+  "2015.05.28",
+  "2015.06.02",
+  "2015.06.04",
+  "2015.06.09",
+  "2015.06.10",
+  "2015.06.14",
+  "2015.06.15",
+  "2015.06.19",
+  "2015.06.21",
+  "2015.06.24",
+  "2015.07.12",
+  "2015.07.19",
+  "2015.09.14",
+  "2015.09.15",
+  "2015.09.23",
+  "2015.09.28",
+  "2015.10.01",
+  "2015.10.05",
+  "2015.10.22",
+  "2015.10.29",
+  "2015.11.05",
+  "2015.11.07",
+  "2015.11.08",
+  "2015.11.09",
+  "2015.11.12",
+  "2015.11.14",
+  "2015.11.22",
+  "2016.01.10",
+  "2016.02.23",
+  "2016.02.24",
+  "2016.02.25",
+  "2016.03.02",
+  "2016.03.24",
+  "2016.03.26",
+  "2016.03.31",
+  "2016.04.01",
+  "2016.04.02",
+  "2016.04.03",
+  "2016.04.08",
+  "2016.04.15",
+  "2016.04.25",
+  "2016.05.13",
+  "2016.05.14",
+  "2016.05.15",
+  "2016.05.23",
+  "2016.06.02",
+  "2016.06.05",
+  "2016.06.14",
+  "2016.06.19",
+  "2016.06.24",
+  "2016.07.14",
+  "2016.07.21",
+  "2016.08.27",
+  "2016.09.22",
+  "2016.10.22",
+  "2016.11.18",
+  "2016.11.21",
+  "2016.12.27",
+  "2017.01.12",
+  "2017.01.14",
+  "2017.01.17",
+  "2017.02.08",
+  "2017.04.05",
+  "2017.04.23",
+  "2017.04.29",
+  "2017.05.26",
+  "2017.06.07",
+  "2017.06.20",
+  "2017.06.23",
+  "2017.07.11",
+  "2017.07.26",
+  "2017.07.28",
+  "2017.09.23",
+  "2017.11.08",
+  "2017.11.09",
+  "2017.12.05",
+  "2017.12.09",
+  "2017.12.12",
+  "2018.01.10",
+  "2018.02.03",
+  "2018.02.08",
+  "2018.02.21",
+  "2018.06.06",
+  "2018.06.09",
+  "2018.06.20",
+  "2018.06.21",
+  "2018.07.11",
+  "2018.08.17",
+  "2018.08.29",
+  "2018.11.02",
+  "2018.11.03",
+  "2018.11.06",
+  "2018.11.07",
+  "2018.11.22",
+  "2019.01.23",
+  "2019.01.24",
+  "2019.02.03",
+  "2019.02.05",
+  "2019.02.06",
+  "2019.02.07",
+  "2019.02.18",
+  "2019.02.19",
+  "2019.02.20",
+  "2019.02.21",
+  "2019.03.08",
+  "2019.03.09",
+  "2019.03.12",
+  "2019.04.09",
+  "2019.04.10",
+  "2019.04.12",
+  "2019.04.14",
+  "2019.05.25",
+  "2019.06.02",
+  "2019.06.05",
+  "2019.06.08",
+  "2019.08.19",
+  "2019.11.1",
+  "2019.12.9",
+  "2019.12.17",
+  "2019.12.18",
+  "2019.12.19",
+  "2019.12.20",
+  "2020.1.7",
+  "2020.1.8",
+  "2020.2.18",
+  "2020.2.20",
+  "2020.4.4",
+  "2020.5.7",
+  "2020.5.13",
+  "2020.5.14",
+  "2020.6.7",
+  "2020.6.8",
+  "2020.7.14",
+  "2020.9.27",
+  "2020.10.11",
+  "2020.10.15",
+  "2020.10.22",
+  "2020.10.23",
+  "2020.10.28",
+  "2020.11.11",
+  "2020.11.13",
+  "2021.3.17",
+  "2021.4.4",
+  "2021.7.1",
+  "2021.7.5",
+  "2021.7.6",
+  "2021.8.3",
+  "2021.8.21",
+  "2021.8.27",
+  "2021.8.28",
+  "2021.9.24",
+  "2021.9.30",
+  "2021.10.8",
+  "2021.10.21",
+  "2021.10.23",
+  "2021.11.1",
+  "2021.11.2",
+  "2021.11.9",
+  "2021.11.10",
+  "2022.1.18",
+  "2022.3.2",
+  "2022.3.15",
+  "2022.4.24",
+  "2022.6.2",
+  "2022.7.9",
+  "2022.7.24",
+  "2022.7.25",
+  "2022.8.17",
+  "2022.9.11",
+  "2022.9.13",
+  "2022.10.31",
+  "2023.3.22",
+  "2023.3.23",
+  "2023.5.2",
+  "2023.5.4",
+  "2023.5.5",
+  "2023.6.3",
+  "2023.8.8",
+  "2023.10.3",
+  "2023.12.25",
+  "2024.4.16",
+  "2024.4.28",
+  "2024.5.10",
+  "2024.5.15",
+  "2024.7.24",
+  "2024.9.11",
+  "2024.11.6",
+  "2025.7.29",
+  "2025.7.31",
+  "2025.7.33",
+  "2025.7.34",
+  "2025.8.29",
+  "2025.9.1",
+  "2025.9.18",
+  "2025.10.22",
+  "2025.10.23",
+  "2025.11.3",
+  "2026.1.14",
+  "2026.1.15",
+  "2026.2.19",
+  "2026.2.28",
+  "2026.3.32",
+  "2026.4.4",
+  "2026.5.9",
+  "2026.6.28",
+  "2026.7.10",
+  "2026.7.19",
+  "2026.8.31",
+  "2026.9.3",
+  "2026.9.10",
+  "2026.9.29",
+  "2026.11.7",
+  "2026.11.8",
+  "2026.11.9",
+  "2026.11.15",
+  "2026.11.18",
+  "2026.11.19",
+  "2026.11.23",
+  "2026.11.24",
+  "2026.11.25",
+  "2026.11.30",
+  "2026.12.2",
+  "2026.12.6",
+  "2026.12.8",
+  "2026.12.10",
+  "2026.12.19"
+ ]
+}

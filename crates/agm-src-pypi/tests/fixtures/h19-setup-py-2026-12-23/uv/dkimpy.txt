@@ -1,0 +1,3 @@
+DEBUG Installing build requirement: setuptools==84.2.1
+ + dkimpy==1.1.8
+ + dnspython==2.9.2

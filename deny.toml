@@ -28,6 +28,9 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "Unicode-3.0",
+    # Unicode-3.0's predecessor, of ruff_unicode_names2's character names
+    # under Ruff's parser (decision 63).
+    "Unicode-DFS-2016",
     "CC0-1.0",
     "Zlib",
     "MPL-2.0",

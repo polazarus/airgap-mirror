@@ -1,0 +1,66 @@
+{
+ "files": [
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "pytest-dependency-0.5.1.tar.gz",
+   "hashes": {
+    "sha256": "c2a892906192663f85030a6ab91304e508e546cddfe557d692d61ec57a1d946b"
+   },
+   "provenance": null,
+   "requires-python": null,
+   "size": 27764,
+   "upload-time": "2020-02-14T21:07:09.217021Z",
+   "url": "https://files.pythonhosted.org/packages/69/6d/cfd6d654877f75e0368e4040f1cf0350dd9f427b578bf7b685af629f8167/pytest-dependency-0.5.1.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "pytest-dependency-0.6.0.tar.gz",
+   "hashes": {
+    "sha256": "934b0e6a39d95995062c193f7eaeed8a8ffa06ff1bcef4b62b0dc74a708bacc1"
+   },
+   "provenance": null,
+   "requires-python": ">=3.4",
+   "size": 19499,
+   "upload-time": "2023-12-31T20:38:54.991522Z",
+   "url": "https://files.pythonhosted.org/packages/7e/3b/317cc04e77d707d338540ca67b619df8f247f3f4c9f40e67bf5ea503ad94/pytest-dependency-0.6.0.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "pytest_dependency-0.6.1.tar.gz",
+   "hashes": {
+    "sha256": "246c24d2a5fc743a942cec4408853640e56a05ba58d46e5b213a1d4b738a2464"
+   },
+   "provenance": "https://pypi.org/integrity/pytest-dependency/0.6.1/pytest_dependency-0.6.1.tar.gz/provenance",
+   "requires-python": ">=3.4",
+   "size": 20837,
+   "upload-time": "2026-02-15T18:08:43.927349Z",
+   "url": "https://files.pythonhosted.org/packages/c2/ea/84509533e0f6477960b8a9179d240d93c909c6543e4dd8209932026d7815/pytest_dependency-0.6.1.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 34339174,
+  "api-version": "1.4"
+ },
+ "name": "pytest-dependency",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "0.1",
+  "0.2",
+  "0.3",
+  "0.3.1",
+  "0.3.2",
+  "0.4.0",
+  "0.5.0",
+  "0.5.1",
+  "0.6.0",
+  "0.6.1"
+ ]
+}

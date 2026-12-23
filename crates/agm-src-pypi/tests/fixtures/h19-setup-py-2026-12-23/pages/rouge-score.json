@@ -1,0 +1,65 @@
+{
+ "files": [
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "rouge_score-0.1.tar.gz",
+   "hashes": {
+    "sha256": "6233e730f2d2699e38c7c68fbb2026b51f420cc2b4a6a22f0b57c2925a142bb3"
+   },
+   "provenance": null,
+   "requires-python": ">=2.7",
+   "size": 17387,
+   "upload-time": "2022-07-22T20:39:20.582005Z",
+   "url": "https://files.pythonhosted.org/packages/55/10/4e17ed208649ae8be043d68fe3501cf912378b1dfc9c050efc55c84973fc/rouge_score-0.1.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "rouge_score-0.1.1.tar.gz",
+   "hashes": {
+    "sha256": "cd48c1493be0b7f7cc20f504b83cfd5f0d9663deb73b1b53629c4a5cf8b47d1a"
+   },
+   "provenance": null,
+   "requires-python": ">=2.7",
+   "size": 17382,
+   "upload-time": "2022-07-22T21:19:06.262748Z",
+   "url": "https://files.pythonhosted.org/packages/43/02/4379798b75305bd831837a921eaa1e3f445500090095d6e3eb1f4eec32cb/rouge_score-0.1.1.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "rouge_score-0.1.2.tar.gz",
+   "hashes": {
+    "sha256": "c7d4da2683e68c9abf0135ef915d63a46643666f848e558a1b9f7ead17ff0f04"
+   },
+   "provenance": null,
+   "requires-python": ">=3.7",
+   "size": 17400,
+   "upload-time": "2022-07-22T22:46:22.909600Z",
+   "url": "https://files.pythonhosted.org/packages/e2/c5/9136736c37022a6ad27fea38f3111eb8f02fe75d067f9a985cc358653102/rouge_score-0.1.2.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 14520552,
+  "api-version": "1.4"
+ },
+ "name": "rouge-score",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "0.0.1",
+  "0.0.2",
+  "0.0.3",
+  "0.0.4",
+  "0.0.7",
+  "0.0.8",
+  "0.1",
+  "0.1.1",
+  "0.1.2"
+ ]
+}

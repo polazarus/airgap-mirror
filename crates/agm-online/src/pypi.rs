@@ -36,7 +36,7 @@ use agm_src_http::{FetchIndex, IndexEntry};
 use agm_src_pypi::{
     Closed, Closure, CoreMetadata, NeededMetadata, NeededSdist, Outcome, PopularRoot, Requirement,
     SdistRead, Yanked, fitting_files, parse_core_metadata, parse_top_list, plan_popular,
-    read_sdist, root_requirements, sdist_files,
+    read_sdist_passes, root_requirements, sdist_files,
 };
 use agm_src_pypi::{
     Inputs, MetadataFile, SimpleFile, SimplePage, Target, Wanted, WantedFiles, file_version, fits,
@@ -995,27 +995,25 @@ impl<'a> Run<'a> {
         let mut reads = Vec::with_capacity(found.len());
         for (url, sha256, size) in found {
             let filename = names.get(&url).cloned().unwrap_or_default();
-            let read = match self.read_sdist_blob(&url, &filename, sha256, size)? {
-                Ok(files) => read_sdist(&files),
-                Err(error) => SdistRead {
-                    notes: vec![format!("{filename} is not read: {error}")],
-                    ..SdistRead::default()
-                },
-            };
+            // Each pass streams the stored body again, its hash checked.
+            let read = read_sdist_passes(&filename, |wanted| {
+                self.read_sdist_blob(&url, &filename, sha256, size, wanted)
+            })?;
             reads.push((url, read));
         }
         Ok(reads)
     }
 
-    /// Stream a stored sdist into its files, checking its hash and size
-    /// as it is read: the outer error is the store's, the inner one the
-    /// archive's.
+    /// Stream a stored sdist into its files, those `wanted` kept, checking
+    /// its hash and size as it is read: the outer error is the store's, the
+    /// inner one the archive's.
     fn read_sdist_blob(
         &self,
         url: &str,
         filename: &str,
         sha256: Hash,
         size: u64,
+        wanted: &BTreeSet<String>,
     ) -> Result<Result<agm_src_pypi::SdistFiles, agm_src_pypi::Error>, Error> {
         struct Hashing<R> {
             inner: R,
@@ -1040,7 +1038,7 @@ impl<'a> Run<'a> {
             inner: blob.take(size.saturating_add(1)),
             hasher: Hash::hasher(),
         };
-        let files = sdist_files(filename, &mut reader);
+        let files = sdist_files(filename, &mut reader, wanted);
         std::io::copy(&mut reader, &mut std::io::sink())
             .map_err(|error| Error::io(format!("reading {url}"), error))?;
         if reader.hasher.finish() != (sha256, size) {

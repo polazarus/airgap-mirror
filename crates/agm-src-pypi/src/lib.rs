@@ -40,6 +40,7 @@ mod metadata;
 mod name;
 mod plan;
 mod popular;
+mod pyread;
 mod release;
 mod requirement;
 mod sdist;
@@ -66,7 +67,8 @@ pub use popular::{
 pub use release::{ReleaseFile, ReleasePage, parse_release_json};
 pub use requirement::{Requirement, VersionOrUrl};
 pub use sdist::{
-    DEFAULT_BUILD_REQUIRES, SdistFiles, SdistRead, is_readable_sdist, read_sdist, sdist_files,
+    DEFAULT_BUILD_REQUIRES, MAX_PASSES, SdistFiles, SdistRead, is_readable_sdist, read_sdist,
+    read_sdist_passes, sdist_files,
 };
 pub use simple::{
     MetadataFile, ProjectStatus, RootPage, RootProject, SimpleFile, SimplePage, Yanked,

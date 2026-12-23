@@ -1,0 +1,180 @@
+{
+ "files": [
+  {
+   "core-metadata": {
+    "sha256": "e0528f51b30427fae94723662ba622f8d8db2a4d8d3f1365698d67a52450a845"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e0528f51b30427fae94723662ba622f8d8db2a4d8d3f1365698d67a52450a845"
+   },
+   "filename": "pygments-2.20.0-py3-none-any.whl",
+   "hashes": {
+    "sha256": "81a9e26dd42fd28a23a2d169d86d7ac03b46e2f8b59ed4698fb4785f946d0176"
+   },
+   "provenance": null,
+   "requires-python": ">=3.9",
+   "size": 1231151,
+   "upload-time": "2026-03-29T13:29:30.038266Z",
+   "url": "https://files.pythonhosted.org/packages/f4/7e/a72dd26f3b0f4f2bf1dd8923c85f7ceb43172af56d63c7383eb62b332364/pygments-2.20.0-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "pygments-2.20.0.tar.gz",
+   "hashes": {
+    "sha256": "6757cd03768053ff99f3039c1a36d6c0aa0b263438fcab17520b30a303a82b5f"
+   },
+   "provenance": null,
+   "requires-python": ">=3.9",
+   "size": 4955991,
+   "upload-time": "2026-03-29T13:29:33.898791Z",
+   "url": "https://files.pythonhosted.org/packages/c3/b2/bc9c9196916376152d655522fdcebac55e66de6603a76a02bca1b6414f6c/pygments-2.20.0.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "1dde075570136774c706bf0009183a793fe0ee262e4a5590cc6eff8453eedd43"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "1dde075570136774c706bf0009183a793fe0ee262e4a5590cc6eff8453eedd43"
+   },
+   "filename": "pygments-2.21.0-py3-none-any.whl",
+   "hashes": {
+    "sha256": "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9"
+   },
+   "provenance": null,
+   "requires-python": ">=3.9",
+   "size": 1250147,
+   "upload-time": "2026-08-17T08:02:44.912148Z",
+   "url": "https://files.pythonhosted.org/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/pygments-2.21.0-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "pygments-2.21.0.tar.gz",
+   "hashes": {
+    "sha256": "610ca751c9bc2492b38eb9a38a7fbc93edbbb2d7182edaf34e66ae493dee5c8c"
+   },
+   "provenance": null,
+   "requires-python": ">=3.9",
+   "size": 5005329,
+   "upload-time": "2026-08-17T08:02:48.824391Z",
+   "url": "https://files.pythonhosted.org/packages/49/2e/ced460408999b33da6b31b0021b0f37d329e202d4169aeb164493778f25b/pygments-2.21.0.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "8246351f9f81c8f9e122e8e253d87f5710533b442d3f24e22d06ab2aacc230f7"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "8246351f9f81c8f9e122e8e253d87f5710533b442d3f24e22d06ab2aacc230f7"
+   },
+   "filename": "pygments-2.21.1-py3-none-any.whl",
+   "hashes": {
+    "sha256": "25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6"
+   },
+   "provenance": null,
+   "requires-python": ">=3.9",
+   "size": 1256096,
+   "upload-time": "2026-12-22T15:21:59.604166Z",
+   "url": "https://files.pythonhosted.org/packages/1e/69/7571ad1e4f4bc84a53d917d18e4cf0b75c2c71b2ee5baeb44637a91c47f6/pygments-2.21.1-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "pygments-2.21.1.tar.gz",
+   "hashes": {
+    "sha256": "53c6f74de0141a082ac434e208b3f467b4698804b75b40e5e1570f331b04243d"
+   },
+   "provenance": null,
+   "requires-python": ">=3.9",
+   "size": 5025033,
+   "upload-time": "2026-12-22T15:22:01.358311Z",
+   "url": "https://files.pythonhosted.org/packages/79/ed/5d12f19e8ad5e6a2ba0e1e10cdb1de6ee77a266065dc893645412aeb82bc/pygments-2.21.1.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 45536075,
+  "api-version": "1.4"
+ },
+ "name": "pygments",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "0.5",
+  "0.5.1",
+  "0.6",
+  "0.7",
+  "0.7.1",
+  "0.8",
+  "0.8.1",
+  "0.9",
+  "0.10",
+  "0.11",
+  "0.11.1",
+  "1.0",
+  "1.1",
+  "1.1.1",
+  "1.2",
+  "1.2.1",
+  "1.2.2",
+  "1.3",
+  "1.3.1",
+  "1.4",
+  "1.5",
+  "1.6rc1",
+  "1.6",
+  "2.0rc1",
+  "2.0",
+  "2.0.1",
+  "2.0.2",
+  "2.1",
+  "2.1.1",
+  "2.1.2",
+  "2.1.3",
+  "2.2.0",
+  "2.3.0",
+  "2.3.1",
+  "2.4.0",
+  "2.4.1",
+  "2.4.2",
+  "2.5.1",
+  "2.5.2",
+  "2.6.0",
+  "2.6.1",
+  "2.7.0",
+  "2.7.1",
+  "2.7.2",
+  "2.7.3",
+  "2.7.4",
+  "2.8.0",
+  "2.8.1",
+  "2.9.0",
+  "2.10.0",
+  "2.11.0",
+  "2.11.1",
+  "2.11.2",
+  "2.12.0",
+  "2.13.0",
+  "2.14.0",
+  "2.15.0",
+  "2.15.1",
+  "2.16.0",
+  "2.16.1",
+  "2.17.0",
+  "2.17.1",
+  "2.17.2",
+  "2.18.0",
+  "2.19.0",
+  "2.19.1",
+  "2.19.2",
+  "2.20.0",
+  "2.21.0",
+  "2.21.1"
+ ]
+}

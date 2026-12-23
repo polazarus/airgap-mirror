@@ -1,6 +1,9 @@
-"""Fetch what tests/sdists.rs reports missing, into the fixture."""
+"""Fetch what tests/sdists.rs reports missing, into the fixture; with a
+second argument, sdists are saved whole there, for the test to keep what
+agm keeps of them (AGM_SDIST_ARCHIVES)."""
 import io, json, os, sys, tarfile, urllib.request, hashlib
 here = sys.argv[1]
+archives = sys.argv[2] if len(sys.argv) > 2 else None
 def get(url):
     with urllib.request.urlopen(url, timeout=60) as r:
         return r.read()
@@ -22,6 +25,11 @@ for line in sys.stdin:
     elif kind == 'sdist':
         url, name = parts[1], parts[2]
         body = get(url)
+        if archives:
+            os.makedirs(archives, exist_ok=True)
+            open(os.path.join(archives, name), 'wb').write(body)
+            print('recorded', kind, parts[1], file=sys.stderr)
+            continue
         t = tarfile.open(fileobj=io.BytesIO(body))
         root = name[:-7] if name.endswith('.tar.gz') else name.rsplit('.', 1)[0]
         tops = {m.name.split('/')[0] for m in t.getmembers()}

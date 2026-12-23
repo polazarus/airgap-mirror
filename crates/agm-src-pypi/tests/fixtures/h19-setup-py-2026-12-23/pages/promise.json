@@ -1,0 +1,118 @@
+{
+ "files": [
+  {
+   "core-metadata": {
+    "sha256": "0c6d81bf35186ce1b8c8922fcfffe88e4e0012becb35a73a0cd66719666d924f"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "0c6d81bf35186ce1b8c8922fcfffe88e4e0012becb35a73a0cd66719666d924f"
+   },
+   "filename": "promise-2.2-py2-none-any.whl",
+   "hashes": {
+    "sha256": "97d9394113f175df5d792546cd7fa80f479e2de49521e62117412b58343f0a80"
+   },
+   "provenance": null,
+   "requires-python": null,
+   "size": 24333,
+   "upload-time": "2018-10-04T22:00:15.897201Z",
+   "url": "https://files.pythonhosted.org/packages/6e/ee/17e240c29e9aef2d0abf36c98453692659529cd9e7f0ae05c4caa30a12bb/promise-2.2-py2-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "promise-2.2.tar.gz",
+   "hashes": {
+    "sha256": "ac2b643c4cbb8e74a04fb2620fffb1a031aa612da5bac2b35cebcd664dd1e60b"
+   },
+   "provenance": null,
+   "requires-python": null,
+   "size": 19480,
+   "upload-time": "2018-10-04T22:00:26.091753Z",
+   "url": "https://files.pythonhosted.org/packages/8c/7d/a083ea69feec75b2fedba0da89d3e1841420a55c9b59de483c47ea189884/promise-2.2.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "f46f90dbab71b605d6df944df3c7c30055a4e227a60a9d178c78472d1ad890a7"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "f46f90dbab71b605d6df944df3c7c30055a4e227a60a9d178c78472d1ad890a7"
+   },
+   "filename": "promise-2.2.1-py2-none-any.whl",
+   "hashes": {
+    "sha256": "2ebbfc10b7abf6354403ed785fe4f04b9dfd421eb1a474ac8d187022228332af"
+   },
+   "provenance": null,
+   "requires-python": null,
+   "size": 24360,
+   "upload-time": "2018-10-04T22:04:18.080767Z",
+   "url": "https://files.pythonhosted.org/packages/d6/97/5fc9f9a723018bc5c55b92d7575d8a35617ca8cae070081f1d7f7fc9c935/promise-2.2.1-py2-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "promise-2.2.1.tar.gz",
+   "hashes": {
+    "sha256": "348f5f6c3edd4fd47c9cd65aed03ac1b31136d375aa63871a57d3e444c85655c"
+   },
+   "provenance": null,
+   "requires-python": null,
+   "size": 19475,
+   "upload-time": "2018-10-04T22:04:26.304987Z",
+   "url": "https://files.pythonhosted.org/packages/5a/81/221d09d90176fd90aed4b530e31b8fedf207385767c06d1d46c550c5e418/promise-2.2.1.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "promise-2.3.tar.gz",
+   "hashes": {
+    "sha256": "dfd18337c523ba4b6a58801c164c1904a9d4d1b1747c7d5dbf45b693a49d93d0"
+   },
+   "provenance": null,
+   "requires-python": null,
+   "size": 19534,
+   "upload-time": "2019-12-18T07:31:43.070499Z",
+   "url": "https://files.pythonhosted.org/packages/cf/9c/fb5d48abfe5d791cd496e4242ebcf87a4bb2e0c3dcd6e0ae68c11426a528/promise-2.3.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 14388548,
+  "api-version": "1.4"
+ },
+ "name": "promise",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "0.1.0",
+  "0.2.0",
+  "0.2.1",
+  "0.2.2",
+  "0.4",
+  "0.4.1",
+  "0.4.2",
+  "0.4.3",
+  "1.0.0",
+  "1.0.1",
+  "2.0.dev20170313081902",
+  "2.0.dev20170313082331",
+  "2.0.dev20170314074715",
+  "2.0.dev20170317055346",
+  "2.0b1",
+  "2.0rc1",
+  "2.0rc2",
+  "2.0",
+  "2.0.1",
+  "2.0.2",
+  "2.1.dev20170724043809",
+  "2.1",
+  "2.2rc1",
+  "2.2",
+  "2.2.1",
+  "2.3"
+ ]
+}

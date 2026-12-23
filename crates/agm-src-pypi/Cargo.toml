@@ -22,5 +22,10 @@ toml = "0.9"
 # the tree for the db-dump and archives.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
+# `setup.py` and in-tree backends read, never run (H19, decision 63):
+# Ruff's Python parser, pure Rust, the grammar uv's ecosystem reads.
+ruff_python_parser = "0.0.25"
+ruff_python_ast = "0.0.25"
+ruff_text_size = "0.0.25"
 # Upload times (AGENTS.md: every time through jiff).
 jiff = { version = "1", default-features = false, features = ["std"] }

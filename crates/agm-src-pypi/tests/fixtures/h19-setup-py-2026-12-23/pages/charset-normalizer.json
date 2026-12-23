@@ -1,0 +1,825 @@
+{
+ "files": [
+  {
+   "core-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "filename": "charset_normalizer-3.5.1-cp310-cp310-macosx_10_9_universal2.whl",
+   "hashes": {
+    "sha256": "d1ee1e296209fdce05b81b663250eefa02213a2da7b41bf26f7829b8ba3545aa"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.1/charset_normalizer-3.5.1-cp310-cp310-macosx_10_9_universal2.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 369072,
+   "upload-time": "2026-08-15T08:16:22.964547Z",
+   "url": "https://files.pythonhosted.org/packages/71/aa/554e2614f38fc34c58ff1d0911ae8535ad2516440d5482d76fe59f1088b0/charset_normalizer-3.5.1-cp310-cp310-macosx_10_9_universal2.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "filename": "charset_normalizer-3.5.1-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+   "hashes": {
+    "sha256": "e9fbdce1e47394b09bc9f26ab117dfc8d6491977a11d86f592bb42c779db2fda"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.1/charset_normalizer-3.5.1-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 251142,
+   "upload-time": "2026-08-15T08:16:24.810803Z",
+   "url": "https://files.pythonhosted.org/packages/03/6d/439231dfc3ccfa6f8c06477b7da2219cbd41a2de3d49084df8ec7b5100f2/charset_normalizer-3.5.1-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "filename": "charset_normalizer-3.5.1-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "96eefc178f8636b9c760c5829345307fd81cfae9ab1e80997dbddeb0f54ee9a3"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.1/charset_normalizer-3.5.1-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 261644,
+   "upload-time": "2026-08-15T08:16:30.722857Z",
+   "url": "https://files.pythonhosted.org/packages/32/cd/4f564b8f132de25db594efc706897069f016790cea63a5669c9df2675f64/charset_normalizer-3.5.1-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "filename": "charset_normalizer-3.5.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "c7b742bf31c88566b4bb6335a7f393bb322e580b6bb98df7bd0c25e6e3519ce8"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.1/charset_normalizer-3.5.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 262325,
+   "upload-time": "2026-08-15T08:16:54.085182Z",
+   "url": "https://files.pythonhosted.org/packages/0d/35/731ac04aa0a097fc1c97f0994c375bdb230c6c96619db794208fe664e9ce/charset_normalizer-3.5.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "filename": "charset_normalizer-3.5.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "b9af956078716df40d985fb0dfeb2c2120c5ca92ba4ff4b388acfd01cdc14d08"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.1/charset_normalizer-3.5.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 248801,
+   "upload-time": "2026-08-15T08:17:17.683623Z",
+   "url": "https://files.pythonhosted.org/packages/6f/89/bb5108dc6c3651dca963f2b0a3ba19bbcb370c94e1b6d3e0e844a58e6dca/charset_normalizer-3.5.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "filename": "charset_normalizer-3.5.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "62b55f6722735a6c472f88361cde6640608773d9443cebdbb51abf436a1fcdd3"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.1/charset_normalizer-3.5.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 250638,
+   "upload-time": "2026-08-15T08:17:46.496792Z",
+   "url": "https://files.pythonhosted.org/packages/fb/af/63240b0c0248c075c2535a1f1bd992821d8251b9f173abc13329661d09e4/charset_normalizer-3.5.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "filename": "charset_normalizer-3.5.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "15f024313246a4ed976c60f440bb8d257815513a681d212ff74fd46f7d715a90"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.1/charset_normalizer-3.5.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 251240,
+   "upload-time": "2026-08-15T08:18:18.127304Z",
+   "url": "https://files.pythonhosted.org/packages/e0/91/39c3af510b0aa32bbda03374259200f28430febfd1bf5e511fe765282ce5/charset_normalizer-3.5.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "filename": "charset_normalizer-3.5.1-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "58d4aa13a59c969dbfdf9e6a9560e242cbfd9e8a8f50c2747714df1a423adf65"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.1/charset_normalizer-3.5.1-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 249329,
+   "upload-time": "2026-08-15T08:18:43.914583Z",
+   "url": "https://files.pythonhosted.org/packages/1b/ee/e4e10a94d51cd1ee638aa7e00b65399e6b2a4e8376ab6d2eac9f95586671/charset_normalizer-3.5.1-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "filename": "charset_normalizer-3.5.1-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "5c84bec0ab5ae0c64bfe73a7d2adcb5ce73b467523fc27fd6a28ab2aa6cbe35a"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.1/charset_normalizer-3.5.1-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 252143,
+   "upload-time": "2026-08-15T08:19:08.816422Z",
+   "url": "https://files.pythonhosted.org/packages/af/3d/391b193eb9f3e84b02f9314088c386debdc0debee843535aaea2e2c6715d/charset_normalizer-3.5.1-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "filename": "charset_normalizer-3.5.1-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "cc5d36d96478aa9c60654bd932525bf32964c62a7281eafdf16d85003a8d6004"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.1/charset_normalizer-3.5.1-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 250243,
+   "upload-time": "2026-08-15T08:19:33.940744Z",
+   "url": "https://files.pythonhosted.org/packages/ff/c1/2adc2800903fb013210349313b710a5376856578d9e33e6b9a1d8b36714a/charset_normalizer-3.5.1-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "filename": "charset_normalizer-3.5.1-cp37-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "hashes": {
+    "sha256": "a6dac12ff6b846103483683f60c5f8fee205121adc58ffd87e90a90a3af69e99"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.1/charset_normalizer-3.5.1-cp37-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 253057,
+   "upload-time": "2026-08-15T08:19:52.654163Z",
+   "url": "https://files.pythonhosted.org/packages/9f/2f/fe3f187327aac18e2d54e9d2b08e15d27bf9b642d9e51c219f130fc34d1a/charset_normalizer-3.5.1-cp37-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "filename": "charset_normalizer-3.5.1-cp39-cp39-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "789b8982559ae28dad2356519f841655756cdcd96616410590ae0b17454ee64f"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.1/charset_normalizer-3.5.1-cp39-cp39-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 262670,
+   "upload-time": "2026-08-15T08:20:25.387628Z",
+   "url": "https://files.pythonhosted.org/packages/9f/cf/7568d8c1c9100b7c8bab9035215a6b36b32b39bb50cabaee9389c4606887/charset_normalizer-3.5.1-cp39-cp39-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "955c93827d59f1280f6d6a76b1e11bfb999cc65a55df83a6f9b28b7bc0e467f6"
+   },
+   "filename": "charset_normalizer-3.5.1-py3-none-any.whl",
+   "hashes": {
+    "sha256": "6df0ec430f9a831772c23ca5a224cba36517a58a84bb32c32bb59a9fa67c47f6"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.1/charset_normalizer-3.5.1-py3-none-any.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 68658,
+   "upload-time": "2026-08-15T08:20:43.306209Z",
+   "url": "https://files.pythonhosted.org/packages/cc/61/d01fc49b8dea277640b55a9e15960dbca9fdc8c9fde18e572d39c59f4019/charset_normalizer-3.5.1-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "charset_normalizer-3.5.1.tar.gz",
+   "hashes": {
+    "sha256": "6117b84ea48435e5356dc737f5121485c30920ba43375fa7b434fd753df0eac3"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.1/charset_normalizer-3.5.1.tar.gz/provenance",
+   "requires-python": ">=3.7",
+   "size": 171764,
+   "upload-time": "2026-08-15T08:20:44.807628Z",
+   "url": "https://files.pythonhosted.org/packages/e5/3f/143b048436775b0f76ac3eec145c019e8173ccc2885c8f20319b996d5e83/charset_normalizer-3.5.1.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "filename": "charset_normalizer-3.5.2-cp310-cp310-macosx_10_9_universal2.whl",
+   "hashes": {
+    "sha256": "195c26fb65950f8fce54e26349852b7bdd7c5f120aeefbcc440b8a20faaed4a3"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.2/charset_normalizer-3.5.2-cp310-cp310-macosx_10_9_universal2.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 373348,
+   "upload-time": "2026-09-30T04:34:42.843457Z",
+   "url": "https://files.pythonhosted.org/packages/98/77/46e87bcfc45d25ab4db7cfc9bb544bfa3ffd302289ed31ae93f5433eb899/charset_normalizer-3.5.2-cp310-cp310-macosx_10_9_universal2.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "filename": "charset_normalizer-3.5.2-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+   "hashes": {
+    "sha256": "9373ad13ef0d2c0fb761e04e55bfdee5a08b52cef2c882c8fbe9935b1517152e"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.2/charset_normalizer-3.5.2-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 260860,
+   "upload-time": "2026-09-30T04:34:44.817287Z",
+   "url": "https://files.pythonhosted.org/packages/52/fc/e518013affcc43c9f919c3ba41bffe9b4ee4aceb0a6462a6243efcca5f2d/charset_normalizer-3.5.2-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "filename": "charset_normalizer-3.5.2-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "8a893cc101149f80a653f82062ebc95b34525a2614382e1da5458fe7c6997249"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.2/charset_normalizer-3.5.2-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 271105,
+   "upload-time": "2026-09-30T04:34:50.957848Z",
+   "url": "https://files.pythonhosted.org/packages/c4/9f/9f52d2886d52645987d603425482c63c5045a3005db1354a7097e5ed1ae9/charset_normalizer-3.5.2-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "filename": "charset_normalizer-3.5.2-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "211d5a3eb6af8f513b8d4ca19a8c1b7accab1b5f0d3175f9826b03c1a920dc1f"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.2/charset_normalizer-3.5.2-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 269972,
+   "upload-time": "2026-09-30T04:35:14.606238Z",
+   "url": "https://files.pythonhosted.org/packages/e4/ed/cf505d3011ffceb12c2067a7a5d3cfe92b875d4d44bb0ff0d69375e2c184/charset_normalizer-3.5.2-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "filename": "charset_normalizer-3.5.2-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "3d31298449090ab8d47b7b1b2a555ff73cac7ed438a08b7ac160980c7ebed649"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.2/charset_normalizer-3.5.2-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 257601,
+   "upload-time": "2026-09-30T04:35:37.919109Z",
+   "url": "https://files.pythonhosted.org/packages/7f/c5/38806a25ab5e65fc178f39affeda20858efafede2fce1ffc2556cfc9fe73/charset_normalizer-3.5.2-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "filename": "charset_normalizer-3.5.2-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "7218e8f32b0956cfcd048fd42d9d5779809745ca1d86113ca56f66e7ae1549c4"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.2/charset_normalizer-3.5.2-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 254660,
+   "upload-time": "2026-09-30T04:36:09.248266Z",
+   "url": "https://files.pythonhosted.org/packages/4b/85/41d27f234b82e47c167a5f6c0f62501dc0c640585ff4aba79e08a390336a/charset_normalizer-3.5.2-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "filename": "charset_normalizer-3.5.2-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "34276fd796040bf0993ab33a369aa572e6979c7aab225a88893667ad8eac8f7a"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.2/charset_normalizer-3.5.2-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 255056,
+   "upload-time": "2026-09-30T04:36:42.020335Z",
+   "url": "https://files.pythonhosted.org/packages/18/24/bad3ac4271589df29cf5ce2f5ae490518a5739358052bd0d61209e6fea54/charset_normalizer-3.5.2-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "filename": "charset_normalizer-3.5.2-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "6bd128f206a7752ae1f2ab6c61bf8a24ba28913a10df8b14c2637b973ff97a80"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.2/charset_normalizer-3.5.2-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 259845,
+   "upload-time": "2026-09-30T04:37:09.554974Z",
+   "url": "https://files.pythonhosted.org/packages/09/e1/a3b06a10461b1b7628853c934c644e03bc28e42767116afb52f19a56519b/charset_normalizer-3.5.2-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "filename": "charset_normalizer-3.5.2-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "3df041de8887954562c9b261cba85ca0e9ded74048daf125f45edcfaa4832229"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.2/charset_normalizer-3.5.2-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 257336,
+   "upload-time": "2026-09-30T04:37:37.397915Z",
+   "url": "https://files.pythonhosted.org/packages/a0/a1/4fbf5d0f0f1b2a080474c1cf9a2f12c4c6531bb0e8ba591055e846d2b4e9/charset_normalizer-3.5.2-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "filename": "charset_normalizer-3.5.2-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "28b4f0d66fb834ff90f28209ac7bce77868c45d8c93e26f906709d9b7c2e1af9"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.2/charset_normalizer-3.5.2-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 260202,
+   "upload-time": "2026-09-30T04:38:06.549513Z",
+   "url": "https://files.pythonhosted.org/packages/93/ad/bd74a283940dc910c5b14f8e4f80a248082bc9c0fcbe1f54530cb6d9cc5e/charset_normalizer-3.5.2-cp315-cp315t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "filename": "charset_normalizer-3.5.2-cp37-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "hashes": {
+    "sha256": "1c50fe28bbc2ced33386f298650d91218076c05420e6cbd790b913adc41659e7"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.2/charset_normalizer-3.5.2-cp37-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 253276,
+   "upload-time": "2026-09-30T04:38:28.032254Z",
+   "url": "https://files.pythonhosted.org/packages/7e/84/371eac6b30bdbcbf2d632a1a01809103459216fcaae61b8b8d922c1bfb8a/charset_normalizer-3.5.2-cp37-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "filename": "charset_normalizer-3.5.2-cp39-cp39-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "hashes": {
+    "sha256": "55ea99acb17b9325618de155a0cd6a2e8f5d10be008113e1d433bbb58db543b2"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.2/charset_normalizer-3.5.2-cp39-cp39-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 271408,
+   "upload-time": "2026-09-30T04:39:02.054853Z",
+   "url": "https://files.pythonhosted.org/packages/96/dd/dddf3848de54804e5543750f390fce1f9bc3fa5404f58f87be262199bf6e/charset_normalizer-3.5.2-cp39-cp39-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "89ce6362bb7be88558f4be99a98f5d1b4da93d19cd0323e5ee0bac05cf883dfb"
+   },
+   "filename": "charset_normalizer-3.5.2-py3-none-any.whl",
+   "hashes": {
+    "sha256": "b6b751274acb69d77b3323d6b7dbaa3c7fdfc1eb829b7eb61d262f32e1af9685"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.2/charset_normalizer-3.5.2-py3-none-any.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 68872,
+   "upload-time": "2026-09-30T04:39:21.828049Z",
+   "url": "https://files.pythonhosted.org/packages/fc/ad/d07d7862a62ffa6d79d68074d14823243dd235a77c45262acbf6adeb28bf/charset_normalizer-3.5.2-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "charset_normalizer-3.5.2.tar.gz",
+   "hashes": {
+    "sha256": "39de2a259fc954455c57274dc94c79d5842774e1247a016aff30bc0efed0f4ef"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.2/charset_normalizer-3.5.2.tar.gz/provenance",
+   "requires-python": ">=3.7",
+   "size": 172659,
+   "upload-time": "2026-09-30T04:39:23.398219Z",
+   "url": "https://files.pythonhosted.org/packages/33/1c/f41d4e74c28ab327ff3acd36053f7ea506c55872d7a90b0fa71aa3ab0c89/charset_normalizer-3.5.2.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "filename": "charset_normalizer-3.5.3-cp310-cp310-macosx_10_9_universal2.whl",
+   "hashes": {
+    "sha256": "885f202d6e4e2298bea9802ffc6d8c7dc45394199a8dd9e1492f05fe32dce311"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.3/charset_normalizer-3.5.3-cp310-cp310-macosx_10_9_universal2.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 411630,
+   "upload-time": "2026-11-23T02:43:14.895379Z",
+   "url": "https://files.pythonhosted.org/packages/82/60/b6b70cc6e45cf77ac0a743f47f199080eb18e824f4c28e53dd63edbd8039/charset_normalizer-3.5.3-cp310-cp310-macosx_10_9_universal2.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "filename": "charset_normalizer-3.5.3-cp310-cp310-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "hashes": {
+    "sha256": "b6dad86d938104f9d43404029e5fc8392f82762d171933be4f192a6008bffa53"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.3/charset_normalizer-3.5.3-cp310-cp310-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 263930,
+   "upload-time": "2026-11-23T02:43:16.539663Z",
+   "url": "https://files.pythonhosted.org/packages/78/60/6a73c07dfefc15b909895383e1d01ea98ebb064d57621f6b9d8d4e606e4e/charset_normalizer-3.5.3-cp310-cp310-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "filename": "charset_normalizer-3.5.3-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+   "hashes": {
+    "sha256": "92ddc32b6a1508ea145f4f7995e00666db454b8fd3e2cae6c2ecbde4f4d44616"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.3/charset_normalizer-3.5.3-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 246432,
+   "upload-time": "2026-11-23T02:43:17.787797Z",
+   "url": "https://files.pythonhosted.org/packages/03/40/9e6333fbb8e6237ebfbf9f0f8bc8db0de43d40c5373853d189cd4b16679e/charset_normalizer-3.5.3-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "filename": "charset_normalizer-3.5.3-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "hashes": {
+    "sha256": "2a6f937e0b70133d1f826d0a253331b6fe1a4c874808cc12e16f2fb8177042f4"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.3/charset_normalizer-3.5.3-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 263382,
+   "upload-time": "2026-11-23T02:43:37.485557Z",
+   "url": "https://files.pythonhosted.org/packages/98/ff/6b85c4ee2809f4dbfcee89d128f64d2e5141f2d4c3191cb00048bb93b150/charset_normalizer-3.5.3-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "filename": "charset_normalizer-3.5.3-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "hashes": {
+    "sha256": "e5e4785d8a0adeadfbdf75f4efc357911842674651cbafd7e97f69b11ec3cbc6"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.3/charset_normalizer-3.5.3-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 257134,
+   "upload-time": "2026-11-23T02:43:57.512884Z",
+   "url": "https://files.pythonhosted.org/packages/67/92/6db11254f4009dd980e17473a0ee4a4b54945df4d8346af4bef8999ab85a/charset_normalizer-3.5.3-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "filename": "charset_normalizer-3.5.3-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "hashes": {
+    "sha256": "656b9744bac4493561d28b56d7d646afd7a8471254ef7004d849aa8368020037"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.3/charset_normalizer-3.5.3-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 256179,
+   "upload-time": "2026-11-23T02:44:22.674689Z",
+   "url": "https://files.pythonhosted.org/packages/21/59/0a22abdaa8c34c1daa886001c3f238e9b09dbaeaa75febf7f8f203520774/charset_normalizer-3.5.3-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "filename": "charset_normalizer-3.5.3-cp314-cp314-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "hashes": {
+    "sha256": "ee9de080e8d6221bbe4ba2667367b1cee0f47a53f60ffc5e431b698cd2f2b214"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.3/charset_normalizer-3.5.3-cp314-cp314-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 257076,
+   "upload-time": "2026-11-23T02:44:48.320867Z",
+   "url": "https://files.pythonhosted.org/packages/aa/a8/0fed9cde3b8197c99b0981bc53ee7f84cc38a3805a4c5f1c1003cda50588/charset_normalizer-3.5.3-cp314-cp314-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "filename": "charset_normalizer-3.5.3-cp314-cp314t-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "hashes": {
+    "sha256": "7a7e5bb8974842ad747d4a2b9fb928f84c3cdbe2c2fd7e405197fc1a1badaeaa"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.3/charset_normalizer-3.5.3-cp314-cp314t-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 260695,
+   "upload-time": "2026-11-23T02:45:10.005316Z",
+   "url": "https://files.pythonhosted.org/packages/67/49/277767bc060dfcb0788103acd67ec3831cbcc671f5a7b12b4935e733e09a/charset_normalizer-3.5.3-cp314-cp314t-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "filename": "charset_normalizer-3.5.3-cp315-cp315-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "hashes": {
+    "sha256": "ef8b925f2b331a1f17d6fb32625e09fd571cf41844f578379f934dab0067cf0d"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.3/charset_normalizer-3.5.3-cp315-cp315-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 257397,
+   "upload-time": "2026-11-23T02:45:30.196648Z",
+   "url": "https://files.pythonhosted.org/packages/d3/0b/2cca2599ccb85cb31c60d8d19fcd9f89bc113696b2be2fd774288bc78691/charset_normalizer-3.5.3-cp315-cp315-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "filename": "charset_normalizer-3.5.3-cp315-cp315t-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "hashes": {
+    "sha256": "da606e3015dbd4b9a31c0468898a0c4c998846197ddfda78308821dc8c9e9be3"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.3/charset_normalizer-3.5.3-cp315-cp315t-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 260078,
+   "upload-time": "2026-11-23T02:45:50.953502Z",
+   "url": "https://files.pythonhosted.org/packages/49/3e/d4c3e4f3b4a63cbdb1215746d2d9e87d890d36a4967a53e50b04d5e4e261/charset_normalizer-3.5.3-cp315-cp315t-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "filename": "charset_normalizer-3.5.3-cp37-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "hashes": {
+    "sha256": "26c6ad87bb79628954b52f8f7b9e18ab5cd9667546712ded9689fb7677e630d6"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.3/charset_normalizer-3.5.3-cp37-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 234407,
+   "upload-time": "2026-11-23T02:46:10.528873Z",
+   "url": "https://files.pythonhosted.org/packages/5f/02/b01868added37f27a6b0fd29e7fa19d0ae52b3fdbfc6fde6b9c98ef377ec/charset_normalizer-3.5.3-cp37-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "filename": "charset_normalizer-3.5.3-cp39-cp39-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "hashes": {
+    "sha256": "39229c222445415db07a0be4dff8ad1addc3126644d7aa72d73f1575b637d69e"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.3/charset_normalizer-3.5.3-cp39-cp39-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 264540,
+   "upload-time": "2026-11-23T02:46:31.919758Z",
+   "url": "https://files.pythonhosted.org/packages/d0/6a/2614efbd31091621bf96af1c39fd21560cf848017c00b54e589f94fa9283/charset_normalizer-3.5.3-cp39-cp39-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "data-dist-info-metadata": {
+    "sha256": "e2670ffc491022ebfae4daab957be0b54fdde29dabbdfea1e104c58d664f98e3"
+   },
+   "filename": "charset_normalizer-3.5.3-py3-none-any.whl",
+   "hashes": {
+    "sha256": "96e268b0cbda016ac519513294fcd17032264085b600abaac58b93049477e132"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.3/charset_normalizer-3.5.3-py3-none-any.whl/provenance",
+   "requires-python": ">=3.7",
+   "size": 68878,
+   "upload-time": "2026-11-23T02:46:50.665325Z",
+   "url": "https://files.pythonhosted.org/packages/d2/0d/07ab8eb9b7015274353eac2add4067bde1ab1b51912bbae505392905eedd/charset_normalizer-3.5.3-py3-none-any.whl",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "charset_normalizer-3.5.3.tar.gz",
+   "hashes": {
+    "sha256": "a250888753faa289e2997962fbb17c4960cbdb58575533ca6fceee68c224bdff"
+   },
+   "provenance": "https://pypi.org/integrity/charset-normalizer/3.5.3/charset_normalizer-3.5.3.tar.gz/provenance",
+   "requires-python": ">=3.7",
+   "size": 189359,
+   "upload-time": "2026-11-23T02:46:51.755043Z",
+   "url": "https://files.pythonhosted.org/packages/c2/c3/cae6d3bdefd96a941ffc247c714ac4babc488a69012e11c058f6c17c6c47/charset_normalizer-3.5.3.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 44036136,
+  "api-version": "1.4"
+ },
+ "name": "charset-normalizer",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "0.1a0",
+  "0.1.1a0",
+  "0.1.2b0",
+  "0.1.4b0",
+  "0.1.5b0",
+  "0.1.7",
+  "0.1.8",
+  "0.2.0",
+  "0.2.1",
+  "0.2.2",
+  "0.2.3",
+  "0.3.0",
+  "1.0.0",
+  "1.1.0",
+  "1.1.1",
+  "1.2.0",
+  "1.3.0",
+  "1.3.1",
+  "1.3.2",
+  "1.3.3",
+  "1.3.4",
+  "1.3.5",
+  "1.3.6",
+  "1.3.7",
+  "1.3.8",
+  "1.3.9",
+  "1.4.0",
+  "1.4.1",
+  "2.0.0",
+  "2.0.1",
+  "2.0.2",
+  "2.0.3",
+  "2.0.4",
+  "2.0.5",
+  "2.0.6",
+  "2.0.7",
+  "2.0.8",
+  "2.0.9",
+  "2.0.10",
+  "2.0.11",
+  "2.0.12",
+  "2.1.0",
+  "2.1.1",
+  "3.0.0b1",
+  "3.0.0b2",
+  "3.0.0rc1",
+  "3.0.0",
+  "3.0.1",
+  "3.1.0",
+  "3.2.0",
+  "3.3.0",
+  "3.3.1",
+  "3.3.2",
+  "3.4.0",
+  "3.4.1",
+  "3.4.2",
+  "3.4.3",
+  "3.4.4",
+  "3.4.5",
+  "3.4.6",
+  "3.4.7",
+  "3.4.8",
+  "3.4.9",
+  "3.5.0",
+  "3.5.1",
+  "3.5.2",
+  "3.5.3"
+ ]
+}

@@ -1,0 +1,106 @@
+{
+ "files": [
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "googlemaps-4.8.0.tar.gz",
+   "hashes": {
+    "sha256": "6e6e6e2d63c4d6531b509d965d8ab56d2a9f7d0032e3045d05dcced1b628584c"
+   },
+   "provenance": null,
+   "requires-python": ">=3.5",
+   "size": 32685,
+   "upload-time": "2023-01-24T19:13:09.023393Z",
+   "url": "https://files.pythonhosted.org/packages/9b/7e/0fa7289838cb657281c4f373bdc1b89c6946ab19b8c2eda4a2aa7af9a5f5/googlemaps-4.8.0.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "googlemaps-4.9.0.tar.gz",
+   "hashes": {
+    "sha256": "1f33a1986e1f561f12809094828ae7a6566b962c3e1ae2dff0a7eba1627af88f"
+   },
+   "provenance": null,
+   "requires-python": ">=3.5",
+   "size": 32761,
+   "upload-time": "2023-01-24T22:24:51.260494Z",
+   "url": "https://files.pythonhosted.org/packages/e0/b5/2493e7c8bfb8b53fd292a4507e9abe481d44f000dc31c13fdec38c244634/googlemaps-4.9.0.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "googlemaps-4.10.0.tar.gz",
+   "hashes": {
+    "sha256": "3055fcbb1aa262a9159b589b5e6af762b10e80634ae11c59495bd44867e47d88"
+   },
+   "provenance": null,
+   "requires-python": ">=3.5",
+   "size": 33056,
+   "upload-time": "2023-01-26T16:45:02.501164Z",
+   "url": "https://files.pythonhosted.org/packages/fe/26/bca4d737a9acea25e94c19940a780bbf0be64a691f7caf3a68467d3a5838/googlemaps-4.10.0.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 16716173,
+  "api-version": "1.4"
+ },
+ "name": "googlemaps",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "1.0",
+  "1.0.1",
+  "1.0.2",
+  "2.0",
+  "2.1",
+  "2.1.1",
+  "2.2",
+  "2.3",
+  "2.4",
+  "2.4.1",
+  "2.4.2",
+  "2.4.3",
+  "2.4.4",
+  "2.4.5",
+  "2.4.6",
+  "2.5.0",
+  "2.5.1",
+  "3.0.0",
+  "3.0.1",
+  "3.0.2",
+  "3.1.0",
+  "3.1.1",
+  "3.1.2",
+  "3.1.3",
+  "3.1.4",
+  "4.0.0",
+  "4.1.0",
+  "4.2.0",
+  "4.2.1",
+  "4.2.2",
+  "4.3.0",
+  "4.3.1",
+  "4.4.0",
+  "4.4.1",
+  "4.4.2",
+  "4.4.4",
+  "4.4.5",
+  "4.4.6",
+  "4.4.7",
+  "4.5.0",
+  "4.5.1",
+  "4.5.3",
+  "4.6.0",
+  "4.7.0",
+  "4.7.1",
+  "4.7.2",
+  "4.7.3",
+  "4.8.0",
+  "4.9.0",
+  "4.10.0"
+ ]
+}

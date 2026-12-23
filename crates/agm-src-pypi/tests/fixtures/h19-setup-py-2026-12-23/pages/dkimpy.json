@@ -1,0 +1,92 @@
+{
+ "files": [
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "dkimpy-1.1.6.tar.gz",
+   "hashes": {
+    "sha256": "0ce72d961f443e8f9f05694b354542dee534e08e2b8c5b60c62d5daca7c1da0f"
+   },
+   "provenance": null,
+   "requires-python": null,
+   "size": 66557,
+   "upload-time": "2024-04-14T19:34:47.165913Z",
+   "url": "https://files.pythonhosted.org/packages/67/d8/004710c86be23d21624e42b1df0fc17b816e0ccc9c785ef4790f721d3943/dkimpy-1.1.6.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "dkimpy-1.1.7.tar.gz",
+   "hashes": {
+    "sha256": "393ea47063713482a03cdf512eed5b85e2b657e7f9606e9acfd7b0651d56b04f"
+   },
+   "provenance": null,
+   "requires-python": null,
+   "size": 66735,
+   "upload-time": "2024-06-23T22:02:12.942455Z",
+   "url": "https://files.pythonhosted.org/packages/b6/f6/044ac1c96ff31e74cff7c0417f9cb76f86f98a6fb0a95f2f024103f0f39e/dkimpy-1.1.7.tar.gz",
+   "yanked": false
+  },
+  {
+   "core-metadata": false,
+   "data-dist-info-metadata": false,
+   "filename": "dkimpy-1.1.8.tar.gz",
+   "hashes": {
+    "sha256": "b5f60fb47bbf5d8d762f134bcea0c388eba6b498342a682a21f1686545094b77"
+   },
+   "provenance": null,
+   "requires-python": null,
+   "size": 66979,
+   "upload-time": "2024-07-04T22:16:38.321344Z",
+   "url": "https://files.pythonhosted.org/packages/f0/6f/84e91828186bbfcedd7f9385ef5e0d369632444195c20e08951b7ffe0481/dkimpy-1.1.8.tar.gz",
+   "yanked": false
+  }
+ ],
+ "meta": {
+  "_last-serial": 23991914,
+  "api-version": "1.4"
+ },
+ "name": "dkimpy",
+ "project-status": {
+  "status": "active"
+ },
+ "versions": [
+  "0.5.1",
+  "0.5.2",
+  "0.5.3",
+  "0.5.4",
+  "0.5.5",
+  "0.5.6",
+  "0.6.0",
+  "0.6.1",
+  "0.6.2",
+  "0.7.0",
+  "0.7.1",
+  "0.8.0",
+  "0.8.1",
+  "0.9.0",
+  "0.9.1",
+  "0.9.2",
+  "0.9.3",
+  "0.9.4",
+  "0.9.5",
+  "0.9.6",
+  "1.0.0",
+  "1.0.1",
+  "1.0.2",
+  "1.0.3",
+  "1.0.4",
+  "1.0.5",
+  "1.0.6",
+  "1.1.0",
+  "1.1.1",
+  "1.1.2",
+  "1.1.3",
+  "1.1.4",
+  "1.1.5",
+  "1.1.6",
+  "1.1.7",
+  "1.1.8"
+ ]
+}
