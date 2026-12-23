@@ -19,7 +19,7 @@
 //! that hash is not asked. A lockfile's file must be on its project's page
 //! with the same hash.
 //!
-//! The selection, `pypi-selection/2`, is written last and whole, after the
+//! The selection, `pypi-selection/1`, is written last and whole, after the
 //! fetch index: a sync that fails keeps the previous one (as rustup's and
 //! git's). It is online-only state, never a gap-crossing format. It holds
 //! both plans of decision 40 (H16, `crate::pypi_plan`): every version with
@@ -60,7 +60,7 @@ use crate::rustup::{OnlineInput, SelectedLeaf};
 use crate::sync::{Fetch, SyncReport, UrlJob};
 
 /// The format of the selection document.
-pub(crate) const SELECTION_FORMAT: &str = "pypi-selection/2";
+pub(crate) const SELECTION_FORMAT: &str = "pypi-selection/1";
 
 /// The base of `PyPI`'s pages.
 const BASE: &str = "https://pypi.org";
@@ -128,7 +128,7 @@ pub(crate) struct Project {
     serial: u64,
 }
 
-/// A complete `pypi-selection/2`.
+/// A complete `pypi-selection/1`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Selection {
@@ -1807,13 +1807,14 @@ mod tests {
         let mut bad = selection.clone();
         bad.versions[0].why = None;
         assert!(bad.validate("py").unwrap_err().contains("age and why"));
-        // Another format, the one before H16 included, is refused.
-        let mut old = selection.clone();
-        old.agm = "pypi-selection/1".to_string();
+        // Another format is refused (decision 64).
+        let mut other = selection.clone();
+        other.agm = "pypi-selection/2".to_string();
         assert!(
-            old.validate("py")
+            other
+                .validate("py")
                 .unwrap_err()
-                .contains("expected pypi-selection/2")
+                .contains("expected pypi-selection/1")
         );
         assert!(selection.upstream_point.starts_with("pypi "));
         let text = cjson::to_string(&selection).unwrap();

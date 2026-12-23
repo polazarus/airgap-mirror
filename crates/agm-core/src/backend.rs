@@ -219,8 +219,8 @@ pub(crate) trait Batch {
     /// Stage the removal of one transition record and of its files.
     fn delete_record(&mut self, repository: &str, seq: u64, tid: &str) -> Result<(), Error>;
 
-    /// The transition records of `repository` as this batch sees them, as
-    /// stored: before format 4, each with its files.
+    /// The heads of the transition records of `repository` as this batch
+    /// sees them, as stored.
     fn staged_records(&mut self, repository: &str) -> Result<Vec<Vec<u8>>, Error>;
 
     /// Stage the fetch entry of `url` under `upstream`.

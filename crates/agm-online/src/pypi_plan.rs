@@ -149,7 +149,7 @@ pub(crate) fn write_ages(
 // what the selection records of the plans
 // ---------------------------------------------------------------------------
 
-/// A version of a selection (`pypi-selection/2`), with its age and why in
+/// A version of a selection (`pypi-selection/1`), with its age and why in
 /// each plan that has it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

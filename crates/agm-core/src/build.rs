@@ -58,7 +58,7 @@ pub struct SnapshotSpec {
     /// The files the snapshot serves.
     pub files: Vec<SnapshotFile>,
     /// The upstream, when the repository is a view that names one
-    /// (decision 38): the root is then `snapshot/2`.
+    /// (decision 38): the root then names it.
     pub view: Option<crate::root::View>,
 }
 

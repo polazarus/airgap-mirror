@@ -264,8 +264,8 @@ pub(super) fn cargo_views_share_one_download(dir: &Path, upstream: &Upstream, al
     assert!(online.selection_path("crates-lock").exists());
     assert!(!online.dir.join("fetch-index/crates-lock.json").exists());
 
-    // B20: the view's root names its upstream (snapshot/2); the upstream's
-    // own repository keeps snapshot/1.
+    // B20: the view's root names its upstream; the upstream's own
+    // repository names none.
     agm_online::release::plan(&online, "2026-12-08T19:47:50Z").unwrap();
     for (repository, upstream) in [("crates-io", None), ("crates-lock", Some("crates-io"))] {
         let root = online

@@ -230,12 +230,12 @@ impl<'de> serde::Deserialize<'de> for Hash {
 /// The store format this build writes and reads.
 ///
 /// A store records its format when it is created, and one that records
-/// another is refused with [`Error::UnsupportedFormat`], an older one as a
-/// newer: there is no migration before the first release (decision 64),
-/// so a store of an older `agm` is made afresh. Format 4 keeps each
-/// transition record as a row of its own, its head, and each of its files
-/// as a row (R73), and each upstream's fetch index as a table (R72).
-pub const FORMAT_VERSION: u64 = 4;
+/// another is refused with [`Error::UnsupportedFormat`]. Before the first
+/// release the format is 1 and changes in place, with no migration
+/// (decision 64): a store of another build is made afresh. It keeps each
+/// transition record as a row, its head, and each of its files as a row
+/// (R73), and each upstream's fetch index as a table (R72).
+pub const FORMAT_VERSION: u64 = 1;
 
 /// The error type of the store.
 #[derive(Debug)]
@@ -283,8 +283,8 @@ pub enum Error {
         /// The backend this build uses.
         used: &'static str,
     },
-    /// The store records a format other than this build's: a newer
-    /// `agm`'s, or an older one's, which is not migrated (decision 64).
+    /// The store records a format other than this build's, which is not
+    /// migrated (decision 64).
     UnsupportedFormat {
         /// The format the store records.
         found: u64,
@@ -325,15 +325,10 @@ impl fmt::Display for Error {
                 "this store was written with the {found} backend and this agm uses {used}; \
                  use an agm built with {found}"
             ),
-            Error::UnsupportedFormat { found, supported } if found > supported => write!(
-                f,
-                "store format {found} is newer than this agm reads (format {supported}); \
-                 update agm"
-            ),
             Error::UnsupportedFormat { found, supported } => write!(
                 f,
-                "store format {found} is older than this agm reads (format {supported}), and \
-                 is not migrated before the first release; make the store afresh"
+                "store format {found} is not the one this agm reads (format {supported}); \
+                 use the agm that made it, or make the store afresh"
             ),
         }
     }
@@ -1595,27 +1590,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_format_is_refused_and_left_alone() {
-        // Decision 64: no migration before the first release.
-        let root = temp_root("format-older");
-        drop(Store::open(&root).unwrap());
-        set_format(&root, Some(FORMAT_VERSION - 1));
-        let Err(error) = Store::open(&root) else {
-            panic!("an older store format opened");
-        };
-        assert!(
-            matches!(error, Error::UnsupportedFormat { found, .. } if found == FORMAT_VERSION - 1),
-            "{error}"
-        );
-        assert!(
-            error.to_string().contains("make the store afresh"),
-            "{error}"
-        );
-        assert_eq!(format_of(&root), Some(FORMAT_VERSION - 1));
-    }
-
-    #[test]
-    fn a_newer_format_is_refused_and_left_alone() {
+    fn another_format_is_refused_and_left_alone() {
         let root = temp_root("format-newer");
         drop(Store::open(&root).unwrap());
         set_format(&root, Some(FORMAT_VERSION + 1));
@@ -1627,7 +1602,10 @@ mod tests {
                 if found == FORMAT_VERSION + 1 && supported == FORMAT_VERSION),
             "{error}"
         );
-        assert!(error.to_string().contains("update agm"), "{error}");
+        assert!(
+            error.to_string().contains("make the store afresh"),
+            "{error}"
+        );
         assert_eq!(format_of(&root), Some(FORMAT_VERSION + 1));
     }
 

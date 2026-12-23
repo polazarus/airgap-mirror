@@ -58,7 +58,7 @@ pub(super) fn pypi_upstream() -> Vec<(String, Vec<u8>)> {
 fn leaf_paths(online: &Online) -> BTreeSet<String> {
     let text = fs::read_to_string(online.selection_path("pypi")).unwrap();
     let selection: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(selection["agm"], "pypi-selection/2");
+    assert_eq!(selection["agm"], "pypi-selection/1");
     selection["leaves"]
         .as_array()
         .unwrap()

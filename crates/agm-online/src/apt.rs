@@ -47,7 +47,7 @@ use crate::sync::{Fetch, SyncReport, UrlJob, UrlResult, session};
 use crate::upstream::{DistSet, Languages};
 
 /// The format tag of an apt selection document.
-pub(crate) const SELECTION_FORMAT: &str = "apt-selection/2";
+pub(crate) const SELECTION_FORMAT: &str = "apt-selection/1";
 
 /// What one sync of an apt upstream did: its fetches, once for all its
 /// views, and one line per view.
@@ -1272,7 +1272,7 @@ fn blob(online: &Online, hash: &Hash) -> Result<Vec<u8>, Error> {
 /// Write the selection of `repository` for `agm plan` (B7): its mode, and
 /// every suite, sorted by archive and suite, with its files sorted by path
 /// and its `pool/` files: the closure's in subset mode, all in full mode.
-/// Fields in the order `apt-selection/2` declares (DESIGN §3.5, decision
+/// Fields in the order `apt-selection/1` declares (DESIGN §3.5, decision
 /// 43).
 fn save_selection(
     online: &Online,
@@ -1367,7 +1367,7 @@ fn mode_fields(mode: AptMode) -> (&'static str, Option<u32>) {
 /// `agm plan` for an apt view (B7): the snapshot of its selection, every
 /// suite under its archive's base URL and every `also` name, with the
 /// `by-hash` names of its indexes and its `pool/` files
-/// (`agm_src_apt::plan_snapshot`); a `snapshot/2` root naming the upstream
+/// (`agm_src_apt::plan_snapshot`); a root naming the upstream
 /// and the suites served (protocol §3.1). The keyring travels with it at
 /// each archive's base (`.agm-keyring`, B16): read from the configured
 /// path, it must be the one the selection was verified against.
@@ -1461,7 +1461,7 @@ impl<R: std::io::Read> std::io::Read for Hashing<R> {
     }
 }
 
-/// An `apt-selection/2` document, as read: strict, any field order.
+/// An `apt-selection/1` document, as read: strict, any field order.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SelectionIn {
@@ -1518,7 +1518,7 @@ impl From<FileIn> for agm_src_apt::PlanFile {
     }
 }
 
-/// The suites of a selection document (`apt-selection/2`, written by
+/// The suites of a selection document (`apt-selection/1`, written by
 /// [`save_selection`]), each with every name its archive is served under,
 /// from the configuration, and the keyring, once the mode is checked
 /// against `repository`'s (B16). Strict: every field known, the repository
@@ -1859,10 +1859,10 @@ mod tests {
         );
         let selection = fs::read_to_string(online.selection_path("deb")).unwrap();
         // Golden, the hashes blanked (decision 43): the fields in the order
-        // `apt-selection/2` declares, the suites' files sorted by path.
+        // `apt-selection/1` declares, the suites' files sorted by path.
         assert_eq!(
             blank_hashes(&selection),
-            "{\"agm\":\"apt-selection/2\",\"repository\":\"deb\",\"upstream\":\"deb\",\
+            "{\"agm\":\"apt-selection/1\",\"repository\":\"deb\",\"upstream\":\"deb\",\
              \"mode\":\"full\",\"keyring\":{\"sha256\":\"H\",\"size\":12190},\
              \"suites\":[{\"archive\":\"https://archive.example.org/debian\",\"suite\":\"stable\",\
              \"files\":[{\"path\":\"InRelease\",\"sha256\":\"H\",\"size\":6297},\
@@ -2408,7 +2408,7 @@ mod tests {
         })
     }
 
-    /// B7: a synced view plans a `snapshot/2` root naming its upstream and
+    /// B7: a synced view plans a root naming its upstream and
     /// suites, whose tree serves `dists/` as synced, each index under its
     /// `by-hash` name, and the `pool/` files; the metadata travels
     /// structural, the `.deb` files as payload; a second plan is unchanged.

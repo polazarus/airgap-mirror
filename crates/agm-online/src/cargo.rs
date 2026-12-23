@@ -1650,8 +1650,7 @@ struct SelectionDocument {
 ///
 /// Strict like every document: the format tag, the repository, one object
 /// per crate with `name`, `version`, `cksum` and its ages, and the index
-/// names. Another format, `cargo-selection/1` before E6 among them, is
-/// refused (decision 64).
+/// names. Another format is refused (decision 64).
 fn read_selection(online: &Online, repository: &str) -> Result<Option<SelectionDocument>, Error> {
     let path = online.selection_path(repository);
     let file = match fs::File::open(&path) {
@@ -1664,7 +1663,7 @@ fn read_selection(online: &Online, repository: &str) -> Result<Option<SelectionD
         .map_err(|error| Error::state(path.display().to_string(), error))
 }
 
-/// A selection document as its format declares it (`cargo-selection/2`,
+/// A selection document as its format declares it (`cargo-selection/1`,
 /// DESIGN §3.5): the tag, the repository, the index names, then the
 /// versions, sorted by name and version.
 #[derive(serde::Deserialize)]
@@ -2300,7 +2299,7 @@ pub(crate) struct Selected {
 
 /// The format tag of a selection document (E6: the ages of each plan, and
 /// the crates whose index files the closure read).
-pub(crate) const SELECTION_FORMAT: &str = "cargo-selection/2";
+pub(crate) const SELECTION_FORMAT: &str = "cargo-selection/1";
 
 /// The format tag of an ages document (decision 40, E6).
 pub(crate) const AGES_FORMAT: &str = "cargo-ages/1";
@@ -2523,7 +2522,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "{{\"agm\":\"cargo-selection/2\",\"repository\":\"crates\",\"index\":[\"a\\\"b\",\"c\"],\"crates\":[\
+                "{{\"agm\":\"cargo-selection/1\",\"repository\":\"crates\",\"index\":[\"a\\\"b\",\"c\"],\"crates\":[\
                  {{\"name\":\"a\\\"b\",\"version\":\"1.0.0\",\"cksum\":\"{c}\",\"age\":0,\"new_age\":1}},\
                  {{\"name\":\"c\",\"version\":\"0.1.0+x\",\"cksum\":\"{c}\",\"new_age\":0,\"locked\":true}},\
                  {{\"name\":\"d\",\"version\":\"2.0.0\",\"cksum\":\"{c}\",\"age\":3}}]}}"
@@ -2536,21 +2535,21 @@ mod tests {
 
     /// A selection is read an entry at a time and checked against its
     /// format after (E12): an entry in neither plan is refused, and so is
-    /// another format, `cargo-selection/1` among them (decision 64); what
+    /// another format (decision 64); what
     /// is not CJSON's or the format's is refused by the parse.
     #[test]
     fn a_selection_entry_is_checked_against_its_format() {
         let cksum = Hash::of(b"a").to_hex();
         let neither = format!(
-            "{{\"agm\":\"cargo-selection/2\",\"crates\":[{{\"cksum\":\"{cksum}\",\"name\":\"a\",\"version\":\"1.0.0\"}}],\"index\":[],\"repository\":\"r\"}}"
+            "{{\"agm\":\"cargo-selection/1\",\"crates\":[{{\"cksum\":\"{cksum}\",\"name\":\"a\",\"version\":\"1.0.0\"}}],\"index\":[],\"repository\":\"r\"}}"
         );
         let parse = |text: &str| parse_selection(text.as_bytes(), "r");
         assert_eq!(parse(&neither).unwrap_err(), "crates[0] is in neither plan");
         let aged = neither.replace("{\"cksum\"", "{\"age\":1,\"cksum\"");
         assert_eq!(parse(&aged).unwrap().selected[0].ages.now, Some(1));
         assert_eq!(
-            parse(&aged.replace("cargo-selection/2", "cargo-selection/1")).unwrap_err(),
-            "not a cargo-selection/2"
+            parse(&aged.replace("cargo-selection/1", "cargo-selection/2")).unwrap_err(),
+            "not a cargo-selection/1"
         );
         for (from, to) in [
             ("{\"cksum\"", "{\"age\":-1,\"cksum\""),

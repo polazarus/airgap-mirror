@@ -7,12 +7,10 @@
 use crate::cjson;
 use crate::store::Hash;
 
-/// The format tag of a root document that names no upstream.
+/// The format tag of a root document. One that names its upstream
+/// (decision 38, B20) has `upstream` and, for apt, `suites`, or for
+/// `github-release` and `git`, `repositories`.
 pub const FORMAT: &str = "snapshot/1";
-
-/// The format tag of a root document that names its upstream (decision 38,
-/// B20): `upstream` and, for apt, `suites`.
-pub const FORMAT_VIEW: &str = "snapshot/2";
 
 /// The most suites one root names.
 pub const MAX_SUITES: usize = 1024;
@@ -109,11 +107,11 @@ pub struct Root {
     /// The number of file bytes.
     pub bytes: u64,
     /// The upstream this repository is a view of, when it names one
-    /// (`snapshot/2`); `None` reads as its own upstream.
+    /// (`upstream`); `None` reads as its own upstream.
     pub view: Option<View>,
 }
 
-/// What a `snapshot/2` root says of its upstream (protocol §3.1).
+/// What a view's root says of its upstream (protocol §3.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
     /// The upstream id.
@@ -139,8 +137,6 @@ pub enum Error {
     Parse(String),
     /// A required field is missing.
     Missing(&'static str),
-    /// A field that the protocol does not define.
-    UnknownField(String),
     /// A field has the wrong type.
     WrongType(&'static str),
     /// `agm` is not `snapshot/1`.
@@ -171,7 +167,6 @@ impl std::fmt::Display for Error {
             Error::NotAnObject => write!(f, "a root must be a JSON object"),
             Error::Parse(message) => write!(f, "{message}"),
             Error::Missing(field) => write!(f, "missing field {field:?}"),
-            Error::UnknownField(field) => write!(f, "unknown field {field:?}"),
             Error::WrongType(field) => write!(f, "field {field:?} has the wrong type"),
             Error::BadFormat(value) => write!(f, "unknown format tag {value:?}"),
             Error::UnknownKind(value) => write!(f, "unknown repository kind {value:?}"),
@@ -240,14 +235,7 @@ impl serde::Serialize for Root {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct as _;
         let mut out = serializer.serialize_struct("Root", 13)?;
-        out.serialize_field(
-            "agm",
-            if self.view.is_some() {
-                FORMAT_VIEW
-            } else {
-                FORMAT
-            },
-        )?;
+        out.serialize_field("agm", FORMAT)?;
         out.serialize_field("repository", &self.repository)?;
         out.serialize_field("kind", self.kind.as_str())?;
         if let Some(view) = &self.view {
@@ -299,20 +287,19 @@ impl Root {
         let input: RootIn =
             cjson::from_reader(text.as_bytes()).map_err(|error| Error::Parse(error.to_string()))?;
         let format = input.agm.ok_or(Error::Missing("agm"))?;
-        let has_view = match format.as_str() {
-            FORMAT => false,
-            FORMAT_VIEW => true,
-            _ => return Err(Error::BadFormat(format)),
-        };
+        if format != FORMAT {
+            return Err(Error::BadFormat(format));
+        }
+        // A root names its upstream, or none of the view's fields.
+        let has_view = input.upstream.is_some();
         if !has_view {
-            if input.upstream.is_some() {
-                return Err(Error::UnknownField("upstream".to_string()));
-            }
             if input.suites.is_some() {
-                return Err(Error::UnknownField("suites".to_string()));
+                return Err(Error::BadView("suites without an upstream".to_string()));
             }
             if input.repositories.is_some() {
-                return Err(Error::UnknownField("repositories".to_string()));
+                return Err(Error::BadView(
+                    "repositories without an upstream".to_string(),
+                ));
             }
         }
         let repository = input.repository.ok_or(Error::Missing("repository"))?;
@@ -466,7 +453,7 @@ impl Root {
         }
         if self.kind.names_repositories() && self.view.is_none() {
             return Err(Error::BadView(format!(
-                "a {} root requires a snapshot/2 view with repositories",
+                "a {} root requires an upstream with repositories",
                 self.kind.as_str()
             )));
         }
@@ -672,14 +659,14 @@ mod tests {
     const BOOKWORM: &str = "https://deb.debian.org/debian/dists/bookworm";
 
     #[test]
-    fn a_view_names_its_upstream_in_snapshot_2() {
+    fn a_view_names_its_upstream() {
         // Sorted bytewise: `debian-security` before `debian/`.
         let root = apt_view("debian-13", &[SECURITY, TRIXIE]);
         let text = root.to_cjson().unwrap();
         // `upstream` and `suites` come after `kind` (protocol §3.1).
         assert!(
             text.starts_with(&format!(
-                r#"{{"agm":"snapshot/2","repository":"debian-13","kind":"apt","upstream":"debian","suites":["{SECURITY}","{TRIXIE}"],"seq":42,"#
+                r#"{{"agm":"snapshot/1","repository":"debian-13","kind":"apt","upstream":"debian","suites":["{SECURITY}","{TRIXIE}"],"seq":42,"#
             )),
             "{text}"
         );
@@ -697,15 +684,12 @@ mod tests {
         let text = cargo.to_cjson().unwrap();
         assert!(!text.contains("suites"), "{text}");
         assert_eq!(Root::from_cjson(&text).unwrap(), cargo);
-        // No view: snapshot/1, its own upstream; the new fields are unknown.
+        // No upstream: its own; a view's other fields need one.
         let own = sample();
         assert_eq!(own.upstream(), "crates-top5000");
         let text = own.to_cjson().unwrap();
-        let with = text.replace(r#""tree":"#, r#""upstream":"x","tree":"#);
-        assert!(matches!(
-            Root::from_cjson(&with),
-            Err(Error::UnknownField(field)) if field == "upstream"
-        ));
+        let with = text.replace(r#""seq":"#, r#""suites":["x"],"seq":"#);
+        assert!(matches!(Root::from_cjson(&with), Err(Error::BadView(_))));
     }
 
     #[test]
@@ -824,12 +808,10 @@ mod tests {
             ..one.clone()
         };
         assert!(matches!(no_view.to_cjson(), Err(Error::BadView(_))));
-        let snapshot1 = text
-            .replacen("\"agm\":\"snapshot/2\"", "\"agm\":\"snapshot/1\"", 1)
-            .replace(
-                "\"upstream\":\"one\",\"repositories\":[\"BurntSushi/ripgrep\",\"cli/cli\"],",
-                "",
-            );
+        let snapshot1 = text.replace(
+            "\"upstream\":\"one\",\"repositories\":[\"BurntSushi/ripgrep\",\"cli/cli\"],",
+            "",
+        );
         assert!(matches!(
             Root::from_cjson(&snapshot1),
             Err(Error::BadView(_))

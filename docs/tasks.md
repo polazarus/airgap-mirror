@@ -105,6 +105,7 @@ Each line is one commit; `git log` has the details.
 - **R77** `volume.json` read with a bound: `agm_site::read_manifest` refuses one larger than the limit unread, as a `parse-error`, before its signature; `agm import --max-manifest` (default 4 GiB, `DEFAULT_MAX_MANIFEST`), also for `--watch` and `--expect-digest`; `agm sign` and `agm copy` read through the default; protocol §6.1 and the operator guide say so.
 - **R78** `agm status` reads the validity suites from the open store: `validity::suites` takes the site's `ImportStore` instead of opening it again, so a site with an imported apt snapshot prints its repository line and suite dates instead of redb's `InUse`; an end-to-end test imports an apt snapshot and checks both.
 - **R84** no compatibility before the first release (decision 64): a store of an older format is refused, its migrations from formats 1–3 gone; the `fetch-index/1` documents no longer moved into the store, their reader gone; `cargo-selection/1` refused, as is `git-selection/1`, which was read as none; the budget test of a document without a class gone; DESIGN, `docs/operator.md` and the golden test say so.
+- **R85** every format at version 1 until the first release (decision 64): `cargo-selection`, `apt-selection`, `git-selection` and `pypi-selection` at 1, the store at format 1, a view's root `snapshot/1` with `upstream` (no `snapshot/2`), the golden root ids recomputed with Python's `hashlib`; protocol §3.1, DESIGN, `docs/operator.md`, the refs and `AGENTS.md` say so.
 
 ### Review of 2026-12-11 and the store at scale (R1–R50)
 

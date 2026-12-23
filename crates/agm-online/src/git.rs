@@ -3,7 +3,7 @@
 //! bare repository of the online directory, `git/<host>/<path>.git`.
 //!
 //! Only branches and tags are fetched. What the group selected is its
-//! authoritative `selection/<repository>.json` (`git-selection/2`), which
+//! authoritative `selection/<repository>.json` (`git-selection/1`), which
 //! names the `.agm-refs` blob of each repo. It is written once every repo
 //! of the group is in, so a repo that fails leaves the previous one. The
 //! refs of the bare repositories are scratch: they follow upstream, and may
@@ -38,7 +38,7 @@ use crate::release::{Built, Planned};
 use crate::sync::{Fetch, SyncReport};
 
 /// The format tag of [`Selection`].
-const FORMAT: &str = "git-selection/2";
+const FORMAT: &str = "git-selection/1";
 /// The bytes of a selection document: half a million LFS objects.
 const MAX_SELECTION_BYTES: u64 = 64 * 1024 * 1024;
 /// The bytes of one repo's ref list: about a million refs, 8 times what
@@ -747,7 +747,7 @@ pub(crate) mod tests {
         assert_eq!(
             String::from_utf8(first).unwrap().trim_end(),
             format!(
-                "{{\"agm\":\"git-selection/2\",\"repository\":\"g\",\"repos\":[\
+                "{{\"agm\":\"git-selection/1\",\"repository\":\"g\",\"repos\":[\
                  {{\"repo\":\"{ONE}\",\"refs\":\"{}\",\"size\":{},{lfs}}},\
                  {{\"repo\":\"{TWO}\",\"refs\":\"{}\",\"size\":{},{lfs}}}]}}",
                 hashes[0], sizes[0], hashes[1], sizes[1]
@@ -868,17 +868,15 @@ pub(crate) mod tests {
         let zero = "0".repeat(64);
         let entry = |repo: &str| format!("{{\"repo\":\"{repo}\",\"refs\":\"{zero}\",\"size\":1}}");
         let document = |name: &str, repos: &str| {
-            format!("{{\"agm\":\"git-selection/2\",\"repository\":\"{name}\",\"repos\":[{repos}]}}")
+            format!("{{\"agm\":\"git-selection/1\",\"repository\":\"{name}\",\"repos\":[{repos}]}}")
         };
         let sorted = format!("{},{}", entry("a/b"), entry("a/c"));
         fs::write(&path, document("g", &sorted)).unwrap();
         assert!(read_selection(&setup.online, "g").unwrap().is_some());
-        // The format before Git LFS is refused (decision 64), as others.
         for bad in [
-            document("g", &sorted).replace("selection/2", "selection/1"),
             document("h", &sorted),
             document("g", &format!("{},{}", entry("a/c"), entry("a/b"))),
-            document("g", &sorted).replace("selection/2", "selection/3"),
+            document("g", &sorted).replace("selection/1", "selection/3"),
             document("g", &sorted).replace("\"size\":1}]", "\"size\":1,\"x\":1}]"),
             " ".repeat(64 * 1024 * 1024 + 1),
         ] {

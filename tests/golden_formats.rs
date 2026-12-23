@@ -247,10 +247,10 @@ fn snapshot_root_protocol_3_1_cjson_and_id() {
     );
 }
 
-/// The CJSON root of a view (protocol §3.1, `snapshot/2`): an apt view of
+/// The CJSON root of a view (protocol §3.1): an apt view of
 /// upstream `debian` with its three suites, sorted bytewise.
 const ROOT_VIEW_CJSON: &str = concat!(
-    r#"{"agm":"snapshot/2","repository":"debian-13","kind":"apt","upstream":"debian","#,
+    r#"{"agm":"snapshot/1","repository":"debian-13","kind":"apt","upstream":"debian","#,
     r#""suites":["https://deb.debian.org/debian-security/dists/trixie-security","#,
     r#""https://deb.debian.org/debian/dists/trixie","#,
     r#""https://deb.debian.org/debian/dists/trixie-updates"],"#,
@@ -262,7 +262,7 @@ const ROOT_VIEW_CJSON: &str = concat!(
 
 /// `H(ROOT_VIEW_CJSON)`, computed apart (Python's `hashlib.sha256` over
 /// the text above).
-const ROOT_VIEW_SHA256: &str = "348105be6a9853f11e57653ff0002e42ea31a23e9e550d9bb208949b0c533553";
+const ROOT_VIEW_SHA256: &str = "3c00256bd6e004bae6039252ba093b1e8e8670c0fa0eac9dbd361916a1238bbf";
 
 #[test]
 fn snapshot_root_of_a_view_protocol_3_1_cjson_and_id() {
@@ -304,7 +304,7 @@ fn snapshot_root_of_a_view_protocol_3_1_cjson_and_id() {
 /// The F2 `github-release` view root (protocol §3.1): its sorted
 /// `repositories` set follows `upstream` and precedes `seq`.
 const GITHUB_RELEASE_ROOT_CJSON: &str = concat!(
-    r#"{"agm":"snapshot/2","repository":"release-assets","kind":"github-release","#,
+    r#"{"agm":"snapshot/1","repository":"release-assets","kind":"github-release","#,
     r#""upstream":"release-assets","repositories":["BurntSushi/ripgrep","cli/cli"],"#,
     r#""seq":1,"created":"2026-12-08T19:47:50Z","upstream_point":"github-release recorded 2026-12-18","#,
     r#""parent":null,"tree":"202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f","#,
@@ -313,7 +313,7 @@ const GITHUB_RELEASE_ROOT_CJSON: &str = concat!(
 
 /// Computed independently with Python's `hashlib.sha256` over the text above.
 const GITHUB_RELEASE_ROOT_SHA256: &str =
-    "590f540b0c2a688137ffbcfb8030be500d3273f391d269d9740799f64ac6a733";
+    "ef6ceab6e9a95559041c934b27956759c0574ecd890964336e4fae0083cef6ba";
 
 #[test]
 fn github_release_root_protocol_3_1_cjson_and_id() {
@@ -353,12 +353,10 @@ fn github_release_snapshot1_and_hidden_repositories_are_rejected() {
         no_view.to_cjson(),
         Err(agm_core::root::Error::BadView(_))
     ));
-    let snapshot1 = GITHUB_RELEASE_ROOT_CJSON
-        .replacen("\"agm\":\"snapshot/2\"", "\"agm\":\"snapshot/1\"", 1)
-        .replace(
-            "\"upstream\":\"release-assets\",\"repositories\":[\"BurntSushi/ripgrep\",\"cli/cli\"],",
-            "",
-        );
+    let snapshot1 = GITHUB_RELEASE_ROOT_CJSON.replace(
+        "\"upstream\":\"release-assets\",\"repositories\":[\"BurntSushi/ripgrep\",\"cli/cli\"],",
+        "",
+    );
     assert!(matches!(
         Root::from_cjson(&snapshot1),
         Err(agm_core::root::Error::BadView(_))
@@ -374,7 +372,7 @@ fn github_release_snapshot1_and_hidden_repositories_are_rejected() {
 }
 
 const GIT_ROOT_CJSON: &str = concat!(
-    r#"{"agm":"snapshot/2","repository":"git-rust","kind":"git","#,
+    r#"{"agm":"snapshot/1","repository":"git-rust","kind":"git","#,
     r#""upstream":"git-rust","repositories":["github.com/rust-lang/.github","github.com/tokio-rs/tokio"],"#,
     r#""seq":1,"created":"2026-12-08T19:47:50Z","upstream_point":"git recorded 2026-12-19","#,
     r#""parent":null,"tree":"202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f","#,
@@ -382,7 +380,7 @@ const GIT_ROOT_CJSON: &str = concat!(
 );
 
 /// Computed independently with Python's `hashlib.sha256` over the text above.
-const GIT_ROOT_SHA256: &str = "3389ce09b033ee5e2d38ea72babd81d5026cf690a88f9f9bd2f3049303cb146d";
+const GIT_ROOT_SHA256: &str = "ac3a553d5c64ec5163e4331ddd561b4f318b1d4acee2ccca78c836843d92b821";
 
 #[test]
 fn git_root_protocol_3_1_names_its_repos() {
@@ -420,7 +418,7 @@ fn git_root_protocol_3_1_names_its_repos() {
     }
     let mut plain = root.clone();
     plain.view = None;
-    assert!(plain.to_cjson().is_err(), "a git root is snapshot/2");
+    assert!(plain.to_cjson().is_err(), "a git root names its upstream");
 }
 
 /// A root id whose state-line check is the protocol's `QK`.
