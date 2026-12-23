@@ -21,6 +21,7 @@ mod glob;
 mod http;
 mod kind;
 mod pypi;
+mod pypi_plan;
 pub mod release;
 mod rustup;
 pub mod statements;

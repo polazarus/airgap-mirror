@@ -130,6 +130,8 @@ pub struct Closure {
     sdists: BTreeMap<String, SdistRead>,
     /// Projects known to have no page: a note each.
     absent: BTreeSet<String>,
+    /// Projects never selected (`drop`, DESIGN §6.3): a note each.
+    dropped: BTreeSet<String>,
 }
 
 /// What a run still lacks.
@@ -171,6 +173,7 @@ impl Closure {
             metadata: BTreeMap::new(),
             sdists: BTreeMap::new(),
             absent: BTreeSet::new(),
+            dropped: BTreeSet::new(),
         }
     }
 
@@ -187,6 +190,12 @@ impl Closure {
     /// Say that `project` has no page: requirements of it are notes.
     pub fn add_absent(&mut self, project: &str) {
         self.absent.insert(project.to_string());
+    }
+
+    /// Say that `project` is never selected (`drop`, DESIGN §6.3): a
+    /// requirement of it is a note, as one of a project `PyPI` lacks.
+    pub fn add_dropped(&mut self, project: &str) {
+        self.dropped.insert(project.to_string());
     }
 
     /// Add the metadata file at `url`.
@@ -243,6 +252,12 @@ impl Closure {
             let Ok(project) = normalize_name(&requirement.name) else {
                 continue;
             };
+            if self.dropped.contains(&project) {
+                closed
+                    .notes
+                    .insert(format!("{requirement}: {project} is dropped"));
+                continue;
+            }
             let Some(page) = self.pages.get(&project) else {
                 if self.absent.contains(&project) {
                     closed

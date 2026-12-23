@@ -2385,7 +2385,9 @@ pub(crate) fn live_ages(online: &Online, repository: &CargoRepository) -> Result
 
 /// A flag written only when true: `false` is refused, as the writer
 /// leaves it out.
-fn only_true<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+pub(crate) fn only_true<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
     if <bool as serde::Deserialize>::deserialize(deserializer)? {
         Ok(true)
     } else {

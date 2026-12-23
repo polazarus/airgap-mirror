@@ -261,6 +261,8 @@ pub struct Popular {
     /// The versions the taken roots' closures select, each with whether a
     /// requirement names it exactly, so its yanked files count.
     pub selected: BTreeMap<(String, Version), bool>,
+    /// Each taken root's closure, by the root's name.
+    pub closures: BTreeMap<String, BTreeSet<(String, Version)>>,
     /// The bytes of every file selected, the mandatory ones included.
     pub bytes: u64,
 }
@@ -338,6 +340,9 @@ pub fn plan_popular(
     for index in chosen.taken {
         let (project, versions) = &closures[index];
         popular.taken.push(project.clone());
+        popular
+            .closures
+            .insert(project.clone(), versions.keys().cloned().collect());
         for (key, exact) in versions {
             let known = popular.selected.entry(key.clone()).or_default();
             *known |= exact;

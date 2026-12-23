@@ -19,9 +19,11 @@
 //! that hash is not asked. A lockfile's file must be on its project's page
 //! with the same hash.
 //!
-//! The selection, `pypi-selection/1`, is written last and whole, after the
+//! The selection, `pypi-selection/2`, is written last and whole, after the
 //! fetch index: a sync that fails keeps the previous one (as rustup's and
-//! git's). It is online-only state, never a gap-crossing format.
+//! git's). It is online-only state, never a gap-crossing format. It holds
+//! both plans of decision 40 (H16, `crate::pypi_plan`): every version with
+//! its age in each, and the leaves only one of them serves.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -35,7 +37,7 @@ use agm_core::store::Hash;
 use agm_src_http::{FetchIndex, IndexEntry};
 use agm_src_pypi::{
     Closed, Closure, CoreMetadata, NeededMetadata, NeededSdist, Outcome, PopularRoot, Requirement,
-    SdistRead, Yanked, fitting_files, parse_core_metadata, parse_top_list, plan_popular,
+    SdistRead, Version, Yanked, fitting_files, parse_core_metadata, parse_top_list,
     read_sdist_passes, root_requirements, sdist_files,
 };
 use agm_src_pypi::{
@@ -49,12 +51,20 @@ use crate::config::{PypiPopularity, PypiRepository};
 use crate::dir::Online;
 use crate::error::Error;
 use crate::kind::{Local, Missing, UpstreamSync};
+use crate::pypi_plan::{
+    Aged, CutRoot, OnePlan, PlanFrom, PlannedVersion, Plans, exactly, live_ages, plan_one,
+    planned_versions, write_ages,
+};
 use crate::release::{Built, Planned};
 use crate::rustup::{OnlineInput, SelectedLeaf};
 use crate::sync::{Fetch, SyncReport, UrlJob};
 
 /// The format of the selection document.
-pub(crate) const SELECTION_FORMAT: &str = "pypi-selection/1";
+pub(crate) const SELECTION_FORMAT: &str = "pypi-selection/2";
+
+/// The format before H16, without the plans: read as one plan of every
+/// leaf, with no versions.
+const SELECTION_FORMAT_1: &str = "pypi-selection/1";
 
 /// The base of `PyPI`'s pages.
 const BASE: &str = "https://pypi.org";
@@ -122,14 +132,51 @@ pub(crate) struct Project {
     serial: u64,
 }
 
-/// A complete `pypi-selection/1`.
+/// A complete `pypi-selection/2`, or a `pypi-selection/1` read, whose
+/// plan fields are absent.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Selection {
     agm: String,
     repository: String,
     upstream_point: String,
+    #[serde(
+        default,
+        deserialize_with = "cjson::some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    conflicts: Option<Vec<String>>,
+    #[serde(
+        default,
+        deserialize_with = "cjson::some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    cut: Option<Vec<CutRoot>>,
+    #[serde(
+        default,
+        deserialize_with = "cjson::some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    new_cut: Option<Vec<CutRoot>>,
     projects: Vec<Project>,
+    #[serde(
+        default,
+        deserialize_with = "cjson::some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    versions: Option<Vec<PlannedVersion>>,
+    #[serde(
+        default,
+        deserialize_with = "cjson::some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    now_only: Option<Vec<String>>,
+    #[serde(
+        default,
+        deserialize_with = "cjson::some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    new_only: Option<Vec<String>>,
     leaves: Vec<SelectedLeaf>,
     online_inputs: Vec<OnlineInput>,
 }
@@ -139,8 +186,8 @@ impl Selection {
         repository: &str,
         projects: BTreeMap<String, u64>,
         leaves: BTreeMap<String, SelectedLeaf>,
-        root: OnlineInput,
-        list: Option<OnlineInput>,
+        (root, list): (OnlineInput, Option<OnlineInput>),
+        plans: Plans,
     ) -> Self {
         let leaves: Vec<SelectedLeaf> = leaves.into_values().collect();
         let mut online_inputs = vec![root];
@@ -149,12 +196,31 @@ impl Selection {
             agm: SELECTION_FORMAT.to_string(),
             repository: repository.to_string(),
             upstream_point: point(&leaves, &online_inputs),
+            conflicts: Some(plans.conflicts),
+            cut: Some(plans.cut),
+            new_cut: Some(plans.new_cut),
             projects: projects
                 .into_iter()
                 .map(|(name, serial)| Project { name, serial })
                 .collect(),
+            versions: Some(plans.versions),
+            now_only: Some(plans.now_only),
+            new_only: Some(plans.new_only),
             leaves,
             online_inputs,
+        }
+    }
+
+    /// What it records of its two plans; nothing for a
+    /// `pypi-selection/1`, one plan of every leaf.
+    pub(crate) fn plans(&self) -> Plans {
+        Plans {
+            versions: self.versions.clone().unwrap_or_default(),
+            cut: self.cut.clone().unwrap_or_default(),
+            new_cut: self.new_cut.clone().unwrap_or_default(),
+            conflicts: self.conflicts.clone().unwrap_or_default(),
+            now_only: self.now_only.clone().unwrap_or_default(),
+            new_only: self.new_only.clone().unwrap_or_default(),
         }
     }
 
@@ -170,8 +236,24 @@ impl Selection {
     }
 
     fn validate(&self, repository: &str) -> Result<(), String> {
-        if self.agm != SELECTION_FORMAT {
-            return Err(format!("expected {SELECTION_FORMAT}, found {:?}", self.agm));
+        let planned = [
+            self.conflicts.is_some(),
+            self.cut.is_some(),
+            self.new_cut.is_some(),
+            self.versions.is_some(),
+            self.now_only.is_some(),
+            self.new_only.is_some(),
+        ];
+        match self.agm.as_str() {
+            SELECTION_FORMAT if planned.iter().all(|present| *present) => {}
+            SELECTION_FORMAT_1 if planned.iter().all(|present| !present) => {}
+            SELECTION_FORMAT | SELECTION_FORMAT_1 => {
+                return Err(format!(
+                    "{}: the plans' fields are not its format's",
+                    self.agm
+                ));
+            }
+            other => return Err(format!("expected {SELECTION_FORMAT}, found {other:?}")),
         }
         if self.repository != repository {
             return Err(format!("selection is for {:?}", self.repository));
@@ -215,6 +297,54 @@ impl Selection {
         }
         if self.upstream_point != point(&self.leaves, &self.online_inputs) {
             return Err("upstream_point does not match the selection".to_string());
+        }
+        self.plans().check(&self.leaves)
+    }
+}
+
+impl Plans {
+    /// Each list sorted and unique, every version in some plan with its
+    /// age and why together, and each path of one plan only a leaf the
+    /// other plan does not serve.
+    fn check(&self, leaves: &[SelectedLeaf]) -> Result<(), String> {
+        let sorted = |list: &[String]| list.windows(2).all(|pair| pair[0] < pair[1]);
+        if !sorted(&self.now_only) || !sorted(&self.new_only) || !sorted(&self.conflicts) {
+            return Err("a list of the plans is not sorted and unique".to_string());
+        }
+        if self.cut.windows(2).any(|pair| pair[0] >= pair[1])
+            || self.new_cut.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err("cut roots are not sorted and unique".to_string());
+        }
+        if self
+            .versions
+            .windows(2)
+            .any(|pair| (&pair[0].name, &pair[0].version) >= (&pair[1].name, &pair[1].version))
+        {
+            return Err("versions are not sorted by name and version".to_string());
+        }
+        if let Some(version) = self.versions.iter().find(|version| {
+            version.age.is_some() != version.why.is_some()
+                || version.new_age.is_some() != version.new_why.is_some()
+                || (version.age.is_none() && version.new_age.is_none())
+        }) {
+            return Err(format!(
+                "{} {}: not in a plan with its age and why",
+                version.name, version.version
+            ));
+        }
+        let paths: BTreeSet<&str> = leaves.iter().map(|leaf| leaf.path.as_str()).collect();
+        for path in self.now_only.iter().chain(&self.new_only) {
+            if !paths.contains(path.as_str()) {
+                return Err(format!("{path}: a plan's path that is not a leaf"));
+            }
+        }
+        if self
+            .now_only
+            .iter()
+            .any(|path| self.new_only.binary_search(path).is_ok())
+        {
+            return Err("a path is in both plans' own lists".to_string());
         }
         Ok(())
     }
@@ -305,6 +435,7 @@ struct Pending {
     root: OnlineInput,
     list: Option<OnlineInput>,
     data: Vec<DataFile>,
+    plans: Plans,
 }
 
 /// The adapter of the one `pypi` repository.
@@ -418,11 +549,25 @@ impl UpstreamSync for Adapter<'_> {
     fn plan(&self, online: &Online, view: &str) -> Result<Built, Error> {
         plan_selection(online, self.repository, view)
     }
+
+    fn explain(
+        &self,
+        online: &Online,
+        view: &str,
+        package: Option<&str>,
+    ) -> Result<Option<String>, Error> {
+        if view != self.repository.id {
+            return Err(Error::Config(format!("{view}: not the pypi repository")));
+        }
+        explain(online, self.repository, package).map(Some)
+    }
 }
 
-/// The snapshot of the selection (H6, protocol §3.3): every leaf it
-/// names, as the store holds it, and `pypi.org/.agm-names`, the name of
-/// every project of the root it names.
+/// The snapshot of the selection (H6, protocol §3.3): the leaves of a
+/// plan, as the store holds them, and `pypi.org/.agm-names`, the name of
+/// every project of the root it names. Of its two plans (H16, decision
+/// 40), the one that makes no new snapshot, and instead the one that does,
+/// which records its ages.
 fn plan_selection(
     online: &Online,
     repository: &PypiRepository,
@@ -436,42 +581,126 @@ fn plan_selection(
             "{view}: nothing synced yet; run `agm sync`"
         )));
     };
-    let mut files = Vec::with_capacity(selection.leaves.len() + 1);
-    for leaf in &selection.leaves {
-        let size = online.store.size(&leaf.sha256)?;
-        if size != Some(leaf.size) {
-            return Err(Error::plan(
-                view,
-                format!("{} is missing or damaged; run `agm sync`", leaf.path),
-            ));
+    let plans = selection.plans();
+    let names = names_leaf(online, view, &selection)?;
+    let planned = |other_only: &[String]| -> Result<Planned, Error> {
+        let mut files = Vec::with_capacity(selection.leaves.len() + 1);
+        for leaf in &selection.leaves {
+            if other_only.binary_search(&leaf.path).is_ok() {
+                continue;
+            }
+            let size = online.store.size(&leaf.sha256)?;
+            if size != Some(leaf.size) {
+                return Err(Error::plan(
+                    view,
+                    format!("{} is missing or damaged; run `agm sync`", leaf.path),
+                ));
+            }
+            files.push(SnapshotFile {
+                path: leaf.path.clone(),
+                hash: leaf.sha256,
+                size: leaf.size,
+            });
         }
-        files.push(SnapshotFile {
-            path: leaf.path.clone(),
-            hash: leaf.sha256,
-            size: leaf.size,
-        });
+        let count = files.len();
+        files.push(names.clone());
+        Ok(Planned {
+            files,
+            upstream_point: selection.upstream_point.clone(),
+            note: format!(" ({} projects, {count} leaves)", selection.projects.len()),
+            kind: Kind::Pypi,
+            view: None,
+            instead: None,
+            recorded: None,
+        })
+    };
+    let mut with_ages = planned(&plans.now_only)?;
+    let aged: Vec<Aged> = plans
+        .versions
+        .iter()
+        .filter_map(|version| {
+            Some(Aged {
+                name: version.name.clone(),
+                version: version.version.clone(),
+                age: version.new_age?,
+                locked: version.locked,
+            })
+        })
+        .collect();
+    let path = online.ages_path(view);
+    let id = view.to_string();
+    with_ages.recorded = Some(Box::new(move |_seq, root| {
+        write_ages(&path, &id, root, aged)
+    }));
+    // Both plans serving the same leaves make the same snapshot, and only
+    // the ages differ: the one that ages is recorded only when it is not
+    // the live snapshot, as cargo's (decision 40).
+    if plans.now_only.is_empty() && plans.new_only.is_empty() {
+        return Ok(Built::Go(with_ages));
     }
-    files.push(names_leaf(online, view, &selection)?);
-    Ok(Built::Go(Planned {
-        files,
-        upstream_point: selection.upstream_point.clone(),
-        note: format!(
-            " ({} projects, {} leaves)",
-            selection.projects.len(),
-            selection.leaves.len()
-        ),
-        kind: Kind::Pypi,
-        view: None,
-        instead: None,
-        recorded: None,
-    }))
+    let mut as_is = planned(&plans.new_only)?;
+    as_is.instead = Some(Box::new(with_ages));
+    Ok(Built::Go(as_is))
+}
+
+/// The report of `agm plan --dry-run`, or why `package` is in or out
+/// (`--explain`), for the plan `agm plan` would record (H16, DESIGN §6),
+/// from the two plans the sync recorded, without planning again. When
+/// either is the live snapshot, which it is once `agm plan` recorded one,
+/// the next plan is unchanged and ages nothing: that plan is reported,
+/// with the live ages. Otherwise the next plan is a new snapshot, the
+/// second plan.
+fn explain(
+    online: &Online,
+    repository: &PypiRepository,
+    package: Option<&str>,
+) -> Result<String, Error> {
+    let Some(selection) = read_selection(online, repository)? else {
+        return Ok("nothing synced yet; run `agm sync`\n".to_string());
+    };
+    let Built::Go(mut planned) = plan_selection(online, repository, &repository.id)? else {
+        return Ok("nothing synced yet; run `agm sync`\n".to_string());
+    };
+    let instead = planned.instead.take();
+    planned.recorded = None;
+    let is_live = |planned: Planned| {
+        crate::release::is_live(online, "1970-01-01T00:00:00Z", &repository.id, planned)
+    };
+    // Which plan is live, if one is: the first, or the second.
+    let live = if is_live(planned)? {
+        Some(false)
+    } else if let Some(mut instead) = instead {
+        instead.recorded = None;
+        is_live(*instead)?.then_some(true)
+    } else {
+        None
+    };
+    let plans = selection.plans();
+    let text = if let Some(second) = live {
+        let ages: BTreeMap<(String, String), u32> = live_ages(online, &repository.id)?
+            .into_iter()
+            .map(|aged| ((aged.name, aged.version), aged.age))
+            .collect();
+        let report =
+            crate::pypi_plan::report(&plans, &repository.drop, second, Some(&ages), package);
+        format!("next plan: unchanged, nothing ages\n{report}")
+    } else {
+        let report = crate::pypi_plan::report(&plans, &repository.drop, true, None, package);
+        format!("next plan: a new snapshot\n{report}")
+    };
+    Ok(text)
 }
 
 /// `pypi.org/.agm-names` (protocol §3.3): every project of the root the
 /// selection read, by its normalized name, sorted by bytes; written to
 /// the store.
 fn names_leaf(online: &Online, view: &str, selection: &Selection) -> Result<SnapshotFile, Error> {
-    let [root] = selection.online_inputs.as_slice() else {
+    let root_url = root_url();
+    let Some(root) = selection
+        .online_inputs
+        .iter()
+        .find(|input| input.url == root_url)
+    else {
         return Err(Error::plan(view, "the selection names no root"));
     };
     let bytes = online
@@ -569,6 +798,9 @@ impl<'a> Run<'a> {
             pages: Pages::default(),
         };
         let root = self.root(&mut state).await?;
+        let mut pins = self.repository.pins.clone();
+        pins.append(&mut inputs.pins);
+        let conflicts = self.drop_from(&mut inputs.wanted, &mut pins);
         let locked: BTreeSet<String> = inputs
             .wanted
             .iter()
@@ -578,8 +810,7 @@ impl<'a> Run<'a> {
             return Err(self.fail(format!("{missing} is not a project of PyPI")));
         }
         self.pages(&mut state, &locked).await?;
-        let mut pins = self.repository.pins.clone();
-        pins.append(&mut inputs.pins);
+        let previous = self.live_versions(&mut state).await?;
         let (list, roots) = match &self.repository.popularity {
             Some(view) => {
                 let (list, roots) = self.popular_roots(&mut state, view).await?;
@@ -587,53 +818,58 @@ impl<'a> Run<'a> {
             }
             None => (None, Vec::new()),
         };
-        // Every root and pin closed together, so each one's closure is
-        // read before the budget decides (H10).
-        let mut requirements = pins.clone();
-        if let Some(view) = &self.repository.popularity {
-            for root in &roots {
-                let page = &state.pages.pages[&root.project];
-                requirements.extend(
-                    root_requirements(page, &root.project, &self.repository.targets, view.versions)
-                        .map_err(|error| self.fail(error))?,
-                );
-            }
-        }
-        let closure = if requirements.is_empty() {
-            None
+        // Every root, pin and sticky version closed together, so each
+        // one's closure is read before the budget decides (H10).
+        let requirements = self.requirements(&state, &pins, &roots, &previous)?;
+        let (closure, closed) = self.close(&mut state, &requirements).await?;
+        inputs.notes.extend(closed.notes);
+        let pinned = if pins.is_empty() {
+            Vec::new()
         } else {
-            let (closure, closed) = self.close(&mut state, &requirements).await?;
-            inputs.notes.extend(closed.notes);
-            Some(closure)
-        };
-        if let Some(closure) = &closure
-            && !pins.is_empty()
-        {
             let Outcome::Done(closed) = closure.run(&pins) else {
                 return Err(self.fail("the pins' closure is not complete"));
             };
-            for (project, versions) in closed.selected() {
-                for version in versions {
-                    let yanked = closed.exact.contains(&(project.clone(), version.clone()));
-                    inputs.wanted.push(Wanted {
-                        project: project.clone(),
-                        version,
-                        files: WantedFiles::Fitting { yanked },
-                    });
-                }
-            }
-        }
-        if let (Some(view), Some(closure)) = (&self.repository.popularity, &closure) {
-            self.plan_roots(&state, &mut inputs, closure, view, &roots)?;
-        }
+            pinned_versions(&closed)
+        };
+        let repository = self.repository;
+        let from = PlanFrom {
+            repository: &repository.id,
+            closure: &closure,
+            targets: &repository.targets,
+            locked: &inputs.wanted,
+            pinned: &pinned,
+            previous: &previous,
+            stick: repository.stick,
+            popular: repository
+                .popularity
+                .as_ref()
+                .map(|view| (roots.as_slice(), view.versions, repository.budget)),
+        };
+        let mut files = |wanted: &[Wanted]| -> Result<Vec<(String, u64)>, Error> {
+            Ok(self
+                .wanted_data(&state, wanted)?
+                .into_values()
+                .map(|file| (file.url, file.size.unwrap_or(0)))
+                .collect())
+        };
+        let now = plan_one(&from, false, &mut files)?;
+        let new = plan_one(&from, true, &mut files)?;
+        inputs.notes.extend(now.note.clone());
+        inputs.notes.extend(
+            conflicts
+                .iter()
+                .map(|conflict| format!("`drop` wins over {conflict}")),
+        );
         self.notes.extend(
             inputs
                 .notes
                 .iter()
                 .map(|note| format!("{}: {note}", self.repository.id)),
         );
-        self.releases(&mut state, &inputs.wanted).await?;
-        let data = self.wanted_data(&state, &inputs.wanted)?;
+        let (data, plans) = self.both_plans(&mut state, now, new, conflicts).await?;
+        // A file noted once per plan is one note.
+        let mut seen = BTreeSet::new();
+        self.notes.retain(|note| seen.insert(note.clone()));
         let projects = state
             .pages
             .pages
@@ -647,7 +883,150 @@ impl<'a> Run<'a> {
             root,
             list,
             data: data.into_values().collect(),
+            plans,
         })
+    }
+
+    /// The live snapshot's versions, which may stay (H16), with their
+    /// pages: those of a project `drop` names or `PyPI` lacks are gone.
+    async fn live_versions(&mut self, state: &mut State) -> Result<Vec<Aged>, Error> {
+        let previous: Vec<Aged> = live_ages(self.online, &self.repository.id)?
+            .into_iter()
+            .filter(|aged| {
+                !self.repository.drop.contains(&aged.name) && state.serial(&aged.name).is_some()
+            })
+            .collect();
+        let projects: BTreeSet<String> = previous.iter().map(|aged| aged.name.clone()).collect();
+        self.pages(state, &projects).await?;
+        Ok(previous)
+    }
+
+    /// What the selection records of both plans, and the files of both:
+    /// the JSON API pages of their versions read, and the leaves only one
+    /// serves found. The pages and the metadata files the closure read
+    /// serve both.
+    async fn both_plans(
+        &mut self,
+        state: &mut State,
+        first: OnePlan,
+        second: OnePlan,
+        conflicts: Vec<String>,
+    ) -> Result<(BTreeMap<String, DataFile>, Plans), Error> {
+        let both: BTreeSet<String> = state.leaves.keys().cloned().collect();
+        let (as_is, aging) = (first.wanted(), second.wanted());
+        let mut wanted = as_is.clone();
+        wanted.extend(aging.iter().cloned());
+        self.releases(state, &wanted).await?;
+        let data = self.wanted_data(state, &wanted)?;
+        let first_paths = self.plan_paths(state, &as_is)?;
+        let second_paths = self.plan_paths(state, &aging)?;
+        let only = |one: &BTreeSet<String>, other: &BTreeSet<String>| -> Vec<String> {
+            one.difference(other)
+                .filter(|path| !both.contains(*path))
+                .cloned()
+                .collect()
+        };
+        let plans = Plans {
+            versions: planned_versions(&first, &second, &self.version_bytes(state, &wanted)?),
+            now_only: only(&first_paths, &second_paths),
+            new_only: only(&second_paths, &first_paths),
+            cut: first.cut,
+            new_cut: second.cut,
+            conflicts,
+        };
+        Ok((data, plans))
+    }
+
+    /// Take out of the inputs and pins what `drop` names (DESIGN §6.3):
+    /// each a conflict, `drop` winning.
+    fn drop_from(&self, wanted: &mut Vec<Wanted>, pins: &mut Vec<Requirement>) -> Vec<String> {
+        let drop = &self.repository.drop;
+        let mut conflicts = BTreeSet::new();
+        wanted.retain(|wanted| {
+            let dropped = drop.contains(&wanted.project);
+            if dropped {
+                conflicts.insert(format!("{} {}", wanted.project, wanted.version));
+            }
+            !dropped
+        });
+        pins.retain(|pin| {
+            let dropped = normalize_name(&pin.name).is_ok_and(|name| drop.contains(&name));
+            if dropped {
+                conflicts.insert(pin.to_string());
+            }
+            !dropped
+        });
+        conflicts.into_iter().collect()
+    }
+
+    /// What the closure reads for: the pins, each root's versions, and
+    /// each sticky version but those an input locked, as a pin of itself,
+    /// when its page still has a file of it that fits.
+    fn requirements(
+        &self,
+        state: &State,
+        pins: &[Requirement],
+        roots: &[PopularRoot],
+        previous: &[Aged],
+    ) -> Result<Vec<Requirement>, Error> {
+        let targets = &self.repository.targets;
+        let mut requirements = pins.to_vec();
+        if let Some(view) = &self.repository.popularity {
+            for root in roots {
+                let page = &state.pages.pages[&root.project];
+                requirements.extend(
+                    root_requirements(page, &root.project, targets, view.versions)
+                        .map_err(|error| self.fail(error))?,
+                );
+            }
+        }
+        for aged in previous.iter().filter(|aged| !aged.locked) {
+            let (Ok(version), Some(page)) = (
+                aged.version.parse::<Version>(),
+                state.pages.pages.get(&aged.name),
+            ) else {
+                continue;
+            };
+            let fits = fitting_files(page, &aged.name, &version, targets, true)
+                .is_ok_and(|files| !files.is_empty());
+            if fits && let Some(requirement) = exactly(&aged.name, &version) {
+                requirements.push(requirement);
+            }
+        }
+        Ok(requirements)
+    }
+
+    /// The leaf paths a plan's versions serve: their files and the JSON
+    /// API page of each.
+    fn plan_paths(&mut self, state: &State, wanted: &[Wanted]) -> Result<BTreeSet<String>, Error> {
+        let mut paths: BTreeSet<String> = self.wanted_data(state, wanted)?.into_keys().collect();
+        for wanted in wanted {
+            let url = release_of(&state.pages.pages[&wanted.project], wanted);
+            paths.insert(leaf_path(&url).map_err(|error| self.fail(error))?);
+        }
+        Ok(paths)
+    }
+
+    /// The bytes of each version's files, by its page's sizes.
+    fn version_bytes(
+        &mut self,
+        state: &State,
+        wanted: &[Wanted],
+    ) -> Result<BTreeMap<(String, Version), u64>, Error> {
+        let mut files: BTreeMap<(String, Version), BTreeMap<String, u64>> = BTreeMap::new();
+        for wanted in wanted {
+            let page = &state.pages.pages[&wanted.project];
+            let key = (wanted.project.clone(), wanted.version.clone());
+            for file in self.files_of(page, wanted)? {
+                if let Some(size) = file.size {
+                    files.entry(key.clone()).or_default().insert(file.url, size);
+                }
+            }
+        }
+        Ok(files
+            .into_iter()
+            .map(|(key, sizes)| (key, sizes.values().sum()))
+            .collect())
     }
 
     /// The files of `wanted`, each once.
@@ -693,10 +1072,11 @@ impl<'a> Run<'a> {
             .iter()
             .take(usize::try_from(view.top).unwrap_or(usize::MAX))
         {
-            if view
-                .exclude
-                .iter()
-                .any(|pattern| crate::glob::matches(pattern, &row.project))
+            if self.repository.drop.contains(&row.project)
+                || view
+                    .exclude
+                    .iter()
+                    .any(|pattern| crate::glob::matches(pattern, &row.project))
             {
                 excluded += 1;
             } else if state.serial(&row.project).is_none() {
@@ -724,58 +1104,6 @@ impl<'a> Run<'a> {
             },
             roots,
         ))
-    }
-
-    /// The budget's loop over the roots (H10, DESIGN §6.2): what the exact
-    /// inputs and the pins select first, then the roots by score per
-    /// marginal cost; what it takes into `inputs`.
-    fn plan_roots(
-        &mut self,
-        state: &State,
-        inputs: &mut Inputs,
-        closure: &Closure,
-        view: &PypiPopularity,
-        roots: &[PopularRoot],
-    ) -> Result<(), Error> {
-        let mandatory: Vec<(String, u64)> = self
-            .wanted_data(state, &inputs.wanted)?
-            .into_values()
-            .map(|file| (file.url, file.size.unwrap_or(0)))
-            .collect();
-        let popular = plan_popular(
-            closure,
-            &self.repository.targets,
-            roots,
-            view.versions,
-            &mandatory,
-            self.repository.budget,
-        )
-        .map_err(|_| self.fail("the roots' closure is not complete"))?;
-        for ((project, version), yanked) in &popular.selected {
-            inputs.wanted.push(Wanted {
-                project: project.clone(),
-                version: version.clone(),
-                files: WantedFiles::Fitting { yanked: *yanked },
-            });
-        }
-        let budget = self
-            .repository
-            .budget
-            .map_or(String::new(), |budget| format!(" of a budget of {budget}"));
-        inputs.notes.push(format!(
-            "{} roots taken, {} cut by the budget{}, {} with no version a target installs; {} \
-             bytes of files{budget}",
-            popular.taken.len(),
-            popular.cut.len(),
-            if popular.cut.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", popular.cut.join(", "))
-            },
-            popular.unresolved.len(),
-            popular.bytes
-        ));
-        Ok(())
     }
 
     /// The inputs `requirements` names, each read by its name.
@@ -867,6 +1195,9 @@ impl<'a> Run<'a> {
         roots: &[Requirement],
     ) -> Result<(Closure, Closed), Error> {
         let mut closure = Closure::new(&self.repository.targets, self.repository.extras.clone());
+        for project in &self.repository.drop {
+            closure.add_dropped(project);
+        }
         let mut added = BTreeSet::new();
         for _ in 0..MAX_ROUNDS {
             for (project, page) in &state.pages.pages {
@@ -1091,13 +1422,7 @@ impl<'a> Run<'a> {
         let mut asked = BTreeSet::new();
         for wanted in wanted {
             let page = &pages.pages[&wanted.project];
-            let version = page
-                .versions
-                .iter()
-                .find(|text| text.parse().ok().as_ref() == Some(&wanted.version))
-                .cloned()
-                .unwrap_or_else(|| wanted.version.to_string());
-            let url = release_url(BASE, &wanted.project, &version);
+            let url = release_of(page, wanted);
             if !asked.insert(url.clone()) {
                 continue;
             }
@@ -1237,6 +1562,7 @@ impl<'a> Run<'a> {
             root,
             list,
             data,
+            plans,
         } = pending;
         let mut files = Vec::new();
         let mut metadata = Vec::new();
@@ -1280,7 +1606,7 @@ impl<'a> Run<'a> {
             let leaf = self.leaf(&entry)?;
             leaves.insert(leaf.path.clone(), leaf);
         }
-        let selection = Selection::new(&self.repository.id, projects, leaves, root, list);
+        let selection = Selection::new(&self.repository.id, projects, leaves, (root, list), plans);
         self.online.save_fetch_index(&mut index)?;
         write_selection(self.online, &selection)?;
         Ok(selection)
@@ -1365,6 +1691,31 @@ impl<'a> Run<'a> {
 }
 
 /// Merge one data file, refusing two hashes for one path.
+/// The JSON API page of a wanted version, by the version as its page
+/// writes it.
+fn release_of(page: &SimplePage, wanted: &Wanted) -> String {
+    let version = page
+        .versions
+        .iter()
+        .find(|text| text.parse().ok().as_ref() == Some(&wanted.version))
+        .cloned()
+        .unwrap_or_else(|| wanted.version.to_string());
+    release_url(BASE, &wanted.project, &version)
+}
+
+/// The versions of a closure, each with whether a requirement names it
+/// exactly, so its yanked files count.
+fn pinned_versions(closed: &Closed) -> Vec<(String, Version, bool)> {
+    let mut pinned = Vec::new();
+    for (project, versions) in closed.selected() {
+        for version in versions {
+            let exact = closed.exact.contains(&(project.clone(), version.clone()));
+            pinned.push((project.clone(), version, exact));
+        }
+    }
+    pinned
+}
+
 fn add_data(data: &mut BTreeMap<String, DataFile>, file: DataFile) -> Result<(), String> {
     if let Some(known) = data.get(&file.path) {
         if known.url != file.url || known.expected != file.expected {
@@ -1480,8 +1831,43 @@ mod tests {
             size: 4,
         };
         let projects = BTreeMap::from([("six".to_string(), 7)]);
-        let selection = Selection::new("py", projects, leaves, root, None);
+        let sdist = "files.pythonhosted.org/packages/aa/six-1.0.tar.gz".to_string();
+        let plans = Plans {
+            versions: vec![PlannedVersion {
+                name: "six".to_string(),
+                version: "1.0".to_string(),
+                bytes: 5,
+                age: Some(1),
+                why: Some("sticky".to_string()),
+                new_age: None,
+                new_why: None,
+                locked: false,
+            }],
+            now_only: vec![sdist.clone()],
+            ..Plans::default()
+        };
+        let selection = Selection::new("py", projects, leaves, (root, None), plans);
         selection.validate("py").unwrap();
+        // A plan's own path is a leaf, in one plan only; a version is in a
+        // plan with its age and why.
+        let mut bad = selection.clone();
+        bad.new_only = Some(vec![sdist.clone()]);
+        assert!(bad.validate("py").unwrap_err().contains("both plans"));
+        let mut bad = selection.clone();
+        bad.now_only = Some(vec!["pypi.org/simple/other/".to_string()]);
+        assert!(bad.validate("py").unwrap_err().contains("not a leaf"));
+        let mut bad = selection.clone();
+        bad.versions.as_mut().unwrap()[0].why = None;
+        assert!(bad.validate("py").unwrap_err().contains("age and why"));
+        // A `pypi-selection/1` has none of the plans' fields: read as one
+        // plan of every leaf.
+        let mut old = selection.clone();
+        old.agm = SELECTION_FORMAT_1.to_string();
+        assert!(old.validate("py").unwrap_err().contains("plans' fields"));
+        (old.conflicts, old.cut, old.new_cut) = (None, None, None);
+        (old.versions, old.now_only, old.new_only) = (None, None, None);
+        old.validate("py").unwrap();
+        assert_eq!(old.plans(), Plans::default());
         assert!(selection.upstream_point.starts_with("pypi "));
         let text = cjson::to_string(&selection).unwrap();
         let back: Selection = cjson::from_reader(text.as_bytes()).unwrap();

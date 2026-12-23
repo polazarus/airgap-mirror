@@ -58,7 +58,7 @@ pub(super) fn pypi_upstream() -> Vec<(String, Vec<u8>)> {
 fn leaf_paths(online: &Online) -> BTreeSet<String> {
     let text = fs::read_to_string(online.selection_path("pypi")).unwrap();
     let selection: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(selection["agm"], "pypi-selection/1");
+    assert_eq!(selection["agm"], "pypi-selection/2");
     selection["leaves"]
         .as_array()
         .unwrap()
@@ -396,6 +396,180 @@ fn a_pypi_popularity_view_takes_what_fits_its_budget() {
             "https://pypi.org/simple/?format=application/vnd.pypi.simple.v1+json",
             "https://hugovk.dev/top-pypi-packages/top-pypi-packages.min.json"
         ]
+    );
+}
+
+/// The ages document of `pypi`, as `name version -> age`.
+fn pypi_ages(online_dir: &Path) -> BTreeMap<String, u64> {
+    let text = fs::read_to_string(online_dir.join("ages/pypi.json")).unwrap();
+    let document: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(document["agm"], "pypi-ages/1");
+    document["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                format!(
+                    "{} {}",
+                    entry["name"].as_str().unwrap(),
+                    entry["version"].as_str().unwrap()
+                ),
+                entry["age"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "one scenario, step by step")]
+fn a_pypi_view_keeps_a_version_stick_snapshots_and_explains_its_plan() {
+    // H16, as E6's cargo scenario: six is taken and markupsafe cut by the
+    // budget; colorama is dropped, though the list ranks it and a pin
+    // names it; six then leaves the list and stays sticky for one new
+    // snapshot, unchanged plans ageing nothing, and leaves at the second.
+    let dir = agm_testutil::TestDir::new("e2e-pypi-sticky");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.pypi]\nkind = \"pypi\"\n\
+         targets = [{ python = [\"3.13\"], platform = [\"manylinux_2_41_x86_64\"] },\n\
+                    { python = [\"3.12\"], platform = [\"macosx_14_0_arm64\"] }]\n\
+         pins = [\"colorama\"]\n\
+         roots = [{ rank = \"recent\", top = 3 }]\n\
+         versions = { policy = \"latest\" }\n\
+         budget = \"60000B\"\nstick = 2\ndrop = [\"colorama\"]\n",
+    )
+    .unwrap();
+    let list = |rows: &str| {
+        (
+            "hugovk.dev/top-pypi-packages/top-pypi-packages.min.json".to_string(),
+            format!(r#"{{"last_update":"2026-12-01 06:58:41","rows":[{rows}]}}"#).into_bytes(),
+        )
+    };
+    let markupsafe = r#"{"download_count":1000,"project":"MarkupSafe"}"#;
+    let mut files = pypi_upstream();
+    files.push(list(&format!(
+        r#"{markupsafe},{{"download_count":10,"project":"six"}},{{"download_count":5,"project":"colorama"}}"#
+    )));
+    let online = Online::open(&online_dir).unwrap();
+    let mut generation = 0;
+    let mut sync_with = |files: &[(String, Vec<u8>)]| {
+        generation += 1;
+        let upstream = Upstream::start_paths(&dir, generation, files);
+        let report = sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        report.notes.join("\n")
+    };
+    let plan_at = |time: &str| {
+        let lines = plan(&online, time).unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        lines[0].clone()
+    };
+    let dry_run = |package: Option<&str>| {
+        agm_online::release::dry_run(&online, package)
+            .unwrap()
+            .join("\n")
+    };
+    // A new serial for markupsafe: its page changes, so a plan does.
+    let bump = |files: &mut Vec<(String, Vec<u8>)>, from: u32, to: u32| {
+        let (from, to) = (
+            format!("\"_last-serial\":{from}"),
+            format!("\"_last-serial\":{to}"),
+        );
+        edit(
+            files,
+            "pypi.org/simple/",
+            &format!("{from},\"name\":\"MarkupSafe\""),
+            &format!("{to},\"name\":\"MarkupSafe\""),
+        );
+        edit(files, "pypi.org/simple/markupsafe/", &from, &to);
+    };
+
+    // 1. six fits, markupsafe does not; colorama is never selected.
+    let notes = sync_with(&files);
+    assert!(
+        notes.contains("2 roots, 1 excluded, 0 not on PyPI"),
+        "{notes}"
+    );
+    assert!(
+        notes.contains("1 roots taken, 1 cut by the budget (markupsafe)"),
+        "{notes}"
+    );
+    assert!(notes.contains("`drop` wins over colorama"), "{notes}");
+    assert!(plan_at("2026-12-23T04:00:00Z").starts_with("pypi: #1 "));
+    let six = BTreeMap::from([("six 1.17.0".to_string(), 0)]);
+    assert_eq!(pypi_ages(&online_dir), six);
+    assert_eq!(
+        dry_run(None),
+        "pypi:\n  next plan: unchanged, nothing ages\n  selected: 1 versions, 45081 bytes\n  \
+         cut: markupsafe does-not-fit\n  conflict: colorama"
+    );
+    assert_eq!(
+        dry_run(Some("MarkupSafe")),
+        "pypi:\n  next plan: unchanged, nothing ages\n  markupsafe: not selected\n  cut: does-not-fit"
+    );
+    assert_eq!(
+        dry_run(Some("colorama")),
+        "pypi:\n  next plan: unchanged, nothing ages\n  colorama: not selected\n  dropped\n  \
+         conflict: colorama"
+    );
+    assert_eq!(
+        dry_run(Some("six")),
+        "pypi:\n  next plan: unchanged, nothing ages\n  six 1.17.0 (age 0, 45081 bytes) - root six"
+    );
+
+    // 2. Nothing changed: the plan is unchanged, and ages nothing.
+    sync_with(&files);
+    assert!(plan_at("2026-12-23T05:00:00Z").contains("unchanged at #1"));
+    assert_eq!(pypi_ages(&online_dir), six);
+
+    // 3. six leaves the list, and markupsafe's page changes: a new
+    //    snapshot, where six stays, one snapshot older, and still counts
+    //    against the budget, so markupsafe stays cut.
+    files.pop();
+    files.push(list(markupsafe));
+    bump(&mut files, 41_753_165, 41_753_166);
+    sync_with(&files);
+    assert!(plan_at("2026-12-23T06:00:00Z").starts_with("pypi: #2 "));
+    let sticky = BTreeMap::from([("six 1.17.0".to_string(), 1)]);
+    assert_eq!(pypi_ages(&online_dir), sticky);
+    assert_eq!(
+        dry_run(Some("six")),
+        "pypi:\n  next plan: unchanged, nothing ages\n  six 1.17.0 (age 1, 45081 bytes) - sticky"
+    );
+
+    // 4. Synced and planned again with nothing new: unchanged, six no
+    //    older.
+    sync_with(&files);
+    assert!(plan_at("2026-12-23T07:00:00Z").contains("unchanged at #2"));
+    assert_eq!(pypi_ages(&online_dir), sticky);
+
+    // 5. markupsafe's page changes again: a new snapshot, which six, at
+    //    its second, leaves; the dry run says so before the plan.
+    bump(&mut files, 41_753_166, 41_753_167);
+    sync_with(&files);
+    assert_eq!(
+        dry_run(Some("six")),
+        "pypi:\n  next plan: a new snapshot\n  six: not selected"
+    );
+    let line = plan_at("2026-12-23T08:00:00Z");
+    assert!(line.starts_with("pypi: #3 "), "{line}");
+    assert_eq!(pypi_ages(&online_dir), BTreeMap::new());
+    assert_eq!(
+        dry_run(Some("six")),
+        "pypi:\n  next plan: unchanged, nothing ages\n  six: not selected"
+    );
+    let history = online.store.snapshots("pypi").unwrap().unwrap();
+    let paths = super::serving::snapshot_paths(&online.store, history.latest().unwrap().root);
+    // six's wheel and sdist are gone; the `.metadata` the closure read
+    // still travels, until H17.
+    assert!(
+        !paths
+            .iter()
+            .any(|path| path.contains("/six-1.17.0") && !path.ends_with(".metadata")),
+        "{paths:?}"
     );
 }
 

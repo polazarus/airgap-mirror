@@ -92,6 +92,11 @@ pub struct PypiRepository {
     /// The size of one snapshot at most, in bytes (DESIGN §6.2); `None`
     /// for no budget. Only with `popularity`.
     pub budget: Option<u64>,
+    /// How many new snapshots a version stays after it is last chosen
+    /// (decision 40, H16).
+    pub stick: u32,
+    /// Projects never selected, by normalized name (DESIGN §6.3, H16).
+    pub drop: Vec<String>,
 }
 
 /// The popularity part of a `pypi` view (H10, DESIGN §6).
@@ -653,6 +658,8 @@ struct PypiFields {
     pins: Vec<String>,
     #[serde(default)]
     extras: Option<PypiExtrasFields>,
+    #[serde(default)]
+    drop: Vec<String>,
 }
 
 /// The fields of a `uv` repository (H8).
@@ -1256,20 +1263,7 @@ fn popularity_fields(id: &str, table: &mut toml::Table) -> Result<PopularityFiel
             ));
         }
     };
-    let stick = match table.remove("stick") {
-        None => DEFAULT_STICK,
-        Some(toml::Value::Integer(count)) => u32::try_from(count)
-            .ok()
-            .filter(|count| *count <= MAX_STICK)
-            .ok_or_else(|| {
-                format!("repository {id}: `stick` is a count of new snapshots, 0 to {MAX_STICK}")
-            })?,
-        Some(_) => {
-            return Err(format!(
-                "repository {id}: `stick` is a count of new snapshots, such as 26"
-            ));
-        }
-    };
+    let stick = stick(id, table)?;
     let view = match roots {
         Some(roots) => Some(PopularityView {
             roots,
@@ -1295,6 +1289,23 @@ fn popularity_fields(id: &str, table: &mut toml::Table) -> Result<PopularityFiel
         stick,
         full,
     })
+}
+
+/// `stick`, taken out of `table`: a count of new snapshots (decision 40),
+/// [`DEFAULT_STICK`] when absent.
+fn stick(id: &str, table: &mut toml::Table) -> Result<u32, String> {
+    match table.remove("stick") {
+        None => Ok(DEFAULT_STICK),
+        Some(toml::Value::Integer(count)) => u32::try_from(count)
+            .ok()
+            .filter(|count| *count <= MAX_STICK)
+            .ok_or_else(|| {
+                format!("repository {id}: `stick` is a count of new snapshots, 0 to {MAX_STICK}")
+            }),
+        Some(_) => Err(format!(
+            "repository {id}: `stick` is a count of new snapshots, such as 26"
+        )),
+    }
 }
 
 /// `roots`: an array of `{ rank, top }`, each ranking at most once.
@@ -1989,6 +2000,7 @@ fn pypi_extras(
 /// Parse a `pypi` repository (H4).
 fn pypi(id: &str, mut table: toml::Table) -> Result<PypiRepository, String> {
     let (popularity, budget) = pypi_popularity(id, &mut table)?;
+    let stick = stick(id, &mut table)?;
     let fields: PypiFields = toml::Value::Table(table)
         .try_into()
         .map_err(|error| format!("repository {id}: {error}"))?;
@@ -2052,7 +2064,23 @@ fn pypi(id: &str, mut table: toml::Table) -> Result<PypiRepository, String> {
         extras: pypi_extras(id, fields.extras)?,
         popularity,
         budget,
+        stick,
+        drop: pypi_dropped(id, &fields.drop)?,
     })
+}
+
+/// The `drop` list of a `pypi` repository: project names, normalized,
+/// each once.
+fn pypi_dropped(id: &str, names: &[String]) -> Result<Vec<String>, String> {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        let normalized = agm_src_pypi::normalize_name(name)
+            .map_err(|_| format!("repository {id}: drop entry {name:?} is not a project name"))?;
+        if !seen.insert(normalized) {
+            return Err(format!("repository {id}: drop names {name:?} twice"));
+        }
+    }
+    Ok(seen.into_iter().collect())
 }
 
 /// The popularity fields of a `pypi` repository (H10): `roots`, one entry
@@ -2286,6 +2314,10 @@ fn show_pypi(repository: &PypiRepository) -> String {
             .budget
             .map_or("none".to_string(), |bytes| format!("{bytes} bytes"));
         let _ = writeln!(text, "  budget: {budget}");
+    }
+    let _ = writeln!(text, "  stick: {} new snapshots", repository.stick);
+    if !repository.drop.is_empty() {
+        let _ = writeln!(text, "  never selected: {}", repository.drop.join(", "));
     }
     text
 }
@@ -3352,7 +3384,25 @@ base_url  = "https://static.crates.io"
                 .contains("per-version downloads")
         );
         assert!(error("pins = [\"six\"]\nbudget = \"1GiB\"\n").contains("go with popularity"));
-        assert!(error("roots = [{ rank = \"recent\" }]\nstick = 3\n").contains("unknown field"));
+        assert!(error("pins = [\"six\"]\nstick = \"3\"\n").contains("a count of new snapshots"));
+        assert!(error("pins = [\"six\"]\ndrop = [\"-x\"]\n").contains("not a project name"));
+        assert!(error("pins = [\"six\"]\ndrop = [\"Six\", \"six\"]\n").contains("twice"));
+        // H16: `stick` and `drop` on any pypi view.
+        let config = Config::parse(&format!(
+            "[repository.py]\nkind = \"pypi\"\n{targets}pins = [\"six\"]\nstick = 3\n\
+             drop = [\"Types_Six\"]\n"
+        ))
+        .unwrap();
+        let pypi = config.repositories["py"].pypi().unwrap();
+        assert_eq!(
+            (pypi.stick, pypi.drop.clone()),
+            (3, vec!["types-six".to_string()])
+        );
+        let show = config.show();
+        assert!(
+            show.contains("  stick: 3 new snapshots\n  never selected: types-six\n"),
+            "{show}"
+        );
     }
 
     #[test]
