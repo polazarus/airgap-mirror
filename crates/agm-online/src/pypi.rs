@@ -704,7 +704,9 @@ struct State {
     /// Every project of the root and its serial, sorted by name.
     serials: Vec<(String, u64)>,
     previous: Option<Selection>,
-    leaves: BTreeMap<String, SelectedLeaf>,
+    /// Every page and metadata file read, by path: the selection's leaves
+    /// are those a plan serves (H17).
+    read: BTreeMap<String, SelectedLeaf>,
     pages: Pages,
 }
 
@@ -742,7 +744,7 @@ impl<'a> Run<'a> {
             index: self.online.fetch_index(&self.repository.id),
             serials: Vec::new(),
             previous: read_selection(self.online, self.repository)?,
-            leaves: BTreeMap::new(),
+            read: BTreeMap::new(),
             pages: Pages::default(),
         };
         let root = self.root(&mut state).await?;
@@ -814,7 +816,7 @@ impl<'a> Run<'a> {
                 .iter()
                 .map(|note| format!("{}: {note}", self.repository.id)),
         );
-        let (data, plans) = self.both_plans(&mut state, now, new, conflicts).await?;
+        let (data, leaves, plans) = self.both_plans(&mut state, now, new, conflicts).await?;
         // A file noted once per plan is one note.
         let mut seen = BTreeSet::new();
         self.notes.retain(|note| seen.insert(note.clone()));
@@ -827,7 +829,7 @@ impl<'a> Run<'a> {
         Ok(Pending {
             index: state.index,
             projects,
-            leaves: state.leaves,
+            leaves,
             root,
             list,
             data: data.into_values().collect(),
@@ -850,17 +852,24 @@ impl<'a> Run<'a> {
     }
 
     /// What the selection records of both plans, and the files of both:
-    /// the JSON API pages of their versions read, and the leaves only one
-    /// serves found. The pages and the metadata files the closure read
-    /// serve both.
+    /// the JSON API pages of their versions read, the leaves read that a
+    /// plan serves, and those only one serves. What was read only to plan,
+    /// a cut root's page or the metadata of a version not chosen, is no
+    /// leaf: the fetch index and the store keep it for the next sync (H17).
     async fn both_plans(
         &mut self,
         state: &mut State,
         first: OnePlan,
         second: OnePlan,
         conflicts: Vec<String>,
-    ) -> Result<(BTreeMap<String, DataFile>, Plans), Error> {
-        let both: BTreeSet<String> = state.leaves.keys().cloned().collect();
+    ) -> Result<
+        (
+            BTreeMap<String, DataFile>,
+            BTreeMap<String, SelectedLeaf>,
+            Plans,
+        ),
+        Error,
+    > {
         let (as_is, aging) = (first.wanted(), second.wanted());
         let mut wanted = as_is.clone();
         wanted.extend(aging.iter().cloned());
@@ -869,11 +878,14 @@ impl<'a> Run<'a> {
         let first_paths = self.plan_paths(state, &as_is)?;
         let second_paths = self.plan_paths(state, &aging)?;
         let only = |one: &BTreeSet<String>, other: &BTreeSet<String>| -> Vec<String> {
-            one.difference(other)
-                .filter(|path| !both.contains(*path))
-                .cloned()
-                .collect()
+            one.difference(other).cloned().collect()
         };
+        let leaves = state
+            .read
+            .iter()
+            .filter(|(path, _)| first_paths.contains(*path) || second_paths.contains(*path))
+            .map(|(path, leaf)| (path.clone(), leaf.clone()))
+            .collect();
         let plans = Plans {
             versions: planned_versions(&first, &second, &self.version_bytes(state, &wanted)?),
             now_only: only(&first_paths, &second_paths),
@@ -882,7 +894,7 @@ impl<'a> Run<'a> {
             new_cut: second.cut,
             conflicts,
         };
-        Ok((data, plans))
+        Ok((data, leaves, plans))
     }
 
     /// Take out of the inputs and pins what `drop` names (DESIGN §6.3):
@@ -944,13 +956,14 @@ impl<'a> Run<'a> {
         Ok(requirements)
     }
 
-    /// The leaf paths a plan's versions serve: their files and the JSON
-    /// API page of each.
+    /// The leaf paths a plan's versions serve: their files, the JSON API
+    /// page of each and the page of its project.
     fn plan_paths(&mut self, state: &State, wanted: &[Wanted]) -> Result<BTreeSet<String>, Error> {
         let mut paths: BTreeSet<String> = self.wanted_data(state, wanted)?.into_keys().collect();
         for wanted in wanted {
             let url = release_of(&state.pages.pages[&wanted.project], wanted);
             paths.insert(leaf_path(&url).map_err(|error| self.fail(error))?);
+            paths.insert(leaf_path(&page_url(&wanted.project)).map_err(|error| self.fail(error))?);
         }
         Ok(paths)
     }
@@ -1110,20 +1123,21 @@ impl<'a> Run<'a> {
             let serial = state.serial(project).unwrap_or(0);
             let url = page_url(project);
             new.push(project.clone());
-            if let Some(leaf) = self.kept(state.previous.as_ref(), project, serial, &url)? {
+            let known = state.index.get(&url)?;
+            if let Some(leaf) = self.kept(state.previous.as_ref(), project, serial, &url, known)? {
                 state.pages.kept.insert(project.clone());
-                state.leaves.insert(leaf.path.clone(), leaf);
+                state.read.insert(leaf.path.clone(), leaf);
             } else {
                 jobs.push(UrlJob::plain(&url, state.index.get(&url)?));
             }
         }
         for entry in self.fetch_all(&mut state.index, jobs, MAX_PAGE).await? {
             let leaf = self.leaf(&entry)?;
-            state.leaves.insert(leaf.path.clone(), leaf);
+            state.read.insert(leaf.path.clone(), leaf);
         }
         for project in new {
             let path = leaf_path(&page_url(&project)).map_err(|error| self.fail(error))?;
-            let leaf = &state.leaves[&path];
+            let leaf = &state.read[&path];
             let text = self.read_text(&leaf.url, leaf.sha256, leaf.size, MAX_PAGE)?;
             let page = parse_simple_json(&text)
                 .map_err(|error| self.fail(format!("{}: {error}", leaf.url)))?;
@@ -1220,7 +1234,7 @@ impl<'a> Run<'a> {
             let metadata =
                 parse_core_metadata(&text).map_err(|error| self.fail(format!("{url}: {error}")))?;
             let path = leaf_path(&url).map_err(|error| self.fail(error))?;
-            state.leaves.insert(
+            state.read.insert(
                 path.clone(),
                 SelectedLeaf {
                     url: url.clone(),
@@ -1326,14 +1340,17 @@ impl<'a> Run<'a> {
         Ok(files)
     }
 
-    /// The previous leaf of `url`, when its project's serial is
-    /// `serial` and the store still has it.
+    /// What `url` was when its project's serial is still `serial`, the
+    /// previous sync having read the project there, and the store still
+    /// has it: the previous leaf, or for a page read only to plan, the
+    /// fetch index's entry, `known` (H17).
     fn kept(
         &self,
         previous: Option<&Selection>,
         project: &str,
         serial: u64,
         url: &str,
+        known: Option<IndexEntry>,
     ) -> Result<Option<SelectedLeaf>, Error> {
         let Some(previous) = previous else {
             return Ok(None);
@@ -1345,14 +1362,14 @@ impl<'a> Run<'a> {
         if !same {
             return Ok(None);
         }
-        let Some(leaf) = previous.leaves.iter().find(|leaf| leaf.url == url) else {
-            return Ok(None);
+        let leaf = match previous.leaves.iter().find(|leaf| leaf.url == url) {
+            Some(leaf) => leaf.clone(),
+            None => match known {
+                Some(entry) => self.leaf(&entry)?,
+                None => return Ok(None),
+            },
         };
-        Ok(self
-            .online
-            .store
-            .contains(&leaf.sha256)?
-            .then(|| leaf.clone()))
+        Ok(self.online.store.contains(&leaf.sha256)?.then_some(leaf))
     }
 
     /// The JSON API page of each version wanted, kept as its project's page
@@ -1361,7 +1378,7 @@ impl<'a> Run<'a> {
         let State {
             index,
             previous,
-            leaves,
+            read,
             pages,
             ..
         } = state;
@@ -1376,13 +1393,13 @@ impl<'a> Run<'a> {
             }
             let serial = page.last_serial.unwrap_or(0);
             let kept = if pages.kept.contains(&wanted.project) {
-                self.kept(previous, &wanted.project, serial, &url)?
+                self.kept(previous, &wanted.project, serial, &url, index.get(&url)?)?
             } else {
                 None
             };
             match kept {
                 Some(leaf) => {
-                    leaves.insert(leaf.path.clone(), leaf);
+                    read.insert(leaf.path.clone(), leaf);
                 }
                 None => jobs.push(UrlJob::plain(&url, index.get(&url)?)),
             }
@@ -1392,7 +1409,7 @@ impl<'a> Run<'a> {
             parse_release_json(&text)
                 .map_err(|error| self.fail(format!("{}: {error}", entry.url)))?;
             let leaf = self.leaf(&entry)?;
-            leaves.insert(leaf.path.clone(), leaf);
+            read.insert(leaf.path.clone(), leaf);
         }
         Ok(())
     }

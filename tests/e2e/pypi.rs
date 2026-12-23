@@ -365,22 +365,17 @@ fn a_pypi_popularity_view_takes_what_fits_its_budget() {
     );
     let leaves = leaf_paths(&online);
     let named = |name: &str| leaves.iter().filter(|path| path.contains(name)).count();
-    // six's files, its metadata and pages; of markupsafe, cut, only the
-    // metadata files its closure read (H17).
+    // six's files, its metadata and pages; nothing of markupsafe, cut,
+    // though its page and metadata files were read to plan (H17).
     assert!(leaves.contains("pypi.org/simple/six/"), "{leaves:?}");
     assert_eq!(named("/six-1.17.0"), 3, "{leaves:?}");
-    let markupsafe: Vec<&String> = leaves
-        .iter()
-        .filter(|path| path.contains("/markupsafe-"))
-        .collect();
-    assert!(
-        markupsafe.iter().all(|path| {
-            Path::new(path.as_str())
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("metadata"))
-        }),
-        "{markupsafe:?}"
-    );
+    assert_eq!(named("markupsafe"), 0, "{leaves:?}");
+    // The next sync asks none of what it read to plan again: the fetch
+    // index and the store keep it.
+    let report = sync(&online, time, &upstream.fetcher()).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!((report.fetched, report.unchanged), (0, 2), "{report:?}");
+    assert_eq!(leaf_paths(&online), leaves);
     // The list is an online input, beside the root.
     let text = fs::read_to_string(online.selection_path("pypi")).unwrap();
     let selection: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -472,7 +467,8 @@ fn a_pypi_view_keeps_a_version_stick_snapshots_and_explains_its_plan() {
             .unwrap()
             .join("\n")
     };
-    // A new serial for markupsafe: its page changes, so a plan does.
+    // A new serial for six: its page, which the snapshot serves, changes,
+    // so a plan does. markupsafe's, read only to plan, would not (H17).
     let bump = |files: &mut Vec<(String, Vec<u8>)>, from: u32, to: u32| {
         let (from, to) = (
             format!("\"_last-serial\":{from}"),
@@ -481,10 +477,10 @@ fn a_pypi_view_keeps_a_version_stick_snapshots_and_explains_its_plan() {
         edit(
             files,
             "pypi.org/simple/",
-            &format!("{from},\"name\":\"MarkupSafe\""),
-            &format!("{to},\"name\":\"MarkupSafe\""),
+            &format!("{from},\"name\":\"six\""),
+            &format!("{to},\"name\":\"six\""),
         );
-        edit(files, "pypi.org/simple/markupsafe/", &from, &to);
+        edit(files, "pypi.org/simple/six/", &from, &to);
     };
 
     // 1. six fits, markupsafe does not; colorama is never selected.
@@ -525,12 +521,12 @@ fn a_pypi_view_keeps_a_version_stick_snapshots_and_explains_its_plan() {
     assert!(plan_at("2026-12-23T05:00:00Z").contains("unchanged at #1"));
     assert_eq!(pypi_ages(&online_dir), six);
 
-    // 3. six leaves the list, and markupsafe's page changes: a new
-    //    snapshot, where six stays, one snapshot older, and still counts
-    //    against the budget, so markupsafe stays cut.
+    // 3. six leaves the list, and its page changes: a new snapshot, where
+    //    six stays, one snapshot older, and still counts against the
+    //    budget, so markupsafe stays cut.
     files.pop();
     files.push(list(markupsafe));
-    bump(&mut files, 41_753_165, 41_753_166);
+    bump(&mut files, 26_356_948, 26_356_949);
     sync_with(&files);
     assert!(plan_at("2026-12-23T06:00:00Z").starts_with("pypi: #2 "));
     let sticky = BTreeMap::from([("six 1.17.0".to_string(), 1)]);
@@ -546,9 +542,9 @@ fn a_pypi_view_keeps_a_version_stick_snapshots_and_explains_its_plan() {
     assert!(plan_at("2026-12-23T07:00:00Z").contains("unchanged at #2"));
     assert_eq!(pypi_ages(&online_dir), sticky);
 
-    // 5. markupsafe's page changes again: a new snapshot, which six, at
-    //    its second, leaves; the dry run says so before the plan.
-    bump(&mut files, 41_753_166, 41_753_167);
+    // 5. six's page changes again: a new snapshot, which six, at its
+    //    second, leaves; the dry run says so before the plan.
+    bump(&mut files, 26_356_949, 26_356_950);
     sync_with(&files);
     assert_eq!(
         dry_run(Some("six")),
@@ -563,12 +559,10 @@ fn a_pypi_view_keeps_a_version_stick_snapshots_and_explains_its_plan() {
     );
     let history = online.store.snapshots("pypi").unwrap().unwrap();
     let paths = super::serving::snapshot_paths(&online.store, history.latest().unwrap().root);
-    // six's wheel and sdist are gone; the `.metadata` the closure read
-    // still travels, until H17.
+    // six's wheel, sdist and `.metadata`, which the closure read, leave
+    // together (H17).
     assert!(
-        !paths
-            .iter()
-            .any(|path| path.contains("/six-1.17.0") && !path.ends_with(".metadata")),
+        !paths.iter().any(|path| path.contains("/six-1.17.0")),
         "{paths:?}"
     );
 }
