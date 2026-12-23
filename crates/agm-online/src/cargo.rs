@@ -1650,8 +1650,8 @@ struct SelectionDocument {
 ///
 /// Strict like every document: the format tag, the repository, one object
 /// per crate with `name`, `version`, `cksum` and its ages, and the index
-/// names. A `cargo-selection/1` document, from before E6, has no ages: its
-/// versions are read as chosen in both plans.
+/// names. Another format, `cargo-selection/1` before E6 among them, is
+/// refused (decision 64).
 fn read_selection(online: &Online, repository: &str) -> Result<Option<SelectionDocument>, Error> {
     let path = online.selection_path(repository);
     let file = match fs::File::open(&path) {
@@ -1666,15 +1666,13 @@ fn read_selection(online: &Online, repository: &str) -> Result<Option<SelectionD
 
 /// A selection document as its format declares it (`cargo-selection/2`,
 /// DESIGN §3.5): the tag, the repository, the index names, then the
-/// versions, sorted by name and version. A `cargo-selection/1` has no
-/// `index` and no ages.
+/// versions, sorted by name and version.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SelectionWire<C> {
     agm: String,
     repository: String,
-    #[serde(default, deserialize_with = "cjson::some")]
-    index: Option<Vec<String>>,
+    index: Vec<String>,
     crates: C,
 }
 
@@ -1722,11 +1720,10 @@ impl serde::Serialize for Selected {
 
 /// The `crates` of a selection document, converted an entry at a time as
 /// they are read (E12, decision 43), with what the format's check needs:
-/// the first entry with an age, and the first in neither plan.
+/// the first entry in neither plan.
 #[derive(Default)]
 struct SelectedList {
     items: Vec<Selected>,
-    first_aged: Option<(usize, &'static str)>,
     first_in_neither: Option<usize>,
 }
 
@@ -1745,15 +1742,6 @@ impl<'de> serde::Deserialize<'de> for SelectedList {
                 let mut list = SelectedList::default();
                 while let Some(entry) = seq.next_element::<SelectedWire<String>>()? {
                     let at = list.items.len();
-                    if entry.locked && list.first_aged.is_none() {
-                        list.first_aged = Some((at, "locked"));
-                    }
-                    if let Some(field) = [("age", entry.age), ("new_age", entry.new_age)]
-                        .into_iter()
-                        .find_map(|(field, age)| age.map(|_| field))
-                    {
-                        list.first_aged.get_or_insert((at, field));
-                    }
                     if entry.age.is_none() && entry.new_age.is_none() {
                         list.first_in_neither.get_or_insert(at);
                     }
@@ -1782,39 +1770,18 @@ fn parse_selection(
 ) -> Result<SelectionDocument, String> {
     let document: SelectionWire<SelectedList> =
         cjson::from_reader(reader).map_err(|error| error.to_string())?;
-    let second = match document.agm.as_str() {
-        SELECTION_FORMAT => true,
-        SELECTION_FORMAT_1 => false,
-        _ => return Err(format!("not a {SELECTION_FORMAT}")),
-    };
+    if document.agm != SELECTION_FORMAT {
+        return Err(format!("not a {SELECTION_FORMAT}"));
+    }
     if document.repository != repository {
         return Err("the selection of another repository".to_string());
     }
-    let mut crates = document.crates;
-    let index = if second {
-        if let Some(at) = crates.first_in_neither {
-            return Err(format!("crates[{at}] is in neither plan"));
-        }
-        document.index.ok_or("index is missing")?
-    } else {
-        if let Some((at, key)) = crates.first_aged {
-            return Err(format!("crates[{at}] has an unknown field {key:?}"));
-        }
-        if document.index.is_some() {
-            return Err("unknown field \"index\"".to_string());
-        }
-        for entry in &mut crates.items {
-            entry.ages = Ages {
-                now: Some(0),
-                new: Some(0),
-                locked: false,
-            };
-        }
-        Vec::new()
-    };
+    if let Some(at) = document.crates.first_in_neither {
+        return Err(format!("crates[{at}] is in neither plan"));
+    }
     Ok(SelectionDocument {
-        selected: crates.items,
-        index,
+        selected: document.crates.items,
+        index: document.index,
     })
 }
 
@@ -2335,10 +2302,6 @@ pub(crate) struct Selected {
 /// the crates whose index files the closure read).
 pub(crate) const SELECTION_FORMAT: &str = "cargo-selection/2";
 
-/// The selection format before E6: no ages, read as a selection whose
-/// versions are all chosen.
-const SELECTION_FORMAT_1: &str = "cargo-selection/1";
-
 /// The format tag of an ages document (decision 40, E6).
 pub(crate) const AGES_FORMAT: &str = "cargo-ages/1";
 
@@ -2572,38 +2535,23 @@ mod tests {
     }
 
     /// A selection is read an entry at a time and checked against its
-    /// format after (E12): a `cargo-selection/1` entry has no ages and is
-    /// in both plans; one with an age is refused, as is a second-format
-    /// entry in neither plan; what is not CJSON's or the format's is
-    /// refused by the parse.
+    /// format after (E12): an entry in neither plan is refused, and so is
+    /// another format, `cargo-selection/1` among them (decision 64); what
+    /// is not CJSON's or the format's is refused by the parse.
     #[test]
     fn a_selection_entry_is_checked_against_its_format() {
         let cksum = Hash::of(b"a").to_hex();
-        let first = format!(
-            "{{\"agm\":\"cargo-selection/1\",\"crates\":[{{\"cksum\":\"{cksum}\",\"name\":\"a\",\"version\":\"1.0.0\"}}],\"repository\":\"r\"}}"
+        let neither = format!(
+            "{{\"agm\":\"cargo-selection/2\",\"crates\":[{{\"cksum\":\"{cksum}\",\"name\":\"a\",\"version\":\"1.0.0\"}}],\"index\":[],\"repository\":\"r\"}}"
         );
         let parse = |text: &str| parse_selection(text.as_bytes(), "r");
-        let read = parse(&first).unwrap();
-        assert_eq!(
-            read.selected[0].ages,
-            Ages {
-                now: Some(0),
-                new: Some(0),
-                locked: false
-            }
-        );
-        assert_eq!(read.index, Vec::<String>::new());
-        let aged = first.replace("{\"cksum\"", "{\"age\":1,\"cksum\"");
-        assert_eq!(
-            parse(&aged).unwrap_err(),
-            "crates[0] has an unknown field \"age\""
-        );
-        let neither = first
-            .replace("cargo-selection/1", "cargo-selection/2")
-            .replace("\"repository\"", "\"index\":[],\"repository\"");
         assert_eq!(parse(&neither).unwrap_err(), "crates[0] is in neither plan");
         let aged = neither.replace("{\"cksum\"", "{\"age\":1,\"cksum\"");
         assert_eq!(parse(&aged).unwrap().selected[0].ages.now, Some(1));
+        assert_eq!(
+            parse(&aged.replace("cargo-selection/2", "cargo-selection/1")).unwrap_err(),
+            "not a cargo-selection/2"
+        );
         for (from, to) in [
             ("{\"cksum\"", "{\"age\":-1,\"cksum\""),
             ("{\"cksum\"", "{\"age\":1.0,\"cksum\""),
@@ -2620,15 +2568,8 @@ mod tests {
             assert!(parse(&bad).is_err(), "{to}");
         }
         assert!(parse(&format!("{neither} {{}}")).is_err());
-        assert_eq!(
-            parse(
-                &neither
-                    .replace("\"index\":[],", "")
-                    .replace("{\"cksum\"", "{\"age\":1,\"cksum\"")
-            )
-            .unwrap_err(),
-            "index is missing"
-        );
+        let error = parse(&aged.replace("\"index\":[],", "")).unwrap_err();
+        assert!(error.contains("missing field `index`"), "{error}");
     }
 
     /// An ages document's bytes (golden, decision 43), written as it goes:

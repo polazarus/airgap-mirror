@@ -482,10 +482,6 @@ impl Batch for Writers {
         Writers::history_document(self, repository)
     }
 
-    fn history_ids(&mut self) -> Result<Vec<String>, Error> {
-        Writers::history_ids(self)
-    }
-
     fn prepare(&mut self) -> Result<(), Error> {
         create_tables(&self.txn)
     }

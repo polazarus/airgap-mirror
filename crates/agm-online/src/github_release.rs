@@ -126,7 +126,7 @@ fn timestamp(text: &str) -> Result<jiff::Timestamp, Error> {
 
 /// Select the auth class that owns the remote limit headers. Returns whether
 /// this is a transition, whose old headers must never authorize or block the
-/// new class. Legacy documents have no class and are cleared conservatively.
+/// new class. A budget with no class yet, a new one, is cleared too.
 fn transition_auth_class(budget: &mut Budget, authenticated: bool) -> bool {
     if budget.authenticated == Some(authenticated) {
         return false;
@@ -1637,7 +1637,7 @@ mod tests {
     }
 
     #[test]
-    fn budget_cjson_golden_and_legacy_class_is_conservative() {
+    fn budget_cjson_golden() {
         let budget = Budget {
             window_start: Some(NOW.to_string()),
             calls: 7,
@@ -1654,13 +1654,6 @@ mod tests {
             cjson::from_reader::<_, Budget>(text.as_bytes()).unwrap(),
             budget
         );
-        // The previous online-only shape had no class. It remains readable,
-        // but its ambiguous headers are cleared on the first transition.
-        let legacy = text.replace("\"authenticated\":true,", "");
-        let mut legacy: Budget = cjson::from_reader(legacy.as_bytes()).unwrap();
-        assert_eq!(legacy.authenticated, None);
-        assert!(transition_auth_class(&mut legacy, false));
-        assert_eq!((legacy.remaining, legacy.reset), (None, None));
     }
 
     #[test]

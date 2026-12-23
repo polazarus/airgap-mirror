@@ -667,23 +667,11 @@ fn report_protocol_4_3_roundtrips() {
 }
 
 #[test]
-fn fetch_index_lines_and_its_legacy_document() {
+fn fetch_index_lines() {
     // The fetch index is what the online side keeps per URL (DESIGN §3.5,
     // protocol §4.5), a table of the store since R72: `agm debug
     // fetch-index` prints it as lines, which an `http` snapshot's upstream
-    // point hashes. A `fetch-index/1` document, from before, is read once.
-    let legacy = format!(
-        concat!(
-            r#"{{"agm":"fetch-index/1","entries":["#,
-            r#"{{"etag":null,"last_modified":"2026-12-08T19:47:50Z","sha256":"{f}","size":1234,"#,
-            r#""url":"https://index.crates.io/config.json"}},"#,
-            r#"{{"etag":"\"abc123\"","last_modified":null,"sha256":"{g}","size":78000,"#,
-            r#""url":"https://static.crates.io/crates/serde/serde-1.0.210.crate"}}]}}"#
-        ),
-        f = HASH_F,
-        g = HASH_G,
-    );
-    let index = FetchIndex::read_legacy(&legacy, None).expect("the legacy index parses");
+    // point hashes.
     let mut built = FetchIndex::new();
     built.insert(IndexEntry {
         url: "https://static.crates.io/crates/serde/serde-1.0.210.crate".to_string(),
@@ -713,15 +701,13 @@ fn fetch_index_lines_and_its_legacy_document() {
         f = HASH_F,
         g = HASH_G,
     );
-    for index in [index, built] {
-        let mut lines = Vec::new();
-        index.write_lines(&mut lines).expect("write the lines");
-        assert_eq!(
-            String::from_utf8(lines).expect("UTF-8"),
-            expected,
-            "the fetch index lines differ from their format"
-        );
-    }
+    let mut lines = Vec::new();
+    built.write_lines(&mut lines).expect("write the lines");
+    assert_eq!(
+        String::from_utf8(lines).expect("UTF-8"),
+        expected,
+        "the fetch index lines differ from their format"
+    );
 }
 
 /// The `.agm-refs` text of protocol §3.4: refs sorted by refname bytes,

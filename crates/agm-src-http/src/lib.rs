@@ -15,4 +15,4 @@ pub use downloads::{
     ReadBody, fetch, fetch_resumable, read_body,
 };
 pub use index::Error as FetchIndexError;
-pub use index::{Error, FORMAT, FetchIndex, IndexEntry};
+pub use index::{Error, FetchIndex, IndexEntry};

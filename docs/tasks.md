@@ -22,10 +22,6 @@ H1 studied them (`docs/refs/pypi.md`, `docs/refs/uv.md`, check C3). Its four que
 G1 studied it (`docs/refs/git.md`), decisions 56–58 set the scope; G2 syncs it, G3 plans and exports it, G4 imports it, G5 serves it. D5 is done, and G7 serves it from the static tree, G8 and G11 add Git LFS and G9 raw files (decision 58). G10 closed the phase: no task is open here.
 
 
-### Review follow-up
-
-- [ ] **R84. No compatibility before the first release** (decision 64). Remove the readers and migrations of older formats: the store's format migrations (`agm_core::store::migrate`; a store of an older format is refused, to be made afresh), the `fetch-index/1` documents moved into the store table (`FetchIndex::read_legacy`, DESIGN §3.5), and `cargo-selection/1`; DESIGN §3.5, the protocol and `docs/operator.md` (upgrading the online side) say so. *Done when* no code reads or migrates a format older than the current one, and their tests are gone.
-
 ### Before the first deployment (DESIGN §11.3)
 
 
@@ -108,6 +104,7 @@ Each line is one commit; `git log` has the details.
 - **R76** upstream JSON as typed serde: cargo index lines into `CrateEntry`, the dump's `metadata.json`, PyPI's PEP 691 and JSON API pages, GitHub release JSON (`github-release`, `uv`), the fields read checked and the rest skipped, floats included (`docs/refs/` say so, with their sources); the `fetch-index/1` migration streamed through a serde seed; `cjson`'s parser, `from_cjson`, `from_cjson_with` and `ItemSink` removed.
 - **R77** `volume.json` read with a bound: `agm_site::read_manifest` refuses one larger than the limit unread, as a `parse-error`, before its signature; `agm import --max-manifest` (default 4 GiB, `DEFAULT_MAX_MANIFEST`), also for `--watch` and `--expect-digest`; `agm sign` and `agm copy` read through the default; protocol §6.1 and the operator guide say so.
 - **R78** `agm status` reads the validity suites from the open store: `validity::suites` takes the site's `ImportStore` instead of opening it again, so a site with an imported apt snapshot prints its repository line and suite dates instead of redb's `InUse`; an end-to-end test imports an apt snapshot and checks both.
+- **R84** no compatibility before the first release (decision 64): a store of an older format is refused, its migrations from formats 1–3 gone; the `fetch-index/1` documents no longer moved into the store, their reader gone; `cargo-selection/1` refused, as is `git-selection/1`, which was read as none; the budget test of a document without a class gone; DESIGN, `docs/operator.md` and the golden test say so.
 
 ### Review of 2026-12-11 and the store at scale (R1–R50)
 

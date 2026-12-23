@@ -39,8 +39,6 @@ use crate::sync::{Fetch, SyncReport};
 
 /// The format tag of [`Selection`].
 const FORMAT: &str = "git-selection/2";
-/// The one before Git LFS (G8): not read, the next sync writes it again.
-const OLD_FORMAT: &str = "git-selection/1";
 /// The bytes of a selection document: half a million LFS objects.
 const MAX_SELECTION_BYTES: u64 = 64 * 1024 * 1024;
 /// The bytes of one repo's ref list: about a million refs, 8 times what
@@ -91,12 +89,6 @@ impl Selection {
     }
 }
 
-/// The format of a selection alone, whatever else is there.
-#[derive(Deserialize)]
-struct Tag {
-    agm: String,
-}
-
 /// The selection of `repository`, `None` before its first complete sync.
 ///
 /// # Errors
@@ -118,9 +110,6 @@ pub(crate) fn read_selection(
         .map_err(|error| Error::io(format!("reading {}", path.display()), error))?;
     if text.len() as u64 > MAX_SELECTION_BYTES {
         return Err(state(&format!("more than {MAX_SELECTION_BYTES} bytes")));
-    }
-    if serde_json::from_slice::<Tag>(&text).is_ok_and(|tag| tag.agm == OLD_FORMAT) {
-        return Ok(None);
     }
     let selection: Selection =
         cjson::from_reader(text.as_slice()).map_err(|error| state(&error))?;
@@ -884,11 +873,9 @@ pub(crate) mod tests {
         let sorted = format!("{},{}", entry("a/b"), entry("a/c"));
         fs::write(&path, document("g", &sorted)).unwrap();
         assert!(read_selection(&setup.online, "g").unwrap().is_some());
-        // The format before Git LFS counts as no sync yet.
-        let old = document("g", &sorted).replace("selection/2", "selection/1");
-        fs::write(&path, old).unwrap();
-        assert_eq!(read_selection(&setup.online, "g").unwrap(), None);
+        // The format before Git LFS is refused (decision 64), as others.
         for bad in [
+            document("g", &sorted).replace("selection/2", "selection/1"),
             document("h", &sorted),
             document("g", &format!("{},{}", entry("a/c"), entry("a/b"))),
             document("g", &sorted).replace("selection/2", "selection/3"),

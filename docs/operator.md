@@ -418,8 +418,8 @@ In mode 0 nothing goes back digitally. The wishlist is optional and off by defau
 
 ## 9. Updating `agm`
 
-- **Online:** replace the binary; the stores carry a format version, and a newer store is refused by an older `agm` rather than misread. The first run of a newer `agm` migrates the store; from store format 3, it also moves `fetch-index/*.json` into the store, once, and removes them (a few seconds and a few hundred MiB per million URLs).
-- **On a site:** a new `agm` travels as an ordinary `http` repository named `agm` that mirrors the release binaries (`agm-<arch>-<os>`); `agm self-update --store /srv/agm-store` installs the one for its platform from the live snapshot. Without that repository, a new bootstrap medium does the same, checked the same way (§3.1).
+- **Online:** replace the binary; the stores carry a format version, and a store of another format is refused rather than misread, a newer one by an older `agm`. Before the first release there is no migration (DESIGN decision 64): a store, a selection or another state document of an older `agm` is refused, and the online directory is made afresh with `agm sync`. A git selection from before Git LFS is refused too, where it was read as none.
+- **On a site:** a new `agm` travels as an ordinary `http` repository named `agm` that mirrors the release binaries (`agm-<arch>-<os>`); `agm self-update --store /srv/agm-store` installs the one for its platform from the live snapshot. Without that repository, a new bootstrap medium does the same, checked the same way (§3.1). Before the first release, a site store of an older format is refused too, and the site is set up again from a bootstrap medium.
 
 ## 10. Disk
 

@@ -229,25 +229,12 @@ impl<'de> serde::Deserialize<'de> for Hash {
 
 /// The store format this build writes and reads.
 ///
-/// A store records its format when it is created. Opening a store with a
-/// newer format fails with [`Error::UnsupportedFormat`]; a store with an
-/// older one is brought up to date by [`migrate`] before anything else
-/// reads it. A store made before formats were recorded has the format 1
-/// layout and is brought up to date on its next open.
-///
-/// - **2:** each transition record of a history is a value of its own
-///   ([`TRANSITIONS_TABLE`]); format 1 held the whole history in one value
-///   per repository.
-/// - **3:** the fetch index of each upstream is a table of the store, one
-///   entry per URL ([`FetchTable`], R72); format 2 kept it in a document
-///   per upstream beside the store, which the online directory imports
-///   once when it opens a store of format 3 and finds one. A store of
-///   format 2 needs no change, but an older `agm` must not open it and
-///   read the old files, which are gone.
-/// - **4:** a transition record's row is its head, with no files; each of
-///   its files is a row of its own (R73), so a record is written a file
-///   at a time and one file is read without the rest. Format 3 held the
-///   whole list in the record's row.
+/// A store records its format when it is created, and one that records
+/// another is refused with [`Error::UnsupportedFormat`], an older one as a
+/// newer: there is no migration before the first release (decision 64),
+/// so a store of an older `agm` is made afresh. Format 4 keeps each
+/// transition record as a row of its own, its head, and each of its files
+/// as a row (R73), and each upstream's fetch index as a table (R72).
 pub const FORMAT_VERSION: u64 = 4;
 
 /// The error type of the store.
@@ -296,12 +283,12 @@ pub enum Error {
         /// The backend this build uses.
         used: &'static str,
     },
-    /// The store was written by a newer `agm`, in a format this build
-    /// does not know.
+    /// The store records a format other than this build's: a newer
+    /// `agm`'s, or an older one's, which is not migrated (decision 64).
     UnsupportedFormat {
         /// The format the store records.
         found: u64,
-        /// The newest format this build reads ([`FORMAT_VERSION`]).
+        /// The format this build reads ([`FORMAT_VERSION`]).
         supported: u64,
     },
 }
@@ -338,10 +325,15 @@ impl fmt::Display for Error {
                 "this store was written with the {found} backend and this agm uses {used}; \
                  use an agm built with {found}"
             ),
-            Error::UnsupportedFormat { found, supported } => write!(
+            Error::UnsupportedFormat { found, supported } if found > supported => write!(
                 f,
                 "store format {found} is newer than this agm reads (format {supported}); \
                  update agm"
+            ),
+            Error::UnsupportedFormat { found, supported } => write!(
+                f,
+                "store format {found} is older than this agm reads (format {supported}), and \
+                 is not migrated before the first release; make the store afresh"
             ),
         }
     }
@@ -1369,50 +1361,23 @@ fn remove_stale_tmp_files(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Create the tables, then check the format version and migrate an older
-/// store, all in one transaction: a store is either left as it was or
-/// brought fully up to date.
+/// Create the tables, then check the format version, in one transaction:
+/// a new store, which records none, takes [`FORMAT_VERSION`]; one that
+/// records another is refused, left as it was.
 fn check_format(backend: &dyn Backend) -> Result<(), Error> {
     let mut batch = backend.write()?;
     batch.prepare()?;
-    let found = batch.format()?.unwrap_or(1);
-    if found > FORMAT_VERSION {
-        return Err(Error::UnsupportedFormat {
+    match batch.format()? {
+        Some(FORMAT_VERSION) => batch.commit(),
+        Some(found) => Err(Error::UnsupportedFormat {
             found,
             supported: FORMAT_VERSION,
-        });
-    }
-    migrate(&mut *batch, found)?;
-    batch.set_format(Some(FORMAT_VERSION))?;
-    batch.commit()
-}
-
-/// Bring a store from format `from` up to [`FORMAT_VERSION`], inside the
-/// opening transaction. Each format change adds one step here, from the
-/// oldest; format 1 is the first.
-fn migrate(batch: &mut dyn Batch, from: u64) -> Result<(), Error> {
-    debug_assert!(from <= FORMAT_VERSION);
-    if from < 2 {
-        records_one_by_one(batch)?;
-    }
-    if from < 4 {
-        record_files_as_rows(batch)?;
-    }
-    Ok(())
-}
-
-/// Format 4 keeps a transition record's files as rows of their own (R73):
-/// each record of format 3, files included, is written again as its head
-/// and its rows.
-fn record_files_as_rows(batch: &mut dyn Batch) -> Result<(), Error> {
-    for repository in batch.history_ids()? {
-        for text in batch.staged_records(&repository)? {
-            let record = crate::history::TransitionRecord::from_cjson(text_of(&text)?)
-                .map_err(|e| history_err(&e))?;
-            put_record_rows(batch, &repository, record.as_ref())?;
+        }),
+        None => {
+            batch.set_format(Some(FORMAT_VERSION))?;
+            batch.commit()
         }
     }
-    Ok(())
 }
 
 /// Stage a record as its head and one row per file (R73).
@@ -1465,44 +1430,6 @@ fn file_of(bytes: &[u8]) -> Result<crate::volume::File, Error> {
             "transition file: {e}"
         )))
     })
-}
-
-/// Format 2 stores each transition record as a value of its own, keyed by
-/// the repository and the result sequence number, with the repository's
-/// document holding only its snapshots (DESIGN §3.1).
-fn records_one_by_one(batch: &mut dyn Batch) -> Result<(), Error> {
-    let documents: Vec<(String, Vec<u8>)> = batch
-        .history_ids()?
-        .into_iter()
-        .filter_map(|repository| {
-            batch
-                .history_document(&repository)
-                .ok()
-                .flatten()
-                .map(|document| (repository, document))
-        })
-        .collect();
-    for (repository, document) in documents {
-        let text = text_of(&document)?;
-        let history = crate::history::History::from_cjson(text).map_err(|e| history_err(&e))?;
-        let snapshots = crate::history::History {
-            repository: repository.clone(),
-            snapshots: history.snapshots,
-            transitions: Vec::new(),
-        };
-        let document = snapshots.to_cjson().map_err(|e| history_err(&e))?;
-        for record in &history.transitions {
-            let value = record.to_cjson().map_err(|e| history_err(&e))?;
-            batch.put_record(
-                &repository,
-                record.result.seq,
-                &record.tid,
-                value.as_bytes(),
-            )?;
-        }
-        batch.put_history_document(&repository, document.as_bytes())?;
-    }
-    Ok(())
 }
 
 /// A stored value as text, or the corruption report for one that is not
@@ -1647,96 +1574,6 @@ mod tests {
         assert_eq!(format_of(&root), Some(FORMAT_VERSION));
     }
 
-    /// A format 2 store opens as format 3 (R72): its blobs kept, its fetch
-    /// table there and empty, and an older `agm` then refuses it.
-    #[test]
-    fn a_format_2_store_gets_a_fetch_table() {
-        let root = temp_root("format-2");
-        let bytes = b"kept across the upgrade";
-        let hash = Hash::of(bytes);
-        {
-            let store = Store::open(&root).unwrap();
-            store.insert(&hash, bytes).unwrap();
-        }
-        set_format(&root, Some(2));
-        let store = Store::open(&root).unwrap();
-        assert_eq!(store.get(&hash).unwrap(), Some(bytes.to_vec()));
-        let table = store.fetch_table("up");
-        assert_eq!(table.get("u").unwrap(), None);
-        table.put([("u", b"v".as_slice())]).unwrap();
-        assert_eq!(table.get("u").unwrap(), Some(b"v".to_vec()));
-        assert_eq!(store.fetch_table("other").get("u").unwrap(), None);
-        // The handle keeps the database open, as the store does.
-        drop((table, store));
-        assert_eq!(format_of(&root), Some(FORMAT_VERSION));
-    }
-
-    #[test]
-    fn a_store_from_before_formats_gets_the_current_format() {
-        let root = temp_root("format-old");
-        let bytes = b"kept across the upgrade";
-        let hash = Hash::of(bytes);
-        {
-            let store = Store::open(&root).unwrap();
-            store.insert(&hash, bytes).unwrap();
-        }
-        set_format(&root, None);
-        assert_eq!(format_of(&root), None);
-        let store = Store::open(&root).unwrap();
-        assert_eq!(store.get(&hash).unwrap(), Some(bytes.to_vec()));
-        drop(store);
-        assert_eq!(format_of(&root), Some(FORMAT_VERSION));
-    }
-
-    #[test]
-    fn a_format_1_history_is_split_into_records() {
-        use crate::history::{History, Snapshot, TransitionRecord};
-        use crate::volume::{Base, File, FileKind};
-        let root = temp_root("format-1-records");
-        let one = Hash::of(b"one");
-        let two = Hash::of(b"two");
-        let mut history = History::new("crates-top5000");
-        for (seq, hash) in [(1, one), (2, two)] {
-            history
-                .push_snapshot(Snapshot {
-                    seq,
-                    root: hash,
-                    created: "2026-01-01T00:00:00Z".to_string(),
-                })
-                .unwrap();
-        }
-        let mut record = TransitionRecord {
-            bases: vec![Some(Base { seq: 1, root: one })],
-            result: Base { seq: 2, root: two },
-            keep: vec![one, two],
-            tid: String::new(),
-            files: vec![File {
-                kind: FileKind::Blob,
-                path: format!("files/{}/{}", &two.to_hex()[..2], &two.to_hex()[2..14]),
-                sha256: two,
-                size: 7,
-                repo: None,
-                prerequisites: vec![],
-                tips: vec![],
-            }],
-        };
-        record.tid = record.as_transition("crates-top5000").raw_tid();
-        history.push_transition(record).unwrap();
-        // Format 1 kept one value per repository, holding the whole
-        // document.
-        let document = history.to_cjson().unwrap();
-        drop(Store::open(&root).unwrap());
-        crate::backend::test_put_format_1_history(&root, "crates-top5000", document.as_bytes());
-        let store = Store::open(&root).unwrap();
-        let migrated = store.history("crates-top5000").unwrap().unwrap();
-        assert_eq!(migrated, history);
-        // The document reassembles byte for byte: splitting it changed
-        // where the records live, not what a history is.
-        assert_eq!(migrated.to_cjson().unwrap(), document);
-        drop(store);
-        assert_eq!(format_of(&root), Some(FORMAT_VERSION));
-    }
-
     #[test]
     fn a_store_of_another_backend_is_refused() {
         // R34 removed the other engine; the marker stays, so a store written
@@ -1755,6 +1592,26 @@ mod tests {
             error.to_string().contains("use an agm built with fjall"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn an_older_format_is_refused_and_left_alone() {
+        // Decision 64: no migration before the first release.
+        let root = temp_root("format-older");
+        drop(Store::open(&root).unwrap());
+        set_format(&root, Some(FORMAT_VERSION - 1));
+        let Err(error) = Store::open(&root) else {
+            panic!("an older store format opened");
+        };
+        assert!(
+            matches!(error, Error::UnsupportedFormat { found, .. } if found == FORMAT_VERSION - 1),
+            "{error}"
+        );
+        assert!(
+            error.to_string().contains("make the store afresh"),
+            "{error}"
+        );
+        assert_eq!(format_of(&root), Some(FORMAT_VERSION - 1));
     }
 
     #[test]
@@ -2243,44 +2100,6 @@ mod tests {
                 .unwrap(),
             None
         );
-    }
-
-    /// A format 3 record, files in its row, is split into a head and rows
-    /// when the store opens (R73), and reads back the same.
-    #[test]
-    fn a_format_3_record_is_split_into_rows() {
-        let root = temp_root("format-3-rows");
-        let history = history_with_a_record();
-        let snapshots = crate::history::History {
-            transitions: Vec::new(),
-            ..history.clone()
-        };
-        let record = &history.transitions[0];
-        drop(Store::open(&root).unwrap());
-        crate::backend::test_put_format_3_history(
-            &root,
-            "crates-top5000",
-            snapshots.to_cjson().unwrap().as_bytes(),
-            &[(
-                record.result.seq,
-                record.tid.clone(),
-                record.to_cjson().unwrap().into_bytes(),
-            )],
-        );
-        let store = Store::open(&root).unwrap();
-        assert_eq!(store.history("crates-top5000").unwrap().unwrap(), history);
-        assert_eq!(
-            store
-                .transition_file("crates-top5000", &record.tid, 0)
-                .unwrap(),
-            Some(record.files[0].clone())
-        );
-        assert_eq!(
-            store.transition_heads("crates-top5000").unwrap()[0].files,
-            Vec::new()
-        );
-        drop(store);
-        assert_eq!(format_of(&root), Some(FORMAT_VERSION));
     }
 
     #[test]

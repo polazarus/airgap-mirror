@@ -5,12 +5,6 @@
 //! reads the entries it is asked about from the table, keeps those that
 //! changed, and writes them back when saved; nothing else is held, so a
 //! sync of millions of URLs holds what it changed since its last save.
-//!
-//! Before store format 3 the index was a CJSON document per upstream, with
-//! the tag [`FORMAT`]; [`FetchIndex::read_legacy`] reads one once, for the
-//! migration. Its parsing is strict: unknown fields, duplicate URLs and
-//! malformed hashes are errors, and the format tag must be exactly
-//! [`FORMAT`].
 
 use std::borrow::Borrow;
 use std::collections::BTreeSet;
@@ -19,9 +13,6 @@ use std::io;
 
 use agm_core::cjson;
 use agm_core::store::{FetchTable, Hash};
-
-/// The format tag of a fetch index document, before store format 3.
-pub const FORMAT: &str = "fetch-index/1";
 
 /// One URL the online side mirrored.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -319,159 +310,11 @@ impl FetchIndex {
         self.write_lines(&mut hashing)?;
         Ok(hashing.0.finish().0)
     }
-
-    /// The index `table` held once a `fetch-index/1` document, `text`, is
-    /// written into it, for the migration to store format 3 (R72): its
-    /// entries are changed, until [`Self::save`].
-    ///
-    /// # Errors
-    /// Returns [`Error::Json`] for text that is not JSON, not the format, or
-    /// has a field unknown, missing, repeated or malformed (a hash, a
-    /// size that is not an integer below 2^53), and [`Error::DuplicateUrl`]
-    /// for two entries with one URL.
-    pub fn read_legacy(text: &str, table: Option<FetchTable>) -> Result<Self, Error> {
-        use serde::de::DeserializeSeed as _;
-        // Entries are converted as they are parsed, not kept: an index can
-        // hold a million URLs (check C5).
-        let mut index = Self::new();
-        let mut duplicate = None;
-        let mut deserializer = serde_json::Deserializer::from_str(text);
-        let read = LegacySeed {
-            index: &mut index,
-            duplicate: &mut duplicate,
-        }
-        .deserialize(&mut deserializer)
-        .and_then(|()| deserializer.end());
-        if let Some(url) = duplicate {
-            return Err(Error::DuplicateUrl(url));
-        }
-        read.map_err(|error| Error::Json(error.to_string()))?;
-        index.table = table;
-        Ok(index)
-    }
-}
-
-/// An entry of a `fetch-index/1` document.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacyEntry {
-    url: String,
-    /// Absent or `null` is none.
-    #[serde(default)]
-    etag: Option<String>,
-    /// Absent or `null` is none.
-    #[serde(default)]
-    last_modified: Option<String>,
-    sha256: Hash,
-    size: cjson::Int53,
-}
-
-/// Reads a `fetch-index/1` document into an index, an entry at a time.
-struct LegacySeed<'a> {
-    /// The index so far.
-    index: &'a mut FetchIndex,
-    /// A URL given twice.
-    duplicate: &'a mut Option<String>,
-}
-
-impl<'de> serde::de::DeserializeSeed<'de> for LegacySeed<'_> {
-    type Value = ();
-
-    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_map(self)
-    }
-}
-
-impl<'de> serde::de::Visitor<'de> for LegacySeed<'_> {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "a {FORMAT} document")
-    }
-
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        use serde::de::Error as _;
-        let (mut agm, mut entries) = (false, false);
-        while let Some(key) = map.next_key::<String>()? {
-            match key.as_str() {
-                "agm" if !agm => {
-                    let format: String = map.next_value()?;
-                    if format != FORMAT {
-                        return Err(A::Error::custom(format!("expected `{FORMAT}`")));
-                    }
-                    agm = true;
-                }
-                "entries" if !entries => {
-                    map.next_value_seed(EntriesSeed {
-                        index: &mut *self.index,
-                        duplicate: &mut *self.duplicate,
-                    })?;
-                    entries = true;
-                }
-                "agm" | "entries" => {
-                    return Err(A::Error::custom(format!("duplicate field `{key}`")));
-                }
-                other => return Err(A::Error::unknown_field(other, &["agm", "entries"])),
-            }
-        }
-        if !agm {
-            return Err(A::Error::missing_field("agm"));
-        }
-        if !entries {
-            return Err(A::Error::missing_field("entries"));
-        }
-        Ok(())
-    }
-}
-
-/// Reads the `entries` list of a `fetch-index/1` document.
-struct EntriesSeed<'a> {
-    index: &'a mut FetchIndex,
-    duplicate: &'a mut Option<String>,
-}
-
-impl<'de> serde::de::DeserializeSeed<'de> for EntriesSeed<'_> {
-    type Value = ();
-
-    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_seq(self)
-    }
-}
-
-impl<'de> serde::de::Visitor<'de> for EntriesSeed<'_> {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a list of fetch-index entries")
-    }
-
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        use serde::de::Error as _;
-        while let Some(entry) = seq.next_element::<LegacyEntry>()? {
-            if self.index.changed.contains(entry.url.as_str()) {
-                *self.duplicate = Some(entry.url);
-                return Err(A::Error::custom("a URL given twice"));
-            }
-            self.index.insert(IndexEntry {
-                url: entry.url,
-                etag: entry.etag,
-                last_modified: entry.last_modified,
-                sha256: entry.sha256,
-                size: entry.size.get(),
-            });
-        }
-        Ok(())
-    }
 }
 
 /// An error in a fetch index, while writing or reading one.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
-    /// A `fetch-index/1` document is not JSON, or not the format: a field
-    /// unknown, missing, repeated or malformed. What `serde_json` says.
-    Json(String),
-    /// Two entries in one document share a URL.
-    DuplicateUrl(String),
     /// The store's table could not be read or written, or holds a value
     /// that is not an entry.
     Store(String),
@@ -480,8 +323,6 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Json(error) => write!(f, "{error}"),
-            Error::DuplicateUrl(url) => write!(f, "duplicate url {url:?}"),
             Error::Store(what) => write!(f, "the fetch index: {what}"),
         }
     }
@@ -600,100 +441,5 @@ mod tests {
         assert!(matches!(index.get("u"), Err(Error::Store(_))));
         assert!(matches!(index.get("v"), Err(Error::Store(_))));
         assert!(index.walk(&mut |_| Ok(())).is_err());
-    }
-
-    #[test]
-    fn a_legacy_document_is_read_into_the_table() {
-        let dir = agm_testutil::TestDir::new("fetch-legacy");
-        let store = Store::open(&dir.join("store")).unwrap();
-        let a = Hash::of(b"first").to_hex();
-        let b = Hash::of(b"second").to_hex();
-        let text = format!(
-            "{{\"agm\":\"fetch-index/1\",\"entries\":[\
-             {{\"etag\":null,\"last_modified\":\"2026-12-08T19:47:50Z\",\"sha256\":\"{a}\",\"size\":5,\"url\":\"https://example.test/a\"}},\
-             {{\"etag\":\"\\\"2\\\"\",\"last_modified\":null,\"sha256\":\"{b}\",\"size\":6,\"url\":\"https://example.test/b\"}}]}}"
-        );
-        let mut legacy = FetchIndex::read_legacy(&text, Some(store.fetch_table("up"))).unwrap();
-        legacy.save().unwrap();
-        let index = FetchIndex::on(store.fetch_table("up"));
-        assert_eq!(
-            index.get("https://example.test/a").unwrap(),
-            Some(entry(
-                "https://example.test/a",
-                None,
-                Some("2026-12-08T19:47:50Z"),
-                b"first"
-            ))
-        );
-        assert_eq!(
-            index.get("https://example.test/b").unwrap(),
-            Some(entry(
-                "https://example.test/b",
-                Some("\"2\""),
-                None,
-                b"second"
-            ))
-        );
-    }
-
-    #[test]
-    fn a_legacy_document_with_an_unknown_field_is_refused() {
-        let hash = Hash::of(b"body").to_hex();
-        let text = format!(
-            "{{\"agm\":\"fetch-index/1\",\"entries\":[{{\"url\":\"u\",\"etag\":null,\"last_modified\":null,\"sha256\":\"{hash}\",\"size\":4,\"extra\":0}}]}}"
-        );
-        assert!(matches!(
-            FetchIndex::read_legacy(&text, None),
-            Err(Error::Json(error)) if error.contains("unknown field `extra`")
-        ));
-    }
-
-    #[test]
-    fn a_legacy_document_with_a_duplicate_url_is_refused() {
-        let first = Hash::of(b"first").to_hex();
-        let second = Hash::of(b"second").to_hex();
-        let text = format!(
-            "{{\"agm\":\"fetch-index/1\",\"entries\":[{{\"url\":\"u\",\"etag\":null,\"last_modified\":null,\"sha256\":\"{first}\",\"size\":5}},{{\"url\":\"u\",\"etag\":null,\"last_modified\":null,\"sha256\":\"{second}\",\"size\":6}}]}}"
-        );
-        assert!(matches!(
-            FetchIndex::read_legacy(&text, None),
-            Err(Error::DuplicateUrl(_))
-        ));
-    }
-
-    #[test]
-    fn a_legacy_document_without_a_size_is_refused() {
-        let hash = Hash::of(b"body").to_hex();
-        let text = format!(
-            "{{\"agm\":\"fetch-index/1\",\"entries\":[{{\"url\":\"u\",\"etag\":null,\"last_modified\":null,\"sha256\":\"{hash}\"}}]}}"
-        );
-        assert!(matches!(
-            FetchIndex::read_legacy(&text, None),
-            Err(Error::Json(error)) if error.contains("missing field `size`")
-        ));
-        for (text, what) in [
-            ("{\"entries\":[]}", "missing field `agm`"),
-            (
-                "{\"agm\":\"fetch-index/2\",\"entries\":[]}",
-                "expected `fetch-index/1`",
-            ),
-            (
-                "{\"agm\":\"fetch-index/1\",\"entries\":[],\"x\":1}",
-                "unknown field `x`",
-            ),
-            (
-                "{\"agm\":\"fetch-index/1\",\"agm\":\"fetch-index/1\",\"entries\":[]}",
-                "duplicate field `agm`",
-            ),
-            (
-                "{\"agm\":\"fetch-index/1\",\"entries\":[]} x",
-                "trailing characters",
-            ),
-        ] {
-            assert!(
-                matches!(FetchIndex::read_legacy(text, None), Err(Error::Json(error)) if error.contains(what)),
-                "{text}"
-            );
-        }
     }
 }

@@ -99,48 +99,6 @@ pub(crate) fn test_set_format(root: &std::path::Path, format: Option<u64>) {
     batch.commit().expect("commit the format");
 }
 
-/// Write a history the way format 1 did: one document holding its
-/// snapshots and every transition record, for the store's own tests.
-#[cfg(test)]
-pub(crate) fn test_put_format_1_history(root: &std::path::Path, repository: &str, document: &[u8]) {
-    let backend = open(root, 0).expect("open the store");
-    let mut batch = backend.write().expect("begin a batch");
-    batch.prepare().expect("prepare the batch");
-    batch
-        .put_history_document(repository, document)
-        .expect("write the document");
-    batch.set_format(Some(1)).expect("set the format");
-    batch.commit().expect("commit the document");
-}
-
-/// Write a history the way format 3 did: its snapshots in its document,
-/// and each transition record as one value, files included, for the
-/// store's own tests.
-#[cfg(test)]
-pub(crate) fn test_put_format_3_history(
-    root: &std::path::Path,
-    repository: &str,
-    document: &[u8],
-    records: &[(u64, String, Vec<u8>)],
-) {
-    let backend = open(root, 0).expect("open the store");
-    let mut batch = backend.write().expect("begin a batch");
-    batch.prepare().expect("prepare the batch");
-    batch
-        .delete_records(repository)
-        .expect("forget the records");
-    batch
-        .put_history_document(repository, document)
-        .expect("write the document");
-    for (seq, tid, text) in records {
-        batch
-            .put_record(repository, *seq, tid, text)
-            .expect("write a record");
-    }
-    batch.set_format(Some(3)).expect("set the format");
-    batch.commit().expect("commit the history");
-}
-
 /// An in-memory database, for tests: the same code paths, no fsync per
 /// commit. The tests that need the store on disk open one in a directory.
 #[cfg(test)]
@@ -273,9 +231,6 @@ pub(crate) trait Batch {
 
     /// The history document of `repository` as this batch sees it.
     fn history_document(&mut self, repository: &str) -> Result<Option<Vec<u8>>, Error>;
-
-    /// The repositories with a history document, as this batch sees them.
-    fn history_ids(&mut self) -> Result<Vec<String>, Error>;
 
     /// Create whatever this backend needs to exist, inside this batch, so
     /// that an empty database can be read. The opening transaction calls it
