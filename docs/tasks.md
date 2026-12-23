@@ -10,7 +10,6 @@ The plan's next steps, broken into tasks, and other open work. The phases are pl
 
 H1 studied them (`docs/refs/pypi.md`, `docs/refs/uv.md`, check C3). Its four questions are decided (decisions 59–62).
 
-- [ ] **H12. The guide.** `docs/operator.md` for `pypi` and `uv`: configuration, costs, what clients need. *Done when* a reader can set up both from the guide alone.
 - [ ] **H13. Dry run** of `pypi` and `uv` by the guide in the lab, as D5. *Done when* a fresh client installs a project and a Python from a fresh site.
 - [ ] **H14. Close phase 4.** Read DESIGN §7, §9.3, the protocol's `pypi` and `uv` parts, the two references and the guide against the code, and record the status in §11.3. *Done when* §11.3 says what is done and what is not.
 
@@ -18,6 +17,9 @@ H1 studied them (`docs/refs/pypi.md`, `docs/refs/uv.md`, check C3). Its four que
 
 G1 studied it (`docs/refs/git.md`), decisions 56–58 set the scope; G2 syncs it, G3 plans and exports it, G4 imports it, G5 serves it. D5 is done, and G7 serves it from the static tree, G8 and G11 add Git LFS and G9 raw files (decision 58). G10 closed the phase: no task is open here.
 
+### Review follow-up
+
+- [ ] **R87. A `uv` and a `github-release` repository that serve the same paths.** Overlap is checked between roots of one kind (protocol §3.1, `Root::shared_with`), so a `github-release` repository that takes `astral-sh/uv` or `astral-sh/python-build-standalone` serves the same `github.com/<owner>/<repo>/releases/download/` paths as a `uv` repository on the same site, and nothing refuses it; `docs/operator.md` warns meanwhile. Refuse it in the online configuration and as a cross-kind overlap at the site (protocol §3.1, §6.3), or decide which answers. *Done when* the configuration and a site each refuse the two together, with tests.
 
 ### Before the first deployment (DESIGN §11.3)
 
@@ -76,6 +78,7 @@ Each line is one commit; `git log` has the details.
 - **H17** what a `pypi` sync reads only to plan stays out of the snapshot (2026-12-23): the leaves are what a plan serves, each chosen version's files, `.metadata` and JSON API page and its project's page; a cut root's page or a version's metadata the closure only read stays in the fetch index and the store, and a page whose serial stays is reused from either without asking; H10's view holds no leaf of markupsafe and its next sync asks only the root and the list; in H16's, six's `.metadata` leaves with six, whose own page now drives the scenario.
 - **H18** the pypi client test leaves nothing in `/tmp` (2026-12-23): `TestDir` makes every directory below its own writable by its owner and removes again when the first removal fails, as on virtualenv's read-only wheel cache; a run with pip 26.3.1, pip 22.0.2, uv 0.13.9 and Poetry 2.5.3 leaves no `agm-*` directory.
 - **H11** live checks of `pypi` and `uv` (2026-12-23): `scripts/refcheck-pypi.sh` locks requests with uv against pypi.org, syncs the lock and a pin for Python 3.10 and 3.13, and pip 26.3.1, pip 22.0.2, uv 0.13.9 (`uv pip install`, `uv sync --frozen`) and Poetry 2.5.3 install from the site with no index setting, flask failing; `scripts/refcheck-uv.sh` syncs uv 0.14.0 and CPython 3.13 from GitHub, and the installer and `uv python install` work from the site, 3.11 failing; both passed by hand, their lines in the references' logs; the scripts' cleanup now handles read-only directories (H18); the static tree is not checked here, without nginx.
+- **H12** the guide for `pypi` and `uv` (2026-12-23): how to read a client's targets (`pip debug --verbose`), make the inputs with uv (`uv lock`, `uv export` with `--no-emit-project`, as `-e .` is refused), the costs H11 measured, the names clients resolve, and a warning against taking uv through a `github-release` too (R87); the intro names both kinds.
 
 ### Phase 2c, the cargo part (E1–E13)
 
