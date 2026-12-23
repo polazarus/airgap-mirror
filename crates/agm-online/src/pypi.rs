@@ -62,10 +62,6 @@ use crate::sync::{Fetch, SyncReport, UrlJob};
 /// The format of the selection document.
 pub(crate) const SELECTION_FORMAT: &str = "pypi-selection/2";
 
-/// The format before H16, without the plans: read as one plan of every
-/// leaf, with no versions.
-const SELECTION_FORMAT_1: &str = "pypi-selection/1";
-
 /// The base of `PyPI`'s pages.
 const BASE: &str = "https://pypi.org";
 
@@ -132,51 +128,20 @@ pub(crate) struct Project {
     serial: u64,
 }
 
-/// A complete `pypi-selection/2`, or a `pypi-selection/1` read, whose
-/// plan fields are absent.
+/// A complete `pypi-selection/2`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Selection {
     agm: String,
     repository: String,
     upstream_point: String,
-    #[serde(
-        default,
-        deserialize_with = "cjson::some",
-        skip_serializing_if = "Option::is_none"
-    )]
-    conflicts: Option<Vec<String>>,
-    #[serde(
-        default,
-        deserialize_with = "cjson::some",
-        skip_serializing_if = "Option::is_none"
-    )]
-    cut: Option<Vec<CutRoot>>,
-    #[serde(
-        default,
-        deserialize_with = "cjson::some",
-        skip_serializing_if = "Option::is_none"
-    )]
-    new_cut: Option<Vec<CutRoot>>,
+    conflicts: Vec<String>,
+    cut: Vec<CutRoot>,
+    new_cut: Vec<CutRoot>,
     projects: Vec<Project>,
-    #[serde(
-        default,
-        deserialize_with = "cjson::some",
-        skip_serializing_if = "Option::is_none"
-    )]
-    versions: Option<Vec<PlannedVersion>>,
-    #[serde(
-        default,
-        deserialize_with = "cjson::some",
-        skip_serializing_if = "Option::is_none"
-    )]
-    now_only: Option<Vec<String>>,
-    #[serde(
-        default,
-        deserialize_with = "cjson::some",
-        skip_serializing_if = "Option::is_none"
-    )]
-    new_only: Option<Vec<String>>,
+    versions: Vec<PlannedVersion>,
+    now_only: Vec<String>,
+    new_only: Vec<String>,
     leaves: Vec<SelectedLeaf>,
     online_inputs: Vec<OnlineInput>,
 }
@@ -196,31 +161,30 @@ impl Selection {
             agm: SELECTION_FORMAT.to_string(),
             repository: repository.to_string(),
             upstream_point: point(&leaves, &online_inputs),
-            conflicts: Some(plans.conflicts),
-            cut: Some(plans.cut),
-            new_cut: Some(plans.new_cut),
+            conflicts: plans.conflicts,
+            cut: plans.cut,
+            new_cut: plans.new_cut,
             projects: projects
                 .into_iter()
                 .map(|(name, serial)| Project { name, serial })
                 .collect(),
-            versions: Some(plans.versions),
-            now_only: Some(plans.now_only),
-            new_only: Some(plans.new_only),
+            versions: plans.versions,
+            now_only: plans.now_only,
+            new_only: plans.new_only,
             leaves,
             online_inputs,
         }
     }
 
-    /// What it records of its two plans; nothing for a
-    /// `pypi-selection/1`, one plan of every leaf.
+    /// What it records of its two plans.
     pub(crate) fn plans(&self) -> Plans {
         Plans {
-            versions: self.versions.clone().unwrap_or_default(),
-            cut: self.cut.clone().unwrap_or_default(),
-            new_cut: self.new_cut.clone().unwrap_or_default(),
-            conflicts: self.conflicts.clone().unwrap_or_default(),
-            now_only: self.now_only.clone().unwrap_or_default(),
-            new_only: self.new_only.clone().unwrap_or_default(),
+            versions: self.versions.clone(),
+            cut: self.cut.clone(),
+            new_cut: self.new_cut.clone(),
+            conflicts: self.conflicts.clone(),
+            now_only: self.now_only.clone(),
+            new_only: self.new_only.clone(),
         }
     }
 
@@ -236,24 +200,8 @@ impl Selection {
     }
 
     fn validate(&self, repository: &str) -> Result<(), String> {
-        let planned = [
-            self.conflicts.is_some(),
-            self.cut.is_some(),
-            self.new_cut.is_some(),
-            self.versions.is_some(),
-            self.now_only.is_some(),
-            self.new_only.is_some(),
-        ];
-        match self.agm.as_str() {
-            SELECTION_FORMAT if planned.iter().all(|present| *present) => {}
-            SELECTION_FORMAT_1 if planned.iter().all(|present| !present) => {}
-            SELECTION_FORMAT | SELECTION_FORMAT_1 => {
-                return Err(format!(
-                    "{}: the plans' fields are not its format's",
-                    self.agm
-                ));
-            }
-            other => return Err(format!("expected {SELECTION_FORMAT}, found {other:?}")),
+        if self.agm != SELECTION_FORMAT {
+            return Err(format!("expected {SELECTION_FORMAT}, found {:?}", self.agm));
         }
         if self.repository != repository {
             return Err(format!("selection is for {:?}", self.repository));
@@ -1851,23 +1799,22 @@ mod tests {
         // A plan's own path is a leaf, in one plan only; a version is in a
         // plan with its age and why.
         let mut bad = selection.clone();
-        bad.new_only = Some(vec![sdist.clone()]);
+        bad.new_only = vec![sdist.clone()];
         assert!(bad.validate("py").unwrap_err().contains("both plans"));
         let mut bad = selection.clone();
-        bad.now_only = Some(vec!["pypi.org/simple/other/".to_string()]);
+        bad.now_only = vec!["pypi.org/simple/other/".to_string()];
         assert!(bad.validate("py").unwrap_err().contains("not a leaf"));
         let mut bad = selection.clone();
-        bad.versions.as_mut().unwrap()[0].why = None;
+        bad.versions[0].why = None;
         assert!(bad.validate("py").unwrap_err().contains("age and why"));
-        // A `pypi-selection/1` has none of the plans' fields: read as one
-        // plan of every leaf.
+        // Another format, the one before H16 included, is refused.
         let mut old = selection.clone();
-        old.agm = SELECTION_FORMAT_1.to_string();
-        assert!(old.validate("py").unwrap_err().contains("plans' fields"));
-        (old.conflicts, old.cut, old.new_cut) = (None, None, None);
-        (old.versions, old.now_only, old.new_only) = (None, None, None);
-        old.validate("py").unwrap();
-        assert_eq!(old.plans(), Plans::default());
+        old.agm = "pypi-selection/1".to_string();
+        assert!(
+            old.validate("py")
+                .unwrap_err()
+                .contains("expected pypi-selection/2")
+        );
         assert!(selection.upstream_point.starts_with("pypi "));
         let text = cjson::to_string(&selection).unwrap();
         let back: Selection = cjson::from_reader(text.as_bytes()).unwrap();

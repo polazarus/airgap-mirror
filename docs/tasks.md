@@ -24,6 +24,7 @@ G1 studied it (`docs/refs/git.md`), decisions 56–58 set the scope; G2 syncs it
 
 ### Review follow-up
 
+- [ ] **R84. No compatibility before the first release** (decision 64). Remove the readers and migrations of older formats: the store's format migrations (`agm_core::store::migrate`; a store of an older format is refused, to be made afresh), the `fetch-index/1` documents moved into the store table (`FetchIndex::read_legacy`, DESIGN §3.5), and `cargo-selection/1`; DESIGN §3.5, the protocol and `docs/operator.md` (upgrading the online side) say so. *Done when* no code reads or migrates a format older than the current one, and their tests are gone.
 
 ### Before the first deployment (DESIGN §11.3)
 

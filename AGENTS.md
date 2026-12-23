@@ -21,6 +21,7 @@
 - **No site state online:** never store or log what a site sends after its planning run.
 - **Times:** use `jiff` (`Timestamp`, `SignedDuration`) for every date, time and duration; no raw seconds in APIs, no hand-rolled calendar code. Convert at the edge where a dependency wants another type.
 - **Strict parsing:** unknown fields are errors. Bound every read from transfer media.
+- **No compatibility before the first release** (decision 64): a changed format takes a new tag and the old one is refused; no reader or migration of an older format.
 - **Tests:** golden tests for every format, against the spec.
 - **Lints:** clippy `pedantic` is on for the whole workspace, and `unsafe_code` is forbidden there: no `unsafe` in agm's own code. Every crate sets `[lints] workspace = true`. Allow a lint locally, with a reason, rather than globally.
 
