@@ -29,7 +29,7 @@ impl TestDir {
     #[must_use]
     pub fn unmade(tag: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("agm-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        remove(&dir);
         Self(dir)
     }
 
@@ -56,8 +56,45 @@ impl AsRef<Path> for TestDir {
 
 impl Drop for TestDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        remove(&self.0);
     }
+}
+
+/// Remove `dir` and all it holds, best effort. A directory without its
+/// owner's write permission, as virtualenv leaves in its wheel cache
+/// (H18), keeps its files: then every directory below is made the
+/// owner's to write, and the removal tried again.
+fn remove(dir: &Path) {
+    if std::fs::remove_dir_all(dir).is_ok() || !dir.exists() {
+        return;
+    }
+    writable(dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Give the owner write and search permission on `dir` and every
+/// directory below it, not following links.
+fn writable(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let Ok(metadata) = std::fs::symlink_metadata(dir) else {
+            return;
+        };
+        if !metadata.is_dir() {
+            return;
+        }
+        let mut permissions = metadata.permissions();
+        permissions.set_mode(permissions.mode() | 0o700);
+        let _ = std::fs::set_permissions(dir, permissions);
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                writable(&entry.path());
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 #[cfg(test)]
@@ -70,6 +107,24 @@ mod tests {
         std::fs::write(dir.join("file"), b"x").unwrap();
         let path = dir.to_path_buf();
         assert!(path.join("file").is_file());
+        drop(dir);
+        assert!(!path.exists());
+    }
+
+    /// A directory its owner cannot write, as virtualenv's cache has,
+    /// goes with the rest (H18).
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_directory_goes_too() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = TestDir::new("testutil-read-only");
+        let locked = dir.join("cache/locked");
+        std::fs::create_dir_all(locked.join("inner")).unwrap();
+        std::fs::write(locked.join("inner/file"), b"x").unwrap();
+        for path in [locked.join("inner"), locked.clone()] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        let path = dir.to_path_buf();
         drop(dir);
         assert!(!path.exists());
     }
