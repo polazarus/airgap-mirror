@@ -23,6 +23,7 @@ Measured 2026-12-21.
 - **`uv python install 3.10`** (uv 0.13.9, `RUST_LOG=uv_python=debug,uv_client=debug`): no request but the build, from `https://releases.astral.sh/github/python-build-standalone/releases/download/20261009/cpython-3.10.22%2B20261009-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz`.
 - **With `releases.astral.sh` refused** (a CONNECT proxy answering `403`): uv warns `Failed to fetch … from https://releases.astral.sh/…`, then downloads the same path from `github.com` (redirected to `release-assets.githubusercontent.com`) and installs. `downloads.rs` gives that order, the mirror then GitHub, unless `UV_PYTHON_INSTALL_MIRROR` (or `--mirror`) is set: then that URL alone, the GitHub prefix replaced.
 - **The installer** downloads the archive for the host from `releases.astral.sh`, else `github.com`, and checks its SHA-256. Run with `UV_UNMANAGED_INSTALL=<dir>` it installs there and touches no shell file (H8's test).
+- **Certificates** (uv 0.13.9 and 0.14.0, H13, 2026-12-23): uv trusts its bundled roots, not the system's store, unless `UV_SYSTEM_CERTS=1` (`--system-certs`; 0.14.0 also has `--tls-ca-store system`); `SSL_CERT_FILE` names a bundle it reads instead. With the site's CA only in the system's store, `uv python install` fails with `invalid peer certificate: UnknownIssuer`; the installer, on curl, succeeds.
 - **`uv self update`** works only for a uv installed by the installer; not measured here (this uv was installed otherwise).
 
 ## 4. What other tools do
@@ -54,6 +55,7 @@ The study's questions are decided (DESIGN §12, decisions 59–62).
 
 ## 9. Verification log
 
+- 2026-12-23, L3 (H13, DESIGN §11.3): the guide followed on fresh Debian 13 systems: with the CA in the system's store and `UV_SYSTEM_CERTS=1`, the installer installed uv 0.14.0 and `uv python install 3.13` CPython 3.13.18 from a site with no route out; without the variable uv refused the site's certificate.
 - 2026-12-23, L3 (H11, scripts/refcheck-uv.sh): uv 0.14.0 and CPython 3.13 for x86_64-unknown-linux-gnu synced from GitHub into an online store of 53184897 bytes; from the site, the installer of astral.sh/uv/install.sh installed uv 0.14.0, which installed CPython 3.13.18, and it ran; 3.11, not mirrored, failed; the client received 49184029 bytes over 5 connections, TLS included.
 - 2026-12-22, L3 (H9): the setup page's two commands, run as shown: the installer installed uv 0.13.9 from the site, and that uv installed CPython 3.12.16 from it.
 - 2026-12-22, L3 (H8): `uv python install 3.12` (uv 0.13.9) installed CPython 3.12.16 from a site, and uv's installer, fetched from the site's `astral.sh/uv/install.sh`, installed uv 0.13.9 from it; the same install through a proxy that refuses connections fails, so uv reached nothing but the site. The real files were downloaded from `github.com` on 2026-12-22 and matched the release's digests and the list's SHA-256.

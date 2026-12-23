@@ -10,7 +10,6 @@ The plan's next steps, broken into tasks, and other open work. The phases are pl
 
 H1 studied them (`docs/refs/pypi.md`, `docs/refs/uv.md`, check C3). Its four questions are decided (decisions 59–62).
 
-- [ ] **H13. Dry run** of `pypi` and `uv` by the guide in the lab, as D5. *Done when* a fresh client installs a project and a Python from a fresh site.
 - [ ] **H14. Close phase 4.** Read DESIGN §7, §9.3, the protocol's `pypi` and `uv` parts, the two references and the guide against the code, and record the status in §11.3. *Done when* §11.3 says what is done and what is not.
 
 ### Phase 5, git (DESIGN §8, §11.3, decision 32)
@@ -79,6 +78,7 @@ Each line is one commit; `git log` has the details.
 - **H18** the pypi client test leaves nothing in `/tmp` (2026-12-23): `TestDir` makes every directory below its own writable by its owner and removes again when the first removal fails, as on virtualenv's read-only wheel cache; a run with pip 26.3.1, pip 22.0.2, uv 0.13.9 and Poetry 2.5.3 leaves no `agm-*` directory.
 - **H11** live checks of `pypi` and `uv` (2026-12-23): `scripts/refcheck-pypi.sh` locks requests with uv against pypi.org, syncs the lock and a pin for Python 3.10 and 3.13, and pip 26.3.1, pip 22.0.2, uv 0.13.9 (`uv pip install`, `uv sync --frozen`) and Poetry 2.5.3 install from the site with no index setting, flask failing; `scripts/refcheck-uv.sh` syncs uv 0.14.0 and CPython 3.13 from GitHub, and the installer and `uv python install` work from the site, 3.11 failing; both passed by hand, their lines in the references' logs; the scripts' cleanup now handles read-only directories (H18); the static tree is not checked here, without nginx.
 - **H12** the guide for `pypi` and `uv` (2026-12-23): how to read a client's targets (`pip debug --verbose`), make the inputs with uv (`uv lock`, `uv export` with `--no-emit-project`, as `-e .` is refused), the costs H11 measured, the names clients resolve, and a warning against taking uv through a `github-release` too (R87); the intro names both kinds.
+- **H13** the dry run of `pypi` and `uv` by the guide on fresh systems (2026-12-23): one fault, uv ignores the system's trust store without `UV_SYSTEM_CERTS=1`; `trust-setup.txt`, the setup page and the guide say so; the second run installed uv, CPython 3.13 and a locked project.
 
 ### Phase 2c, the cargo part (E1–E13)
 

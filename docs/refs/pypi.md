@@ -106,6 +106,7 @@ The study's questions are decided (DESIGN §12, decisions 59–62).
 
 ## 9. Verification log
 
+- 2026-12-23, L3 (H13, DESIGN §11.3): the guide followed on fresh Debian 13 systems: from a site with no route out, uv 0.14.0 installed requests 2.34.2 with `uv pip install` and a project with `uv sync --frozen` from its `uv.lock`; flask, not mirrored, was refused.
 - 2026-12-23, L3 (H11, scripts/refcheck-pypi.sh): a uv.lock of requests 2.34.2 and the pin six, for Python 3.10 and 3.13 on manylinux_2_41_x86_64, synced from pypi.org into an online store of 67202803 bytes; from the site, with no index setting, pip 26.3.1 and pip 22.0.2 installed requests and six, uv 0.13.9 installed them with uv pip install and the lock with uv sync --frozen, and Poetry 2.5.3 locked and installed them; flask, not mirrored, failed; the clients received 3048682 bytes over 18 connections, TLS included; nginx is not installed, so the static tree was not checked (nginx is checked in CI's `the_site_serves_cut_pages_in_both_forms`).
 - 2026-12-23, L1 (H16): on the H4 fixture with a list made up for it, a `pypi` view over five syncs keeps six sticky for one new snapshot and drops it at the second, unchanged plans ageing nothing, with its dry runs (`tests/e2e/pypi.rs`).
 - 2026-12-23, L1 (H17): on the H4 fixture, a popularity view that cuts markupsafe holds no leaf of it, and its next sync asks only the root and the list, both unchanged; six's wheel, sdist and `.metadata` leave the snapshot together (`tests/e2e/pypi.rs`).

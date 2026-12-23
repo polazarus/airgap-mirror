@@ -15,7 +15,8 @@
 //!
 //! [`Ca::trust_setup`] prints the CA certificate PEM plus single line instructions
 //! for the common trust stores and for the `CARGO_HTTP_CAINFO`, `PIP_CERT`,
-//! `REQUESTS_CA_BUNDLE`, and `NODE_EXTRA_CA_CERTS` environment variables.
+//! `REQUESTS_CA_BUNDLE`, and `NODE_EXTRA_CA_CERTS` environment variables, and
+//! uv's `UV_SYSTEM_CERTS` or `SSL_CERT_FILE`.
 //! [`Ca::fingerprint_sha256`] prints the lowercase hex `SHA-256` of the CA
 //! certificate DER.
 //!
@@ -266,7 +267,7 @@ impl Ca {
     /// The instructions cover `update-ca-certificates`, the macOS keychain, the
     /// Windows certificate store, Firefox, and the `CARGO_HTTP_CAINFO`,
     /// `PIP_CERT`, `REQUESTS_CA_BUNDLE`, and `NODE_EXTRA_CA_CERTS`
-    /// environment variables.
+    /// environment variables, and uv's `UV_SYSTEM_CERTS` or `SSL_CERT_FILE`.
     ///
     /// # Returns
     /// A multi-line report beginning with the CA certificate PEM.
@@ -286,6 +287,9 @@ impl Ca {
         setup.push_str("Windows: certutil -addstore -f Root agm-ca.crt, or import agm-ca.crt into the Trusted Root Certification Authorities store\n");
         setup.push_str("Firefox: Settings > Privacy & Security > Certificates > View Certificates > Authorities > Import, and check \"Trust this CA to identify websites\"\n");
         setup.push_str("Environment: export CARGO_HTTP_CAINFO=/path/to/agm-ca.crt; export PIP_CERT=/path/to/agm-ca.crt; export REQUESTS_CA_BUNDLE=/path/to/agm-ca.crt; export NODE_EXTRA_CA_CERTS=/path/to/agm-ca.crt\n");
+        // uv reads its own bundle, not the system's store, even once the
+        // CA is there (uv 0.13.9 and 0.14.0, H13).
+        setup.push_str("uv: export UV_SYSTEM_CERTS=1 once the CA is in the system store, or export SSL_CERT_FILE=/path/to/agm-ca.crt\n");
         setup
     }
 
@@ -618,6 +622,7 @@ mod tests {
             "PIP_CERT",
             "REQUESTS_CA_BUNDLE",
             "NODE_EXTRA_CA_CERTS",
+            "UV_SYSTEM_CERTS=1",
         ] {
             assert!(
                 setup.contains(instruction),

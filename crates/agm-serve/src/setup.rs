@@ -1058,7 +1058,9 @@ fn index_html(ca: &agm_pki::Ca, hosts: &BTreeSet<String>, sections: &[Section]) 
          <code>update-ca-certificates</code> on Debian and Ubuntu, the macOS keychain, the \
          Windows store, Firefox, or the variables of tools that keep their own list \
          (<code>CARGO_HTTP_CAINFO</code>, <code>PIP_CERT</code>, \
-         <code>REQUESTS_CA_BUNDLE</code>, <code>NODE_EXTRA_CA_CERTS</code>).</p>\n\n\
+         <code>REQUESTS_CA_BUNDLE</code>, <code>NODE_EXTRA_CA_CERTS</code>). uv reads its own \
+         list even then: set <code>UV_SYSTEM_CERTS=1</code> once the CA is in the system's store, \
+         or <code>SSL_CERT_FILE</code>.</p>\n\n\
          <h2>2. Resolve the mirrored names</h2>\n\
          <p>Point these host names at this server (for example with \
          <code>agm serve --print-dns</code>):</p>\n<ul>\n",
