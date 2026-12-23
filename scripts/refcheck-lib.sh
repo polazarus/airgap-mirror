@@ -25,6 +25,9 @@ cleanup() {
   if [ "${AGM_REFCHECK_KEEP:-0}" = 1 ]; then
     printf 'kept scratch directory %s\n' "$TMP" >&2
   else
+    # Clients' caches, virtualenv's among them, can hold directories their
+    # owner cannot write (H18).
+    chmod -R u+w "$TMP" 2>/dev/null || true
     rm -rf "$TMP"
   fi
 }

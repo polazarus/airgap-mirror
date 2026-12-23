@@ -42,6 +42,8 @@ Measured 2026-12-21.
 - **L3 (H8, H9):** `real_uv_python_install_and_installer_from_a_site` (ignored; `AGM_UV_FIXTURES` names a directory with uv 0.13.9's `release.json`, the API's answer for its tag, its `download-metadata.json`, the x86_64 Linux assets and the CPython 3.12.16 build its list names, each by its file name, 54 MB): the real files through the pipeline; then, from the site's setup page alone, its `curl -LsSf https://astral.sh/uv/install.sh | sh` installs uv 0.13.9 and that uv runs its `uv python install 3.12`, against `agm serve` through a CONNECT proxy, with only the site's CA in the variables the page names (`SSL_CERT_FILE`, `CURL_CA_BUNDLE`) and no uv setting.
 - **Again, by hand:** the list of a tag from `raw.githubusercontent.com/astral-sh/uv/<tag>/crates/uv-python-managed/download-metadata.json`; uv's requests with `RUST_LOG=uv_python=debug,uv_client=debug`; the fallback with a CONNECT proxy that refuses `releases.astral.sh`.
 
+- **L3 by hand (H11):** `scripts/refcheck-uv.sh` syncs uv's latest release for x86_64 Linux and the CPython 3.13 its list names from GitHub, carries them to a scratch site, and there uv's installer installs uv and that uv installs Python; a Python not mirrored fails.
+
 ## 7. Watch
 
 - uv's releases: where the list lives in the source (it moved from `crates/uv-python/`), the mirror's name and fallback order, new environment variables; python-build-standalone's names, flavors and triples.
@@ -52,6 +54,7 @@ The study's questions are decided (DESIGN §12, decisions 59–62).
 
 ## 9. Verification log
 
+- 2026-12-23, L3 (H11, scripts/refcheck-uv.sh): uv 0.14.0 and CPython 3.13 for x86_64-unknown-linux-gnu synced from GitHub into an online store of 53184897 bytes; from the site, the installer of astral.sh/uv/install.sh installed uv 0.14.0, which installed CPython 3.13.18, and it ran; 3.11, not mirrored, failed; the client received 49184029 bytes over 5 connections, TLS included.
 - 2026-12-22, L3 (H9): the setup page's two commands, run as shown: the installer installed uv 0.13.9 from the site, and that uv installed CPython 3.12.16 from it.
 - 2026-12-22, L3 (H8): `uv python install 3.12` (uv 0.13.9) installed CPython 3.12.16 from a site, and uv's installer, fetched from the site's `astral.sh/uv/install.sh`, installed uv 0.13.9 from it; the same install through a proxy that refuses connections fails, so uv reached nothing but the site. The real files were downloaded from `github.com` on 2026-12-22 and matched the release's digests and the list's SHA-256.
 - 2026-12-21, L1 (H2): the fixtures of §6 recorded and read by `agm-src-uv`'s tests.
