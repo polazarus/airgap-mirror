@@ -1495,6 +1495,54 @@ mod tests {
         imports_whole(&built.path, &dir.join("site"), payload);
     }
 
+    /// R92: the payload archive repacked as a tar below a long extraction
+    /// directory, so every path is over 100 bytes, as GNU tar writes it
+    /// (long-name entries) and in pax format (`path` records), still
+    /// imports whole.
+    #[test]
+    fn a_tar_repacked_with_long_paths_imports_whole() {
+        for pax in [false, true] {
+            let dir = temp_dir(if pax { "repacked-pax" } else { "repacked-gnu" });
+            let (built, _root, payload) = exported(&dir);
+            let archive = built.path.join(&built.manifest.archives[0]);
+            let prefix = format!("extracted-{}", "x".repeat(100));
+            let mut builder = tar::Builder::new(Vec::new());
+            agm_archive::reader::scan(
+                &archive,
+                agm_archive::reader::Limits {
+                    max_entry_bytes: 1 << 20,
+                },
+                |entry| {
+                    let path = format!("{prefix}/{}", entry.path());
+                    assert!(path.len() > 100);
+                    let mut bytes = Vec::new();
+                    entry.read_to_end(&mut bytes)?;
+                    let mut header = if pax {
+                        builder.append_pax_extensions([("path", path.as_bytes())])?;
+                        let mut header = tar::Header::new_ustar();
+                        header.set_path("short")?;
+                        header
+                    } else {
+                        tar::Header::new_gnu()
+                    };
+                    header.set_size(bytes.len() as u64);
+                    header.set_mode(0o644);
+                    if pax {
+                        header.set_cksum();
+                        builder.append(&header, &bytes[..])
+                    } else {
+                        builder.append_data(&mut header, &path, &bytes[..])
+                    }
+                },
+            )
+            .unwrap();
+            let tar = builder.into_inner().unwrap();
+            fs::remove_file(&archive).unwrap();
+            fs::write(archive.with_file_name("repacked.tar"), tar).unwrap();
+            imports_whole(&built.path, &dir.join("site"), payload);
+        }
+    }
+
     #[test]
     fn a_volume_roundtrips_from_export_to_import() {
         let dir = temp_dir("roundtrip");

@@ -35,3 +35,5 @@ agm-src-rustup = { path = "../agm-src-rustup", features = ["testing"] }
 agm-testutil = { path = "../agm-testutil" }
 # The test archives' `Packages.xz`; already in the tree.
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz", "encoder"] }
+# R92's repacked volumes; already in the tree.
+tar = { version = "0.4", default-features = false }
