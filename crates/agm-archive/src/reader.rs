@@ -289,10 +289,12 @@ fn scan_tar_reader(
 ) -> io::Result<Summary> {
     let mut archive = tar::Archive::new(reader);
     let mut summary = Summary::default();
-    for item in archive.entries()? {
-        let mut tar_entry = item?;
+    // Long names applied, and every extension entry bounded (R92, R93).
+    for item in crate::members::members(&mut archive)? {
+        let member = item?;
+        let raw_name = String::from_utf8_lossy(&member.path).to_string();
+        let mut tar_entry = member.entry;
         let header = tar_entry.header();
-        let raw_name = String::from_utf8_lossy(&header.path_bytes()).to_string();
         let kind = header.entry_type();
         let skip = if kind.is_dir() {
             Some(Skip::Directory)

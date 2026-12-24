@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 agm-core = { path = "../agm-core" }
+# Tar members with their extension entries bounded (R93).
+agm-archive = { path = "../agm-archive" }
 # A popularity view's version policies and budget (H10, DESIGN §6).
 agm-plan = { path = "../agm-plan" }
 # The JSON pages are read straight into typed structs (R76).

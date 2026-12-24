@@ -175,17 +175,14 @@ struct Tables {
 pub(crate) fn read(reader: impl Read, popularity: bool) -> Result<Dump, String> {
     let decoder = flate2::read::GzDecoder::new(reader);
     let mut archive = tar::Archive::new(decoder);
-    let entries = archive
-        .entries()
+    // Long names applied, and every extension entry bounded (R93).
+    let entries = agm_archive::members::members(&mut archive)
         .map_err(|error| format!("reading the dump: {error}"))?;
     let mut tables = Tables::default();
-    for entry in entries {
-        let mut entry = entry.map_err(|error| format!("reading the dump: {error}"))?;
-        let path = entry
-            .path()
-            .map_err(|error| format!("reading a dump member: {error}"))?
-            .to_string_lossy()
-            .into_owned();
+    for member in entries {
+        let member = member.map_err(|error| format!("reading the dump: {error}"))?;
+        let path = String::from_utf8_lossy(&member.path).into_owned();
+        let mut entry = member.entry;
         let member = path.rsplit('/').next().unwrap_or_default().to_string();
         match member.as_str() {
             CRATES_CSV => {

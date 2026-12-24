@@ -119,6 +119,7 @@ dependencies = [
 name = "agm-online"
 version = "0.1.0"
 dependencies = [
+ "agm-archive",
  "agm-core",
  "agm-export",
  "agm-fetch",
@@ -277,6 +278,7 @@ dependencies = [
 name = "agm-src-pypi"
 version = "0.1.0"
 dependencies = [
+ "agm-archive",
  "agm-core",
  "agm-plan",
  "flate2",

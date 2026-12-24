@@ -619,6 +619,7 @@ Archives are **only a transport layer**. The signed `files` list (with logical p
   - It writes the bytes to staging under their hash, and only if the hash matches.
 - It reads at most the listed `size + 1` bytes of a payload entry, or `max_blob + 1` bytes of a structural entry, then stops. Decompression bombs and oversized entries are therefore cut off: they become `payload-modified`, or are discarded.
 - Entries that are not listed are ignored and logged. So are symlinks, hardlinks, device files and absolute or `..` paths.
+- **A tar's extension entries** (GNU long names and long links, PAX headers) are read only up to 64 KiB each: a larger one fails the archive before any of it is read (R93). A PAX `path` or a GNU long name is the next entry's path, so a volume repacked by GNU tar or in pax format keeps paths over 100 bytes (R92); a PAX `size` is refused, as no entry is 8 GiB or more.
 - Accepted compression: stored, deflate (ZIP), gzip (whole tar). Anything else, and encrypted entries, are ignored and logged; their files become holes.
 - The archive kind is recognised by **content** first (ZIP `PK\x03\x04` or `PK\x05\x06`, gzip `1F 8B`, `ustar` at offset 257) and only then by file name, since a repacked archive may travel under any name. A plain directory is read as a tree (`layout = "tree"`).
 - Implementation: the `zip` crate with only pure-Rust deflate (about 20 crates in total), and the `tar` crate (about 5), plus `flate2`, which is already a dependency.

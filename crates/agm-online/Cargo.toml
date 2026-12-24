@@ -10,6 +10,7 @@ publish = false
 workspace = true
 
 [dependencies]
+agm-archive = { path = "../agm-archive" }
 agm-core = { path = "../agm-core" }
 agm-export = { path = "../agm-export" }
 # The fetch engine (decision 39), without its HTTPS client.

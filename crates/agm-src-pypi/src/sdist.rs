@@ -43,6 +43,9 @@ const BASE: [&str; 4] = ["PKG-INFO", "pyproject.toml", "setup.cfg", "setup.py"];
 const MAX_UNPACKED: u64 = 4 * 1024 * 1024 * 1024;
 /// The most entries an archive may have.
 const MAX_ENTRIES: usize = 500_000;
+/// The most bytes of the tar stream itself, unpacked: the files, and a
+/// header block and padding for each entry (R93).
+const MAX_STREAM: u64 = MAX_UNPACKED + MAX_ENTRIES as u64 * 2048;
 
 /// pip's and uv's build requirement without `[build-system]` (PEP 518).
 pub const DEFAULT_BUILD_REQUIRES: &str = "setuptools>=40.8.0";
@@ -173,14 +176,18 @@ pub fn sdist_files(
     let Some((stem, gzip)) = tar_stem(filename) else {
         return Err(Error::archive(format!("{filename}: not a tar sdist")));
     };
-    let bounded = reader.take(MAX_UNPACKED + 1);
+    // The unpacked stream is bounded, not the compressed one (R93).
     let mut found = if gzip {
+        let unpacked = flate2::read::GzDecoder::new(reader);
         members(
-            tar::Archive::new(flate2::read::GzDecoder::new(bounded)),
+            tar::Archive::new(agm_archive::members::capped(unpacked, MAX_STREAM)),
             wanted,
         )?
     } else {
-        members(tar::Archive::new(bounded), wanted)?
+        members(
+            tar::Archive::new(agm_archive::members::capped(reader, MAX_STREAM)),
+            wanted,
+        )?
     };
     let top = if found.contains_key(stem) {
         stem.to_string()
@@ -208,11 +215,14 @@ fn members<R: Read>(
     let mut found: BTreeMap<String, SdistFiles> = BTreeMap::new();
     let mut unpacked: u64 = 0;
     let mut kept: u64 = 0;
-    for (count, entry) in archive.entries().map_err(broken)?.enumerate() {
+    // Long names applied, and every extension entry bounded (R93).
+    let entries = agm_archive::members::members(&mut archive).map_err(broken)?;
+    for (count, member) in entries.enumerate() {
         if count >= MAX_ENTRIES {
             return Err(Error::archive(format!("more than {MAX_ENTRIES} entries")));
         }
-        let entry = entry.map_err(broken)?;
+        let member = member.map_err(broken)?;
+        let entry = member.entry;
         unpacked = unpacked.saturating_add(entry.size());
         if unpacked > MAX_UNPACKED {
             return Err(Error::archive("unpacks to more than 4 GiB".to_string()));
@@ -220,7 +230,10 @@ fn members<R: Read>(
         if !entry.header().entry_type().is_file() {
             continue;
         }
-        let path = entry.path().map_err(broken)?.into_owned();
+        let Ok(path) = String::from_utf8(member.path) else {
+            continue;
+        };
+        let path = std::path::Path::new(&path);
         // A path of names only, each UTF-8: `..` and others are skipped.
         let parts: Option<Vec<&str>> = path
             .components()
@@ -935,6 +948,31 @@ mod tests {
                 .unwrap();
         }
         builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    /// R93: a long-name entry whose header claims 8 GiB, which gzip
+    /// would make of a few MB, is refused before any of it is read; a long
+    /// name itself is the member's path.
+    #[test]
+    fn a_huge_extension_entry_is_refused_and_a_long_name_read() {
+        let mut header = tar::Header::new_gnu();
+        header.set_path("././@LongLink").unwrap();
+        header.set_entry_type(tar::EntryType::GNULongName);
+        header.set_size(8 << 30);
+        header.set_mode(0o644);
+        header.set_cksum();
+        let mut tar = header.as_bytes().to_vec();
+        tar.extend([0; 1024]);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, &tar).unwrap();
+        let bytes = gz.finish().unwrap();
+        let error = sdist_files("demo-1.0.tar.gz", &bytes[..], &BTreeSet::new()).unwrap_err();
+        assert!(error.to_string().contains("extension entry"), "{error}");
+        let long = format!("demo-1.0/{}/setup.cfg", "d".repeat(120));
+        let wanted = BTreeSet::from([long["demo-1.0/".len()..].to_string()]);
+        let bytes = tar_gz(&[("demo-1.0/PKG-INFO", "Name: demo"), (&long, "[metadata]")]);
+        let found = sdist_files("demo-1.0.tar.gz", &bytes[..], &wanted).unwrap();
+        assert_eq!(found.files[&long["demo-1.0/".len()..]], "[metadata]");
     }
 
     fn files(
