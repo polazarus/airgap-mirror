@@ -34,6 +34,7 @@ Measured 2026-12-21.
 
 - **No list to mirror** (C3): the builds a uv wants are known from its tag's `download-metadata.json`, read online, never served; their SHA-256 is checked by `agm` online and by uv on the site.
 - **Two names for the same files:** a site that serves the original `github.com` paths alone works, with uv's warning on each install. Serving `releases.astral.sh` too, for the same blobs, removes it, and serves the installer, whose own name is `astral.sh` and `releases.astral.sh` (decision 61).
+- **Beside a `github-release`** (decision 65): one that takes `astral-sh/uv` or `astral-sh/python-build-standalone` serves the same `github.com` paths, with the same files; a site serves both, the `uv` repository's first, and `agm plan` warns of a path the two hold with different content.
 - **uv's release JSON** is read as [`github-release.md`](github-release.md) §5 says (R76): the fields `agm` uses, every other one skipped.
 
 ## 6. Checking against the real thing

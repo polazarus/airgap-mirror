@@ -118,7 +118,8 @@ struct Served {
 #[derive(Default)]
 struct Answers {
     files: BTreeMap<String, Served>,
-    holes: BTreeSet<String>,
+    /// Holes, with the hash of the leaf each stands for.
+    holes: BTreeMap<String, Hash>,
     /// Directories, which a web server redirects to their URL with a `/`
     /// as `agm serve` does, even when no file below them is written (all
     /// holes, for instance).
@@ -131,7 +132,7 @@ struct Answers {
 impl Answers {
     /// Whether an earlier repository already answers `path`.
     fn claimed(&self, path: &str) -> bool {
-        self.files.contains_key(path) || self.holes.contains(path)
+        self.files.contains_key(path) || self.holes.contains_key(path)
     }
 }
 
@@ -190,6 +191,7 @@ fn write_text(store_dir: &Path, to: &Path, link: Link, keep: usize) -> Result<Wr
     let mut live = BTreeMap::new();
     let mut grace = Vec::new();
     let mut setup_views = Vec::new();
+    let mut ranked = Vec::new();
     for (repository, root, missing, overlay, keep) in states {
         let missing: BTreeSet<Hash> = missing.into_iter().collect();
         let mut view = TreeView::open(Arc::clone(&store), root)
@@ -198,11 +200,22 @@ fn write_text(store_dir: &Path, to: &Path, link: Link, keep: usize) -> Result<Wr
         if let Some(overlay) = overlay {
             view = view.with_overlay(overlay);
         }
-        collect(&store, &repository, root, overlay, &missing, &mut answers)?;
+        ranked.push((
+            view.root().kind.lookup_rank(),
+            repository.clone(),
+            root,
+            overlay,
+            missing.clone(),
+        ));
         let kept: Vec<Hash> = keep.into_iter().filter(|kept| *kept != root).collect();
         grace.push((repository.clone(), kept, missing));
         live.insert(repository, (root, overlay));
         setup_views.push(view);
+    }
+    // The lookup order: by kind, then by repository id (decision 65).
+    ranked.sort_by_key(|(rank, ..)| *rank);
+    for (_, repository, root, overlay, missing) in &ranked {
+        collect(&store, repository, *root, *overlay, missing, &mut answers)?;
     }
     for (repository, kept, missing) in &grace {
         collect_grace(&store, repository, kept, missing, &mut answers)?;
@@ -215,7 +228,7 @@ fn write_text(store_dir: &Path, to: &Path, link: Link, keep: usize) -> Result<Wr
     let setup_hosts: BTreeSet<String> = answers
         .files
         .keys()
-        .chain(answers.holes.iter())
+        .chain(answers.holes.keys())
         .filter_map(|path| path.split_once('/').map(|(host, _)| host.to_string()))
         .collect();
     add_setup(&mut answers, &setup, &setup_hosts);
@@ -344,11 +357,29 @@ fn collect(
         }
     }
     for (path, hash, content_type) in leaves {
-        if !is_served_path(document.kind, &path, false) || answers.claimed(&path) {
+        if !is_served_path(document.kind, &path, false) {
+            continue;
+        }
+        if answers.claimed(&path) {
+            // A hole is answered by a later repository that holds the same
+            // file present (decision 65).
+            if answers.holes.get(&path) == Some(&hash)
+                && !missing.contains(&hash)
+                && store.contains(&hash).map_err(|error| error.to_string())?
+            {
+                answers.holes.remove(&path);
+                answers.files.insert(
+                    path,
+                    Served {
+                        content: Content::Blob(hash),
+                        content_type,
+                    },
+                );
+            }
             continue;
         }
         if missing.contains(&hash) {
-            answers.holes.insert(path);
+            answers.holes.insert(path, hash);
         } else if store.contains(&hash).map_err(|error| error.to_string())? {
             answers.files.insert(
                 path,
@@ -438,7 +469,7 @@ fn collect_grace(
                 continue;
             }
             if missing.contains(&hash) {
-                answers.holes.insert(path);
+                answers.holes.insert(path, hash);
             } else if store.contains(&hash).map_err(|error| error.to_string())? {
                 answers.files.insert(
                     path,
@@ -602,7 +633,7 @@ fn write_lists(
     let hosts: BTreeSet<&str> = answers
         .files
         .keys()
-        .chain(answers.holes.iter())
+        .chain(answers.holes.keys())
         .filter_map(|path| path.split_once('/').map(|(host, _)| host))
         .collect();
     write_lines(
@@ -613,7 +644,7 @@ fn write_lists(
         &meta.join("http-hosts.txt"),
         answers.http_hosts.iter().cloned(),
     )?;
-    write_lines(&meta.join("holes.txt"), answers.holes.iter().cloned())?;
+    write_lines(&meta.join("holes.txt"), answers.holes.keys().cloned())?;
     write_lines(
         &meta.join("types.txt"),
         answers.files.iter().filter_map(|(path, served)| {
@@ -842,6 +873,70 @@ mod tests {
                 three = three
             )
         );
+    }
+
+    /// A root of `kind` for `repository` with `files` (path, bytes).
+    fn release_root(store: &Store, kind: Kind, repository: &str, files: &[(&str, &[u8])]) -> Hash {
+        let files = files
+            .iter()
+            .map(|(path, bytes)| SnapshotFile {
+                path: (*path).to_string(),
+                hash: store.insert(&Hash::of(bytes), bytes).unwrap(),
+                size: bytes.len() as u64,
+            })
+            .collect();
+        let view = (kind == Kind::GithubRelease).then(|| agm_core::root::View {
+            upstream: repository.to_string(),
+            suites: Vec::new(),
+            repositories: vec!["astral-sh/uv".to_string()],
+        });
+        agm_core::build::build_snapshot(
+            store,
+            &agm_core::build::SnapshotSpec {
+                repository: repository.to_string(),
+                kind,
+                seq: 1,
+                created: "2026-12-08T19:47:50Z".to_string(),
+                upstream_point: "test".to_string(),
+                parent: None,
+                files,
+                view,
+            },
+        )
+        .unwrap()
+    }
+
+    /// Decision 65, as `agm serve` answers: the union of two repositories
+    /// on one host; a hole of the first is the second's same file, never
+    /// a different one.
+    #[test]
+    fn a_hole_is_answered_by_another_repositorys_same_file() {
+        let dir = agm_testutil::TestDir::new("shared-paths");
+        let store = Store::open(dir.path()).unwrap();
+        let (tar, sums) = (
+            "github.com/astral-sh/uv/releases/download/0.14.0/uv.tar.gz",
+            "github.com/astral-sh/uv/releases/download/0.14.0/sha256.sum",
+        );
+        let old = "github.com/astral-sh/uv/releases/download/0.13.9/uv.tar.gz";
+        let uv = release_root(&store, Kind::Uv, "uv", &[(tar, b"uv"), (sums, b"sums")]);
+        let tools = release_root(
+            &store,
+            Kind::GithubRelease,
+            "tools",
+            &[(tar, b"uv"), (sums, b"other sums"), (old, b"old uv")],
+        );
+        let holes = BTreeSet::from([Hash::of(b"uv"), Hash::of(b"sums")]);
+        let mut answers = super::Answers::default();
+        super::collect(&store, "uv", uv, None, &holes, &mut answers).unwrap();
+        super::collect(&store, "tools", tools, None, &BTreeSet::new(), &mut answers).unwrap();
+        let file = |path: &str| match &answers.files[path].content {
+            super::Content::Blob(hash) => *hash,
+            _ => panic!("a blob"),
+        };
+        assert_eq!(file(tar), Hash::of(b"uv"));
+        assert_eq!(file(old), Hash::of(b"old uv"));
+        assert!(!answers.files.contains_key(sums));
+        assert_eq!(answers.holes.keys().collect::<Vec<_>>(), [sums]);
     }
 
     #[test]

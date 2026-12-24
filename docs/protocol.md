@@ -161,7 +161,7 @@ A repository that is a **view** of an upstream (decision 38) names it: the same 
   - both are `rustup` roots: **every two distinct rustup roots overlap**, whatever their upstream names or selected leaves, because the kind serves the fixed `static.rust-lang.org` and `sh.rustup.rs` hosts (decision 52). Online configuration therefore allows exactly one rustup repository; this root rule also protects sites from hand-edited or older configurations;
   - otherwise, they name the same upstream, or their kind serves one index on a fixed host (`cargo`, `pypi`, §3.3).
 
-  Roots of different kinds never overlap. Golden vectors: `tests/golden_formats.rs`, `ROOT_VIEW_CJSON`, `GIT_ROOT_CJSON` and `GITHUB_RELEASE_ROOT_CJSON` (the last also pins `repositories` field order and its root id).
+  Roots of different kinds never overlap. They may still serve the same paths: a `uv` and a `github-release` repository that take the same releases both hold `github.com/<owner>/<repo>/releases/download/…`, the same files fetched from the same URLs. A site serves their union, each path from the first in lookup order (§12), a hole from another that holds the same file; `agm plan` warns of each path two of them hold with different content, an asset replaced upstream between their syncs (decision 65). Golden vectors: `tests/golden_formats.rs`, `ROOT_VIEW_CJSON`, `GIT_ROOT_CJSON` and `GITHUB_RELEASE_ROOT_CJSON` (the last also pins `repositories` field order and its root id).
 
 The **snapshot id** is `H(root bytes)`.
 
@@ -1057,11 +1057,11 @@ candidate-<id>/
 - **Conditional requests:** an `If-None-Match` that names the `ETag` (or `*`) answers `304`. A `Range` with an `If-Range` that is neither the `ETag` nor the `Last-Modified` of the leaf now served is ignored, and the whole leaf is sent with `200`: a path's leaf changes when a snapshot goes live, and a client resuming across the change must not splice two versions.
 - **Paths:** a URL path is percent-decoded and split on `/`. A trailing `/` selects the `.` entry. A path with a segment starting with `.agm-` is a `404`. `/.agm/` is reserved for the setup page on every served name: its files are answered before lookup, and a path below `/.agm/` that is not a setup file is a `404`, never a snapshot leaf. A static tree's internal `.agm/` metadata lists stay outside the hosts' roots and are not served.
 - **Lookup:** the server keeps, for each host, the subscribed repositories whose live snapshot tree has that host at its top level. Several can share one: `github.com` is used by `git`, `uv` and `github-release`. For a request it tries, in this order:
-  1. each repository's overlay tree, then its live snapshot tree, in a priority order configured offline. Under a **filtered path** (§3.3), only the overlay is consulted: a path missing there is a `404`, never the raw upstream file;
+  1. each repository's overlay tree, then its live snapshot tree, in **lookup order**: `uv` repositories first, then the others, each group by repository id (decision 65). Under a **filtered path** (§3.3), only the overlay is consulted: a path missing there is a `404`, never the raw upstream file;
   2. the **grace period** of apt (B27): each apt repository's other kept roots (its `keep`, §7.4), newest first, for payload paths only (§3.3: the `pool/` files, never `dists/`). There only a file or a hole answers; a directory is left to step 1. A client whose lists are older than the live snapshot still gets the `.deb` files the live snapshot dropped, and never an index of an older snapshot. The period lasts as long as `keep` retains the root: with the default retention (§5.6), until the next transition. The static tree writes the same answers.
 
   The first leaf found wins.
-  - Its hash in the missing set → `410 Gone`.
+  - Its hash in the missing set → the next repository in step 1 whose leaf at that path has the same hash and is not missing answers it (decision 65); else `410 Gone`. A leaf of another hash never answers for a hole.
   - Otherwise the server streams the blob from the main or local store.
   - No leaf anywhere → `404`, logged to the wishlist, except an apt index not carried, logged to the blocked log with its kind (§7.1.1).
 - **Git clients (G5):** on the host of a live git snapshot, `<repo>/info/refs?service=git-upload-pack` (`GET`) and `<repo>/git-upload-pack` (`POST`) are answered by `git http-backend` from the bare repository, with or without `.git` and whatever the case of `<repo>`.

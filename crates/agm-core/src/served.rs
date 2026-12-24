@@ -123,6 +123,16 @@ impl Kind {
         self.has_grace() && !names.is_empty() && !self.is_structural(host, names)
     }
 
+    /// Where this kind's repositories come in a site's lookup, lowest
+    /// first, before the repository id (protocol §3.2, decision 65): `uv`
+    /// before the others, so on a `github.com` path a `uv` and a
+    /// `github-release` repository both hold, the `uv` one answers, as the
+    /// hashes uv checks are the ones its repository synced against.
+    #[must_use]
+    pub fn lookup_rank(self) -> u8 {
+        u8::from(self != Kind::Uv)
+    }
+
     /// Whether this kind has a grace period ([`Kind::is_grace_path`]):
     /// apt only.
     #[must_use]

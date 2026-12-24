@@ -158,6 +158,8 @@ fn open_site_text(store_dir: &Path) -> Result<(SiteView, CertResolver, Vec<Strin
         names.push(repository);
     }
     let setup = agm_serve::setup::Setup::build(&ca, &views)?;
+    // The lookup order: by kind, then by repository id (decision 65).
+    views.sort_by_key(|view| view.root().kind.lookup_rank());
     Ok((
         SiteView::new(views)
             .with_grace(grace)

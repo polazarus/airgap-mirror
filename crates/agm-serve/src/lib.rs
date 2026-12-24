@@ -1103,16 +1103,32 @@ impl Lookup for SiteView {
             return Ok(answer);
         }
         // An index one repository does not carry may be another's, on a
-        // shared host: it answers only if no view serves the path.
+        // shared host: it answers only if no view serves the path. A hole
+        // is answered by a later view that holds the same file present
+        // (decision 65), and by no other answer.
         let mut not_carried = None;
+        let mut gone = None;
         for view in &self.views {
             match view.lookup_form(host, path, form)? {
                 Response::NotFound => {}
                 answer @ Response::NotCarried { .. } => {
                     not_carried.get_or_insert(answer);
                 }
-                answer => return Ok(answer),
+                Response::Gone(hash) => {
+                    gone.get_or_insert(hash);
+                }
+                answer @ Response::File { hash, .. } if gone.is_none_or(|gone| gone == hash) => {
+                    return Ok(answer);
+                }
+                answer => {
+                    if gone.is_none() {
+                        return Ok(answer);
+                    }
+                }
             }
+        }
+        if let Some(hash) = gone {
+            return Ok(Response::Gone(hash));
         }
         if let Some(answer) = not_carried {
             return Ok(answer);
@@ -1696,6 +1712,113 @@ mod tests {
             http.lookup(host, &format!("/{dists}/main/Contents-amd64.gz"))
                 .unwrap(),
             Response::NotFound
+        );
+    }
+
+    /// A root of `kind` for `repository` holding `files` (path below
+    /// `github.com`, bytes); a `github-release` one names its upstream.
+    fn release_root(store: &Store, kind: Kind, repository: &str, files: &[(&str, &[u8])]) -> Hash {
+        let files = files
+            .iter()
+            .map(|(path, bytes)| {
+                let (hash, size) = blob(store, bytes);
+                agm_core::build::SnapshotFile {
+                    path: format!("github.com/{path}"),
+                    hash,
+                    size,
+                }
+            })
+            .collect();
+        let view = (kind == Kind::GithubRelease).then(|| agm_core::root::View {
+            upstream: repository.to_string(),
+            suites: Vec::new(),
+            repositories: vec!["astral-sh/uv".to_string()],
+        });
+        agm_core::build::build_snapshot(
+            store,
+            &agm_core::build::SnapshotSpec {
+                repository: repository.to_string(),
+                kind,
+                seq: 1,
+                created: "2026-12-08T19:47:50Z".to_string(),
+                upstream_point: "test".to_string(),
+                parent: None,
+                files,
+                view,
+            },
+        )
+        .unwrap()
+    }
+
+    /// Decision 65: a `uv` and a `github-release` repository serve the
+    /// union of their releases; on a path both hold, the first in lookup
+    /// order answers, and a hole there is answered by another that holds
+    /// the same file, never by a different one.
+    #[test]
+    fn repositories_sharing_paths_serve_the_union_and_fill_each_others_holes() {
+        let fixture = Fixture::new("shared");
+        let store = &fixture.store;
+        let base = "astral-sh/uv/releases/download";
+        let uv = release_root(
+            store,
+            Kind::Uv,
+            "uv",
+            &[
+                (&format!("{base}/0.14.0/uv.tar.gz"), b"uv 0.14.0"),
+                (&format!("{base}/0.14.0/sha256.sum"), b"sums of uv's sync"),
+            ],
+        );
+        let tools = release_root(
+            store,
+            Kind::GithubRelease,
+            "tools",
+            &[
+                (&format!("{base}/0.13.9/uv.tar.gz"), b"uv 0.13.9"),
+                (&format!("{base}/0.14.0/uv.tar.gz"), b"uv 0.14.0"),
+                (
+                    &format!("{base}/0.14.0/sha256.sum"),
+                    b"sums replaced upstream",
+                ),
+            ],
+        );
+        let open = |root| TreeView::open(Arc::clone(store), root).unwrap();
+        let bytes_of = |site: &SiteView, path: &str| {
+            let (hash, _, _) = file(site.lookup("github.com", path).unwrap());
+            store.get(&hash).unwrap().unwrap()
+        };
+        let site = SiteView::new(vec![open(uv), open(tools)]);
+        assert_eq!(
+            bytes_of(&site, &format!("/{base}/0.13.9/uv.tar.gz")),
+            b"uv 0.13.9"
+        );
+        assert_eq!(
+            bytes_of(&site, &format!("/{base}/0.14.0/sha256.sum")),
+            b"sums of uv's sync"
+        );
+        // A hole of the first is the second's same file.
+        let shared = Hash::of(b"uv 0.14.0");
+        let sums = Hash::of(b"sums of uv's sync");
+        let holes = BTreeSet::from([shared, sums]);
+        let site = SiteView::new(vec![open(uv).with_holes(&holes), open(tools)]);
+        assert_eq!(
+            bytes_of(&site, &format!("/{base}/0.14.0/uv.tar.gz")),
+            b"uv 0.14.0"
+        );
+        // Never a different one.
+        assert_eq!(
+            site.lookup("github.com", &format!("/{base}/0.14.0/sha256.sum"))
+                .unwrap(),
+            Response::Gone(sums)
+        );
+        // Holes in both stay a hole.
+        let site = SiteView::new(vec![
+            open(uv).with_holes(&holes),
+            open(tools).with_holes(&holes),
+        ]);
+        assert_eq!(
+            site.lookup("github.com", &format!("/{base}/0.14.0/uv.tar.gz"))
+                .unwrap(),
+            Response::Gone(shared)
         );
     }
 

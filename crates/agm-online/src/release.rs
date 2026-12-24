@@ -44,6 +44,7 @@ pub(crate) fn plan_upstreams(
     let mut lines = Vec::new();
     let mut views: Vec<_> = upstreams.views.iter().collect();
     views.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut shared = Vec::new();
     for view in views {
         let id = view.id.as_str();
         let built = upstreams.upstreams[view.upstream].plan(online, id)?;
@@ -54,9 +55,40 @@ pub(crate) fn plan_upstreams(
             }
             Built::Go(planned) => planned,
         };
+        if matches!(planned.kind, Kind::Uv | Kind::GithubRelease) {
+            let files = planned
+                .files
+                .iter()
+                .map(|file| (file.path.clone(), file.hash))
+                .collect();
+            shared.push((planned.kind.lookup_rank(), id.to_string(), files));
+        }
         lines.push(record(online, reference_time, id, planned)?);
     }
+    lines.extend(differing(shared));
     Ok(lines)
+}
+
+/// A warning for each path two repositories of these kinds both serve
+/// with different content (decision 65): a `uv` and a `github-release`
+/// repository may take the same releases, and sites answer each path from
+/// the first in lookup order, by kind and then id. Given each
+/// repository's rank, id and files.
+fn differing(mut repositories: Vec<(u8, String, BTreeMap<String, Hash>)>) -> Vec<String> {
+    repositories.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+    let mut lines = Vec::new();
+    for (at, (_, first, files)) in repositories.iter().enumerate() {
+        for (_, other, theirs) in &repositories[at + 1..] {
+            for (path, hash) in files {
+                if theirs.get(path).is_some_and(|their| their != hash) {
+                    lines.push(format!(
+                        "warning: {path}: {first} and {other} hold different files; sites serve {first}'s"
+                    ));
+                }
+            }
+        }
+    }
+    lines
 }
 
 /// `agm plan --dry-run` and `--explain`: the planner's report of each
@@ -643,4 +675,44 @@ fn record_transitions(online: &Online, volumes: &[BuiltVolume]) -> Result<(), Er
         .map_err(|error| Error::Export(format!("{repository}: {error}")))?;
     }
     Ok(txn.commit()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use agm_core::store::Hash;
+
+    /// Decision 65: a path two repositories hold with different content is
+    /// a warning naming the one sites serve, `uv` before the others
+    /// whatever the ids; the same content, or a path of one, is not.
+    #[test]
+    fn a_path_held_with_different_content_is_a_warning() {
+        let path = |name: &str| format!("github.com/astral-sh/uv/releases/download/0.14.0/{name}");
+        let files = |entries: &[(&str, &[u8])]| -> BTreeMap<String, Hash> {
+            entries
+                .iter()
+                .map(|(name, bytes)| (path(name), Hash::of(bytes)))
+                .collect()
+        };
+        let lines = super::differing(vec![
+            (
+                1,
+                "a-tools".to_string(),
+                files(&[("uv.tar.gz", b"uv"), ("sha256.sum", b"new"), ("x", b"x")]),
+            ),
+            (
+                0,
+                "uv".to_string(),
+                files(&[("uv.tar.gz", b"uv"), ("sha256.sum", b"old")]),
+            ),
+        ]);
+        assert_eq!(
+            lines,
+            [format!(
+                "warning: {}: uv and a-tools hold different files; sites serve uv's",
+                path("sha256.sum")
+            )]
+        );
+    }
 }
