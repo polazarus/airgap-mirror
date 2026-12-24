@@ -2,6 +2,8 @@
 
 Status: **draft**. This document helps choose how to run `agm` for a given security level. The mechanisms are specified in [`protocol.md`](protocol.md); the reasons are in [`../DESIGN.md`](../DESIGN.md).
 
+**What is built (2026-12-24):** mode 0, with its options; of split signing, cosigning and quorums are built, the sign hosts' rebuild-and-check is phase 7. Modes 1 and 2 need feedback mode, phase 6 of DESIGN §11.3, which is not built: no state, repair or catch-up lines, no `report.json`, no lockfile scan. Of mode 2, only the wishlist exists: `agm serve --wishlist` records it on the site, and `agm wishlist --from-log` from a web server's access log.
+
 ## 1. What a mode decides
 
 Every deployment answers the same questions:
@@ -27,7 +29,7 @@ The modes below combine these choices. Modes 0–2 are cumulative: each includes
 - **Media travel one way.** A medium that goes back online is an outbound channel, whatever `agm` writes on it. So use write-once optical media (the `iso` profile), or media that never return. The import station mounts media read-only.
 - **Online knowledge:** none about any site. Channels and releases are global.
 - **Not available:** wishlists, repairs, lockfile scans, catch-ups. A site that misses more than the overlap waits for the next seed.
-- **Holes:** stay local. Packages whose dependencies were removed are hidden from cargo/PyPI indexes; apt shows them but they fail to install (protocol §7.1.1).
+- **Holes:** stay local. Packages whose dependencies were removed are hidden from cargo's index; PyPI's pages and apt's index still list them, and they fail to install (protocol §4.1, §7.1.1).
 - **Sizing:** set `overlap` and the seed interval from the longest expected interruption. Release volumes grow with the overlap.
 
 **Leakage bound:** zero bits per round, provided media travel one way.
