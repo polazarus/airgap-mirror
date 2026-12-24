@@ -2084,6 +2084,58 @@ mod tests {
         assert!(online.store.contains(&Hash::of(b"two")).unwrap());
     }
 
+    /// R94: GitHub writes a `+` of an asset's name as `%2B`; the asset is
+    /// fetched at that URL and planned at its decoded path.
+    #[test]
+    fn an_asset_url_with_an_escaped_plus_syncs_and_plans() {
+        let (_dir, online) = make_online(
+            "ghrel-escaped-plus",
+            &one_repo_config(&[REPO.to_string()], "v1"),
+        );
+        let url = canonical_asset_url(REPO, "v1", "a%2Bb.txt");
+        let release =
+            release_with_assets("v1", false, false, &[asset_json("a+b.txt", &url, None, 1)]);
+        let mock = Mock::new(vec![
+            Answer::new(200, release).etag("\"api-v1\""),
+            Answer::new(200, b"a".to_vec()).etag("\"asset-v1\""),
+        ]);
+        let report = sync_with_github_token(
+            &online,
+            now(),
+            &agm_fetch::Engine::new(&mock).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(mock.urls()[1], url);
+        let lines = crate::release::plan(&online, NOW).unwrap();
+        assert!(lines[0].starts_with("assets: #1 "), "{lines:?}");
+        // Served at the decoded path, as a site would, whether the client
+        // writes the `+` or GitHub's `%2B`.
+        let root = online
+            .store
+            .snapshots("assets")
+            .unwrap()
+            .unwrap()
+            .latest()
+            .unwrap()
+            .root;
+        let store_dir = online.dir.join("store");
+        drop(online);
+        let store = std::sync::Arc::new(agm_core::store::Store::open(&store_dir).unwrap());
+        let view = agm_serve::TreeView::open(store, root).unwrap();
+        for path in ["a+b.txt", "a%2Bb.txt"] {
+            let path = format!("/{REPO}/releases/download/v1/{path}");
+            assert!(
+                matches!(
+                    view.lookup("github.com", &path).unwrap(),
+                    agm_serve::Response::File { .. }
+                ),
+                "{path}"
+            );
+        }
+    }
+
     #[test]
     fn noncanonical_asset_url_is_refused_before_any_asset_request() {
         let (_dir, online) = make_online(

@@ -355,33 +355,16 @@ pub fn leaf_path(url: &str) -> Result<String, Error> {
     let (tag, name) = rest
         .split_once('/')
         .ok_or_else(|| Error::url(url, "no tag and asset name"))?;
-    let tag = decode(tag).ok_or_else(|| Error::url(url, "a bad percent escape"))?;
-    let name = decode(name).ok_or_else(|| Error::url(url, "a bad percent escape"))?;
+    let tag = agm_core::url::percent_decode(tag)
+        .ok_or_else(|| Error::url(url, "a bad percent escape"))?;
+    let name = agm_core::url::percent_decode(name)
+        .ok_or_else(|| Error::url(url, "a bad percent escape"))?;
     if !is_valid_asset_name(&tag) || !is_valid_asset_name(&name) {
         return Err(Error::url(url, "a tag or asset name a tree cannot carry"));
     }
     Ok(format!(
         "{GITHUB_HOST}/{repo}/releases/download/{tag}/{name}"
     ))
-}
-
-/// `text` with its `%XX` escapes decoded; `None` for a bad escape or
-/// bytes that are not UTF-8.
-fn decode(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == b'%' {
-            let hex = std::str::from_utf8(bytes.get(at + 1..at + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            at += 3;
-        } else {
-            out.push(bytes[at]);
-            at += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 /// The path Astral's mirror serves a [`leaf_path`] at:

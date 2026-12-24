@@ -428,9 +428,9 @@ pub struct GhrelPlan {
 ///
 /// # Errors
 /// Returns [`Error::NotAnHttpsUrl`] for an asset URL that is not `https`
-/// with a host, [`Error::AssetUrl`] when the URL without its scheme is
-/// not exactly the asset's path (another host, another tag, or another
-/// asset name), and [`Error::InvalidRepoPart`], [`Error::InvalidTag`] or
+/// with a host, [`Error::AssetUrl`] when the URL without its scheme,
+/// its `%XX` escapes decoded, is not exactly the asset's path (another
+/// host, another tag, or another asset name), and [`Error::InvalidRepoPart`], [`Error::InvalidTag`] or
 /// [`Error::InvalidAssetName`] when a hand-built [`Repo`] or [`Release`]
 /// carries a part a tree path cannot carry.
 pub fn plan_snapshot(repo: &Repo, release: &Release) -> Result<GhrelPlan, Error> {
@@ -450,7 +450,13 @@ pub fn plan_snapshot(repo: &Repo, release: &Release) -> Result<GhrelPlan, Error>
             return Err(Error::InvalidAssetName(asset.name.clone()));
         }
         let path = asset_path(repo, &release.tag, &asset.name);
-        if agm_core::url::served_path(&asset.url)? != path {
+        // GitHub escapes a `+` of the name as `%2B` (R94): the URL's path
+        // is compared decoded, a segment at a time.
+        let decoded: Option<Vec<String>> = agm_core::url::served_path(&asset.url)?
+            .split('/')
+            .map(agm_core::url::percent_decode)
+            .collect();
+        if decoded.map(|segments| segments.join("/")).as_ref() != Some(&path) {
             return Err(Error::AssetUrl {
                 url: asset.url.clone(),
                 expected: path,
@@ -892,6 +898,48 @@ mod tests {
             assert!(
                 matches!(
                     plan_snapshot(&repo(), &release),
+                    Err(Error::AssetUrl { .. })
+                ),
+                "accepted {url:?}"
+            );
+        }
+    }
+
+    /// R94: GitHub writes a `+` of the name as `%2B` (python-build-standalone
+    /// 20261215, 2026-12-24); the asset is planned at its decoded path. An
+    /// escape that makes another path, or a bad one, is still refused.
+    #[test]
+    fn plan_snapshot_decodes_the_urls_escapes() {
+        let name = "cpython-3.11.18+20261215-x86_64-unknown-linux-gnu-install_only.tar.gz";
+        let base = "https://github.com/cli/cli/releases/download/20261215";
+        let release = |url: String| Release {
+            tag: "20261215".to_string(),
+            draft: false,
+            prerelease: false,
+            assets: vec![Asset {
+                name: name.to_string(),
+                url,
+                sha256: None,
+                size: None,
+            }],
+        };
+        let plan = plan_snapshot(
+            &repo(),
+            &release(format!("{base}/{}", name.replace('+', "%2B"))),
+        )
+        .expect("a %2B URL plans");
+        assert_eq!(
+            plan.files[0].path,
+            format!("github.com/cli/cli/releases/download/20261215/{name}")
+        );
+        for url in [
+            format!("{base}/x%2F{}", name.replace('+', "%2B")),
+            format!("{base}/{}", name.replace('+', "%2")),
+            format!("{base}/{}", name.replace('+', "%zz")),
+        ] {
+            assert!(
+                matches!(
+                    plan_snapshot(&repo(), &release(url.clone())),
                     Err(Error::AssetUrl { .. })
                 ),
                 "accepted {url:?}"

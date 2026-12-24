@@ -104,9 +104,47 @@ pub fn host(url: &str) -> Result<&str, UrlError> {
     Ok(path.split_once('/').map_or(path, |(host, _)| host))
 }
 
+/// `text` with its `%XX` escapes decoded, each two hexadecimal digits;
+/// `None` for another `%` or bytes that are not UTF-8. GitHub writes a
+/// `+` of an asset's name `%2B` in its download URL (R94).
+#[must_use]
+pub fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let digits = bytes.get(at + 1..at + 3)?;
+            if !digits.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            let hex = std::str::from_utf8(digits).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escapes_are_decoded_and_bad_ones_refused() {
+        assert_eq!(
+            percent_decode("cpython-3.11.18%2B20261215.tar.zst").as_deref(),
+            Some("cpython-3.11.18+20261215.tar.zst")
+        );
+        assert_eq!(percent_decode("a%2fb").as_deref(), Some("a/b"));
+        assert_eq!(percent_decode("plain").as_deref(), Some("plain"));
+        for bad in ["%", "%2", "%+1", "%zz", "%ff"] {
+            assert_eq!(percent_decode(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn a_url_is_its_host_and_path() {
