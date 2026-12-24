@@ -181,3 +181,93 @@ fn what_cannot_be_followed_is_a_note() {
         "{notes:?}"
     );
 }
+
+/// A page of `project` with these files: name and whether it has
+/// `.metadata`; every file `1.0`, no requirement on Python.
+fn page_of(project: &str, files: &[(&str, bool)]) -> agm_src_pypi::SimplePage {
+    let files: Vec<String> = files
+        .iter()
+        .map(|(filename, metadata)| {
+            let metadata = if *metadata {
+                format!("{{\"sha256\":\"{}\"}}", "a".repeat(64))
+            } else {
+                "false".to_string()
+            };
+            format!(
+                "{{\"core-metadata\":{metadata},\"filename\":\"{filename}\",\
+                 \"hashes\":{{\"sha256\":\"{}\"}},\"size\":1,\
+                 \"url\":\"https://files.pythonhosted.org/packages/{filename}\",\"yanked\":false}}",
+                "b".repeat(64)
+            )
+        })
+        .collect();
+    let text = format!(
+        "{{\"files\":[{}],\"meta\":{{\"api-version\":\"1.1\"}},\"name\":\"{project}\",\"versions\":[\"1.0\"]}}",
+        files.join(",")
+    );
+    parse_simple_json(&text).unwrap()
+}
+
+/// H20: a wheel whose page names no `.metadata` gives no dependencies;
+/// another wheel of the version that has one does, whatever its tags.
+#[test]
+fn a_wheel_without_metadata_takes_another_wheels() {
+    let target = targets()[0].1;
+    let mut closure = Closure::new(&[target], ExtrasPolicy::default());
+    closure.add_page(
+        "demo",
+        page_of(
+            "demo",
+            &[
+                ("demo-1.0-cp312-cp312-manylinux_2_28_x86_64.whl", false),
+                ("demo-1.0-cp312-cp312-win_amd64.whl", true),
+            ],
+        ),
+    );
+    closure.add_page("dep", page_of("dep", &[("dep-1.0-py3-none-any.whl", true)]));
+    let roots: Vec<Requirement> = vec!["demo".parse().unwrap()];
+    let Outcome::Need { metadata, .. } = closure.run(&roots) else {
+        panic!("the closure needs the metadata");
+    };
+    let urls: Vec<&str> = metadata.iter().map(|needed| needed.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        ["https://files.pythonhosted.org/packages/demo-1.0-cp312-cp312-win_amd64.whl.metadata"]
+    );
+    let text = "Metadata-Version: 2.1\nName: demo\nVersion: 1.0\nRequires-Dist: dep\n";
+    closure.add_metadata(urls[0], parse_core_metadata(text).unwrap());
+    let dep = "Metadata-Version: 2.1\nName: dep\nVersion: 1.0\n";
+    closure.add_metadata(
+        "https://files.pythonhosted.org/packages/dep-1.0-py3-none-any.whl.metadata",
+        parse_core_metadata(dep).unwrap(),
+    );
+    let Outcome::Done(closed) = closure.run(&roots) else {
+        panic!("the closure ends");
+    };
+    let selected: Vec<String> = closed.selected().into_keys().collect();
+    assert_eq!(selected, ["demo", "dep"]);
+    assert!(closed.notes.is_empty(), "{:?}", closed.notes);
+}
+
+/// H20: a version with no wheel metadata and no sdist is selected, and
+/// its dependencies, unknown, are a note.
+#[test]
+fn a_version_without_any_metadata_is_a_note() {
+    let target = targets()[0].1;
+    let mut closure = Closure::new(&[target], ExtrasPolicy::default());
+    closure.add_page(
+        "demo",
+        page_of("demo", &[("demo-1.0-py3-none-any.whl", false)]),
+    );
+    let roots: Vec<Requirement> = vec!["demo".parse().unwrap()];
+    let Outcome::Done(closed) = closure.run(&roots) else {
+        panic!("nothing more to read");
+    };
+    assert!(closed.selected().contains_key("demo"));
+    let notes: Vec<&str> = closed.notes.iter().map(String::as_str).collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].starts_with("demo 1.0: no wheel metadata and no sdist"),
+        "{notes:?}"
+    );
+}
