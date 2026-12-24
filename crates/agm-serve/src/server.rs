@@ -202,12 +202,11 @@ fn certified_key(leaf: &agm_pki::Leaf) -> Result<Arc<CertifiedKey>, rustls::Erro
 ///
 /// It is passed to every builder explicitly, so that nothing here depends on,
 /// or installs, the process-wide default provider.
-//
-// `ring` is the provider DESIGN §11.1 chooses, and this function is its only
-// constructor. rustls deprecates it for offering no post-quantum key exchange,
-// which the deprecated aws-lc-rs alternative would bring at the cost of the C
-// build the design rules out.
-#[allow(deprecated)]
+#[allow(
+    deprecated,
+    reason = "rustls deprecates ring's provider for lacking post-quantum key \
+              exchange; aws-lc-rs would bring it with a C build DESIGN §11.1 rules out"
+)]
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

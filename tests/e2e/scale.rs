@@ -100,7 +100,8 @@ fn small(n: usize, generation: u32, versions: usize) -> Vec<u8> {
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        clippy::cast_precision_loss
+        clippy::cast_precision_loss,
+        reason = "a test sample's size from a fraction: a few thousand versions, positive"
     )]
     let versions = (versions as f64).powf(fraction) as usize;
     let mut text = String::new();

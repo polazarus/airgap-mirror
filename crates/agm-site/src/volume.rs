@@ -149,12 +149,15 @@ pub fn sign(volume_dir: &Path, key: &SigningKey, cosign: bool) -> Result<String,
     let path = volume_dir.join(SIGNATURE_FILE);
     let mut file = Vec::new();
     if cosign {
-        file = fs::read(&path).map_err(|error| {
-            Error::Volume(format!(
-                "reading {}: {error}; `agm sign` the volume first",
-                path.display()
-            ))
-        })?;
+        // Bounded as every signature file is (R91).
+        file = agm_core::fsio::read_bounded(&path, agm_sign::MAX_SIGNATURE as u64).map_err(
+            |error| {
+                Error::Volume(format!(
+                    "reading {}: {error}; `agm sign` the volume first",
+                    path.display()
+                ))
+            },
+        )?;
         let certificate = key.certificate_armored().map_err(failed)?;
         match agm_sign::verify_detached(&file, &bytes, &certificate, &[]) {
             Ok(_) => {
@@ -191,6 +194,31 @@ pub fn sign(volume_dir: &Path, key: &SigningKey, cosign: bool) -> Result<String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R91: `agm sign --cosign` reads the signature file already there
+    /// bounded, as every signature file is: one over the bound is refused
+    /// unread past it.
+    #[test]
+    fn cosigning_refuses_an_oversized_signature_file() {
+        let dir = agm_testutil::TestDir::new("cosign-oversized");
+        fs::write(
+            dir.path().join(crate::VOLUME_FILE),
+            br#"{"agm":"volume/1"}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(SIGNATURE_FILE),
+            vec![b'x'; agm_sign::MAX_SIGNATURE + 1],
+        )
+        .unwrap();
+        let error = sign(dir.path(), crate::testing::key(), true).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("larger than {} bytes", agm_sign::MAX_SIGNATURE)),
+            "{error}"
+        );
+    }
 
     #[test]
     fn a_manual_digest_is_short_and_forgiving_to_copy() {

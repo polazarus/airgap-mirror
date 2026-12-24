@@ -291,8 +291,10 @@ pub enum Body {
 }
 
 /// One response, ready for the network layer to send.
-// `http::HttpResponse` is the name the caller sees, next to `http::Request`.
-#[allow(clippy::module_name_repetitions)]
+#[allow(
+    clippy::module_name_repetitions,
+    reason = "`http::HttpResponse` is the name the caller sees, next to `http::Request`"
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpResponse {
     /// The HTTP status code.

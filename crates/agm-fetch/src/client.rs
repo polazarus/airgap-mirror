@@ -252,10 +252,11 @@ fn build(url: &Url, spec: &FetchSpec, initial: bool) -> Result<Request<Whole>, S
 }
 
 /// The crypto provider of DESIGN §11.1, as in `agm-serve`: `ring`.
-//
-// rustls deprecates `ring`'s provider for offering no post-quantum key
-// exchange; decision 21 keeps it (DESIGN §12).
-#[allow(deprecated)]
+#[allow(
+    deprecated,
+    reason = "rustls deprecates ring's provider for lacking post-quantum key \
+              exchange; decision 21 keeps it (DESIGN §12)"
+)]
 #[must_use]
 pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())

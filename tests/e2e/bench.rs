@@ -210,9 +210,11 @@ impl Client {
         for certificate in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
             roots.add(certificate.unwrap()).unwrap();
         }
-        // `ring`'s provider is deprecated only for lacking post-quantum key
-        // exchange; decision 21 keeps it (DESIGN §12), as `client.rs` does.
-        #[allow(deprecated)]
+        #[allow(
+            deprecated,
+            reason = "ring's provider is deprecated only for lacking post-quantum key \
+                      exchange; decision 21 keeps it (DESIGN §12), as client.rs does"
+        )]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
