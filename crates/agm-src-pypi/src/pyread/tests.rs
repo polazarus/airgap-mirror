@@ -352,3 +352,26 @@ fn in_tree_backends() {
         ["in-tree backend _dbt_sa_build: its module is not in the sdist"]
     );
 }
+
+/// R89: a reading that panics, as a bug of the parser on one sdist's file
+/// would, is a note and reads nothing, and the caller goes on; a reading
+/// that ends keeps its notes and wants.
+#[test]
+fn a_reading_that_panics_is_a_note() {
+    let mut reading = Reading::default();
+    let read: SetupPy = super::guarded("setup.py", &mut reading, |reading| {
+        reading.notes.push("partial".to_string());
+        panic!("a parser bug");
+    });
+    assert_eq!(read, SetupPy::default());
+    assert_eq!(
+        reading.notes,
+        ["setup.py: its reading failed (a panic), not read"]
+    );
+    let read: Option<Hook> = super::guarded("backend", &mut reading, |reading| {
+        reading.wants.insert("backend.py".to_string());
+        Some(Hook::default())
+    });
+    assert_eq!(read, Some(Hook::default()));
+    assert!(reading.wants.contains("backend.py"));
+}

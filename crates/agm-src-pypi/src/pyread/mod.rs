@@ -84,7 +84,9 @@ pub(crate) struct Hook {
 /// Read `setup.py`: `None` without one.
 pub(crate) fn read_setup_py(tree: Tree<'_>, reading: &mut Reading) -> Option<SetupPy> {
     tree.texts.get("setup.py")?;
-    Some(on_large_stack(|| setup_py(tree, reading)))
+    Some(guarded("setup.py", reading, |reading| {
+        setup_py(tree, reading)
+    }))
 }
 
 /// Read an in-tree backend's `get_requires_for_build_wheel`: `None` when
@@ -95,23 +97,44 @@ pub(crate) fn read_hook(
     backend: &str,
     reading: &mut Reading,
 ) -> Option<Hook> {
-    on_large_stack(|| hook(tree, roots, backend, reading))
+    guarded(backend, reading, |reading| {
+        hook(tree, roots, backend, reading)
+    })
 }
 
-/// Run a reading on a thread with a large stack.
-fn on_large_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
-    std::thread::scope(|scope| {
-        let handle = std::thread::Builder::new()
+/// Run a reading of `what` on a thread with a large stack. A reading that
+/// panics, a bug of Ruff's parser or of this reader on one sdist's file,
+/// or a thread that cannot start, is a note and reads nothing: it never
+/// ends the sync (R89).
+fn guarded<T: Default + Send>(
+    what: &str,
+    reading: &mut Reading,
+    work: impl FnOnce(&mut Reading) -> T + Send,
+) -> T {
+    let mut inner = Reading::default();
+    let outcome = std::thread::scope(|scope| {
+        std::thread::Builder::new()
             .name("agm-pyread".to_string())
             .stack_size(STACK)
-            .spawn_scoped(scope, work);
-        match handle {
-            Ok(handle) => handle
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-            Err(error) => panic!("cannot start a thread to read Python: {error}"),
+            .spawn_scoped(scope, || work(&mut inner))
+            .map_err(|error| format!("{what}: no thread to read it: {error}"))
+            .and_then(|handle| {
+                handle
+                    .join()
+                    .map_err(|_| format!("{what}: its reading failed (a panic), not read"))
+            })
+    });
+    match outcome {
+        Ok(found) => {
+            reading.notes.append(&mut inner.notes);
+            reading.wants.append(&mut inner.wants);
+            found
         }
-    })
+        Err(note) => {
+            reading.notes.push(note);
+            T::default()
+        }
+    }
 }
 
 fn setup_py(tree: Tree<'_>, reading: &mut Reading) -> SetupPy {
