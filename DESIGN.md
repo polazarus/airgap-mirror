@@ -238,7 +238,7 @@ The online side uses the same sha256-named blob store as the offline side.
     - The online side holds the secret key. The offline side gets the certificate on the first disk and confirms its v6 fingerprint (a SHA-256) by hand.
     - **Anyone can verify a bundle without `agm`,** using any tool that supports RFC 9980, for example a current Sequoia `sqv`:
       `sqv --keyring agm-signer.pgp volume.json.sig volume.json`.
-    - **Library:** `pgp` (rPGP) ≥ 0.22 with only the `pqc` feature: pure Rust, built on RustCrypto `ml-dsa` / `slh-dsa`.
+    - **Library:** `pgp` (rPGP) 0.23 (≥ 0.22 before R90) with only the `pqc` feature: pure Rust, built on RustCrypto `ml-dsa` / `slh-dsa`.
     - **Tested 2026-12-08:** rPGP 0.22.0 made a v6 ML-DSA-65+Ed25519 key and signature (3.4 KB signature, 8.9 KB certificate, ~4 ms to sign).
       - Sequoia 2.6.0 (pure-Rust backend) verified it and rejected a tampered file.
       - Debian 13's packaged `sqv` 1.3 (Sequoia 2.0, Nettle) is too old to know algorithm 30. GnuPG can't import v6 keys at all.
@@ -259,6 +259,7 @@ The online side uses the same sha256-named blob store as the offline side.
     - RUSTSEC-2025-0144 (`ml-dsa`, timing in decomposition): decomposition runs only when **signing**, on the sign host, over `volume.json` that `agm` built itself. Verifying an untrusted volume does not exercise it, so an attacker watching the air gap gains nothing from it.
     - RUSTSEC-2026-0620 (`curve25519-dalek`, AVX-512 arithmetic): only builds with the non-default AVX-512 backend (`--cfg curve25519_dalek_backend=\"unstable_avx512\"`, nightly) are affected. `agm` builds on stable with the default backend.
     - Revisit all four when rPGP 0.23 lands; that is the trigger to re-run C1. Recorded as an open question in §13.
+  - **C1 again (2026-12-24, R90), on rPGP 0.23.1:** its `docs/SECURITY_STATUS.md` is unchanged in substance (the same three reviews; the `rsa` crate's Marvin exposure listed as tracked). Its crypto stack moved to `rsa` 0.10, `crypto-bigint` 0.7, `ml-dsa` 0.1.3 and `curve25519-dalek` 5, and `cargo deny check advisories` no longer meets any of the four advisories: `deny.toml` ignores none. The upgrade changed one thing in `agm`: the random generator is passed by reference, from `rand` 0.10 (`rand::rng()`), the `rand_core` rPGP 0.23 takes. The signature tests and golden vectors pass, and `sqv` 1.6 verifies `agm`'s signatures.
 - **Key rotation, bootstrap and verification time** are specified in [`docs/protocol.md`](docs/protocol.md) §9.
 - **Derived files are generated offline.** The filtered indexes (§7) are computed by the offline side from the raw upstream indexes in its own store.
 
@@ -1482,13 +1483,13 @@ No design decision is open for F2: owner decisions 44–47 are implemented and i
 
 | Check | Question | Phase |
 |---|---|---|
-| C1 | rPGP security status and the `ml-dsa` advisory | 1a, before `agm-sign` |
+| C1 | rPGP security status and the `ml-dsa` advisory | 1a, before `agm-sign`; again on rPGP 0.23.1 (2026-12-24, R90): no advisory left |
 | C2 | concatenated multi-signer signatures with rPGP and `sqv --signatures N` | 1b, first |
 | C3 | uv's Python download metadata: embedded or fetched at run time | phase 4, H1 (2026-12-21): embedded, nothing fetched; builds come from `releases.astral.sh`, then `github.com` |
 | C4 | rPGP without default features verifies RSA (`InRelease`, rustup `.asc`) | 2b, after the study (B2); passed for apt; rustup without its SHA-1 key (decision 37) |
 | C5 | the store at scale: a million small blobs and 100 GB of large ones | before phase 2; the small half at full size (R31a, R36), the large half at this disk's size and extrapolated (R40, decision 28) |
 
-One follow-up is recorded from C1: rPGP 0.22's crypto stack carries four advisories with no fixed release. They are ignored with reasons in `deny.toml` and analysed in §4; re-run C1 when rPGP 0.23 appears, and treat a cryptography fix in `ml-dsa` or `curve25519-dalek` as a reason to patch the dependency tree even without a new rPGP release.
+C1 was run again on rPGP 0.23.1 (2026-12-24, R90, §4): its crypto stack fixed the four advisories rPGP 0.22 carried, and `deny.toml` ignores none. Before: rPGP 0.22's crypto stack carried four advisories with no fixed release. They were ignored with reasons in `deny.toml` and analysed in §4. A new advisory in rPGP's crypto stack is a reason to run C1 again, and a cryptography fix in it a reason to update the tree even without a new rPGP release.
 
 **The store engine.** redb is kept: its page cliff is avoided by the 3 KiB inline limit, and what remains of C5's costs is `agm`'s own (R32 removed the last copies; §11.3). Two of its limits may matter later: copy-on-write pages rewritten up to the root on every change, and one process per database, so a separate `agm serve` cannot read while `agm import` writes (proposal §3). R34 measured fjall behind the trait the engine now sits behind (§3.1, R33) and kept redb (decision 28). LMDB and SQLite would allow readers in other processes, but bring C code, against decision 21. If R31 or serving from a separate process needs more, the fit for immutable, content-addressed blobs is append-only pack files with a sorted index, with a small database for the metadata.
 

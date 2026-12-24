@@ -2,21 +2,9 @@
 
 [advisories]
 version = 2
-ignore = [
-    # Both concern timing with secret RSA operands. agm holds no RSA private
-    # key: it signs with ML-DSA-65+Ed25519 only, and it uses RSA, if at all,
-    # to *verify* upstream signatures (Debian InRelease, rustup .asc; check
-    # C4), where every operand is public.
-    { id = "RUSTSEC-2023-0071", reason = "no RSA private keys; RSA only verifies public signatures (DESIGN 4)" },
-    { id = "RUSTSEC-2026-0387", reason = "timing on secret operands; agm's RSA use is verification only (DESIGN 4)" },
-    # The ML-DSA decomposition runs only when signing, on the sign host,
-    # over volume.json that agm built itself; verification of untrusted
-    # volumes does not use that path. No fixed rPGP release exists yet.
-    { id = "RUSTSEC-2025-0144", reason = "signing-only timing, sign host only (DESIGN 4, C1 2026-12-10)" },
-    # Only builds with the non-default AVX-512 backend (nightly cfg) are
-    # affected; agm builds on stable with the default backend.
-    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend is not used by this build (DESIGN 4, C1)" },
-]
+# None: rPGP 0.23's crypto stack fixed the four advisories C1 ignored on
+# rPGP 0.22 (DESIGN 4, C1 again on 2026-12-24, R90).
+ignore = []
 
 [licenses]
 version = 2

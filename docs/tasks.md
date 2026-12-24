@@ -16,7 +16,6 @@ G1 studied it (`docs/refs/git.md`), decisions 56–58 set the scope; G2 syncs it
 
 ### Review follow-up
 
-- [ ] **R90. rPGP 0.23, and check C1 again.** `pgp` 0.23.1 is out; DESIGN §13 asks for C1 again when it appears (review F2). Upgrade, run C1, keep or drop each advisory `deny.toml` ignores with its reason, and record the outcome in §13. *Done when* the signature tests, the golden vectors and the `sqv` cross-checks pass on 0.23 and §13 records the check.
 
 ### Before the first deployment (DESIGN §11.3)
 
@@ -113,6 +112,7 @@ Each line is one commit; `git log` has the details.
 - **R87** a `uv` and a `github-release` repository that take the same releases serve their union (decision 65, 2026-12-24), instead of being refused: `uv` first in lookup order, a hole falls through to another repository's same file in `agm serve` and the static tree, and `agm plan` warns of a path held with different content.
 - **R88** the review of 2026-12-24 (`docs/review-2026-12-24.md`): the rules, untrusted names, kind knowledge, the guide against the CLI, CI and the documents checked across the project; R89–R91 opened; `docs/modes.md` says modes 1 and 2 wait for phase 6, and DESIGN puts `status --scan` in phase 6, popcon roots in phase 7, and records phase 2c done.
 - **R89** a panic while reading a `setup.py` or an in-tree backend is a note (2026-12-24): `pyread::guarded` runs each reading on its large-stack thread, and a panic or a thread that cannot start becomes `<file>: its reading failed (a panic), not read` with nothing read, where it was re-raised and ended the sync.
+- **R90** rPGP 0.23, C1 again (2026-12-24): `pgp` 0.23.1 with `rand` 0.10 (the generator passed by reference); its crypto stack (`rsa` 0.10, `crypto-bigint` 0.7, `ml-dsa` 0.1.3, `curve25519-dalek` 5) fixed the four advisories `deny.toml` ignored, which now ignores none; signature tests and golden vectors pass, cross-checked by `sqv` 1.6 with `AGM_REQUIRE_INTEROP=1`; outcome in DESIGN §4 and §13.
 - **R91** lint reasons and one bounded read (2026-12-24): the five allows without one carry `reason =` (`deprecated` on `ring`'s provider in `agm-serve`, `agm-fetch` and the serve benchmark, `module_name_repetitions` in `agm-serve`'s `http`, the scale test's casts), and `agm sign --cosign` reads the signature file already there bounded by `MAX_SIGNATURE`, with a test.
 - **R92** long names in tar volumes (2026-12-24): the transfer-media reader names an entry by its PAX `path` or GNU long name (`agm_archive::members`, with R93), no longer its header's 100-byte field; a payload archive repacked below a long extraction directory, by GNU tar's format and in pax format, imports whole (`agm-site`, `a_tar_repacked_with_long_paths_imports_whole`).
 - **R93** tar extension entries bounded (2026-12-24): `agm_archive::members` reads a tar raw, refuses a GNU long name or link or a PAX header over 64 KiB before reading it, applies long names and PAX paths, refuses a PAX `size`; the transfer-media reader, the sdist reader and the crates.io dump reader use it, and an sdist's unpacked stream is capped (`members::capped`), where the 4 GiB bound was on the compressed one.

@@ -403,7 +403,7 @@ impl SigningKey {
             .build()
             .map_err(|error| Error::Key(format!("key parameters: {error}")))?;
         let key = params
-            .generate(rand::thread_rng())
+            .generate(&mut rand::rng())
             .map_err(|error| Error::Key(format!("generating the key: {error}")))?;
         key.verify_bindings()
             .map_err(|error| Error::Key(format!("the new key does not verify: {error}")))?;
@@ -471,7 +471,7 @@ impl SigningKey {
     /// [`Error::Signing`] when signing or armoring fails.
     pub fn sign_cleartext(&self, text: &str) -> Result<String, Error> {
         pgp::composed::CleartextSignedMessage::sign(
-            rand::thread_rng(),
+            &mut rand::rng(),
             text,
             &self.key.primary_key,
             &Password::empty(),
@@ -490,7 +490,7 @@ impl SigningKey {
     pub fn sign_detached(&self, bytes: &[u8]) -> Result<Vec<u8>, Error> {
         let hash = self.key.primary_key.public_params().hash_alg();
         let signature = DetachedSignature::sign_binary_data(
-            rand::thread_rng(),
+            &mut rand::rng(),
             &self.key.primary_key,
             &Password::empty(),
             hash,
@@ -505,7 +505,7 @@ impl SigningKey {
         for subkey in self.hedge_subkeys() {
             let hash = subkey.public_params().hash_alg();
             let signature = DetachedSignature::sign_binary_data(
-                rand::thread_rng(),
+                &mut rand::rng(),
                 subkey,
                 &Password::empty(),
                 hash,
@@ -1378,7 +1378,7 @@ mod tests {
             .primary_user_id(user_id.to_string())
             .build()
             .unwrap();
-        let key = params.generate(rand::thread_rng()).unwrap();
+        let key = params.generate(&mut rand::rng()).unwrap();
         key.verify_bindings().unwrap();
         let certificate = key
             .to_public_key()
@@ -1392,7 +1392,7 @@ mod tests {
     fn sign_with(key: &SignedSecretKey, bytes: &[u8]) -> Vec<u8> {
         let hash = key.primary_key.public_params().hash_alg();
         DetachedSignature::sign_binary_data(
-            rand::thread_rng(),
+            &mut rand::rng(),
             &key.primary_key,
             &Password::empty(),
             hash,
@@ -2021,7 +2021,7 @@ mod tests {
             .build()
             .unwrap();
         SigningKey {
-            key: params.generate(rand::thread_rng()).unwrap(),
+            key: params.generate(&mut rand::rng()).unwrap(),
         }
     }
 
