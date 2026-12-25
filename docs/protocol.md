@@ -568,6 +568,7 @@ Blobs named as **alternatives** in this run's repair input (§4.5) are left out.
 - A **carry transition** has a single base equal to its `result` (so it changes nothing), and only `files` and structural blobs.
 - Its blobs wait in staging until the transition that needs them is applied.
 - That transition lists it in `needs`: `[{"bundle": …, "volume": k}]`.
+- A carry whose repository is already at its `result` (the same `seq` and root) when its volume is imported is a late copy: its files fill holes on their own, and it records no holes of its own (§4.1, §6.3).
 
 **Placement:**
 - The exporter SHOULD fill volumes in planner priority order: wishlist, then pins, then updates, then new roots.

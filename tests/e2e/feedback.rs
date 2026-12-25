@@ -158,8 +158,8 @@ fn online_files(online_dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 /// A site whose copy of a carry volume lost its payload names those holes
 /// in repair lines (I4): one line for the split transition, under the
 /// `tid` the online history records for it whole, its indices naming
-/// exactly the missing files there. (A late intact copy of a split
-/// transition does not fill its holes yet: R95.)
+/// exactly the missing files there. A late intact copy of the carry
+/// volume fills the holes, and no line is left (R95).
 #[test]
 fn a_site_names_its_holes_in_repair_lines() {
     let dir = agm_testutil::TestDir::new("e2e-repairs");
@@ -256,4 +256,11 @@ fn a_site_names_its_holes_in_repair_lines() {
         (alternative.request, alternative.indices),
         (agm_core::lines::Request::Alternatives, line.indices)
     );
+
+    // The intact carry volume, late, fills the holes on its own.
+    import(&week1[0], &site);
+    assert_eq!(super::missing(&site), 0);
+    let (lines, _) =
+        agm_site::state::repairs(&site, Some("misc"), agm_core::lines::Request::Retry).unwrap();
+    assert_eq!(lines, Vec::<String>::new());
 }

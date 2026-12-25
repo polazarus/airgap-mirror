@@ -924,7 +924,8 @@ enum Outcome {
 /// forward; one of `current` is always tried, so an exact replay still
 /// fills holes. A transition that `needs` carries applies with their
 /// files, and only once every volume it names is staged. Carries
-/// themselves never apply: they only bring files (protocol §5.3).
+/// themselves only bring files (protocol §5.3): a carry of `current` at
+/// the snapshot its repository is at brings them as a late copy.
 ///
 /// Volumes none of whose transitions can apply any more are forgotten.
 ///
@@ -1001,6 +1002,22 @@ fn apply_staged(store: &ImportStore, current: &Volume, report: &mut Report) -> R
     for (index, (volume, transition)) in candidates.iter().enumerate() {
         if !is_current(volume) && matches!(outcomes[index], Outcome::Applied(_)) {
             report_outcome(report, transition, &outcomes[index], false);
+        }
+    }
+    // A carry of the current volume at the very snapshot its repository is
+    // at is a late copy: it brings its files on its own, filling holes,
+    // after the transition it belonged to applied (protocol §6.3, R95).
+    for transition in current.transitions.iter().filter(|t| t.is_carry()) {
+        let at_result = store
+            .state(&transition.repository)
+            .map_err(|error| format!("{}: {error}", transition.repository))?
+            .is_some_and(|state| {
+                state.seq == transition.result.seq && state.root == Some(transition.result.root)
+            });
+        if at_result {
+            store
+                .apply(current, transition)
+                .map_err(|error| format!("{}: {error}", transition.repository))?;
         }
     }
     for volume in &staged {

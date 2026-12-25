@@ -750,7 +750,9 @@ fn hole_records(
     holes: &[Hash],
 ) -> Result<Vec<state::HoleRecord>, Error> {
     let mut records = document.holes.clone();
-    if holes.is_empty() {
+    // A carry applied alone is a late copy of part of a transition the
+    // site already recorded; the online history knows no carry's `tid`.
+    if holes.is_empty() || transition.is_carry() {
         return Ok(records);
     }
     let tid = transition

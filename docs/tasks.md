@@ -33,7 +33,6 @@ I1 studied it (DESIGN §11.3, phase 6): the formats are built, nothing writes or
 
 ### Review follow-up
 
-- [ ] **R95. A late copy fills a split transition's holes.** Found by I4: a site whose copy of a carry volume lost its payload keeps those holes when the intact carry volume, or both volumes of the bundle, are imported later, where an unsplit transition's late copy fills them (protocol §6.3, §8, `holes_late_copies_replays_and_a_resumed_export`). The exact replay of a split transition must apply with its staged carries. *Done when* `a_site_names_its_holes_in_repair_lines` ends with the intact carry volume imported late and no hole or repair line left.
 
 
 ### Before the first deployment (DESIGN §11.3)
@@ -143,6 +142,7 @@ Each line is one commit; `git log` has the details.
 - **R92** long names in tar volumes (2026-12-24): the transfer-media reader names an entry by its PAX `path` or GNU long name (`agm_archive::members`, with R93), no longer its header's 100-byte field; a payload archive repacked below a long extraction directory, by GNU tar's format and in pax format, imports whole (`agm-site`, `a_tar_repacked_with_long_paths_imports_whole`).
 - **R93** tar extension entries bounded (2026-12-24): `agm_archive::members` reads a tar raw, refuses a GNU long name or link or a PAX header over 64 KiB before reading it, applies long names and PAX paths, refuses a PAX `size`; the transfer-media reader, the sdist reader and the crates.io dump reader use it, and an sdist's unpacked stream is capped (`members::capped`), where the 4 GiB bound was on the compressed one.
 - **R94** `%2B` in GitHub's asset URLs (2026-12-24): `plan_snapshot` compares the URL's path decoded a segment at a time (`agm_core::url::percent_decode`, now shared with `uv`, two hex digits required where uv's took `%+1`), so an asset with a `+` syncs at GitHub's `%2B` URL, plans and serves at its decoded path; tests in `agm-src-ghrel` and `agm-online`.
+- **R95** a late copy fills a split transition's holes: a carry of the imported volume whose repository is at its `result` applies alone as a late copy, its files filling holes, with no hole record of its own (protocol §5.3); `a_site_names_its_holes_in_repair_lines` ends with the late carry volume and no hole left.
 
 ### Review of 2026-12-11 and the store at scale (R1–R50)
 
