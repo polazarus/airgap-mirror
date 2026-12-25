@@ -295,10 +295,15 @@ pub enum ExportKind {
     Channel(String),
     /// A seed: every repository from nothing.
     Seed,
+    /// Catch-ups: for each state line, its repository from the snapshot
+    /// the line names to the latest (protocol §4.5, §5.1). They enter the
+    /// history only with `keep_catchups`, and no channel's release list
+    /// (protocol §4.0).
+    CatchUp(Vec<agm_core::lines::StateLine>),
 }
 
-/// Write the volumes of a channel release or a seed to `to` (DESIGN
-/// §11.3), read them back, and record what they carried.
+/// Write the volumes of a channel release, a seed or catch-ups to `to`
+/// (DESIGN §11.3), read them back, and record what they carried.
 ///
 /// With a nonzero `volume_size`, no volume holds more than that many
 /// bytes: transitions are spread over volumes, and one too big for a
@@ -307,7 +312,8 @@ pub enum ExportKind {
 ///
 /// # Errors
 /// Returns an error when the channel is unknown, nothing
-/// changed, or a volume cannot be planned, written or read back.
+/// changed, a state line is refused, or a volume cannot be planned,
+/// written or read back.
 pub fn export(
     online: &Online,
     kind: &ExportKind,
@@ -335,61 +341,17 @@ pub fn export_to(
 ) -> Result<Vec<BuiltVolume>, Error> {
     let volume_size = media_volume_size(to, volume_size, media)?;
     let current = latest_snapshots(online)?;
-    let mut releases = None;
-    let mut transitions = Vec::new();
     // The leaves the kept roots' sources declare structural (protocol §3.3).
     let mut declared = BTreeSet::new();
-    match kind {
-        ExportKind::Seed => {
-            for (id, snapshot) in &current {
-                transitions.push(transition(
-                    online,
-                    id,
-                    vec![None],
-                    *snapshot,
-                    &mut declared,
-                )?);
-            }
-        }
-        ExportKind::Channel(name) => {
-            let channel = online.config.channels.get(name).ok_or_else(|| {
-                Error::Config(format!("no channel {name:?} in the configuration"))
-            })?;
-            let list = online.releases(name)?;
-            let window = usize::try_from(channel.overlap).unwrap_or(usize::MAX);
-            let previous: Vec<&Release> = list.releases.iter().rev().take(window).collect();
-            for (id, snapshot) in &current {
-                if previous
-                    .first()
-                    .and_then(|release| release.snapshots.get(id))
-                    .is_some_and(|last| last.seq == snapshot.seq)
-                {
-                    continue;
-                }
-                let bases: BTreeMap<u64, Hash> = previous
-                    .iter()
-                    .filter_map(|release| release.snapshots.get(id))
-                    .filter(|base| base.seq < snapshot.seq)
-                    .map(|base| (base.seq, base.root))
-                    .collect();
-                let bases: Vec<Option<Base>> = if bases.is_empty() {
-                    vec![None]
-                } else {
-                    bases
-                        .into_iter()
-                        .map(|(seq, root)| Some(Base { seq, root }))
-                        .collect()
-                };
-                transitions.push(transition(online, id, bases, *snapshot, &mut declared)?);
-            }
-            releases = Some(list);
-        }
-    }
+    let (transitions, releases) = transitions_of(online, kind, &current, &mut declared)?;
     if transitions.is_empty() {
         return Err(Error::Export(match kind {
             ExportKind::Seed => "no repository has a snapshot yet; run `agm plan`".to_string(),
             ExportKind::Channel(name) => {
                 format!("nothing changed since the last release of {name}; no volume written")
+            }
+            ExportKind::CatchUp(_) => {
+                "every line is at its repository's latest snapshot; no volume written".to_string()
             }
         }));
     }
@@ -415,7 +377,12 @@ pub fn export_to(
     // The history records each transition whole: carries are only how it
     // travels (protocol §5.3). The records are written from the volumes
     // that were just built, so the file list is never held twice.
-    record_transitions(online, &built)?;
+    // A catch-up's base shows that some site was at that snapshot, so it
+    // is kept only when the configuration asks (protocol §4.0).
+    if !matches!(kind, ExportKind::CatchUp(_)) || online.config.history.keep_catchups == Some(true)
+    {
+        record_transitions(online, &built)?;
+    }
     if let Some(mut list) = releases {
         list.releases.push(Release {
             n: list.releases.len() as u64 + 1,
@@ -426,6 +393,71 @@ pub fn export_to(
         online.save_releases(&list)?;
     }
     Ok(built)
+}
+
+/// The transitions an export of `kind` writes, from the latest snapshots
+/// `current`, and the channel's release list when it is a release; the
+/// leaves their sources declare structural go into `declared`.
+fn transitions_of(
+    online: &Online,
+    kind: &ExportKind,
+    current: &BTreeMap<String, ReleaseSnapshot>,
+    declared: &mut BTreeSet<Hash>,
+) -> Result<(Vec<Transition>, Option<crate::dir::ReleaseList>), Error> {
+    let mut releases = None;
+    let mut transitions = Vec::new();
+    match kind {
+        ExportKind::Seed => {
+            for (id, snapshot) in current {
+                transitions.push(transition(online, id, vec![None], *snapshot, declared)?);
+            }
+        }
+        ExportKind::Channel(name) => {
+            let channel = online.config.channels.get(name).ok_or_else(|| {
+                Error::Config(format!("no channel {name:?} in the configuration"))
+            })?;
+            let list = online.releases(name)?;
+            let window = usize::try_from(channel.overlap).unwrap_or(usize::MAX);
+            let previous: Vec<&Release> = list.releases.iter().rev().take(window).collect();
+            for (id, snapshot) in current {
+                if previous
+                    .first()
+                    .and_then(|release| release.snapshots.get(id))
+                    .is_some_and(|last| last.seq == snapshot.seq)
+                {
+                    continue;
+                }
+                let bases: BTreeMap<u64, Hash> = previous
+                    .iter()
+                    .filter_map(|release| release.snapshots.get(id))
+                    .filter(|base| base.seq < snapshot.seq)
+                    .map(|base| (base.seq, base.root))
+                    .collect();
+                let bases: Vec<Option<Base>> = if bases.is_empty() {
+                    vec![None]
+                } else {
+                    bases
+                        .into_iter()
+                        .map(|(seq, root)| Some(Base { seq, root }))
+                        .collect()
+                };
+                transitions.push(transition(online, id, bases, *snapshot, declared)?);
+            }
+            releases = Some(list);
+        }
+        ExportKind::CatchUp(lines) => {
+            for catch_up in crate::catch_up::resolve(online, lines, current)? {
+                transitions.push(transition(
+                    online,
+                    &catch_up.repository,
+                    vec![Some(catch_up.base)],
+                    catch_up.latest,
+                    declared,
+                )?);
+            }
+        }
+    }
+    Ok((transitions, releases))
 }
 
 /// The latest snapshot of each configured repository that has one.

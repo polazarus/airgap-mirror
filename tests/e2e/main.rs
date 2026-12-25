@@ -38,6 +38,7 @@ mod apt_fetch;
 mod apt_site;
 mod bench;
 mod cargo;
+mod feedback;
 mod git;
 mod github_release;
 mod landing;

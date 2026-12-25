@@ -100,11 +100,20 @@ enum OnlineSubcommands {
     /// Export a channel release or seed to a transfer medium.
     Export {
         /// Channel to export, for example weekly.
-        #[arg(long, conflicts_with = "seed", required_unless_present = "seed")]
+        #[arg(
+            long,
+            conflicts_with_all = ["seed", "catch_up"],
+            required_unless_present_any = ["seed", "catch_up"]
+        )]
         channel: Option<String>,
         /// Export a seed instead of a channel release.
-        #[arg(long, conflicts_with = "channel")]
+        #[arg(long, conflicts_with_all = ["channel", "catch_up"])]
         seed: bool,
+        /// Export catch-ups for the state lines in FILE, as a site's
+        /// `agm status` printed them: each repository from the snapshot
+        /// its line names to the latest. The file is read, not kept.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["channel", "seed"])]
+        catch_up: Option<PathBuf>,
         /// Destination medium or directory.
         #[arg(long, value_name = "DIR")]
         to: PathBuf,
@@ -697,15 +706,20 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
         OnlineSubcommands::Export {
             channel,
             seed: _,
+            catch_up,
             to,
             volume_size,
             media,
             reference_time,
             online,
         } => {
-            let kind = match channel {
-                Some(name) => agm_online::release::ExportKind::Channel(name.clone()),
-                None => agm_online::release::ExportKind::Seed,
+            let kind = match (channel, catch_up) {
+                (Some(name), _) => agm_online::release::ExportKind::Channel(name.clone()),
+                (None, Some(file)) => match read_state_lines(file) {
+                    Ok(lines) => agm_online::release::ExportKind::CatchUp(lines),
+                    Err(error) => return fail(&error),
+                },
+                (None, None) => agm_online::release::ExportKind::Seed,
             };
             run_export(
                 online,
@@ -1767,6 +1781,15 @@ fn run_dry_run(dir: &Path, package: Option<&str>) -> ExitCode {
     }
 }
 
+/// The state lines of `file`, read with a bound (protocol §4.2.1).
+fn read_state_lines(file: &Path) -> Result<Vec<agm_core::lines::StateLine>, String> {
+    let bytes = agm_core::fsio::read_bounded(file, agm_online::catch_up::MAX_INPUT)
+        .map_err(|error| format!("reading {}: {error}", file.display()))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| format!("{}: state lines are text", file.display()))?;
+    agm_online::catch_up::parse(&text).map_err(|error| error.to_string())
+}
+
 fn run_export(
     dir: &Path,
     kind: &agm_online::release::ExportKind,
@@ -1923,6 +1946,32 @@ mod tests {
             ),
             "`agm export --channel weekly --to /media/x` should parse"
         );
+    }
+
+    #[test]
+    fn parses_export_catch_up_alone() {
+        assert!(
+            matches!(
+                Cli::try_parse_from(["agm", "export", "--catch-up", "lines.txt", "--to", "x"]),
+                Ok(Cli {
+                    online: OnlineCommands {
+                        command: Some(OnlineSubcommands::Export {
+                            channel: None,
+                            seed: false,
+                            catch_up: Some(file),
+                            ..
+                        }),
+                    },
+                    ..
+                }) if file == Path::new("lines.txt")
+            ),
+            "`agm export --catch-up lines.txt --to x` should parse"
+        );
+        for other in [["--seed", ""], ["--channel", "weekly"]] {
+            let mut args = vec!["agm", "export", "--catch-up", "lines.txt", "--to", "x"];
+            args.extend(other.iter().filter(|arg| !arg.is_empty()));
+            assert!(Cli::try_parse_from(args).is_err(), "{other:?}");
+        }
     }
 
     #[test]

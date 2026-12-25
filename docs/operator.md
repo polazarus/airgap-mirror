@@ -247,6 +247,8 @@ agm sign   --key /srv/agm-keys/signer.key --at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 
 
 A seed, for a new site or one that fell further behind than the overlap, is the same with `--seed` instead of `--channel weekly`. A site can start from a seed or from the channel's first release.
 
+A **catch-up**, for a site in feedback mode (`docs/modes.md` mode 1) that sent the state lines of the repositories it is behind on, is the same with `--catch-up <file>` instead of `--channel weekly`. Type the lines into the file as written, one per line; case, extra spaces, Crockford look-alikes (`O` for `0`, `I` or `L` for `1`), blank lines and `#` comments are accepted. Each repository goes from the snapshot its line names straight to the latest. A line is refused, and nothing is written, when its check does not match (re-check the paper), when it names no snapshot of the history, or when it is older than the history: that site needs a seed, or recovery with a have list. The file is read and nothing of it is kept, the volumes excepted; the export enters the history only with `keep_catchups = true` (`[history]`, protocol §4.0). Delete the file once the volumes are signed.
+
 ### 2.3 Media
 
 - **Copy to a filesystem:** `agm copy <volume-dir> <medium>` copies and checks the copy.
