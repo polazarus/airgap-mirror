@@ -57,7 +57,9 @@ fn state_path(store_dir: &Path, repository: &str) -> Result<PathBuf, agm_import:
 }
 
 /// `agm status`: one line per repository, or only `repository` when it is
-/// given (`<id> seq=… root=… live=… missing=…`), each followed by its apt
+/// given (`<id> seq=… root=… live=… missing=…`), each followed by its
+/// state line once it has a root (`  state line: <id> <seq>-<check>`,
+/// protocol §4.2.1, bound to that root, not the live one), then its apt
 /// suites, dated, with a `warning: ` line for each expired one (B14), by
 /// the site's own clock at `now`, as its clients use.
 ///
@@ -91,6 +93,15 @@ pub fn status(
             hex_or_none(state.live),
             state.missing.len()
         ));
+        if let Some(root) = state.root {
+            let line = agm_core::lines::StateLine::new(state.repository.as_str(), state.seq);
+            lines.push(format!(
+                "  state line: {} {}-{}",
+                line.repository,
+                line.seq,
+                line.check_for(root)
+            ));
+        }
         let suites = crate::validity::suites(&store, repository)?;
         lines.extend(crate::validity::lines(&suites, now));
     }

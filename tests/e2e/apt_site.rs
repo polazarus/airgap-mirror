@@ -209,26 +209,47 @@ fn status_prints_a_repository_and_its_apt_suite_dates() {
 
     let now: jiff::Timestamp = "2026-12-16T00:00:00Z".parse().unwrap();
     let lines = agm_site::state::status(&site, Some("deb"), now).unwrap();
-    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines.len(), 3, "{lines:?}");
     assert!(lines[0].starts_with("deb seq=1 root="), "{lines:?}");
     assert!(
         !lines[0].contains("root=none") && !lines[0].contains("live=none"),
         "{lines:?}"
     );
     assert!(lines[0].ends_with(" missing=0"), "{lines:?}");
+    // The state line parses back, and its check binds it to the root
+    // (protocol §4.2.1, I2).
+    let root: Hash = lines[0]
+        .split(' ')
+        .find_map(|field| field.strip_prefix("root="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let typed = lines[1]
+        .strip_prefix("  state line: ")
+        .expect("a state line");
+    let parsed = agm_core::lines::StateLine::parse(typed).unwrap();
+    assert_eq!((parsed.repository.as_str(), parsed.seq), ("deb", 1));
+    assert!(parsed.verify(root), "{typed}");
+    assert!(!parsed.verify(Hash::of(b"another root")), "{typed}");
     assert_eq!(
-        lines[1],
+        lines[2],
         format!(
             "  https://{host}/{dists} date=2026-12-13T22:15:18Z \
              valid-until=2026-12-20T22:15:18Z"
         )
     );
 
-    // Every repository prints the same lines, with the empty `misc` one
-    // beside them.
+    // Every repository prints the same lines, with a subscribed one beside
+    // them, which has no state line before its first root.
+    agm_site::state::subscribe(&site, "later").unwrap();
     let all = agm_site::state::status(&site, None, now).unwrap();
     assert!(
-        all.contains(&lines[0]) && all.contains(&lines[1]),
+        all.contains(&"later seq=0 root=none live=none missing=0".to_string())
+            && !all.iter().any(|line| line.contains("state line: later")),
+        "{all:?}"
+    );
+    assert!(
+        all.contains(&lines[0]) && all.contains(&lines[1]) && all.contains(&lines[2]),
         "{all:?}"
     );
 }
