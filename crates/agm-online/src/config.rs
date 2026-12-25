@@ -574,6 +574,9 @@ pub struct Config {
     pub channels: BTreeMap<String, Channel>,
     /// The history settings.
     pub history: HistoryConfig,
+    /// The most files repair lines may ask for in one run (`[feedback]
+    /// max_repair`, protocol §4.5).
+    pub max_repair: u64,
 }
 
 /// The file as written: repositories are read by `kind` first, so that
@@ -589,6 +592,37 @@ struct ConfigFile {
     channel: BTreeMap<String, Channel>,
     history: Option<HistoryFields>,
     sync: Option<SyncFields>,
+    feedback: Option<FeedbackFields>,
+}
+
+/// `[feedback]`: what one site's input may ask for (protocol §4.5).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeedbackFields {
+    /// The most files repair lines may ask for in one run, 1 to
+    /// [`MAX_REPAIR`].
+    max_repair: Option<u64>,
+}
+
+/// The default of `[feedback] max_repair`: what one sheet of paper holds
+/// (protocol §4.2.2).
+pub const DEFAULT_MAX_REPAIR: u64 = agm_core::lines::MAX_INDICES;
+
+/// The largest `[feedback] max_repair`: a report's bound (protocol §4.3).
+pub const MAX_REPAIR: u64 = 10_000;
+
+/// `[feedback] max_repair`, or its default; within its bounds.
+fn max_repair(feedback: Option<&FeedbackFields>) -> Result<u64, String> {
+    let value = feedback
+        .and_then(|feedback| feedback.max_repair)
+        .unwrap_or(DEFAULT_MAX_REPAIR);
+    if (1..=MAX_REPAIR).contains(&value) {
+        Ok(value)
+    } else {
+        Err(format!(
+            "feedback.max_repair must be 1 to {MAX_REPAIR}, not {value}"
+        ))
+    }
 }
 
 /// `[sync]`: how `agm sync` fetches (B25).
@@ -2533,6 +2567,7 @@ impl Config {
         }
         let history = HistoryConfig::parse(file.history)?;
         let fetch_concurrency = fetch_concurrency(file.sync.as_ref())?;
+        let max_repair = max_repair(file.feedback.as_ref())?;
         Ok(Self {
             upstreams,
             repositories,
@@ -2540,6 +2575,7 @@ impl Config {
             fetch_concurrency,
             channels: file.channel,
             history,
+            max_repair,
         })
     }
 
@@ -3601,6 +3637,19 @@ base_url  = "https://static.crates.io"
         let error =
             Config::parse_text(&format!("[sync]\nparallel = 2\n{http}")).expect_err("unknown");
         assert!(error.contains("unknown field"), "{error}");
+    }
+
+    #[test]
+    fn max_repair_is_500_unless_set_within_1_to_10000() {
+        let http = "[repository.tools]\nkind = \"http\"\nurls = [\"https://example.org/x\"]\n";
+        assert_eq!(Config::parse_text(http).unwrap().max_repair, 500);
+        let with =
+            |value: &str| Config::parse_text(&format!("[feedback]\nmax_repair = {value}\n{http}"));
+        assert_eq!(with("10000").unwrap().max_repair, 10_000);
+        for bad in ["0", "10001"] {
+            let error = with(bad).expect_err(bad);
+            assert!(error.contains("must be 1 to 10000"), "{error}");
+        }
     }
 
     #[test]

@@ -388,7 +388,7 @@ Recovery is needed when the online side doesn't recognise the repository state: 
    - **Check fails:** a copying error. Re-check the paper.
    - **`seq` older than the history:** ask for tier 2 for this repository, or, if the operator prefers, send a full transition from `0`. Blobs the site already has are then sent again, but nothing about the site is revealed.
 
-**Repair lines:** each must name a transition still in the history, by repository, result `seq` and `tid`, with indices inside its `files` list, and a valid check. The named files become this run's **repair input**.
+**Repair lines:** each must name a transition still in the history, by repository, result `seq` and `tid`, with indices inside its `files` list, and a valid check; it travels with its repository's state line, which says where the site is (`seq` at least the line's). The named files become this run's **repair input**, within the run's cap (`[feedback] max_repair`, 500 files by default).
 
 **report.json (tier 1):**
 - It MUST pass strict parsing and limits.
@@ -405,7 +405,7 @@ If it passes, the planner builds a transition from that actual state: blobs the 
 
 **Repairs:** both apply to this one run only.
 - **Alternatives:** the planner treats the named blobs as unavailable. It picks other versions so that whatever depended on them is satisfied again, and reports roots that can no longer be satisfied.
-- **Retry:** the named blobs are shipped again.
+- **Retry:** the named blobs are shipped again: in the repository's catch-up, or, for a site already at the latest snapshot, in a carry transition at it (§5.3), which only a site at that snapshot takes.
 
 **Afterwards:** every planning input (state lines, repair lines, report, have list) is deleted. Only the exported transitions enter their repositories' histories.
 

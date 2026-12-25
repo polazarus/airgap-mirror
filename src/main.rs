@@ -720,8 +720,8 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
         } => {
             let kind = match (channel, catch_up) {
                 (Some(name), _) => agm_online::release::ExportKind::Channel(name.clone()),
-                (None, Some(file)) => match read_state_lines(file) {
-                    Ok(lines) => agm_online::release::ExportKind::CatchUp(lines),
+                (None, Some(file)) => match read_feedback(file, online) {
+                    Ok(input) => agm_online::release::ExportKind::CatchUp(input),
                     Err(error) => return fail(&error),
                 },
                 (None, None) => agm_online::release::ExportKind::Seed,
@@ -1813,13 +1813,23 @@ fn run_dry_run(dir: &Path, package: Option<&str>) -> ExitCode {
     }
 }
 
-/// The state lines of `file`, read with a bound (protocol §4.2.1).
-fn read_state_lines(file: &Path) -> Result<Vec<agm_core::lines::StateLine>, String> {
+/// The state and repair lines of `file`, read with a bound (protocol
+/// §4.2), and what the operator should look at in them on stderr.
+fn read_feedback(file: &Path, online: &Path) -> Result<agm_online::catch_up::Input, String> {
     let bytes = agm_core::fsio::read_bounded(file, agm_online::catch_up::MAX_INPUT)
         .map_err(|error| format!("reading {}: {error}", file.display()))?;
-    let text = String::from_utf8(bytes)
-        .map_err(|_| format!("{}: state lines are text", file.display()))?;
-    agm_online::catch_up::parse(&text).map_err(|error| error.to_string())
+    let text =
+        String::from_utf8(bytes).map_err(|_| format!("{}: lines are text", file.display()))?;
+    let input = agm_online::catch_up::parse(&text).map_err(|error| error.to_string())?;
+    if !input.repairs.is_empty() {
+        let online = agm_online::dir::Online::open(online).map_err(|error| error.to_string())?;
+        for warning in
+            agm_online::catch_up::warnings(&online, &input).map_err(|error| error.to_string())?
+        {
+            write_stderr(&format!("warning: {warning}"));
+        }
+    }
+    Ok(input)
 }
 
 fn run_export(

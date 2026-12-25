@@ -1,36 +1,65 @@
-//! Catch-up transitions from state lines (protocol §4.5, §5.1, I3).
+//! Catch-up transitions from state and repair lines (protocol §4.5, §5.1,
+//! I3, I5).
 //!
 //! A site behind on some repositories sends one state line for each, on
 //! paper (protocol §4.2.1). Each line names a snapshot of that
 //! repository's shared history and binds it to the root by its check; the
 //! answer is one transition per line, from that snapshot straight to the
-//! latest. The lines are used for this one export and kept nowhere
-//! (protocol §4.0): only the file the operator typed them into holds them.
+//! latest. Repair lines beside them name files of transitions in the
+//! history by index (protocol §4.2.2): a retry carries those files again,
+//! in that repository's catch-up, or for a site already at the latest
+//! snapshot in a carry at it, which only a site at that snapshot takes
+//! (protocol §5.3). The lines are used for this one export and kept
+//! nowhere (protocol §4.0): only the file the operator typed them into
+//! holds them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use agm_core::lines::StateLine;
-use agm_core::volume::Base;
+use agm_core::lines::{RepairLine, Request, StateLine};
+use agm_core::volume::{Base, File};
 
 use crate::Error;
 use crate::dir::{Online, ReleaseSnapshot};
 
-/// The largest file of state lines read, in bytes.
+/// The largest file of lines read, in bytes.
 pub const MAX_INPUT: u64 = 1 << 20;
 
 /// The most state lines in one file: one per repository, so far more than
 /// any configuration has.
 pub const MAX_LINES: usize = 10_000;
 
-/// Parse a file of typed state lines: one per line, blank lines and lines
-/// starting with `#` skipped, case and Crockford look-alikes accepted
-/// (protocol §4.2.1).
+/// Retrying more files than this in one run is flagged (protocol §4.5).
+pub const MANY_FILES: usize = 100;
+
+/// Extensions of files a scanner rarely removes: text and metadata. A
+/// retry of one is flagged, since naming files that were not removed is
+/// how repairs would leak (protocol §4.5).
+const RARELY_FLAGGED: &[&str] = &[
+    "asc", "gpg", "html", "json", "md", "metadata", "sha256", "sig", "toml", "txt", "xml", "yaml",
+    "yml",
+];
+
+/// What a site sent: its state lines and its repair lines.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Input {
+    /// One state line per repository it is behind on, or wants a repair
+    /// for.
+    pub states: Vec<StateLine>,
+    /// Its repair lines.
+    pub repairs: Vec<RepairLine>,
+}
+
+/// Parse a file of typed lines: a state line or a repair line (which ends
+/// in ` /` and its check) on each line, blank lines and lines starting
+/// with `#` skipped, case and Crockford look-alikes accepted (protocol
+/// §4.2).
 ///
 /// # Errors
-/// Returns every malformed line, by number, and a file of more than
-/// [`MAX_LINES`] lines or two lines of one repository.
-pub fn parse(text: &str) -> Result<Vec<StateLine>, Error> {
-    let mut lines = Vec::new();
+/// Returns every malformed line, by number; a file of more than
+/// [`MAX_LINES`] lines, two state lines of one repository, repair lines
+/// past what paper carries, or no state line.
+pub fn parse(text: &str) -> Result<Input, Error> {
+    let mut input = Input::default();
     let mut problems = Vec::new();
     let mut seen = BTreeSet::new();
     for (number, line) in text.lines().enumerate() {
@@ -38,32 +67,45 @@ pub fn parse(text: &str) -> Result<Vec<StateLine>, Error> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if lines.len() + problems.len() == MAX_LINES {
-            return Err(Error::Export(format!(
-                "more than {MAX_LINES} state lines; a site sends one per repository"
-            )));
+        if input.states.len() + input.repairs.len() + problems.len() == MAX_LINES {
+            return Err(Error::Export(format!("more than {MAX_LINES} lines")));
+        }
+        let number = number + 1;
+        if line.contains('/') {
+            match RepairLine::parse(line) {
+                Ok(parsed) => input.repairs.push(parsed),
+                Err(error) => problems.push(format!("line {number}: {error}")),
+            }
+            continue;
         }
         match StateLine::parse(line) {
             Ok(parsed) if !seen.insert(parsed.repository.clone()) => problems.push(format!(
-                "line {}: a second line for {}",
-                number + 1,
+                "line {number}: a second line for {}",
                 parsed.repository
             )),
-            Ok(parsed) => lines.push(parsed),
-            Err(error) => problems.push(format!("line {}: {error}", number + 1)),
+            Ok(parsed) => input.states.push(parsed),
+            Err(error) => problems.push(format!("line {number}: {error}")),
         }
+    }
+    if agm_core::lines::check_limits(&input.repairs).is_err() {
+        problems.push(format!(
+            "more than {} repair lines or {} files: send them in a report",
+            agm_core::lines::MAX_LINES,
+            agm_core::lines::MAX_INDICES
+        ));
     }
     if !problems.is_empty() {
         return Err(Error::Export(problems.join("\n")));
     }
-    if lines.is_empty() {
+    if input.states.is_empty() {
         return Err(Error::Export("no state line in the input".to_string()));
     }
-    Ok(lines)
+    Ok(input)
 }
 
 /// One catch-up to export: the repository, the snapshot the site is at,
-/// and the latest one.
+/// the latest one, and the files to carry again. A site already at the
+/// latest snapshot gets a carry at it, with only the retried files.
 pub(crate) struct CatchUp {
     /// The repository id.
     pub repository: String,
@@ -71,63 +113,180 @@ pub(crate) struct CatchUp {
     pub base: Base,
     /// The latest snapshot, the transition's result.
     pub latest: ReleaseSnapshot,
+    /// The files its repair lines ask to retry, by path.
+    pub retry: Vec<File>,
 }
 
 /// Resolve each line against its repository's history (protocol §4.5):
-/// the repository must be configured, its snapshot `#seq` must still be in
-/// the history and the check must match its root. A line already at the
-/// latest snapshot needs nothing and is left out.
+/// a state line's repository must be configured, its snapshot `#seq` must
+/// still be in the history and the check must match its root; a repair
+/// line must come with its repository's state line, name a transition of
+/// the history the site has applied, by `seq` and `tid`, and indices
+/// inside its `files`, and ask for a retry. A repository already at the
+/// latest snapshot with nothing to retry needs nothing and is left out.
 ///
 /// # Errors
-/// Returns every refused line, each with what to do, or an error reading
-/// a history.
+/// Returns every refused line, each with what to do; more files to retry
+/// than `[feedback] max_repair`; or an error reading a history.
 pub(crate) fn resolve(
     online: &Online,
-    lines: &[StateLine],
+    input: &Input,
     current: &BTreeMap<String, ReleaseSnapshot>,
 ) -> Result<Vec<CatchUp>, Error> {
-    let mut catch_ups = Vec::new();
     let mut problems = Vec::new();
-    for line in lines {
-        let id = &line.repository;
-        let refuse = |what: &str| format!("{id} {}-{}: {what}", line.seq, line.check);
-        if !online.config.repositories.contains_key(id) {
-            problems.push(refuse("no such repository in the configuration"));
-            continue;
+    let mut bases = BTreeMap::new();
+    for line in &input.states {
+        match base_of(online, line, current)? {
+            Ok(base) => {
+                bases.insert(line.repository.clone(), base);
+            }
+            Err(problem) => problems.push(problem),
         }
-        let (Some(history), Some(latest)) = (online.store.snapshots(id)?, current.get(id)) else {
-            problems.push(refuse("the repository has no snapshot yet"));
-            continue;
-        };
-        let Some(snapshot) = history.snapshots.iter().find(|entry| entry.seq == line.seq) else {
-            let oldest = history.snapshots.first().map_or(0, |entry| entry.seq);
-            problems.push(refuse(if line.seq < oldest {
-                "older than the history: send a have list for this repository \
-                 (protocol §4.4), or bring the site a seed"
-            } else {
-                "no such snapshot: re-check the paper"
-            }));
-            continue;
-        };
-        if !line.verify(snapshot.root) {
-            problems.push(refuse("the check does not match: re-check the paper"));
-            continue;
-        }
-        if snapshot.seq < latest.seq {
-            catch_ups.push(CatchUp {
-                repository: id.clone(),
-                base: Base {
-                    seq: snapshot.seq,
-                    root: snapshot.root,
-                },
-                latest: *latest,
-            });
+    }
+    let asked: u64 = input.repairs.iter().map(RepairLine::index_count).sum();
+    if asked > online.config.max_repair {
+        problems.push(format!(
+            "the repair lines ask for {asked} files, more than feedback.max_repair ({})",
+            online.config.max_repair
+        ));
+    }
+    let mut retries: BTreeMap<String, BTreeMap<String, File>> = BTreeMap::new();
+    for line in &input.repairs {
+        match retried(online, line, bases.get(&line.repository))? {
+            Ok(files) => retries
+                .entry(line.repository.clone())
+                .or_default()
+                .extend(files.into_iter().map(|file| (file.path.clone(), file))),
+            Err(problem) => problems.push(problem),
         }
     }
     if !problems.is_empty() {
         return Err(Error::Export(problems.join("\n")));
     }
+    let mut catch_ups = Vec::new();
+    for (repository, (base, latest)) in bases {
+        let retry: Vec<File> = retries
+            .remove(&repository)
+            .map_or_else(Vec::new, |files| files.into_values().collect());
+        if base.seq < latest.seq || !retry.is_empty() {
+            catch_ups.push(CatchUp {
+                repository,
+                base,
+                latest,
+                retry,
+            });
+        }
+    }
     Ok(catch_ups)
+}
+
+/// What the operator should look at before the answer leaves (protocol
+/// §4.5): many files retried, and retries of files a scanner rarely
+/// removes.
+///
+/// # Errors
+/// As [`resolve`].
+pub fn warnings(online: &Online, input: &Input) -> Result<Vec<String>, Error> {
+    let current = crate::release::latest_snapshots(online)?;
+    let catch_ups = resolve(online, input, &current)?;
+    let mut warnings = Vec::new();
+    let total: usize = catch_ups.iter().map(|catch_up| catch_up.retry.len()).sum();
+    if total > MANY_FILES {
+        warnings.push(format!(
+            "the repair lines retry {total} files, more than {MANY_FILES}: check that \
+             a scanner really removed them all"
+        ));
+    }
+    for catch_up in &catch_ups {
+        for file in &catch_up.retry {
+            let extension = file.path.rsplit_once('.').map(|(_, extension)| extension);
+            if extension.is_some_and(|extension| RARELY_FLAGGED.contains(&extension)) {
+                warnings.push(format!(
+                    "{}: a retry of {}, a file scanners rarely remove",
+                    catch_up.repository, file.path
+                ));
+            }
+        }
+    }
+    Ok(warnings)
+}
+
+/// The snapshot a state line names and the latest one, or why the line is
+/// refused.
+fn base_of(
+    online: &Online,
+    line: &StateLine,
+    current: &BTreeMap<String, ReleaseSnapshot>,
+) -> Result<Result<(Base, ReleaseSnapshot), String>, Error> {
+    let id = &line.repository;
+    let refuse = |what: &str| Ok(Err(format!("{id} {}-{}: {what}", line.seq, line.check)));
+    if !online.config.repositories.contains_key(id) {
+        return refuse("no such repository in the configuration");
+    }
+    let (Some(history), Some(latest)) = (online.store.snapshots(id)?, current.get(id)) else {
+        return refuse("the repository has no snapshot yet");
+    };
+    let Some(snapshot) = history.snapshots.iter().find(|entry| entry.seq == line.seq) else {
+        let oldest = history.snapshots.first().map_or(0, |entry| entry.seq);
+        return refuse(if line.seq < oldest {
+            "older than the history: send a have list for this repository \
+             (protocol §4.4), or bring the site a seed"
+        } else {
+            "no such snapshot: re-check the paper"
+        });
+    };
+    if !line.verify(snapshot.root) {
+        return refuse("the check does not match: re-check the paper");
+    }
+    Ok(Ok((
+        Base {
+            seq: snapshot.seq,
+            root: snapshot.root,
+        },
+        *latest,
+    )))
+}
+
+/// The files a repair line asks to retry, or why it is refused. `state`
+/// is its repository's resolved state line, if the input has one.
+fn retried(
+    online: &Online,
+    line: &RepairLine,
+    state: Option<&(Base, ReleaseSnapshot)>,
+) -> Result<Result<Vec<File>, String>, Error> {
+    let id = &line.repository;
+    let refuse = |what: &str| Ok(Err(format!("{id} {} {}: {what}", line.seq, line.tid)));
+    if line.request == Request::Alternatives {
+        return refuse("alternatives are not built yet (I13); ask for a retry (R)");
+    }
+    let Some((base, _)) = state else {
+        return refuse("send the repository's state line with its repair lines");
+    };
+    if line.seq > base.seq {
+        return refuse("the site's state line is older than this transition: re-check the paper");
+    }
+    let tid = agm_core::crockford::canonical(&line.tid);
+    let named = online
+        .store
+        .transition_heads(id)?
+        .into_iter()
+        .any(|record| record.tid == tid && record.result.seq == line.seq);
+    if !named {
+        return refuse(
+            "no such transition in the history (a catch-up is kept only with \
+             keep_catchups): send the repair in a report",
+        );
+    }
+    let mut files = Vec::new();
+    for range in &line.indices {
+        for index in range.first..=range.last {
+            match online.store.transition_file(id, &tid, index)? {
+                Some(file) => files.push(file),
+                None => return refuse(&format!("file {index} is not in the transition")),
+            }
+        }
+    }
+    Ok(Ok(files))
 }
 
 #[cfg(test)]
@@ -138,12 +297,14 @@ mod tests {
     /// every bad line is named, and so is a repository twice.
     #[test]
     fn a_file_of_lines_parses_and_names_its_bad_lines() {
-        let lines = parse("# site lab\n\nCRATES 41-qk\n  pypi 3-0I\n").unwrap();
-        let read: Vec<(&str, u64, &str)> = lines
+        let input = parse("# site lab\n\nCRATES 41-qk\n  pypi 3-0I\n").unwrap();
+        let read: Vec<(&str, u64, &str)> = input
+            .states
             .iter()
             .map(|line| (line.repository.as_str(), line.seq, line.check.as_str()))
             .collect();
         assert_eq!(read, vec![("crates", 41, "QK"), ("pypi", 3, "01")]);
+        assert_eq!(input.repairs, Vec::new());
 
         let error = parse("crates 41-QK\ncrates 42-QK\nnot a line\n")
             .unwrap_err()
@@ -154,5 +315,25 @@ mod tests {
         );
         assert!(parse("# nothing\n").is_err());
         assert!(parse(&"a 1-00\n".repeat(MAX_LINES + 1)).is_err());
+    }
+
+    /// A repair line is told from a state line by its ` /` check, and a
+    /// bad check is refused.
+    #[test]
+    fn repair_lines_parse_beside_state_lines() {
+        let line = RepairLine::new(
+            "crates",
+            42,
+            "7KQ2M9XA",
+            Request::Retry,
+            vec![agm_core::lines::IndexRange::single(118)],
+        )
+        .render()
+        .unwrap();
+        let input = parse(&format!("crates 42-QK\n{}\n", line.to_lowercase())).unwrap();
+        assert_eq!(input.repairs.len(), 1);
+        assert_eq!(input.repairs[0].seq, 42);
+        let broken = format!("{}0", &line[..line.len() - 1]);
+        assert!(parse(&format!("crates 42-QK\n{broken}\n")).is_err());
     }
 }

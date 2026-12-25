@@ -264,3 +264,167 @@ fn a_site_names_its_holes_in_repair_lines() {
         agm_site::state::repairs(&site, Some("misc"), agm_core::lines::Request::Retry).unwrap();
     assert_eq!(lines, Vec::<String>::new());
 }
+
+/// Retries (I5): a site at the latest snapshot whose copy lost its
+/// payload gets those files back in a carry at that snapshot; a site
+/// behind gets them inside its catch-up. A repair line asking for
+/// alternatives, naming an unknown transition or a file outside one, or
+/// sent without its repository's state line, is refused.
+#[test]
+fn retried_files_fill_the_holes_they_name() {
+    let dir = agm_testutil::TestDir::new("e2e-retry");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        format!(
+            "[repository.misc]\nkind = \"http\"\nurls = [\"https://{HOST}/a.txt\", \"https://{HOST}/big.bin\"]\n\n\
+             [channel.weekly]\ncadence = \"weekly\"\noverlap = 1\nseed = \"quarterly\"\n"
+        ),
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let week = |n: u64, text: &str| {
+        let upstream = Upstream::start(
+            &dir,
+            n,
+            &[("a.txt", text.as_bytes().to_vec()), ("big.bin", big(0))],
+        );
+        sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
+        drop(upstream);
+        let time = format!("2026-12-{:02}T00:00:00Z", 7 * n);
+        plan(&online, &time).unwrap();
+        release(&online, &dir, u32::try_from(n).unwrap(), &time)
+    };
+    let week1 = week(1, "one");
+    let damaged = without_payload(&dir, &week1);
+    let site_a = site(&dir, "a");
+    let site_b = site(&dir, "b");
+    import(&damaged, &site_a);
+    import(&damaged, &site_b);
+    assert_eq!((super::missing(&site_a), super::missing(&site_b)), (2, 2));
+
+    // Site A, at the latest snapshot: a carry at #1 brings the files.
+    let lines_a = feedback_lines(&site_a);
+    refusals(&online, &dir, &lines_a);
+    let input = agm_online::catch_up::parse(&lines_a).unwrap();
+    let warnings = agm_online::catch_up::warnings(&online, &input).unwrap();
+    assert!(
+        warnings.len() == 1 && warnings[0].contains("a.txt, a file scanners rarely remove"),
+        "{warnings:?}"
+    );
+    let built = export(
+        &online,
+        &ExportKind::CatchUp(input),
+        &dir.join("media-a"),
+        "2026-12-08T00:00:00Z",
+        0,
+    )
+    .unwrap();
+    let carry = &built[0].manifest.transitions[0];
+    assert!(carry.is_carry() && carry.files.len() == 2, "{carry:?}");
+    agm_site::testing::sign(&built[0].path);
+    import(&built[0].path, &site_a);
+    assert_eq!((seq(&site_a), super::missing(&site_a)), (1, 0));
+    assert_eq!(get(&site_a, "a.txt").unwrap(), b"one");
+
+    // Site B, behind: its catch-up to #2 carries the retried files too,
+    // `big.bin`, which #1 already reached, and the old `a.txt`.
+    week(2, "two");
+    let input = agm_online::catch_up::parse(&feedback_lines(&site_b)).unwrap();
+    let built = export(
+        &online,
+        &ExportKind::CatchUp(input),
+        &dir.join("media-b"),
+        "2026-12-15T00:00:00Z",
+        0,
+    )
+    .unwrap();
+    let hashes: BTreeSet<Hash> = built[0].manifest.transitions[0]
+        .files
+        .iter()
+        .map(|file| file.sha256)
+        .collect();
+    assert_eq!(
+        hashes,
+        [Hash::of(b"one"), Hash::of(b"two"), Hash::of(&big(0))]
+            .into_iter()
+            .collect()
+    );
+    agm_site::testing::sign(&built[0].path);
+    import(&built[0].path, &site_b);
+    assert_eq!((seq(&site_b), super::missing(&site_b)), (2, 0));
+    assert_eq!(get(&site_b, "big.bin").unwrap(), big(0));
+}
+
+/// A copy of `volume` without its payload, so every file is a hole.
+fn without_payload(dir: &Path, volume: &Path) -> PathBuf {
+    let damaged = dir.join("damaged").join(volume.file_name().unwrap());
+    copy_dir(volume, &damaged);
+    for path in files_below(&damaged) {
+        if path.to_string_lossy().contains("/payload/") {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    damaged
+}
+
+/// A site's state line and its retry lines, as a typed file.
+fn feedback_lines(site: &Path) -> String {
+    let now: jiff::Timestamp = "2026-12-22T00:00:00Z".parse().unwrap();
+    let status = agm_site::state::status(site, Some("misc"), now).unwrap();
+    let state = status
+        .iter()
+        .find_map(|line| line.strip_prefix("  state line: "))
+        .expect("a state line");
+    let (repairs, _) =
+        agm_site::state::repairs(site, Some("misc"), agm_core::lines::Request::Retry).unwrap();
+    assert_eq!(repairs.len(), 1, "{repairs:?}");
+    format!("{state}\n{}\n", repairs[0])
+}
+
+/// Repair lines that cannot be answered, each refused with what to do.
+fn refusals(online: &Online, dir: &Path, lines: &str) {
+    let (state, repair) = lines.trim_end().split_once('\n').unwrap();
+    let line = agm_core::lines::RepairLine::parse(repair).unwrap();
+    let rendered = |tid: &str, request, last: u64| {
+        agm_core::lines::RepairLine::new(
+            "misc",
+            line.seq,
+            tid,
+            request,
+            vec![agm_core::lines::IndexRange { first: 0, last }],
+        )
+        .render()
+        .unwrap()
+    };
+    let retry = agm_core::lines::Request::Retry;
+    for (text, expected) in [
+        (
+            rendered(&line.tid, agm_core::lines::Request::Alternatives, 0),
+            "alternatives are not built yet",
+        ),
+        (rendered("00000000", retry, 0), "no such transition"),
+        (rendered(&line.tid, retry, 99), "is not in the transition"),
+    ] {
+        let error = refused(online, dir, &format!("{state}\n{text}\n"));
+        assert!(error.contains(expected), "{expected}: {error}");
+    }
+    // Without the repository's state line.
+    let error = export(
+        online,
+        &ExportKind::CatchUp(agm_online::catch_up::Input {
+            states: Vec::new(),
+            repairs: vec![line],
+        }),
+        &dir.join("media-bad"),
+        "2026-12-22T00:00:00Z",
+        0,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("send the repository's state line"),
+        "{error}"
+    );
+}

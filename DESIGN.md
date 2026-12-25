@@ -737,6 +737,9 @@ fetch_concurrency = 8         # requests at once per host (B25, R61), 1 to 64; 6
 retention          = "180d"   # transitions and roots per repository
 metadata_retention = "3y"     # structural blobs, for recovery
 keep_catchups      = false    # protocol §4.0
+
+[feedback]
+max_repair         = 500      # files repair lines may ask for in one run, 1 to 10,000 (protocol §4.5)
 ```
 
 **Upstreams and views, as parsed** (B18). A view (`from`) takes `mode` (`full`, the default, `subset`, or `newest` with `versions`, B16), `pins`, `build_deps` (B29, a subset with `sources`), and the narrowing fields `releases`, `suites` (templates, as the upstream writes them), `components`, `arch`, `languages` and `indexes`; `kind` may be left out, and if given must be the upstream's. A cargo upstream takes `base_url` and `names_refresh`; a cargo view takes the selection fields below. A repository without `from` takes both sets, as before. `agm config show` prints each upstream's releases with their archives and suites as the templates expand, and what each repository keeps.

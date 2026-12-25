@@ -296,10 +296,10 @@ pub enum ExportKind {
     /// A seed: every repository from nothing.
     Seed,
     /// Catch-ups: for each state line, its repository from the snapshot
-    /// the line names to the latest (protocol §4.5, §5.1). They enter the
-    /// history only with `keep_catchups`, and no channel's release list
-    /// (protocol §4.0).
-    CatchUp(Vec<agm_core::lines::StateLine>),
+    /// the line names to the latest, with the files its repair lines ask
+    /// to retry (protocol §4.5, §5.1). They enter the history only with
+    /// `keep_catchups`, and no channel's release list (protocol §4.0).
+    CatchUp(crate::catch_up::Input),
 }
 
 /// Write the volumes of a channel release, a seed or catch-ups to `to`
@@ -445,23 +445,63 @@ fn transitions_of(
             }
             releases = Some(list);
         }
-        ExportKind::CatchUp(lines) => {
-            for catch_up in crate::catch_up::resolve(online, lines, current)? {
-                transitions.push(transition(
-                    online,
-                    &catch_up.repository,
-                    vec![Some(catch_up.base)],
-                    catch_up.latest,
-                    declared,
-                )?);
+        ExportKind::CatchUp(input) => {
+            for catch_up in crate::catch_up::resolve(online, input, current)? {
+                transitions.push(catch_up_transition(online, catch_up, declared)?);
             }
         }
     }
     Ok((transitions, releases))
 }
 
+/// The transition of one catch-up: from the site's snapshot to the
+/// latest, with the retried files added; or, for a site already at the
+/// latest, a carry at it with only the retried files, which only a site at
+/// that snapshot takes (protocol §5.3, I5). A retried file travels even
+/// when only an older kept root of the site reaches it.
+fn catch_up_transition(
+    online: &Online,
+    catch_up: crate::catch_up::CatchUp,
+    declared: &mut BTreeSet<Hash>,
+) -> Result<Transition, Error> {
+    let crate::catch_up::CatchUp {
+        repository,
+        base,
+        latest,
+        retry,
+    } = catch_up;
+    let mut transition = if base.seq < latest.seq {
+        transition(online, &repository, vec![Some(base)], latest, declared)?
+    } else {
+        Transition {
+            repository,
+            bases: vec![Some(base)],
+            result: base,
+            keep: vec![base.root],
+            needs: Vec::new(),
+            files: Vec::new(),
+        }
+    };
+    let carried: BTreeSet<String> = transition
+        .files
+        .iter()
+        .map(|file| file.path.clone())
+        .collect();
+    transition.files.extend(
+        retry
+            .into_iter()
+            .filter(|file| !carried.contains(&file.path)),
+    );
+    transition
+        .files
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(transition)
+}
+
 /// The latest snapshot of each configured repository that has one.
-fn latest_snapshots(online: &Online) -> Result<BTreeMap<String, ReleaseSnapshot>, Error> {
+pub(crate) fn latest_snapshots(
+    online: &Online,
+) -> Result<BTreeMap<String, ReleaseSnapshot>, Error> {
     let mut current = BTreeMap::new();
     for id in online.config.repositories.keys() {
         let history = online.store.snapshots(id)?;

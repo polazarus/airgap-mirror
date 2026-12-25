@@ -2,7 +2,7 @@
 
 Status: **draft**. This document helps choose how to run `agm` for a given security level. The mechanisms are specified in [`protocol.md`](protocol.md); the reasons are in [`../DESIGN.md`](../DESIGN.md).
 
-**What is built (2026-12-25):** mode 0, with its options; of split signing, cosigning and quorums are built, the sign hosts' rebuild-and-check is phase 7. Modes 1 and 2 need feedback mode, phase 6 of DESIGN §11.3, which is being built: `agm status` prints state lines and `agm export --catch-up` answers them; there are no repair lines, no `report.json` and no lockfile scan yet. Of mode 2, only the wishlist exists: `agm serve --wishlist` records it on the site, and `agm wishlist --from-log` from a web server's access log.
+**What is built (2026-12-25):** mode 0, with its options; of split signing, cosigning and quorums are built, the sign hosts' rebuild-and-check is phase 7. Modes 1 and 2 need feedback mode, phase 6 of DESIGN §11.3, which is being built: `agm status` prints state lines and retry repair lines, and `agm export --catch-up` answers them; there are no alternatives repairs, no `report.json` and no lockfile scan yet. Of mode 2, only the wishlist exists: `agm serve --wishlist` records it on the site, and `agm wishlist --from-log` from a web server's access log.
 
 ## 1. What a mode decides
 
