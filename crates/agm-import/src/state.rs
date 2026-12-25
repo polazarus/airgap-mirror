@@ -12,6 +12,11 @@
 //! [`crate::ImportStore::apply`], which holds a root back from going live
 //! while it is non-empty.
 //!
+//! It also keeps, for each applied transition that left holes, its `tid`
+//! and the index of each hole in its `files` list, which is what a repair
+//! line names (protocol §4.2.2, I4); a record keeps only the holes still in
+//! the missing set, and goes when none is left.
+//!
 //! Documents are read and written with the strict CJSON parser and emitter
 //! of [`crate::cjson`], so unknown fields are errors and the bytes are
 //! canonical.
@@ -114,6 +119,49 @@ pub(crate) struct Document {
     pub(crate) missing: Vec<Hash>,
     pub(crate) overlay: Option<Hash>,
     pub(crate) structural_missing: Vec<Hash>,
+    pub(crate) holes: Vec<HoleRecord>,
+}
+
+/// The holes one applied transition left (protocol §4.2.2, I4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoleRecord {
+    /// The `seq` of the transition's result.
+    pub seq: u64,
+    /// The transition id, eight Crockford characters.
+    pub tid: String,
+    /// Each hole's index in the transition's `files` list and its hash,
+    /// by index.
+    pub files: Vec<(u64, Hash)>,
+}
+
+/// `holes` with only the files still in `missing`, merged by transition,
+/// sorted by `seq` and `tid`, each record's files by index; a record with
+/// none left goes.
+pub(crate) fn prune_holes(holes: &[HoleRecord], missing: &[Hash]) -> Vec<HoleRecord> {
+    let missing: BTreeSet<&Hash> = missing.iter().collect();
+    let mut merged: std::collections::BTreeMap<(u64, &str), BTreeSet<(u64, Hash)>> =
+        std::collections::BTreeMap::new();
+    for record in holes {
+        merged
+            .entry((record.seq, record.tid.as_str()))
+            .or_default()
+            .extend(
+                record
+                    .files
+                    .iter()
+                    .filter(|(_, hash)| missing.contains(hash))
+                    .copied(),
+            );
+    }
+    merged
+        .into_iter()
+        .filter(|(_, files)| !files.is_empty())
+        .map(|((seq, tid), files)| HoleRecord {
+            seq,
+            tid: tid.to_string(),
+            files: files.into_iter().collect(),
+        })
+        .collect()
 }
 
 impl Document {
@@ -127,6 +175,7 @@ impl Document {
             missing: repo.missing.clone(),
             overlay: repo.overlay,
             structural_missing: sorted_unique(structural_missing.iter().copied()),
+            holes: Vec::new(),
         }
     }
 
@@ -179,6 +228,21 @@ impl Document {
         if input.overlay.is_some() && live.is_none() {
             return Err(invalid(expected, "an overlay needs a live root"));
         }
+        let mut holes = Vec::new();
+        for record in input.holes.unwrap_or_default() {
+            if !agm_core::crockford::is_valid(&record.tid, 8) {
+                return Err(invalid(expected, format!("invalid tid {:?}", record.tid)));
+            }
+            holes.push(HoleRecord {
+                seq: record.seq.get(),
+                tid: record.tid,
+                files: record
+                    .files
+                    .into_iter()
+                    .map(|file| (file.index.get(), file.sha256))
+                    .collect(),
+            });
+        }
         Ok(Self {
             repository,
             seq,
@@ -188,6 +252,7 @@ impl Document {
             missing: sorted_unique(input.missing),
             overlay: input.overlay,
             structural_missing: sorted_unique(input.structural_missing.unwrap_or_default()),
+            holes,
         })
     }
 
@@ -289,6 +354,7 @@ fn render(document: &Document) -> Result<String, Error> {
         missing,
         overlay,
         structural_missing,
+        holes,
     } = document;
     let (seq, root, live, overlay) = (*seq, *root, *live, *overlay);
     if !is_repository_id(repository) {
@@ -304,6 +370,19 @@ fn render(document: &Document) -> Result<String, Error> {
         return Err(invalid(Some(repository), "an overlay needs a live root"));
     }
     let structural_missing = sorted_unique(structural_missing.iter().copied());
+    let missing = sorted_unique(missing.iter().copied());
+    let holes: Vec<HoleOut> = prune_holes(holes, &missing)
+        .into_iter()
+        .map(|record| HoleOut {
+            seq: record.seq,
+            tid: record.tid,
+            files: record
+                .files
+                .into_iter()
+                .map(|(index, sha256)| HoleFileOut { index, sha256 })
+                .collect(),
+        })
+        .collect();
     let out = DocumentOut {
         agm: FORMAT,
         repository,
@@ -312,14 +391,16 @@ fn render(document: &Document) -> Result<String, Error> {
         live,
         overlay,
         keep: &sorted_unique(keep.iter().copied()),
-        missing: &sorted_unique(missing.iter().copied()),
+        missing: &missing,
         structural_missing: (!structural_missing.is_empty()).then_some(&structural_missing),
+        holes: (!holes.is_empty()).then_some(&holes),
     };
     cjson::to_string(&out).map_err(Error::Cjson)
 }
 
 /// A state document in its declared order (DESIGN §3.3): the short fields,
-/// then the lists; `overlay` and `structural_missing` only when set.
+/// then the lists; `overlay`, `structural_missing` and `holes` only when
+/// set.
 #[derive(serde::Serialize)]
 struct DocumentOut<'a> {
     agm: &'static str,
@@ -333,6 +414,40 @@ struct DocumentOut<'a> {
     missing: &'a [Hash],
     #[serde(skip_serializing_if = "Option::is_none")]
     structural_missing: Option<&'a Vec<Hash>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holes: Option<&'a Vec<HoleOut>>,
+}
+
+/// A hole record in its declared order: `seq`, `tid`, `files`.
+#[derive(serde::Serialize)]
+struct HoleOut {
+    seq: u64,
+    tid: String,
+    files: Vec<HoleFileOut>,
+}
+
+/// One hole: `index`, `sha256`.
+#[derive(serde::Serialize)]
+struct HoleFileOut {
+    index: u64,
+    sha256: Hash,
+}
+
+/// A hole record as read.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HoleIn {
+    seq: cjson::Int53,
+    tid: String,
+    files: Vec<HoleFileIn>,
+}
+
+/// One hole as read.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HoleFileIn {
+    index: cjson::Int53,
+    sha256: Hash,
 }
 
 /// A state document as read, its fields in any order.
@@ -356,6 +471,8 @@ struct DocumentIn {
     missing: Vec<Hash>,
     #[serde(default, deserialize_with = "cjson::some")]
     structural_missing: Option<Vec<Hash>>,
+    #[serde(default, deserialize_with = "cjson::some")]
+    holes: Option<Vec<HoleIn>>,
 }
 
 /// The hashes, sorted and without duplicates.
@@ -378,7 +495,7 @@ mod tests {
 
     use agm_core::store::Hash;
 
-    use super::{Document, FORMAT, RepoState, load, repositories, save};
+    use super::{Document, FORMAT, HoleRecord, RepoState, load, repositories, save};
 
     fn hash(byte: u8) -> Hash {
         Hash::from_bytes([byte; 32])
@@ -416,8 +533,33 @@ mod tests {
             missing: vec![hole, first, hole],
             overlay: None,
             structural_missing: vec![structural, hole],
+            // A hole record keeps only what is still missing, and one
+            // with nothing left goes.
+            holes: vec![
+                HoleRecord {
+                    seq: 2,
+                    tid: "7KQ2M9XA".to_string(),
+                    files: vec![(4, hole), (1, second)],
+                },
+                HoleRecord {
+                    seq: 1,
+                    tid: "0000000Z".to_string(),
+                    files: vec![(0, second)],
+                },
+            ],
         };
         save(&directory, &stored).expect("save");
+        assert_eq!(
+            load(&directory, "crates-top5000")
+                .expect("load")
+                .expect("a document")
+                .holes,
+            vec![HoleRecord {
+                seq: 2,
+                tid: "7KQ2M9XA".to_string(),
+                files: vec![(4, hole)],
+            }]
+        );
         let text =
             fs::read_to_string(directory.join("crates-top5000.json")).expect("read the document");
         let parsed: RepoState = RepoState::from_cjson(&text).expect("parse the view");

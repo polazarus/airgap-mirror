@@ -127,6 +127,69 @@ pub fn activate(store_dir: &Path, repository: &str, root: &str) -> Result<Hash, 
     Ok(root)
 }
 
+/// The repair lines asking `request` for every hole of `repository`, or of
+/// every repository of the store (protocol §4.2.2): one line per applied
+/// transition that left holes still missing, its holes by index, ranges
+/// joined; repositories in id order, then by `seq` and `tid`. The second
+/// value says why the lines do not fit on paper, past 50 lines or 500
+/// indices.
+///
+/// # Errors
+/// Returns [`Error::NoState`] when `repository` has none, or
+/// [`Error::Store`].
+pub fn repairs(
+    store_dir: &Path,
+    repository: Option<&str>,
+    request: agm_core::lines::Request,
+) -> Result<(Vec<String>, Option<String>), Error> {
+    let store = ImportStore::open(store_dir)?;
+    let repositories = match repository {
+        Some(repository) => vec![repository.to_string()],
+        None => store.repositories()?,
+    };
+    let mut lines = Vec::new();
+    for repository in &repositories {
+        if store.state(repository)?.is_none() {
+            return Err(Error::NoState(repository.clone()));
+        }
+        for record in store.holes(repository)? {
+            let indices = record.files.iter().map(|(index, _)| *index).collect();
+            lines.push(agm_core::lines::RepairLine::new(
+                repository.as_str(),
+                record.seq,
+                record.tid,
+                request,
+                agm_core::lines::IndexRange::runs(&indices),
+            ));
+        }
+    }
+    let too_many = agm_core::lines::check_limits(&lines).err().map(|_| {
+        format!(
+            "{} lines and {} indices: more than paper carries ({} lines, {} indices); \
+             send the repairs in a report instead (protocol §4.3)",
+            lines.len(),
+            lines
+                .iter()
+                .map(agm_core::lines::RepairLine::index_count)
+                .sum::<u64>(),
+            agm_core::lines::MAX_LINES,
+            agm_core::lines::MAX_INDICES
+        )
+    });
+    let rendered = lines
+        .iter()
+        .map(|line| {
+            line.render().map_err(|error| {
+                Error::Store(agm_import::Error::State {
+                    repository: line.repository.clone(),
+                    message: format!("a hole record: {error}"),
+                })
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((rendered, too_many))
+}
+
 /// The hole lines of `repository`, or of every repository of the store:
 /// one line per hash in the missing set, sorted, repositories in id order.
 ///

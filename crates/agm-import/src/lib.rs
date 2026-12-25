@@ -47,4 +47,4 @@ pub mod overlay;
 pub use error::Error;
 pub use import::{Applied, ImportStore, Pruned};
 pub use staging::Incoming;
-pub use state::RepoState;
+pub use state::{HoleRecord, RepoState};

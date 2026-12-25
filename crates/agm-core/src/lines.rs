@@ -89,6 +89,20 @@ impl IndexRange {
     fn contains(self, index: u64) -> bool {
         (self.first..=self.last).contains(&index)
     }
+
+    /// The ranges of consecutive indices in `indices`, sorted and unique:
+    /// `[3, 4, 5, 9]` is `3-5, 9`.
+    #[must_use]
+    pub fn runs(indices: &std::collections::BTreeSet<u64>) -> Vec<Self> {
+        let mut runs: Vec<Self> = Vec::new();
+        for &index in indices {
+            match runs.last_mut() {
+                Some(run) if run.last.checked_add(1) == Some(index) => run.last = index,
+                _ => runs.push(Self::single(index)),
+            }
+        }
+        runs
+    }
 }
 
 /// A repair line (protocol §4.2.2).
@@ -652,5 +666,19 @@ mod tests {
             }],
         );
         assert_eq!(check_limits(&[big]).unwrap_err(), Error::TooMany);
+    }
+
+    #[test]
+    fn consecutive_indices_make_runs() {
+        let indices = [9, 3, 4, 5, 11, 12].into_iter().collect();
+        let runs: Vec<(u64, u64)> = IndexRange::runs(&indices)
+            .into_iter()
+            .map(|run| (run.first, run.last))
+            .collect();
+        assert_eq!(runs, vec![(3, 5), (9, 9), (11, 12)]);
+        assert_eq!(
+            IndexRange::runs(&std::collections::BTreeSet::new()),
+            Vec::new()
+        );
     }
 }

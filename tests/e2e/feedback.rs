@@ -154,3 +154,106 @@ fn online_files(online_dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         })
         .collect()
 }
+
+/// A site whose copy of a carry volume lost its payload names those holes
+/// in repair lines (I4): one line for the split transition, under the
+/// `tid` the online history records for it whole, its indices naming
+/// exactly the missing files there. (A late intact copy of a split
+/// transition does not fill its holes yet: R95.)
+#[test]
+fn a_site_names_its_holes_in_repair_lines() {
+    let dir = agm_testutil::TestDir::new("e2e-repairs");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        format!(
+            "[repository.misc]\nkind = \"http\"\n\
+             urls = [\"https://{HOST}/a.txt\", \"https://{HOST}/one.bin\", \"https://{HOST}/two.bin\"]\n\n\
+             [channel.weekly]\ncadence = \"weekly\"\noverlap = 2\nseed = \"quarterly\"\n"
+        ),
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let upstream = Upstream::start(
+        &dir,
+        1,
+        &[
+            ("a.txt", b"one".to_vec()),
+            ("one.bin", big(1)),
+            ("two.bin", big(2)),
+        ],
+    );
+    sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
+    drop(upstream);
+    let time = "2026-12-07T00:00:00Z";
+    plan(&online, time).unwrap();
+    let week1: Vec<PathBuf> = export(
+        &online,
+        &ExportKind::Channel("weekly".to_string()),
+        &dir.join("media-1"),
+        time,
+        300_000,
+    )
+    .unwrap()
+    .iter()
+    .map(|volume| {
+        agm_site::testing::sign(&volume.path);
+        volume.path.clone()
+    })
+    .collect();
+    assert_eq!(week1.len(), 2, "{week1:?}");
+
+    // The carry volume arrives without its payload.
+    let damaged = dir.join("damaged").join(week1[0].file_name().unwrap());
+    copy_dir(&week1[0], &damaged);
+    for path in files_below(&damaged) {
+        if path.to_string_lossy().contains("/payload/") {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    let site = site(&dir, "a");
+    import(&damaged, &site);
+    import(&week1[1], &site);
+    assert_eq!(seq(&site), 1);
+    let missing: BTreeSet<Hash> = ImportStore::open(&site)
+        .unwrap()
+        .state("misc")
+        .unwrap()
+        .unwrap()
+        .missing
+        .into_iter()
+        .collect();
+    assert!(!missing.is_empty());
+
+    let (lines, too_many) =
+        agm_site::state::repairs(&site, Some("misc"), agm_core::lines::Request::Retry).unwrap();
+    assert_eq!((lines.len(), too_many), (1, None), "{lines:?}");
+    let line = agm_core::lines::RepairLine::parse(&lines[0]).unwrap();
+    assert_eq!(
+        (line.seq, line.request),
+        (1, agm_core::lines::Request::Retry)
+    );
+    assert!(online.store.has_transition("misc", &line.tid).unwrap());
+    let named: BTreeSet<Hash> = line
+        .indices
+        .iter()
+        .flat_map(|range| range.first..=range.last)
+        .map(|index| {
+            online
+                .store
+                .transition_file("misc", &line.tid, index)
+                .unwrap()
+                .expect("an index of the recorded transition")
+                .sha256
+        })
+        .collect();
+    assert_eq!(named, missing);
+    let (alternatives, _) =
+        agm_site::state::repairs(&site, None, agm_core::lines::Request::Alternatives).unwrap();
+    let alternative = agm_core::lines::RepairLine::parse(&alternatives[0]).unwrap();
+    assert_eq!(
+        (alternative.request, alternative.indices),
+        (agm_core::lines::Request::Alternatives, line.indices)
+    );
+}

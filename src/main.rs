@@ -369,6 +369,11 @@ enum OfflineSubcommands {
         /// Repository to show.
         #[arg(value_name = "REPOSITORY")]
         repository: Option<String>,
+        /// Print only the repair lines asking to retry the holes, or to
+        /// find alternatives for what needs them (protocol §4.2.2): one
+        /// per transition that left holes, to copy onto paper.
+        #[arg(long, value_name = "REQUEST", value_parser = ["retry", "alternatives"])]
+        repairs: Option<String>,
         /// Offline store directory.
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
         store: PathBuf,
@@ -857,9 +862,11 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
                 expect_digest.as_deref(),
             ),
         },
-        OfflineSubcommands::Status { repository, store } => {
-            run_status(repository.as_deref(), store)
-        }
+        OfflineSubcommands::Status {
+            repository,
+            repairs,
+            store,
+        } => run_status(repository.as_deref(), repairs.as_deref(), store),
         OfflineSubcommands::Holes {
             repository,
             store,
@@ -1276,7 +1283,32 @@ fn run_gc(store_dir: &Path) -> ExitCode {
 
 /// Print one line per repository, or only `repository` when it is given,
 /// each with its apt suites; an expired suite's warning goes to stderr.
-fn run_status(repository: Option<&str>, store_dir: &Path) -> ExitCode {
+/// `agm status --repairs`: the repair lines, and a warning when they do
+/// not fit on paper.
+fn run_repairs(repository: Option<&str>, request: &str, store_dir: &Path) -> ExitCode {
+    let request = if request == "retry" {
+        agm_core::lines::Request::Retry
+    } else {
+        agm_core::lines::Request::Alternatives
+    };
+    match state::repairs(store_dir, repository, request) {
+        Ok((lines, too_many)) => {
+            for line in &lines {
+                writeln!(io::stdout(), "{line}").ok();
+            }
+            if let Some(warning) = too_many {
+                write_stderr(&format!("warning: {warning}"));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(&error),
+    }
+}
+
+fn run_status(repository: Option<&str>, repairs: Option<&str>, store_dir: &Path) -> ExitCode {
+    if let Some(request) = repairs {
+        return run_repairs(repository, request, store_dir);
+    }
     let lines = match state::status(store_dir, repository, jiff::Timestamp::now()) {
         Ok(lines) => lines,
         Err(error) => return fail(&error),
@@ -2143,6 +2175,26 @@ mod tests {
     }
 
     #[test]
+    fn parses_status_repairs_with_a_request() {
+        assert!(
+            matches!(
+                Cli::try_parse_from(["agm", "status", "--repairs", "retry"]),
+                Ok(Cli {
+                    offline: OfflineCommands {
+                        command: Some(OfflineSubcommands::Status {
+                            repairs: Some(request),
+                            ..
+                        }),
+                    },
+                    ..
+                }) if request == "retry"
+            ),
+            "`agm status --repairs retry` should parse"
+        );
+        assert!(Cli::try_parse_from(["agm", "status", "--repairs", "again"]).is_err());
+    }
+
+    #[test]
     fn parses_status_with_optional_repository_and_store() {
         assert!(
             matches!(
@@ -2151,6 +2203,7 @@ mod tests {
                     offline: OfflineCommands {
                         command: Some(OfflineSubcommands::Status {
                             repository: None,
+                            repairs: None,
                             store,
                         }),
                     },
@@ -2166,6 +2219,7 @@ mod tests {
                     offline: OfflineCommands {
                         command: Some(OfflineSubcommands::Status {
                             repository: Some(repository),
+                            repairs: None,
                             store,
                         }),
                     },

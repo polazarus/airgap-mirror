@@ -1014,14 +1014,19 @@ fn apply_staged(store: &ImportStore, current: &Volume, report: &mut Report) -> R
 }
 
 /// `transition` with the files of the carries it `needs`, or `None` while
-/// a volume it names is not staged (protocol §5.3, §6.3).
+/// a volume it names is not staged (protocol §5.3, §6.3). The files come
+/// as the online history records the whole transition: the carries' in
+/// volume order, then its own, so its `tid` is the one a repair line names
+/// (protocol §4.2.2, I4).
 fn with_carries(
     store: &ImportStore,
     staged: &[Volume],
     transition: &Transition,
 ) -> Option<Transition> {
-    let mut files = transition.files.clone();
-    for need in &transition.needs {
+    let mut files = Vec::new();
+    let mut needs = transition.needs.clone();
+    needs.sort_by_key(|need| need.volume);
+    for need in &needs {
         if !store.volume_staged(&need.bundle, need.volume) {
             return None;
         }
@@ -1037,6 +1042,7 @@ fn with_carries(
             }
         }
     }
+    files.extend(transition.files.iter().cloned());
     Some(Transition {
         files,
         needs: Vec::new(),

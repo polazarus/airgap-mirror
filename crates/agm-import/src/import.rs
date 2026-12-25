@@ -465,6 +465,7 @@ impl ImportStore {
         for hash in &blobs {
             missing.remove(hash);
         }
+        let holes = hole_records(&document, transition, &holes)?;
 
         // Only the snapshots are read and written: a site records no
         // transition records, and rewriting the whole history on every
@@ -531,6 +532,7 @@ impl ImportStore {
             missing,
             overlay,
             structural_missing,
+            holes,
         };
         if is_git {
             // The kept refs of the old roots stay until the next collection.
@@ -651,6 +653,21 @@ impl ImportStore {
             .map(super::state::Document::into_repo))
     }
 
+    /// The holes each applied transition of `repository` left that are
+    /// still missing, by their index in its `files` list (protocol §4.2.2):
+    /// sorted by `seq` and `tid`; empty without a state document.
+    ///
+    /// # Errors
+    /// Returns an error if the state document cannot be read or is corrupt.
+    pub fn holes(&self, repository: &str) -> Result<Vec<state::HoleRecord>, Error> {
+        Ok(
+            state::load(&self.root.join(STATE_DIR), repository)?
+                .map_or_else(Vec::new, |document| {
+                    state::prune_holes(&document.holes, &document.missing)
+                }),
+        )
+    }
+
     /// The structural blobs of `repository` that are not in the main store
     /// yet, sorted and unique; empty when the repository has no state
     /// document or none are recorded.
@@ -723,6 +740,35 @@ impl ImportStore {
 /// A file that is already in the main store is present: committing it
 /// again would be a no-op and calling it a hole would put a blob the
 /// site holds into the missing set.
+/// The hole records of `document` with those `transition` left added:
+/// each hole by its index in the transition's `files` list, under its
+/// `tid` (protocol §4.2.2). Records are pruned to the missing set when the
+/// document is saved.
+fn hole_records(
+    document: &Document,
+    transition: &Transition,
+    holes: &[Hash],
+) -> Result<Vec<state::HoleRecord>, Error> {
+    let mut records = document.holes.clone();
+    if holes.is_empty() {
+        return Ok(records);
+    }
+    let tid = transition
+        .tid()
+        .map_err(|error| Error::InvalidTransition(error.to_string()))?;
+    let holes: BTreeSet<&Hash> = holes.iter().collect();
+    records.push(state::HoleRecord {
+        seq: transition.result.seq,
+        tid,
+        files: (0_u64..)
+            .zip(&transition.files)
+            .filter(|(_, file)| holes.contains(&file.sha256))
+            .map(|(index, file)| (index, file.sha256))
+            .collect(),
+    });
+    Ok(records)
+}
+
 fn staged_files(
     store: &Store,
     staging: &Staging,

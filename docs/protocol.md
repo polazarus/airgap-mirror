@@ -278,7 +278,7 @@ For each repository it subscribes to, a site holds:
 - **the live root:** normally `root`, but it can differ after a held activation (§6.3) or an explicit rollback (§7.2);
 - **the overlay:** for a source type with filtered paths (§3.3), the overlay tree of the live root, built for the missing set before the root goes live, and again when `M` changes (§7.1.1, §7.3). For `cargo` it holds each raw index file of the snapshot cut to the lines whose `.crate` file is present (matched by `cksum`), then to the versions whose normal and build dependencies, optional ones included, are met by a kept version, repeated until nothing changes. Kept lines are byte-identical and in upstream order; a crate with no line left has no file.
 
-The **missing set** `M` holds the payload blobs reachable from the kept roots that never arrived intact (§6.1). It is offline knowledge only.
+The **missing set** `M` holds the payload blobs reachable from the kept roots that never arrived intact (§6.1). It is offline knowledge only. For each applied transition that left blobs of `M`, the site also keeps its `tid`, its result `seq` and the index of each such blob in its `files` list, as long as the blob stays in `M`: what a repair line names (§4.2.2). The `files` list of a split transition is the online history's: its carries' files in volume order, then its own (§5.3).
 
 **Store invariant:** the main store holds exactly the blobs reachable from `⋃ K_r` over subscribed repositories, minus `M`, plus the overlay trees of the live roots and the derived files below them. Blobs shared by several repositories are stored once.
 
@@ -308,7 +308,7 @@ crates-top5000 42 7KQ2M9XA A: 118, 4021-4023 /AQ
 ```
 
 - **Format:** the repository, the `seq` of the transition's result, the transition id `tid`, a request letter, the **indices** of the files in that transition's signed `files` list (§5.3) with ranges, and a two-character check.
-  - **`tid`:** the first 40 bits of `H(CJSON of the transition object in volume.json)`, as 8 Crockford base32 characters. Several transitions produce the same snapshot (a release, a seed, catch-ups), each with its own `files` list, so the result `seq` alone is ambiguous. `agm status` prints the `tid` with each repair line.
+  - **`tid`:** the first 40 bits of `H(CJSON of the transition object in volume.json)`, as 8 Crockford base32 characters; for a split transition, of the whole transition with its carries' files joined (§4.1). Several transitions produce the same snapshot (a release, a seed, catch-ups), each with its own `files` list, so the result `seq` alone is ambiguous. `agm status --repairs retry` or `--repairs alternatives` prints one line per transition that left holes.
   - **`A`:** find alternatives for whatever depended on these files.
   - **`R`:** retry these files.
   - **Check:** the first 10 bits of `H(line without the check)`, in two Crockford characters. The line is normalised first: upper case, single spaces. The check covers everything before the ` /` separator, which is itself not hashed.
