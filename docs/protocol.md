@@ -438,7 +438,7 @@ If it passes, the planner builds a transition from that actual state: blobs the 
 - **Three kinds of export:**
   - **channel release** (§5.6): feedback-free, the same disks for every subscriber;
   - **seed:** a full transition (`bases = [null]`) for every repository, for new sites and sites that fell too far behind;
-  - **catch-up:** built from state lines (§4.5), from a site's `#a` straight to the latest snapshot.
+  - **catch-up:** built from state lines (§4.5), from a site's `#a` straight to the latest snapshot. An **answer** is one site's catch-ups, with the sync and plan its requests need, made by `agm answer` in one run (DESIGN decision 66).
 - **One volume, many repositories:** a volume may carry transitions of many repositories, and several consecutive transitions of the same repository. A blob needed by several transitions is written once.
 
 ### 5.2 Volume layout
