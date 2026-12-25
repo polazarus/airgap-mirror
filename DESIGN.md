@@ -1362,6 +1362,23 @@ Current evidence, rerun on 2026-12-19: **40 `agm-src-rustup` tests passed** with
 
 - state lines → catch-up transitions, repair lines (`A`, `R`), `report.json` with strict online parsing, wishlist filling, `status --review`, `status --scan` (Cargo.lock, `rust-toolchain.toml`, requirements, `uv.lock`), recovery with `status --have`, `keep_catchups`, `redact` patterns (protocol §11.2).
 
+**Study (I1, 2026-12-25).** What phase 6 starts from:
+
+- **Built:** the formats of everything that crosses back, in `agm-core` with golden tests: state and repair lines (`lines.rs`), `report/1` (`report.rs`), the have list (`have.rs`). The online history records each release and seed transition with its `tid` and `files` (`history.rs`). `keep_catchups` is parsed and used by nothing. `agm serve --wishlist` and `agm wishlist --from-log` record a `404` on a mirrored host.
+- **Not built:** everything that writes or reads them. `agm status` prints `seq=`, `root=`, `live=` and `missing=`, not state lines. A site prints each applied transition's `tid` but keeps no file list, so it cannot name a hole by index. The wishlist checks the host only, not the path and name filters of protocol §10 and §11.2. `agm plan` and `agm export` take no state, repair, report or have input.
+
+**Where each input enters.** Every kind makes its selection at `agm sync`, so an input that changes what a repository holds enters there, as a change for that one run, and reaches every subscriber with the next snapshot (protocol §10). An input that changes only what one site receives enters at export:
+
+| Input | Changes | Enters |
+|---|---|---|
+| state line, a report's `repositories`, a have list | what one site receives | a catch-up export |
+| repair `R` (retry) | what one site receives | the same catch-up, its files carried again |
+| wish, scan entry | the shared selection | `agm sync`, as a pin for that run |
+| repair `A` (alternatives) | the shared selection | `agm sync`, its files unavailable for that run |
+| a wish for something not mirrored | nothing | listed for the operator (protocol §10) |
+
+What a site sends never enters the online directory. Each input is read from the file named on the command line, used for that run and forgotten; only the run's own output names it (protocol §4.0). A catch-up enters a repository's history only with `keep_catchups`, and never a channel's release list. The questions this leaves for the owner are in §13; the tasks are I2–I16 in `docs/tasks.md`.
+
 #### Phase 7: hardening
 
 - split fetch and sign hosts with rebuild-and-check (protocol §9.5), candidate directories, independent fetches;
@@ -1478,6 +1495,11 @@ Decided 2026-12-14:
 **PyPI and uv (H1, 2026-12-21):** the study's four questions are decided (decisions 59–62).
 
 **Git:** the three questions of G1 are decided (decisions 56–58).
+
+**Feedback mode (I1, 2026-12-25):** two questions for the owner.
+
+1. **One command for an answer, or three?** A feedback round is a sync of the repositories that its wishes, scan entries and alternatives touch, a plan of them, and a catch-up export for the repositories it names. Either `agm answer FILE... --to DIR` runs all three at one reference time, or the operator runs `agm sync --feedback FILE`, `agm plan` and `agm export --catch-up FILE` in turn. *Recommended:* `agm answer`, since it is fewer steps to get wrong and the input is read once (decision 65 did the operator's work in the same way); the three steps stay underneath it, as functions, not as flags. (I15)
+2. **Alternatives repairs now, or when a deployment asks?** An `A` repair makes the next snapshot of a shared repository skip the named files' versions for every subscriber, for one run, so one site's scanner changes what all sites get until the next sync picks those versions again. It is also the widest covert channel (protocol §4.5). Cargo and PyPI could serve it, since their selections already close over dependencies; apt cannot in full mode, where the index stays upstream's. *Recommended:* build it for cargo and PyPI in phase 6, refuse it for other kinds with a message, and cap it per run. (I13)
 
 No design decision is open for F2: owner decisions 44–47 are implemented and its former implementation choices are resolved in §9.4 and `docs/refs/github-release.md` §8. F3 implements owner decisions 48–55 and its former implementation choices are resolved in §9.2/§10 and `docs/refs/rustup.md` §5/§8; independent-review corrections are applied. **F3 is done.** R82, the one F3 follow-up, is done. The `/archive/` on-demand path and uv's `releases.astral.sh` first URL remain deferred proposals, excluded from F2. R81 records the proposed CI size/RAM/scratch/request budgets without measuring the heavyweight ones, and validates the artificial rustup fixture feasibility and small-client ceilings; those budgets are proposals, not owner decisions. Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1 and C2 are done, and C5 is done at the full small-file count and the reduced large-blob size allowed by decision 28, with the combined 100 GB case extrapolated rather than run (R31a, R36, R40):
 

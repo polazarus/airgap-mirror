@@ -296,7 +296,7 @@ git-rust 9-ZT
 
 - **Format:** repository id, a space, `seq`, a dash, then a two-character **check**.
 - **Check:** the first 10 bits of `H(repository id ‖ "\n" ‖ root id hex)`, in Crockford base32. It catches copying mistakes, and it binds the line to the exact root, not just the number.
-- **Input:** `agm plan --state <file or typed lines>`. Input is case-insensitive; Crockford look-alikes are accepted (`O`→`0`, `I`/`L`→`1`).
+- **Input:** a file of typed lines, given to the catch-up export (DESIGN §11.3, phase 6). Input is case-insensitive; Crockford look-alikes are accepted (`O`→`0`, `I`/`L`→`1`).
 - **Only send what is needed:** `agm status` prints every subscribed repository. The operator copies only the lines of repositories that are behind or need a catch-up, and may use one sheet per repository so that no combination ever travels together.
 
 #### 4.2.2 Repair lines (optional)

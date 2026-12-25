@@ -29,7 +29,7 @@
 
 `docs/tasks.md` holds every piece of work: open tasks first, grouped by what they come before, then a one-line log of done ones.
 
-- **Ids:** a letter per series, numbered in order, never reused or renumbered: `R` reviews and infrastructure, `P` phase 1, `A` phase 2a, `B` phase 2b, `D` the first deployment, `E` phase 2c, `F` phase 3, `G` phase 5, `H` phase 4 (`C` is taken by the checks C1–C5). A new phase takes the next letter.
+- **Ids:** a letter per series, numbered in order, never reused or renumbered: `R` reviews and infrastructure, `P` phase 1, `A` phase 2a, `B` phase 2b, `D` the first deployment, `E` phase 2c, `F` phase 3, `G` phase 5, `H` phase 4, `I` phase 6 (`C` is taken by the checks C1–C5). A new phase takes the next letter.
 - **Form:** `- [ ] **A5. Title.** What and why, with DESIGN and protocol references. *Done when* <a check someone else can run>.`
 - **Before a phase starts:** break its §11.3 entry into tasks. The last task closes the phase: read the docs against the code, record the status in §11.3.
 - **Doing one:** one task per commit, message `A5: <what changed>`, with its tests and docs. In that commit, move it to the Done log as one line. Measurements and outcomes go into DESIGN, not the task list.
