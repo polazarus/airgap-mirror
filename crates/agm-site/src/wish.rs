@@ -55,7 +55,7 @@ impl WishFilter {
     /// `Packages` index or the redact file cannot be read.
     pub fn load(store_dir: &Path, site: &SiteView) -> Result<Self, String> {
         let mut filter = Self {
-            redact: read_redact(&store_dir.join(REDACT_FILE))?,
+            redact: read_patterns(&store_dir.join(REDACT_FILE))?,
             ..Self::default()
         };
         for view in site.views() {
@@ -127,17 +127,31 @@ impl WishFilter {
         kinds.iter().any(|kind| match request(*kind, host, path) {
             None => false,
             Some(Named::Nothing) => true,
-            Some(Named::Any(candidates)) => candidates.iter().any(|name| {
-                self.names
-                    .get(kind)
-                    .is_some_and(|names| names.contains(&name_key(*kind, name)))
-                    && !self.redacted(name)
-            }),
+            Some(Named::Any(candidates)) => {
+                candidates.iter().any(|name| self.is_public(*kind, name))
+            }
         })
     }
 
+    /// Whether `name` is a public package of `kind`: in its name lists and
+    /// matching no redact pattern (protocol §11.2).
+    #[must_use]
+    pub fn is_public(&self, kind: Kind, name: &str) -> bool {
+        self.names
+            .get(&kind)
+            .is_some_and(|names| names.contains(&name_key(kind, name)))
+            && !self.redacted(name)
+    }
+
+    /// Whether a repository of the site serves `host`.
+    #[must_use]
+    pub fn serves(&self, host: &str) -> bool {
+        self.owners.contains_key(host)
+    }
+
     /// Whether a redact pattern matches `text`.
-    fn redacted(&self, text: &str) -> bool {
+    #[must_use]
+    pub fn redacted(&self, text: &str) -> bool {
         self.redact
             .iter()
             .any(|pattern| agm_core::glob::matches(pattern, text))
@@ -246,8 +260,12 @@ fn apt_names(view: &TreeView) -> Result<BTreeSet<String>, String> {
     Ok(names)
 }
 
-/// The patterns of the redact file at `path`; none when it is absent.
-fn read_redact(path: &Path) -> Result<Vec<String>, String> {
+/// The patterns of the file at `path`, one per line, `#` comments and
+/// blank lines skipped; none when it is absent.
+///
+/// # Errors
+/// Returns the message for stderr when the file cannot be read.
+pub(crate) fn read_patterns(path: &Path) -> Result<Vec<String>, String> {
     let bytes = match agm_core::fsio::read_bounded(path, MAX_REDACT) {
         Ok(bytes) => bytes,
         Err(agm_core::fsio::BoundedError::Missing) => return Ok(Vec::new()),
@@ -346,10 +364,10 @@ mod tests {
     fn the_redact_file_is_read_line_by_line() {
         let dir = agm_testutil::TestDir::new("site-redact");
         let path = dir.path().join(REDACT_FILE);
-        assert_eq!(read_redact(&path).unwrap(), Vec::<String>::new());
+        assert_eq!(read_patterns(&path).unwrap(), Vec::<String>::new());
         std::fs::write(&path, "# ours\n\nacme-*\n  github.com/acme/**  \n").unwrap();
         assert_eq!(
-            read_redact(&path).unwrap(),
+            read_patterns(&path).unwrap(),
             vec!["acme-*".to_string(), "github.com/acme/**".to_string()]
         );
     }

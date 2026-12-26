@@ -24,6 +24,7 @@ mod error;
 pub mod holes;
 pub mod import;
 pub mod media;
+pub mod scan;
 pub mod site;
 pub mod state;
 pub mod static_tree;

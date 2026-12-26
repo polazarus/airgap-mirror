@@ -224,6 +224,7 @@ dependencies = [
  "serde_json",
  "tar",
  "tokio",
+ "toml",
 ]
 
 [[package]]

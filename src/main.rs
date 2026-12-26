@@ -372,8 +372,13 @@ enum OfflineSubcommands {
         /// Print only the repair lines asking to retry the holes, or to
         /// find alternatives for what needs them (protocol §4.2.2): one
         /// per transition that left holes, to copy onto paper.
-        #[arg(long, value_name = "REQUEST", value_parser = ["retry", "alternatives"])]
+        #[arg(long, value_name = "REQUEST", value_parser = ["retry", "alternatives"], conflicts_with = "scan")]
         repairs: Option<String>,
+        /// Print what the projects below each DIR pin (Cargo.lock,
+        /// uv.lock, requirements*.txt, rust-toolchain.toml,
+        /// .python-version), keeping only public names (protocol §11.2).
+        #[arg(long, value_name = "DIR", num_args = 1..)]
+        scan: Vec<PathBuf>,
         /// Offline store directory.
         #[arg(long, value_name = "DIR", default_value = DEFAULT_STORE)]
         store: PathBuf,
@@ -862,10 +867,12 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
                 expect_digest.as_deref(),
             ),
         },
+        OfflineSubcommands::Status { scan, store, .. } if !scan.is_empty() => run_scan(scan, store),
         OfflineSubcommands::Status {
             repository,
             repairs,
             store,
+            ..
         } => run_status(repository.as_deref(), repairs.as_deref(), store),
         OfflineSubcommands::Holes {
             repository,
@@ -1283,6 +1290,29 @@ fn run_gc(store_dir: &Path) -> ExitCode {
 
 /// Print one line per repository, or only `repository` when it is given,
 /// each with its apt suites; an expired suite's warning goes to stderr.
+/// `agm status --scan`: the entries on stdout, the notes and how many
+/// were left out on stderr.
+fn run_scan(dirs: &[PathBuf], store_dir: &Path) -> ExitCode {
+    match agm_site::scan::run(store_dir, dirs) {
+        Ok(scanned) => {
+            for line in agm_site::scan::lines(&scanned.scan) {
+                writeln!(io::stdout(), "{line}").ok();
+            }
+            for note in &scanned.notes {
+                write_stderr(&format!("note: {note}"));
+            }
+            if scanned.left_out > 0 {
+                write_stderr(&format!(
+                    "left out {} entries: not public, not allowed or redacted",
+                    scanned.left_out
+                ));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(&error),
+    }
+}
+
 /// `agm status --repairs`: the repair lines, and a warning when they do
 /// not fit on paper.
 fn run_repairs(repository: Option<&str>, request: &str, store_dir: &Path) -> ExitCode {
@@ -2202,6 +2232,21 @@ mod tests {
             "`agm status --repairs retry` should parse"
         );
         assert!(Cli::try_parse_from(["agm", "status", "--repairs", "again"]).is_err());
+        assert!(
+            matches!(
+                Cli::try_parse_from(["agm", "status", "--scan", "/src/a", "/src/b"]),
+                Ok(Cli {
+                    offline: OfflineCommands {
+                        command: Some(OfflineSubcommands::Status { scan, .. }),
+                    },
+                    ..
+                }) if scan.len() == 2
+            ),
+            "`agm status --scan DIR DIR` should parse"
+        );
+        assert!(
+            Cli::try_parse_from(["agm", "status", "--scan", "x", "--repairs", "retry"]).is_err()
+        );
     }
 
     #[test]
@@ -2215,6 +2260,7 @@ mod tests {
                             repository: None,
                             repairs: None,
                             store,
+                            ..
                         }),
                     },
                     ..
@@ -2231,6 +2277,7 @@ mod tests {
                             repository: Some(repository),
                             repairs: None,
                             store,
+                            ..
                         }),
                     },
                     ..

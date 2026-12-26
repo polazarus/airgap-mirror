@@ -1039,7 +1039,8 @@ Any other request, such as a miss on an `http` repository's host, is not recorde
 ### 11.2 Filters applied offline
 
 - **Package names** (scan and wishlist alike): a name is included only if it appears in an upstream index the site holds (crates.io index files, PyPI pages, apt `Packages`) or in the repository's **public name list** (`.agm-names`, §3.3). So a public package that isn't mirrored yet can be requested, but an internal package name never leaves the air gap.
-- **Git URLs** from `Cargo.lock` are kept only for hosts that are mirrored, and pass a configurable allow-list.
+- **Git URLs** from `Cargo.lock` are kept only for hosts that are mirrored, and pass a configurable allow-list: the globs of `<store>/scan-allow.txt` over `host/path`, none by default.
+- **Scanned files** (`agm status --scan`): `Cargo.lock` (crates.io and git packages), `uv.lock` (packages from PyPI's index), `requirements*.txt` (exact `==` pins), `rust-toolchain.toml` or `rust-toolchain`, `.python-version`. Links are not followed, and `.git`, `target`, `node_modules` and virtual environments are skipped.
 - **File paths, hostnames of clients and user names** are never recorded.
 - **Config:** `redact` lists deny patterns for URLs and names, applied last: the lines of `<store>/redact.txt`, globs matched against `host/path` and against the package name (`*` and `?` within a segment, `**` across).
 
