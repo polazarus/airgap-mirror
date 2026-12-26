@@ -99,6 +99,33 @@ pub fn is_wheel(filename: &str) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("whl"))
 }
 
+/// The normalized project names a distribution file's name may be of: a
+/// wheel's one name, or, for an sdist `<name>-<version>.<extension>`, the
+/// part before each `-`, since a name may hold `-` too; empty for another
+/// file or a name that is not a project's.
+#[must_use]
+pub fn file_projects(filename: &str) -> Vec<String> {
+    if is_wheel(filename) {
+        return filename
+            .parse::<WheelName>()
+            .ok()
+            .and_then(|wheel| normalize_name(&wheel.name).ok())
+            .into_iter()
+            .collect();
+    }
+    let lower = filename.to_ascii_lowercase();
+    let Some(extension) = SDIST_EXTENSIONS
+        .iter()
+        .find(|extension| lower.ends_with(*extension))
+    else {
+        return Vec::new();
+    };
+    let stem = &filename[..filename.len() - extension.len()];
+    stem.match_indices('-')
+        .filter_map(|(at, _)| normalize_name(&stem[..at]).ok())
+        .collect()
+}
+
 /// The version of a file of `project` by its name: a wheel's, or an
 /// sdist's `<name>-<version>.<extension>` whose name normalizes to
 /// `project`; `None` for another file.
@@ -805,5 +832,24 @@ fn file_option(line: &str, path: &str) -> Result<(), Error> {
             path,
             format!("{name}: an option this reader does not take"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_projects;
+
+    #[test]
+    fn a_files_project_is_its_wheels_or_each_sdist_prefix() {
+        assert_eq!(
+            file_projects("Typing_Extensions-4.12.2-py3-none-any.whl"),
+            vec!["typing-extensions".to_string()]
+        );
+        assert_eq!(
+            file_projects("my-pkg-1.0.tar.gz"),
+            vec!["my".to_string(), "my-pkg".to_string()]
+        );
+        assert_eq!(file_projects("setup.exe"), Vec::<String>::new());
+        assert_eq!(file_projects("bad-1.0-x.whl"), Vec::<String>::new());
     }
 }

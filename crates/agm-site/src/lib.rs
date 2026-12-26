@@ -35,6 +35,7 @@ pub mod validity;
 pub mod volume;
 pub mod watch;
 pub mod web_config;
+pub mod wish;
 
 pub use error::Error;
 

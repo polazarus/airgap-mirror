@@ -227,7 +227,8 @@ pub(super) fn nginx_answers_as_serve(site: &Path, to: &Path, answers: &[(String,
 
 /// A18: `agm wishlist --from-log` on nginx's access log adds to the
 /// wishlist the lines `agm serve` would have written for the same
-/// requests: each `404` on a mirrored host.
+/// requests: each `404` on a mirrored host that the site's wish filter
+/// admits (I6), which for an `http` repository is none.
 pub(super) fn wishlist_from_nginx_log(
     site: &Path,
     log: &Path,
@@ -238,20 +239,24 @@ pub(super) fn wishlist_from_nginx_log(
     let before = fs::read_to_string(&wishlist).unwrap_or_default();
     let read = agm_site::site::wishlist_from_log(site, log, None).unwrap();
     let added = fs::read_to_string(&wishlist).unwrap()[before.len()..].to_string();
+    let (view, _, _) = agm_site::site::open_site(site).unwrap();
+    let filter = agm_site::wish::WishFilter::load(site, &view).unwrap();
+    drop(view);
     let expected: Vec<String> = answers
         .iter()
         .filter(|(url, (status, _, _))| {
+            let (host, path) = url.split_once('/').unwrap();
             *status == 404
                 && hosts
                     .lines()
-                    .any(|host| url.starts_with(&format!("{host}/")))
+                    .any(|served| url.starts_with(&format!("{served}/")))
+                && filter.admits(host, &format!("/{path}"))
         })
         .map(|(url, _)| {
             let (host, path) = url.split_once('/').unwrap();
             format!("https://{host}{}", request_target(path))
         })
         .collect();
-    assert!(!expected.is_empty(), "the requests include misses");
     assert_eq!(
         added.lines().collect::<Vec<_>>(),
         expected,

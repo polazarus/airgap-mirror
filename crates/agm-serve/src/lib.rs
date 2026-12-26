@@ -500,6 +500,34 @@ impl TreeView {
         &self.root
     }
 
+    /// The store the snapshot is read from.
+    #[must_use]
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// The largest public name list read.
+    pub const MAX_NAMES: u64 = 64 << 20;
+
+    /// The snapshot's public name list, `.agm-names` on its kind's index
+    /// host (protocol §3.3), never served: `None` for a kind without one,
+    /// a snapshot without it, or one larger than [`Self::MAX_NAMES`].
+    ///
+    /// # Errors
+    /// Returns an error when the store lacks a node or a node is invalid.
+    pub fn public_names(&self) -> Result<Option<Vec<u8>>, Error> {
+        let Some(host) = self.root.kind.index_host() else {
+            return Ok(None);
+        };
+        let Some(found) = self.leaf_at(host, &[".agm-names".to_string()])? else {
+            return Ok(None);
+        };
+        if found.size > Self::MAX_NAMES {
+            return Ok(None);
+        }
+        Ok(self.store.get(&found.hash)?)
+    }
+
     /// The response for the content of the directory `node`.
     fn directory_entry(&self, node: Hash, name: &str, path: &str) -> Result<Response, Error> {
         match self.find(node, name)? {
@@ -997,6 +1025,12 @@ impl SiteView {
             .collect();
         self.git = (!repos.is_empty()).then(|| git::GitBackend::new(top, repos));
         self
+    }
+
+    /// The views of this site, in lookup order.
+    #[must_use]
+    pub fn views(&self) -> &[TreeView] {
+        &self.views
     }
 
     /// The setup page files of this site.

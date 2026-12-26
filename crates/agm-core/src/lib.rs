@@ -14,6 +14,7 @@ pub mod carry;
 pub mod cjson;
 pub mod crockford;
 pub mod fsio;
+pub mod glob;
 pub mod have;
 pub mod history;
 pub mod lines;

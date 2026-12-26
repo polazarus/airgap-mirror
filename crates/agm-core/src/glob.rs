@@ -1,4 +1,5 @@
-//! The glob the `lockfiles` configuration takes (A2, A5).
+//! The glob the `lockfiles` configuration takes (A2, A5), and the site's
+//! `redact` patterns (protocol §11.2, I6).
 //!
 //! `lockfiles = ["inputs/**/Cargo.lock"]` names the operator's lockfiles
 //! below the online directory. The syntax is deliberately small: `*` is any

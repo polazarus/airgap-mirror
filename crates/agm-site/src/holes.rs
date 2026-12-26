@@ -239,7 +239,7 @@ fn apt_lines(
 /// The archive of a served `Packages` index at `path`, `<host>/<base>`:
 /// the part before `/dists/`, for a path `…/dists/<suite>/…/binary-<arch>/
 /// Packages`, compressed or not, and not a `by-hash` name.
-fn packages_archive(path: &str) -> Option<&str> {
+pub(crate) fn packages_archive(path: &str) -> Option<&str> {
     let (archive, rest) = path.split_once("/dists/")?;
     let (dir, name) = rest.rsplit_once('/')?;
     let base = ["xz", "gz", "bz2"]

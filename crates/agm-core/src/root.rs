@@ -25,7 +25,7 @@ pub const MAX_UPSTREAM_POINT: usize = 200;
 pub const MAX_REPOSITORY: usize = 64;
 
 /// The source type of a repository.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     /// Debian or Ubuntu archive.
     Apt,

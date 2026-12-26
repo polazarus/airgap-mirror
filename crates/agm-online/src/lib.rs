@@ -18,7 +18,7 @@ mod git;
 mod git_bundle;
 pub mod git_lfs;
 mod github_release;
-mod glob;
+use agm_core::glob;
 mod http;
 mod kind;
 mod pypi;

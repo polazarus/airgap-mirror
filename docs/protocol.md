@@ -1019,6 +1019,8 @@ candidate-<id>/
 | github-release | `github.com/<o>/<r>/releases/download/<t>/<a>` | repo, tag, asset |
 | git | `github.com/<o>/<r>(.git)/…`, LFS batch misses, raw file URLs | repo (and LFS oid, or ref) |
 
+Any other request, such as a miss on an `http` repository's host, is not recorded.
+
 - **Within an existing repository:** the request is added to that repository's selection, within budget, with top priority.
   - Repositories are shared, so the next snapshot carries it to **every** site subscribing to that repository, not only the one that asked.
   - That is deliberate: a per-site addition would bring back site-specific state online.
@@ -1039,7 +1041,7 @@ candidate-<id>/
 - **Package names** (scan and wishlist alike): a name is included only if it appears in an upstream index the site holds (crates.io index files, PyPI pages, apt `Packages`) or in the repository's **public name list** (`.agm-names`, §3.3). So a public package that isn't mirrored yet can be requested, but an internal package name never leaves the air gap.
 - **Git URLs** from `Cargo.lock` are kept only for hosts that are mirrored, and pass a configurable allow-list.
 - **File paths, hostnames of clients and user names** are never recorded.
-- **Config:** `redact` lists deny patterns for URLs and names, applied last.
+- **Config:** `redact` lists deny patterns for URLs and names, applied last: the lines of `<store>/redact.txt`, globs matched against `host/path` and against the package name (`*` and `?` within a segment, `**` across).
 
 ## 12. Serving defaults (informative)
 

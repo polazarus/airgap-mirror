@@ -215,6 +215,7 @@ dependencies = [
  "agm-serve",
  "agm-sign",
  "agm-src-apt",
+ "agm-src-pypi",
  "agm-src-rustup",
  "agm-testutil",
  "jiff",

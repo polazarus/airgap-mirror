@@ -53,7 +53,7 @@ pub use closure::{Closed, Closure, ExtrasPolicy, NeededMetadata, NeededSdist, Ou
 pub use derived::{filter_page, filter_release_json, page_html, page_json, root_html, root_json};
 pub use html::parse_simple_html;
 pub use lock::{
-    Inputs, LockedFile, Wanted, WantedFiles, file_version, fits, is_sdist, is_wheel,
+    Inputs, LockedFile, Wanted, WantedFiles, file_projects, file_version, fits, is_sdist, is_wheel,
     parse_hashed_requirements, parse_pylock, parse_uv_lock,
 };
 pub use marker::{Environment, Marker};

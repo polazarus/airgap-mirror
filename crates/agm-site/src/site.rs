@@ -196,8 +196,8 @@ fn grace_views(
 /// The two request logs as files, one line per request (protocol §7.1.1,
 /// §10).
 pub struct FileLog {
-    /// The hosts the site mirrors: only their misses go to the wishlist.
-    hosts: BTreeSet<String>,
+    /// What a miss must pass to go to the wishlist (protocol §10, §11.2).
+    filter: crate::wish::WishFilter,
     /// `logs/wishlist.log`, when the wishlist is recorded: `agm serve`
     /// records it only with `--wishlist` (protocol §10).
     wishlist: Option<Mutex<fs::File>>,
@@ -207,11 +207,16 @@ pub struct FileLog {
 
 impl FileLog {
     /// Open, for appending, the logs below `store_dir`: the blocked log
-    /// always, the wishlist only if `wishlist` is set.
+    /// always, the wishlist only if `wishlist` is set, recording the misses
+    /// `filter` admits.
     ///
     /// # Errors
     /// Returns the message for stderr when a file cannot be opened.
-    pub fn open(store_dir: &Path, hosts: Vec<String>, wishlist: bool) -> Result<Self, String> {
+    pub fn open(
+        store_dir: &Path,
+        filter: crate::wish::WishFilter,
+        wishlist: bool,
+    ) -> Result<Self, String> {
         let dir = store_dir.join(LOGS_DIR);
         fs::create_dir_all(&dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
         let open = |name: &str| {
@@ -224,7 +229,7 @@ impl FileLog {
                 .map_err(|error| format!("opening {}: {error}", path.display()))
         };
         Ok(Self {
-            hosts: hosts.into_iter().collect(),
+            filter,
             wishlist: if wishlist {
                 Some(open("wishlist.log")?)
             } else {
@@ -248,11 +253,11 @@ impl FileLog {
 
 impl RequestLog for FileLog {
     fn wish(&self, host: &str, path: &str) {
-        // Only a miss on a mirrored host is recorded (protocol §10); the
-        // path is printable, because the lookup decoded it.
+        // Only a miss the filter admits is recorded (protocol §10, §11.2);
+        // the path is printable, because the lookup decoded it.
         if let Some(wishlist) = &self.wishlist
-            && self.hosts.contains(host)
             && !path.chars().any(char::is_control)
+            && self.filter.admits(host, path)
         {
             Self::append(wishlist, &format!("https://{host}{path}"));
         }
@@ -291,7 +296,11 @@ fn wishlist_from_log_text(
         .map_err(|error| error.to_string())?
         .into_iter()
         .collect();
-    let log = FileLog::open(store_dir, hosts.iter().cloned().collect(), true)?;
+    let log = FileLog::open(
+        store_dir,
+        crate::wish::WishFilter::load(store_dir, &site)?,
+        true,
+    )?;
     let reader = fs::File::open(file)
         .map(std::io::BufReader::new)
         .map_err(|error| format!("{}: {error}", file.display()))?;
@@ -369,8 +378,12 @@ fn serve_text(
     wishlist: bool,
 ) -> Result<(), String> {
     let (site, resolver, names) = open_site(store_dir)?;
-    let hosts = site.hosts().map_err(|error| error.to_string())?;
-    let log: Arc<FileLog> = Arc::new(FileLog::open(store_dir, hosts, wishlist)?);
+    let filter = if wishlist {
+        crate::wish::WishFilter::load(store_dir, &site)?
+    } else {
+        crate::wish::WishFilter::default()
+    };
+    let log: Arc<FileLog> = Arc::new(FileLog::open(store_dir, filter, wishlist)?);
     // Plain HTTP answers the apt repositories alone (decision 33) and the
     // setup page on every served name and at `/` on any other name
     // (decision 34), so the port opens for every site unless --no-http.
@@ -436,11 +449,17 @@ mod tests {
     #[test]
     fn the_wishlist_is_recorded_only_when_asked() {
         let dir = agm_testutil::TestDir::new("site-wishlist");
-        let hosts = vec!["static.crates.io".to_string()];
+        let filter = || {
+            crate::wish::WishFilter::of(
+                &[("static.crates.io", agm_core::root::Kind::Cargo)],
+                &[(agm_core::root::Kind::Cargo, "serde")],
+                &[],
+            )
+        };
         let logs = dir.path().join(LOGS_DIR);
         let hash = Hash::of(b"removed");
 
-        let log = FileLog::open(dir.path(), hosts.clone(), false).unwrap();
+        let log = FileLog::open(dir.path(), filter(), false).unwrap();
         log.wish("static.crates.io", "/crates/serde/1.0.0/download");
         log.blocked(
             "static.crates.io",
@@ -463,8 +482,9 @@ mod tests {
             )
         );
 
-        let log = FileLog::open(dir.path(), hosts, true).unwrap();
+        let log = FileLog::open(dir.path(), filter(), true).unwrap();
         log.wish("static.crates.io", "/crates/serde/1.0.0/download");
+        log.wish("static.crates.io", "/crates/internal/1.0.0/download");
         log.wish("example.com", "/other");
         drop(log);
         assert_eq!(

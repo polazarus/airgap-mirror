@@ -283,7 +283,8 @@ pub(super) fn serve_and_fetch(site_b: &Path) {
     assert_eq!(skipped, Vec::<String>::new());
     let (view, resolver, names) = agm_site::site::open_site(site_b).unwrap();
     assert_eq!(names, vec!["misc".to_string()]);
-    let log = agm_site::site::FileLog::open(site_b, view.hosts().unwrap(), true).unwrap();
+    let filter = agm_site::wish::WishFilter::load(site_b, &view).unwrap();
+    let log = agm_site::site::FileLog::open(site_b, filter, true).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -367,9 +368,11 @@ pub(super) fn serve_and_fetch(site_b: &Path) {
         .unwrap_err();
     assert_eq!(error, agm_src_http::FetchError::Status { status: 404 });
     server.abort();
+    // An `http` repository names no package: its misses are no wishes
+    // (protocol §10, I6).
     let wishes =
         fs::read_to_string(site_b.join(agm_site::site::LOGS_DIR).join("wishlist.log")).unwrap();
-    assert_eq!(wishes, format!("https://{HOST}/missing.txt\n"));
+    assert_eq!(wishes, "");
 }
 
 #[test]
