@@ -366,14 +366,20 @@ enum OfflineSubcommands {
     },
     /// Show the offline store state.
     Status {
-        /// Repository to show.
+        /// Repositories to show; all without.
         #[arg(value_name = "REPOSITORY")]
-        repository: Option<String>,
+        repositories: Vec<String>,
         /// Print only the repair lines asking to retry the holes, or to
         /// find alternatives for what needs them (protocol §4.2.2): one
-        /// per transition that left holes, to copy onto paper.
-        #[arg(long, value_name = "REQUEST", value_parser = ["retry", "alternatives"], conflicts_with = "scan")]
+        /// per transition that left holes, to copy onto paper. With
+        /// --report, the list the holes go in.
+        #[arg(long, value_name = "REQUEST", value_parser = ["retry", "alternatives"])]
         repairs: Option<String>,
+        /// Write the report about the REPOSITORYs to FILE (protocol
+        /// §4.3): their snapshots, imports, staged volumes, held roots,
+        /// holes (with --repairs), wishlist and the --scan.
+        #[arg(long, value_name = "FILE", requires = "repositories")]
+        report: Option<PathBuf>,
         /// Print what the projects below each DIR pin (Cargo.lock,
         /// uv.lock, requirements*.txt, rust-toolchain.toml,
         /// .python-version), keeping only public names (protocol §11.2).
@@ -867,13 +873,7 @@ fn run_offline(commands: &OfflineSubcommands) -> ExitCode {
                 expect_digest.as_deref(),
             ),
         },
-        OfflineSubcommands::Status { scan, store, .. } if !scan.is_empty() => run_scan(scan, store),
-        OfflineSubcommands::Status {
-            repository,
-            repairs,
-            store,
-            ..
-        } => run_status(repository.as_deref(), repairs.as_deref(), store),
+        status @ OfflineSubcommands::Status { .. } => run_status_command(status),
         OfflineSubcommands::Holes {
             repository,
             store,
@@ -1316,12 +1316,7 @@ fn run_scan(dirs: &[PathBuf], store_dir: &Path) -> ExitCode {
 /// `agm status --repairs`: the repair lines, and a warning when they do
 /// not fit on paper.
 fn run_repairs(repository: Option<&str>, request: &str, store_dir: &Path) -> ExitCode {
-    let request = if request == "retry" {
-        agm_core::lines::Request::Retry
-    } else {
-        agm_core::lines::Request::Alternatives
-    };
-    match state::repairs(store_dir, repository, request) {
+    match state::repairs(store_dir, repository, repair_request(request)) {
         Ok((lines, too_many)) => {
             for line in &lines {
                 writeln!(io::stdout(), "{line}").ok();
@@ -1335,10 +1330,83 @@ fn run_repairs(repository: Option<&str>, request: &str, store_dir: &Path) -> Exi
     }
 }
 
-fn run_status(repository: Option<&str>, repairs: Option<&str>, store_dir: &Path) -> ExitCode {
-    if let Some(request) = repairs {
-        return run_repairs(repository, request, store_dir);
+/// `agm status`, in its forms: `--report`, `--scan`, `--repairs`, plain.
+fn run_status_command(command: &OfflineSubcommands) -> ExitCode {
+    let OfflineSubcommands::Status {
+        repositories,
+        repairs,
+        report,
+        scan,
+        store,
+    } = command
+    else {
+        unreachable!("only a status command is passed");
+    };
+    match (report, repairs) {
+        (Some(file), _) => run_report(repositories, repairs.as_deref(), scan, file, store),
+        (None, Some(_)) if !scan.is_empty() => {
+            fail(&"--repairs and --scan go together only with --report")
+        }
+        (None, _) if !scan.is_empty() => run_scan(scan, store),
+        (None, _) => run_status(repositories, repairs.as_deref(), store),
     }
+}
+
+/// The repair request `--repairs` names.
+fn repair_request(request: &str) -> agm_core::lines::Request {
+    if request == "retry" {
+        agm_core::lines::Request::Retry
+    } else {
+        agm_core::lines::Request::Alternatives
+    }
+}
+
+/// `agm status --report`: write the report, and say on stderr what it left
+/// out.
+fn run_report(
+    repositories: &[String],
+    repairs: Option<&str>,
+    scan: &[PathBuf],
+    file: &Path,
+    store_dir: &Path,
+) -> ExitCode {
+    let request = agm_site::report::Request {
+        repositories: repositories.to_vec(),
+        repairs: repairs.map(repair_request),
+        scan: scan.to_vec(),
+        created: jiff::Timestamp::now(),
+    };
+    match agm_site::report::write(store_dir, file, &request) {
+        Ok(built) => {
+            for note in &built.notes {
+                write_stderr(&format!("note: {note}"));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(&error),
+    }
+}
+
+fn run_status(repositories: &[String], repairs: Option<&str>, store_dir: &Path) -> ExitCode {
+    let selected: Vec<Option<&str>> = if repositories.is_empty() {
+        vec![None]
+    } else {
+        repositories.iter().map(|id| Some(id.as_str())).collect()
+    };
+    for repository in selected {
+        let status = match repairs {
+            Some(request) => run_repairs(repository, request, store_dir),
+            None => print_status(repository, store_dir),
+        };
+        if status != ExitCode::SUCCESS {
+            return status;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// The status of `repository`, or of every one.
+fn print_status(repository: Option<&str>, store_dir: &Path) -> ExitCode {
     let lines = match state::status(store_dir, repository, jiff::Timestamp::now()) {
         Ok(lines) => lines,
         Err(error) => return fail(&error),
@@ -2245,7 +2313,32 @@ mod tests {
             "`agm status --scan DIR DIR` should parse"
         );
         assert!(
-            Cli::try_parse_from(["agm", "status", "--scan", "x", "--repairs", "retry"]).is_err()
+            matches!(
+                Cli::try_parse_from([
+                    "agm", "status", "--report", "r.json", "crates", "pypi", "--repairs", "retry",
+                    "--scan", "/src",
+                ]),
+                Ok(Cli {
+                    offline: OfflineCommands {
+                        command: Some(OfflineSubcommands::Status {
+                            repositories,
+                            repairs: Some(request),
+                            report: Some(file),
+                            scan,
+                            ..
+                        }),
+                    },
+                    ..
+                }) if repositories == ["crates", "pypi"]
+                    && request == "retry"
+                    && file == std::path::Path::new("r.json")
+                    && scan.len() == 1
+            ),
+            "`agm status --report FILE REPOSITORY... --repairs retry --scan DIR` should parse"
+        );
+        assert!(
+            Cli::try_parse_from(["agm", "status", "--report", "r.json"]).is_err(),
+            "a report names its repositories"
         );
     }
 
@@ -2257,14 +2350,14 @@ mod tests {
                 Ok(Cli {
                     offline: OfflineCommands {
                         command: Some(OfflineSubcommands::Status {
-                            repository: None,
+                            repositories,
                             repairs: None,
                             store,
                             ..
                         }),
                     },
                     ..
-                }) if store == std::path::Path::new("/srv/agm")
+                }) if repositories.is_empty() && store == std::path::Path::new("/srv/agm")
             ),
             "`agm status --store /srv/agm` should parse"
         );
@@ -2274,14 +2367,14 @@ mod tests {
                 Ok(Cli {
                     offline: OfflineCommands {
                         command: Some(OfflineSubcommands::Status {
-                            repository: Some(repository),
+                            repositories,
                             repairs: None,
                             store,
                             ..
                         }),
                     },
                     ..
-                }) if repository == "pypi" && store == std::path::Path::new("/srv/agm")
+                }) if repositories == ["pypi"] && store == std::path::Path::new("/srv/agm")
             ),
             "`agm status pypi --store /srv/agm` should parse"
         );

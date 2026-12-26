@@ -341,16 +341,44 @@ fn run_text(
             1,
         )
     })?;
+    let outcome = import_parsed(volume_dir, store_dir, verify, &volume, &verification, copy).map(
+        |mut report| {
+            report.notes.splice(0..0, trust_note);
+            report
+        },
+    );
+    // The outcome is kept for the next report (protocol §4.3 `imports`);
+    // failing to keep it is said, and undoes nothing.
+    let entry = crate::imports::Entry::of(&volume, &outcome);
+    match (outcome, crate::imports::append(store_dir, &entry)) {
+        (Ok(mut report), Err(note)) => {
+            report.notes.push(note);
+            Ok(report)
+        }
+        (Err(error), Err(note)) => Err(format!("{error}\n{note}")),
+        (outcome, Ok(())) => outcome,
+    }
+}
+
+/// [`run_text`] past the parsed manifest: stage, verify and apply.
+fn import_parsed(
+    volume_dir: &Path,
+    store_dir: &Path,
+    verify: bool,
+    volume: &Volume,
+    verification: &agm_sign::Accepted,
+    copy: Incoming,
+) -> Result<Report, String> {
     let store = ImportStore::open(store_dir).map_err(|error| error.to_string())?;
 
     let mut collected = Collected::default();
-    let expected = payload_files(&volume);
-    scan_volume(volume_dir, &volume, &store, &expected, &mut collected)?;
+    let expected = payload_files(volume);
+    scan_volume(volume_dir, volume, &store, &expected, &mut collected)?;
 
     // A structural blob is authenticated by being reachable from a root in
     // `keep`, not by being listed, so only the reachable ones are used
     // (protocol §5.2, §6.1); the others this run staged are taken back.
-    let reachable = reachable(&volume, &collected.structural, &store)?;
+    let reachable = reachable(volume, &collected.structural, &store)?;
     let Collected {
         payload,
         structural,
@@ -383,7 +411,6 @@ fn run_text(
                 .collect::<Vec<_>>()
                 .join(", "),
         ),
-        notes: trust_note.into_iter().collect(),
         ..Report::default()
     };
     if verify {
@@ -396,9 +423,9 @@ fn run_text(
         .commit_staged_all(&structural_hashes)
         .map_err(|error| format!("committing the structural blobs: {error}"))?;
     store
-        .stage_volume_copy(&volume, &copy.take())
+        .stage_volume_copy(volume, &copy.take())
         .map_err(|error| format!("staging the manifest: {error}"))?;
-    apply_staged(&store, &volume, &mut report)?;
+    apply_staged(&store, volume, &mut report)?;
     record_newest_signature(store_dir, verification.created)?;
     Ok(report)
 }

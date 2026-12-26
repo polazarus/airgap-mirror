@@ -29,6 +29,8 @@ pub enum Error {
     Log(String),
     /// A landing directory.
     Landing(String),
+    /// What leaves the site in feedback mode: a scan or a report.
+    Report(String),
     /// A backup or a copy that failed, one line per problem.
     Problems(Vec<String>),
 }
@@ -48,7 +50,8 @@ impl fmt::Display for Error {
             | Self::Bootstrap(message)
             | Self::Setup(message)
             | Self::Log(message)
-            | Self::Landing(message) => f.write_str(message),
+            | Self::Landing(message)
+            | Self::Report(message) => f.write_str(message),
             Self::Problems(lines) => f.write_str(&lines.join("\n")),
         }
     }

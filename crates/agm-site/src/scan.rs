@@ -83,13 +83,13 @@ struct Found {
 ///
 /// # Errors
 /// Returns [`Error::Setup`](crate::Error::Setup) when the site cannot be
-/// opened, and as [`scan`].
+/// opened, and [`Error::Report`](crate::Error::Report) as [`scan`].
 pub fn run(store_dir: &Path, dirs: &[PathBuf]) -> Result<Scanned, crate::Error> {
     let filter = {
         let (site, _, _) = crate::site::open_site(store_dir)?;
-        WishFilter::load(store_dir, &site).map_err(crate::Error::Setup)?
+        WishFilter::load(store_dir, &site).map_err(crate::Error::Report)?
     };
-    scan(store_dir, &filter, dirs).map_err(crate::Error::Setup)
+    scan(store_dir, &filter, dirs).map_err(crate::Error::Report)
 }
 
 /// The lines `agm status --scan` prints: `cargo <name> <version>`,

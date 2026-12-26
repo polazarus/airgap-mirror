@@ -257,12 +257,85 @@ fn a_site_names_its_holes_in_repair_lines() {
         (agm_core::lines::Request::Alternatives, line.indices)
     );
 
+    report_of_holes(&dir, &site, &missing);
+
     // The intact carry volume, late, fills the holes on its own.
     import(&week1[0], &site);
     assert_eq!(super::missing(&site), 0);
     let (lines, _) =
         agm_site::state::repairs(&site, Some("misc"), agm_core::lines::Request::Retry).unwrap();
     assert_eq!(lines, Vec::<String>::new());
+}
+
+/// The report about `misc` (I8): its snapshot, the two volumes imported
+/// and their results, its holes under `retry`, in protocol §4.3's order;
+/// writing it takes the imports off the site's log, so the next report has
+/// none.
+fn report_of_holes(dir: &Path, site: &Path, missing: &BTreeSet<Hash>) {
+    let logged = agm_site::imports::read(site).unwrap();
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    let request = agm_site::report::Request {
+        repositories: vec!["misc".to_string()],
+        repairs: Some(agm_core::lines::Request::Retry),
+        scan: Vec::new(),
+        created: "2026-12-09T08:00:00.25Z".parse().unwrap(),
+    };
+    let file = dir.join("report.json");
+    agm_site::report::write(site, &file, &request).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    let report = agm_core::report::Report::from_cjson(&text).unwrap();
+    let state = ImportStore::open(site)
+        .unwrap()
+        .state("misc")
+        .unwrap()
+        .unwrap();
+    let imports: Vec<String> = logged
+        .iter()
+        .map(|entry| {
+            let errors: Vec<String> = entry
+                .errors
+                .iter()
+                .map(|code| format!("\"{code}\""))
+                .collect();
+            format!(
+                r#"{{"bundle":"{}","volume":{},"result":"{}","errors":[{}]}}"#,
+                entry.bundle,
+                entry.volume,
+                entry.result.as_str(),
+                errors.join(",")
+            )
+        })
+        .collect();
+    let retry: Vec<String> = missing.iter().map(|hash| format!("\"{hash}\"")).collect();
+    assert_eq!(
+        text,
+        format!(
+            r#"{{"agm":"report/1","created":"2026-12-09T08:00:00Z","agm_version":"{}","#,
+            env!("CARGO_PKG_VERSION")
+        ) + r#""formats":{"volume":[1],"archive":["zip","tar"],"tree":[1],"snapshot":[1]},"#
+            + &format!(
+                r#""repositories":{{"misc":{{"seq":1,"root":"{}"}}}},"imports":[{}],"#,
+                state.root.unwrap(),
+                imports.join(",")
+            )
+            + &format!(
+                r#""pending":[],"held":[],"repair":{{"alternatives":[],"retry":[{}]}},"#,
+                retry.join(",")
+            )
+            + r#""wishlist":[],"scan":{"cargo":[],"cargo-git":[],"pypi":[],"rust-toolchain":[],"python":[]}}"#
+    );
+    assert_eq!(report.repositories["misc"].seq, 1);
+    assert!(
+        report
+            .imports
+            .iter()
+            .all(|import| import.result == agm_core::report::ImportResult::Applied),
+        "{:?}",
+        report.imports
+    );
+    assert_eq!(agm_site::imports::read(site).unwrap(), Vec::new());
+    let again = agm_site::report::build(site, &request).unwrap();
+    assert_eq!(again.report.imports, Vec::new());
 }
 
 /// Retries (I5): a site at the latest snapshot whose copy lost its

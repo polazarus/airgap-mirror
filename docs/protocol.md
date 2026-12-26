@@ -362,6 +362,14 @@ The fields come in the example's order (§1), and so do those of each entry: an 
 | `wishlist` | at most 10,000 entries. `url` is `https://` on a **mirrored host** only, at most 2048 printable ASCII characters, with no query string or fragment. `hits` is an integer. |
 | `scan` | entries collected by `agm status --scan` that passed the filters in §11.2. Names and versions must match each ecosystem's syntax: Cargo names are 1–64 characters of `[A-Za-z0-9_-]`, PyPI names 1–128 characters of `[A-Za-z0-9._-]`, and versions 1–64 printable ASCII characters without spaces; `cargo-git` entries are an `https` URL and a 40- or 64-character commit id. At most 50,000 entries in total. |
 
+**Writing one** (`agm status --report FILE REPOSITORY... [--repairs retry|alternatives] [--scan DIR...]`): the offline side fills each field for the repositories named only:
+- `repositories`: each one's `seq` and root (one without a snapshot is refused);
+- `imports`: from the site's log of imported volumes, `<store>/logs/imports.log`, one line per volume whose manifest was read, `<bundle> <volume> <result> <codes> <repositories>` (codes and repositories comma-separated, `-` for none); a volume is `rejected` when it failed, `pending` when it applied nothing and waits for its base, otherwise `applied`. Writing the report removes the lines it holds, those naming one of its repositories, so the next report holds only later imports;
+- `pending`: the staged volumes with a transition of one of them, `waiting-for-base`; `held`: those whose live root is not their latest, `repository-held`;
+- `repair`: their holes, in the list `--repairs` names; without it, none, and a note says how many were left out;
+- `wishlist`: the lines of `<store>/logs/wishlist.log` on a host they serve that §11.2's filters still admit, counted, most hits first, then by URL;
+- `scan`: that of `--scan` (§11.2), or empty.
+
 ### 4.4 Have list (tier 2, recovery, per repository)
 
 `agm status --have <repository>` writes `have.sha256` for **one repository**: the blobs in the main store reachable from that repository's kept roots, minus `M`.

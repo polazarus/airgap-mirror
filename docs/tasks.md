@@ -18,7 +18,6 @@ G1 studied it (`docs/refs/git.md`), decisions 56–58 set the scope; G2 syncs it
 
 I1 studied it (DESIGN §11.3, phase 6): the formats are built, nothing writes or reads them. A site's inputs enter `agm sync` when they change a repository and a catch-up export when they change what one site receives.
 
-- [ ] **I8. `agm status --report FILE`.** Writes `report/1` (protocol §4.3) for the repositories named with `--repository`: their `seq` and root, the imports since the previous report (the site keeps their results until a report is written), pending and held volumes, the holes chosen with `--retry` and `--alternatives`, the filtered wishlist with hits, and the scan of I7. *Done when* the written report parses with `Report::from_cjson` and a golden test fixes it.
 - [ ] **I9. `agm status --review FILE`.** Shows state lines, repair lines (with each file's path) or a report in readable form, every field, for approval before it leaves (protocol §11.1). *Done when* a test shows each part of a report, and repair hashes with their paths.
 - [ ] **I10. A report online.** The catch-up input takes a report: strict parsing and its bounds; each `repositories` entry as a state line by full root; each `repair` hash reachable from that repository's root; `retry` carried again; the export uses only the report's `formats` (protocol §4.5). Its wishlist and scan go to I11. *Done when* a report from I8 gives the same catch-up as the equivalent lines, and one with an unreachable repair hash or an unknown format is refused.
 - [ ] **I11. Wishes and scans in the cargo and PyPI selections.** The answer's sync (decision 66) maps each wish URL and scan entry to a request (protocol §10's table) and adds it to the repository's selection for that run, first within budget; a name not in the repository's upstream is dropped; one for something not mirrored is printed for the operator. Nothing of the input is kept. *Done when* a wished crate and a scanned PyPI pin appear in the next snapshot, a wish for an unmirrored git repository is printed and nothing is added, and the online directory holds no trace of the input.
@@ -30,6 +29,7 @@ I1 studied it (DESIGN §11.3, phase 6): the formats are built, nothing writes or
 
 ### Review follow-up
 
+- [ ] **R96. A flaky loopback server in `apt_fetch`.** `tests/e2e/apt_fetch.rs`'s loopback server unwraps its writes, so a client that closes first (the fetch script after a redirect or a tripwire) panics the server thread, and the join in `Drop` fails the test: seen once on 2026-12-26 in a full run with two jobs, passing alone. Ignore a write error to a closed client. *Done when* the server tolerates a closed connection and the test passes in ten full runs.
 
 
 ### Before the first deployment (DESIGN §11.3)
@@ -53,6 +53,7 @@ Each line is one commit; `git log` has the details.
 - **I5** repair lines online: the catch-up file takes repair lines beside the state lines; each needs its repository's state line, a transition of the history by `seq` and `tid` and indices inside its files; a retry carries the files in the catch-up, or in a carry at the latest snapshot for a site already there; `A` lines refused until I13; `[feedback] max_repair` (500) caps a run; warnings past 100 files and on files scanners rarely remove; e2e test `retried_files_fill_the_holes_they_name`.
 - **I6** the wishlist's filters (`agm_site::wish`): a miss is recorded only on a host a repository serves, on a path its kind recognises (protocol §10's table; an `http` host records nothing), naming a public package for cargo, PyPI and apt (`.agm-names`, the held `Packages`), and matching no pattern of `<store>/redact.txt`; the same for `agm serve --wishlist` and `agm wishlist --from-log`; the glob moved to `agm-core`, `agm_src_pypi::file_projects` added.
 - **I7** `agm status --scan DIR...` (`agm_site::scan`): `Cargo.lock`, `uv.lock`, `requirements*.txt`, `rust-toolchain.toml` and `.python-version` below each directory, bounded, links not followed, build and VCS directories skipped; crates and projects kept only when public (I6's filter), git sources only on a served host and matching `<store>/scan-allow.txt` (none by default), redact applied; no path printed; `uv.lock`'s `requires-python` not collected (a range).
+- **I8** `agm status --report FILE REPOSITORY... [--repairs retry|alternatives] [--scan DIR...]` (`agm_site::report`): `report/1` for the repositories named, their imports from the new `<store>/logs/imports.log` (`agm_site::imports`, one line per volume an import read the manifest of, taken off when reported), staged volumes, held roots, holes in the list asked, the wishlist log counted and filtered, the scan; `agm status` takes several repositories.
 
 ### Store at scale (R40)
 
