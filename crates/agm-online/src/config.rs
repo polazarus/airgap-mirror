@@ -379,6 +379,21 @@ impl Repository {
         }
     }
 
+    /// The source kind, as the configuration's `kind` spells it.
+    #[must_use]
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Http(_) => "http",
+            Self::Cargo(_) => "cargo",
+            Self::Apt(_) => "apt",
+            Self::GithubRelease(_) => "github-release",
+            Self::Rustup(_) => "rustup",
+            Self::Pypi(_) => "pypi",
+            Self::Uv(_) => "uv",
+            Self::Git(_) => "git",
+        }
+    }
+
     /// The `http` repository, when this is one.
     #[must_use]
     pub fn http(&self) -> Option<&HttpRepository> {

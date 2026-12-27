@@ -106,6 +106,8 @@ pub struct ViewReport {
     pub missing_built_using: Vec<String>,
     /// Whether its selection was written: none of its suites failed.
     pub saved: bool,
+    /// Notes for the operator, such as a wish dropped (I12).
+    pub notes: Vec<String>,
 }
 
 impl Report {
@@ -557,6 +559,9 @@ impl UpstreamSync for Adapter<'_> {
             report
                 .notes
                 .push(format!("{}: {}", view.id, view.summary()));
+            report
+                .notes
+                .extend(view.notes.iter().map(|note| format!("{}: {note}", view.id)));
         }
         report.failed.extend(apt.failed);
     }
@@ -1053,6 +1058,33 @@ fn subset(
     Ok(())
 }
 
+/// The pins of this run over one dist set: the configured ones, then the
+/// packages a site wished for (I12, protocol §10) that the dist set lists;
+/// one it does not is a note, not a failure.
+fn run_pins(
+    online: &Online,
+    repository: &AptRepository,
+    label: &str,
+    universe: &[Vec<agm_src_apt::PackageEntry>],
+    view: &mut ViewReport,
+) -> Vec<String> {
+    let mut pins = repository.pins.clone();
+    for name in online.asked.apt.get(&repository.id).into_iter().flatten() {
+        if universe
+            .iter()
+            .flatten()
+            .any(|entry| entry.package == *name)
+        {
+            pins.push(name.clone());
+        } else {
+            view.notes.push(format!(
+                "the wish for {name} is dropped: {label} lists no package of that name"
+            ));
+        }
+    }
+    pins
+}
+
 /// The closure of the pins over one dist set: the suites at `members`.
 fn dist_set_subset(
     online: &Online,
@@ -1076,14 +1108,21 @@ fn dist_set_subset(
         }
         universe.push(entries);
     }
-    let mut closure = agm_src_apt::closure(&universe, &repository.pins)
-        .map_err(|error| Error::selection(label, error))?;
+    let pins = run_pins(online, repository, label, &universe, view);
+    let mut closure =
+        agm_src_apt::closure(&universe, &pins).map_err(|error| Error::selection(label, error))?;
     let sources = members
         .first()
         .is_some_and(|&first| repository.dist_sets[suites[first].set].indexes.sources);
     if repository.build_deps && sources {
         closure = build_closure(
-            online, repository, label, suites, members, &universe, &closure,
+            online,
+            (repository, &pins),
+            label,
+            suites,
+            members,
+            &universe,
+            &closure,
         )?;
     }
     for pin in &closure.missing_pins {
@@ -1122,7 +1161,7 @@ fn dist_set_subset(
 /// build dependencies needs is not carried.
 fn build_closure(
     online: &Online,
-    repository: &AptRepository,
+    (repository, pins): (&AptRepository, &[String]),
     label: &str,
     suites: &[Suite],
     members: &[usize],
@@ -1150,7 +1189,7 @@ fn build_closure(
             ));
         }
     }
-    let mut pins = repository.pins.clone();
+    let mut pins = pins.to_vec();
     pins.push(BUILD_ESSENTIAL.to_string());
     let mut closure = agm_src_apt::closure_from(universe, &pins, &groups)
         .map_err(|error| Error::selection(label, error))?;
@@ -2133,6 +2172,43 @@ mod tests {
             fs::read_to_string(online.selection_path("deb")).unwrap(),
             selection
         );
+    }
+
+    /// I12: a package a site wished for is a pin of this run, with its
+    /// closure; one the dist set does not list is a note, not a failure.
+    #[test]
+    fn a_wished_package_is_a_pin_of_the_run() {
+        let (dir, online) = open("subset-wish", "");
+        let config = fs::read_to_string(dir.join(crate::config::CONFIG_FILE)).unwrap();
+        let config = config.replace(
+            "mode = \"full\"",
+            "mode = \"subset\"\npins = [\"base-files\"]",
+        );
+        fs::write(dir.join(crate::config::CONFIG_FILE), &config).unwrap();
+        drop(online);
+        let mut online = Online::open(&dir).unwrap();
+        online.asked.apt.insert(
+            "deb".to_string(),
+            ["curl".to_string(), "wget".to_string()].into(),
+        );
+        let packages = packages_gz();
+        let mut archive = suite(&dir, &[("main/binary-amd64/Packages.gz", &packages, true)]);
+        serve_pool(&mut archive, &PACKAGES);
+        let repository = online.config.repositories["deb"].apt().unwrap().clone();
+        let report = sync_one(&online, &repository, &mut archive);
+        assert_eq!(report.failed, Vec::<String>::new());
+        assert_eq!(
+            report.views[0].notes,
+            ["the wish for wget is dropped: deb lists no package of that name"]
+        );
+        let selection = fs::read_to_string(online.selection_path("deb")).unwrap();
+        for name in ["curl", "libc6", "base-files"] {
+            assert!(
+                selection.contains(&format!("pool/main/{name}_1.0-1_amd64.deb")),
+                "{name}"
+            );
+        }
+        assert!(!selection.contains("unrelated"), "{selection}");
     }
 
     /// B22: with `sources`, a subset carries the source package of each
