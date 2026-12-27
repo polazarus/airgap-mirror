@@ -24,10 +24,6 @@ I1 studied it (DESIGN §11.3, phase 6): the formats are built, nothing writes or
 - [ ] **I15. `agm answer`.** `agm answer FILE... --to DIR` (decision 66): the sync of the repositories the input's wishes, scan entries and alternatives touch, their plan and the catch-ups, at one reference time; what it could not serve and what needs the operator's approval printed; `docs/operator.md` gains the round for modes 1 and 2. *Done when* one command answers a report end to end in a test, the online directory keeps nothing of the input, and `docs/operator.md` describes the round.
 - [ ] **I16. Close phase 6.** Read DESIGN, the protocol, `docs/modes.md` and `docs/operator.md` against the code; a real-client round in mode 1 (state lines on paper, a catch-up to a real client) and mode 2 (a report with a wish, a scan and a retry); record the status in §11.3 and `docs/modes.md`'s "What is built". *Done when* §11.3 says phase 6 is done, with what was checked and what is not built.
 
-### Review follow-up
-
-- [ ] **R96. A flaky loopback server in `apt_fetch`.** `tests/e2e/apt_fetch.rs`'s loopback server unwraps its writes, so a client that closes first (the fetch script after a redirect or a tripwire) panics the server thread, and the join in `Drop` fails the test: seen once on 2026-12-26 in a full run with two jobs, passing alone. Ignore a write error to a closed client. *Done when* the server tolerates a closed connection and the test passes in ten full runs.
-
 
 ### Before the first deployment (DESIGN §11.3)
 
@@ -54,6 +50,7 @@ Each line is one commit; `git log` has the details.
 - **I9** `agm status --review FILE` (`agm_site::review`): a report section by section, or paper lines, state lines checked against the site and each repair line's files by index; every repair hash with its paths in the repository's kept snapshots.
 - **I10** a report online: `agm export --catch-up` takes a report (strict, read up to 64 MiB), each repository a state line by full root, each retried hash found among the files of that state's kept roots (its producing transition's `keep` and its root) or refused, alternatives refused until I13, formats checked against what an export writes; the same catch-up as the paper lines.
 - **I11** wishes and scans in the cargo and PyPI selections (`agm_online::wishes`): a report's wish URLs and scan entries mapped by protocol §10's table to the named repositories of their kind, in `Online::asked` for one run, never written; each a pin of that run before the popularity roots; a crate upstream lacks, or a version PyPI does not list, dropped with a note; what no named repository serves (git, other kinds until I12) listed for the operator.
+- **R96** `apt_fetch`'s loopback server: `Drop`'s wake-up connection, closed at once, was answered, and the write's `unwrap` panicked the server thread when the close came first; it is no longer answered, and a write to a closed client is ignored.
 
 ### Store at scale (R40)
 

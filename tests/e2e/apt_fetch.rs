@@ -29,9 +29,14 @@ impl Loopback {
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     match listener.accept() {
+                        // `Drop`'s wake-up connection is not a request.
+                        Ok(_) if stop.load(Ordering::Relaxed) => break,
                         Ok((mut stream, _)) => {
                             hits.fetch_add(1, Ordering::Relaxed);
-                            answer(&mut stream);
+                            // A client that closed first (curl after a
+                            // redirect or a failure) is not the server's
+                            // failure (R96).
+                            let _ = answer(&mut stream);
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(std::time::Duration::from_millis(2));
@@ -62,10 +67,8 @@ impl Drop for Loopback {
 
 /// Answer one request and close the connection, as curl's direct loopback
 /// requests expect. Paths are deliberately tiny and fixed by the test.
-fn answer(stream: &mut std::net::TcpStream) {
-    stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
-        .unwrap();
+fn answer(stream: &mut std::net::TcpStream) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
     let mut request = Vec::new();
     let mut buffer = [0_u8; 1024];
     while !request.windows(4).any(|window| window == b"\r\n\r\n") && request.len() < 8192 {
@@ -90,9 +93,8 @@ fn answer(stream: &mut std::net::TcpStream) {
         stream,
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n",
         body.len()
-    )
-    .unwrap();
-    stream.write_all(body).unwrap();
+    )?;
+    stream.write_all(body)
 }
 
 /// A shell harness and its metadata log, in a directory removed on drop.
