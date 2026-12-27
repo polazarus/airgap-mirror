@@ -9,20 +9,25 @@
 //! history by index (protocol §4.2.2): a retry carries those files again,
 //! in that repository's catch-up, or for a site already at the latest
 //! snapshot in a carry at it, which only a site at that snapshot takes
-//! (protocol §5.3). The lines are used for this one export and kept
-//! nowhere (protocol §4.0): only the file the operator typed them into
-//! holds them.
+//! (protocol §5.3). A report (protocol §4.3, I10) says the same with full
+//! roots and blob hashes: each repository it names is a state line, and
+//! each hash it asks to retry is carried again once a kept root of that
+//! repository's state reaches it. The input is used for this one export
+//! and kept nowhere (protocol §4.0): only the file it came in holds it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use agm_core::lines::{RepairLine, Request, StateLine};
+use agm_core::report::{ArchiveName, Formats, Report};
+use agm_core::store::Hash;
 use agm_core::volume::{Base, File};
 
 use crate::Error;
 use crate::dir::{Online, ReleaseSnapshot};
 
-/// The largest file of lines read, in bytes.
-pub const MAX_INPUT: u64 = 1 << 20;
+/// The largest input read, in bytes: a report at its bounds (protocol
+/// §4.3: 10,000 wishes of 2 KiB, 50,000 scan entries, 10,000 hashes).
+pub const MAX_INPUT: u64 = 64 << 20;
 
 /// The most state lines in one file: one per repository, so far more than
 /// any configuration has.
@@ -47,6 +52,19 @@ pub struct Input {
     pub states: Vec<StateLine>,
     /// Its repair lines.
     pub repairs: Vec<RepairLine>,
+    /// Its report, when it sent one instead.
+    pub report: Option<Reported>,
+}
+
+/// What a report asks of a catch-up (protocol §4.5).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reported {
+    /// Each repository's snapshot, by full root.
+    pub repositories: BTreeMap<String, Base>,
+    /// The blobs to carry again.
+    pub retry: Vec<Hash>,
+    /// The blobs to find alternatives for.
+    pub alternatives: Vec<Hash>,
 }
 
 /// Parse a file of typed lines: a state line or a repair line (which ends
@@ -59,6 +77,9 @@ pub struct Input {
 /// [`MAX_LINES`] lines, two state lines of one repository, repair lines
 /// past what paper carries, or no state line.
 pub fn parse(text: &str) -> Result<Input, Error> {
+    if text.trim_start().starts_with('{') {
+        return parse_report(text);
+    }
     let mut input = Input::default();
     let mut problems = Vec::new();
     let mut seen = BTreeSet::new();
@@ -103,6 +124,54 @@ pub fn parse(text: &str) -> Result<Input, Error> {
     Ok(input)
 }
 
+/// Parse a report strictly (protocol §4.3), refusing one whose formats
+/// do not include what this side writes: format 1 volumes, trees and
+/// snapshots in ZIP archives.
+///
+/// # Errors
+/// Returns what does not parse or which format is missing.
+fn parse_report(text: &str) -> Result<Input, Error> {
+    let report =
+        Report::from_cjson(text).map_err(|error| Error::Export(format!("the report: {error}")))?;
+    formats_written(&report.formats).map_err(Error::Export)?;
+    if report.repositories.is_empty() {
+        return Err(Error::Export("the report names no repository".to_string()));
+    }
+    Ok(Input {
+        report: Some(Reported {
+            repositories: report.repositories,
+            retry: report.repair.retry,
+            alternatives: report.repair.alternatives,
+        }),
+        ..Input::default()
+    })
+}
+
+/// Whether a site that reads `formats` reads what an export writes.
+fn formats_written(formats: &Formats) -> Result<(), String> {
+    let mut missing = Vec::new();
+    for (name, versions) in [
+        ("volume", &formats.volume),
+        ("tree", &formats.tree),
+        ("snapshot", &formats.snapshot),
+    ] {
+        if !versions.contains(&1) {
+            missing.push(format!("{name} format 1"));
+        }
+    }
+    if !formats.archive.contains(&ArchiveName::Zip) {
+        missing.push("zip archives".to_string());
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the site does not read {}, which an export writes: update its agm first",
+            missing.join(", ")
+        ))
+    }
+}
+
 /// One catch-up to export: the repository, the snapshot the site is at,
 /// the latest one, and the files to carry again. A site already at the
 /// latest snapshot gets a carry at it, with only the retried files.
@@ -143,7 +212,21 @@ pub(crate) fn resolve(
             Err(problem) => problems.push(problem),
         }
     }
-    let asked: u64 = input.repairs.iter().map(RepairLine::index_count).sum();
+    let reported = input.report.as_ref();
+    for (id, base) in reported.iter().flat_map(|report| &report.repositories) {
+        match base_by_root(online, id, *base, current)? {
+            Ok(base) => {
+                bases.insert(id.clone(), base);
+            }
+            Err(problem) => problems.push(problem),
+        }
+    }
+    let asked: u64 = input
+        .repairs
+        .iter()
+        .map(RepairLine::index_count)
+        .sum::<u64>()
+        + reported.map_or(0, |report| report.retry.len() as u64);
     if asked > online.config.max_repair {
         problems.push(format!(
             "the repair lines ask for {asked} files, more than feedback.max_repair ({})",
@@ -157,6 +240,25 @@ pub(crate) fn resolve(
                 .entry(line.repository.clone())
                 .or_default()
                 .extend(files.into_iter().map(|file| (file.path.clone(), file))),
+            Err(problem) => problems.push(problem),
+        }
+    }
+    if let Some(report) = reported {
+        if !report.alternatives.is_empty() {
+            problems.push(format!(
+                "the report asks for alternatives for {} blobs: not built yet (I13)",
+                report.alternatives.len()
+            ));
+        }
+        match reported_retries(online, &report.retry, &bases)? {
+            Ok(found) => {
+                for (id, files) in found {
+                    retries
+                        .entry(id)
+                        .or_default()
+                        .extend(files.into_iter().map(|file| (file.path.clone(), file)));
+                }
+            }
             Err(problem) => problems.push(problem),
         }
     }
@@ -247,6 +349,86 @@ fn base_of(
     )))
 }
 
+/// The snapshot a report names by full root and the latest one, or why
+/// it is refused.
+fn base_by_root(
+    online: &Online,
+    id: &str,
+    base: Base,
+    current: &BTreeMap<String, ReleaseSnapshot>,
+) -> Result<Result<(Base, ReleaseSnapshot), String>, Error> {
+    let refuse = |what: &str| Ok(Err(format!("{id} {}: {what}", base.seq)));
+    if !online.config.repositories.contains_key(id) {
+        return refuse("no such repository in the configuration");
+    }
+    let (Some(history), Some(latest)) = (online.store.snapshots(id)?, current.get(id)) else {
+        return refuse("the repository has no snapshot yet");
+    };
+    match history.snapshots.iter().find(|entry| entry.seq == base.seq) {
+        Some(snapshot) if snapshot.root == base.root => Ok(Ok((base, *latest))),
+        Some(_) => refuse("the root is not this snapshot's: not this repository's history"),
+        None if history
+            .snapshots
+            .first()
+            .is_some_and(|oldest| base.seq < oldest.seq) =>
+        {
+            refuse(
+                "older than the history: send a have list for this repository \
+             (protocol §4.4), or bring the site a seed",
+            )
+        }
+        None => refuse("no such snapshot in the history"),
+    }
+}
+
+/// The files a report asks to retry, by repository: each hash is found
+/// among the files of the kept roots of a reported repository's state,
+/// those its producing transition kept, or its root alone (protocol §4.5).
+/// A hash no kept root reaches is refused.
+fn reported_retries(
+    online: &Online,
+    retry: &[Hash],
+    bases: &BTreeMap<String, (Base, ReleaseSnapshot)>,
+) -> Result<Result<BTreeMap<String, Vec<File>>, String>, Error> {
+    let mut wanted: BTreeSet<Hash> = retry.iter().copied().collect();
+    let mut found: BTreeMap<String, Vec<File>> = BTreeMap::new();
+    if wanted.is_empty() {
+        return Ok(Ok(found));
+    }
+    let source = online.store.reader()?;
+    for (id, (base, _)) in bases {
+        let mut keep: Vec<Hash> = online
+            .store
+            .transition_heads(id)?
+            .into_iter()
+            .filter(|record| record.result == *base)
+            .flat_map(|record| record.keep)
+            .collect();
+        keep.push(base.root);
+        let files = agm_export::carried_files(&source, &keep, &[None], &BTreeSet::new())
+            .map_err(|error| Error::Export(format!("{id}: reading its snapshots: {error}")))?;
+        for file in files {
+            if wanted.remove(&file.sha256) {
+                found.entry(id.clone()).or_default().push(file);
+            }
+        }
+        if wanted.is_empty() {
+            break;
+        }
+    }
+    if wanted.is_empty() {
+        Ok(Ok(found))
+    } else {
+        let named: Vec<String> = wanted.iter().take(5).map(Hash::to_hex).collect();
+        Ok(Err(format!(
+            "{} repair hashes are reached by no kept root of the reported repositories, \
+             such as {}: refused",
+            wanted.len(),
+            named.join(", ")
+        )))
+    }
+}
+
 /// The files a repair line asks to retry, or why it is refused. `state`
 /// is its repository's resolved state line, if the input has one.
 fn retried(
@@ -315,6 +497,20 @@ mod tests {
         );
         assert!(parse("# nothing\n").is_err());
         assert!(parse(&"a 1-00\n".repeat(MAX_LINES + 1)).is_err());
+    }
+
+    /// A report's formats must include what an export writes.
+    #[test]
+    fn a_report_must_read_what_an_export_writes() {
+        let formats = |volume: u16, archive: ArchiveName| Formats {
+            volume: vec![volume],
+            archive: vec![archive],
+            tree: vec![1],
+            snapshot: vec![1],
+        };
+        assert!(formats_written(&formats(1, ArchiveName::Zip)).is_ok());
+        let error = formats_written(&formats(2, ArchiveName::Tar)).unwrap_err();
+        assert!(error.contains("volume format 1, zip archives"), "{error}");
     }
 
     /// A repair line is told from a state line by its ` /` check, and a

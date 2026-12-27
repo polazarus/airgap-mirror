@@ -401,7 +401,9 @@ Recovery is needed when the online side doesn't recognise the repository state: 
 **report.json (tier 1):**
 - It MUST pass strict parsing and limits.
 - Each entry of `repositories` is handled like a state line, with the full root id.
-- Each `repair` hash MUST be reachable from the kept roots of the repository state it belongs to.
+- Each `repair` hash MUST be reachable from the kept roots of the repository state it belongs to: the `keep` of the transition the history records as producing that snapshot, and its root. A retried hash travels as the file of that repository at its smallest path, as a repair line's would.
+- Its `formats` MUST include what the export writes (format 1 volumes, trees and snapshots, ZIP archives); otherwise it is refused, and the site's `agm` is updated first.
+- It is read up to 64 MiB, the size of a report at its limits.
 - Its wishlist and scan go into this one planning run.
 
 **Recovery (tier 2).** The online side MUST reject the have list if any of these holds:

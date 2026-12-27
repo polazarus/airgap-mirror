@@ -1929,9 +1929,13 @@ fn read_feedback(file: &Path, online: &Path) -> Result<agm_online::catch_up::Inp
     let bytes = agm_core::fsio::read_bounded(file, agm_online::catch_up::MAX_INPUT)
         .map_err(|error| format!("reading {}: {error}", file.display()))?;
     let text =
-        String::from_utf8(bytes).map_err(|_| format!("{}: lines are text", file.display()))?;
+        String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8 text", file.display()))?;
     let input = agm_online::catch_up::parse(&text).map_err(|error| error.to_string())?;
-    if !input.repairs.is_empty() {
+    let retries = input
+        .report
+        .as_ref()
+        .is_some_and(|report| !report.retry.is_empty());
+    if !input.repairs.is_empty() || retries {
         let online = agm_online::dir::Online::open(online).map_err(|error| error.to_string())?;
         for warning in
             agm_online::catch_up::warnings(&online, &input).map_err(|error| error.to_string())?

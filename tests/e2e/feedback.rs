@@ -493,10 +493,54 @@ fn retried_files_fill_the_holes_they_name() {
             .into_iter()
             .collect()
     );
+    report_gives_the_same(&online, &dir, &site_b, &built[0].manifest.transitions);
     agm_site::testing::sign(&built[0].path);
     import(&built[0].path, &site_b);
     assert_eq!((seq(&site_b), super::missing(&site_b)), (2, 0));
     assert_eq!(get(&site_b, "big.bin").unwrap(), big(0));
+}
+
+/// The site's report (I10) gives the catch-up its lines gave, `expected`;
+/// one asking to retry a blob no kept root reaches, or from a site that
+/// reads no format 1 volume, is refused.
+fn report_gives_the_same(
+    online: &Online,
+    dir: &Path,
+    site: &Path,
+    expected: &[agm_core::volume::Transition],
+) {
+    let request = agm_site::report::Request {
+        repositories: vec!["misc".to_string()],
+        repairs: Some(agm_core::lines::Request::Retry),
+        scan: Vec::new(),
+        created: "2026-12-15T00:00:00Z".parse().unwrap(),
+    };
+    let report = agm_site::report::build(site, &request).unwrap().report;
+    let catch_up = |report: &agm_core::report::Report| {
+        agm_online::catch_up::parse(&report.to_cjson().unwrap()).and_then(|input| {
+            export(
+                online,
+                &ExportKind::CatchUp(input),
+                &dir.join("media-report"),
+                "2026-12-15T00:00:00Z",
+                0,
+            )
+        })
+    };
+    let built = catch_up(&report).unwrap();
+    assert_eq!(built[0].manifest.transitions, expected);
+
+    let mut stray = report.clone();
+    stray
+        .repair
+        .retry
+        .push(Hash::of(b"not from this repository"));
+    let error = catch_up(&stray).unwrap_err().to_string();
+    assert!(error.contains("reached by no kept root"), "{error}");
+    let mut newer = report;
+    newer.formats.volume = vec![2];
+    let error = catch_up(&newer).unwrap_err().to_string();
+    assert!(error.contains("does not read volume format 1"), "{error}");
 }
 
 /// A copy of `volume` without its payload, so every file is a hole.
@@ -558,6 +602,7 @@ fn refusals(online: &Online, dir: &Path, lines: &str) {
         &ExportKind::CatchUp(agm_online::catch_up::Input {
             states: Vec::new(),
             repairs: vec![line],
+            report: None,
         }),
         &dir.join("media-bad"),
         "2026-12-22T00:00:00Z",
