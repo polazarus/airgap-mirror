@@ -1032,6 +1032,10 @@ candidate-<id>/
 Any other request, such as a miss on an `http` repository's host, is not recorded.
 
 - **Within an existing repository:** the request is added to that repository's selection, within budget, with top priority.
+  - The repositories are those the input names (a report's `repositories`), of the kind that serves the URL; a scan entry goes to each of them of its ecosystem's kind (`cargo` to cargo repositories, `pypi` to PyPI ones).
+  - The sync takes each request as a pin of that run only, before the popularity roots, so it is first within the budget: `crate n = v` is the pin `n@=v`, `crate n` the pin `n`, and so for projects.
+  - A name upstream does not have, or a version it does not list, is dropped, with a note in the sync's report; the request is not an error.
+  - Nothing of the input is written: the requests live in memory for the run, and only the snapshot it plans keeps what they selected.
   - Repositories are shared, so the next snapshot carries it to **every** site subscribing to that repository, not only the one that asked.
   - That is deliberate: a per-site addition would bring back site-specific state online.
 - **Something new,** such as a git repo not yet mirrored, is **listed for operator approval** and never auto-added. It goes into an existing repository or a new one, which sites then subscribe to.

@@ -662,7 +662,10 @@ async fn sync_view(
     if repository.full {
         return full_view(online, repository, fetch, run, report).await;
     }
-    let requested = mandatory(online, repository)?;
+    let mut requested = mandatory(online, repository)?;
+    // What a site wished for, first: pins of this run only (I11).
+    let wished = wished(online, repository, fetch, run, report).await?;
+    requested.pins.splice(0..0, wished);
     let previous = live_ages(online, repository)?;
     let list = match &repository.popularity {
         Some(_) => Some(popularity_list(online, repository)?),
@@ -1927,6 +1930,74 @@ fn checksum(
                 "not in an index file the sync read",
             )
         })
+}
+
+/// The crates this run's wishes and scan ask of `repository` (I11,
+/// protocol §10), as pins: each checked against its index file first, so
+/// a crate upstream does not have, or none of whose versions matches, is
+/// dropped with a note instead of failing the view.
+///
+/// # Errors
+/// Returns a local error: the fetch index or the store cannot be read.
+async fn wished(
+    online: &Online,
+    repository: &CargoRepository,
+    fetch: &Fetch<'_>,
+    run: &mut Run,
+    report: &mut Report,
+) -> Result<Vec<Dep<Cargo>>, Error> {
+    let Some(asked) = online.asked.cargo.get(&repository.id) else {
+        return Ok(Vec::new());
+    };
+    let mut pins = Vec::new();
+    for (name, version) in asked {
+        let req = version
+            .as_ref()
+            .map_or_else(|| "*".to_string(), |version| format!("={version}"));
+        let dropped = |why: &str| {
+            format!(
+                "{}: the wish for {name} {req} is dropped: {why}",
+                repository.id
+            )
+        };
+        let Ok(layout) = index_path(name) else {
+            report.notes.push(dropped("not a crate name"));
+            continue;
+        };
+        if !run.entries.contains_key(name) {
+            let url = format!("https://{CARGO_INDEX_HOST}/{layout}");
+            let read = match fetch_metadata(fetch, run, &url, report).await {
+                Ok(()) => stored(online, &run.index, &url).and_then(|text| {
+                    parse_index_file(&text).map_err(|error| Error::upstream(&url, error))
+                }),
+                Err(error) => Err(error),
+            };
+            match read {
+                Ok(parsed) => {
+                    run.entries.insert(name.clone(), parsed);
+                }
+                Err(error) if error.is_local() => return Err(error),
+                Err(error) => {
+                    report
+                        .notes
+                        .push(dropped(&format!("not on crates.io ({error})")));
+                    run.failed.insert(url, error);
+                    continue;
+                }
+            }
+        }
+        let Some(req_parsed) = Cargo::parse_req(&req) else {
+            report.notes.push(dropped("not a version"));
+            continue;
+        };
+        let hold = repository.hold.iter().find(|hold| hold.name == *name);
+        if resolve(&run.entries[name], &req_parsed, hold, &repository.drop).is_none() {
+            report.notes.push(dropped("no version matches"));
+            continue;
+        }
+        pins.push(Dep::new(name.clone(), req_parsed));
+    }
+    Ok(pins)
 }
 
 /// The pins and lockfile entries of a repository (A2, A3). A lockfile that

@@ -615,3 +615,114 @@ fn refusals(online: &Online, dir: &Path, lines: &str) {
         "{error}"
     );
 }
+
+/// Wishes and scans in the cargo and `PyPI` selections (I11): a wished
+/// crate and a scanned `PyPI` pin are in the next snapshots, with their
+/// closures; a crate upstream lacks and a version `PyPI` does not list are
+/// dropped with a note; a wish for an unmirrored git repository is listed
+/// for the operator and adds nothing; and no file of the online directory
+/// holds a trace of the input.
+#[test]
+fn wishes_and_scans_enter_the_cargo_and_pypi_selections() {
+    let dir = agm_testutil::TestDir::new("e2e-wishes");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.crates-io]\nkind = \"cargo\"\n\n\
+         [repository.pypi]\nkind = \"pypi\"\n\
+         targets = [{ python = [\"3.13\"], platform = [\"manylinux_2_41_x86_64\"] }]\n\
+         pins = [\"six\"]\n",
+    )
+    .unwrap();
+    let mut files = super::cargo::cargo_upstream_files();
+    files.extend(super::pypi::pypi_upstream());
+    let upstream = Upstream::start_paths(&dir, 1, &files);
+    let mut online = Online::open(&online_dir).unwrap();
+    let wish = |url: &str| agm_core::report::Wish {
+        url: url.to_string(),
+        hits: 2,
+    };
+    let scan = agm_core::report::Scan {
+        pypi: vec![
+            ["MarkupSafe".to_string(), "3.0.3".to_string()],
+            ["markupsafe".to_string(), "9.9.9".to_string()],
+        ],
+        ..agm_core::report::Scan::default()
+    };
+    online.asked = agm_online::wishes::asked(
+        &online.config,
+        &BTreeSet::from(["crates-io".to_string(), "pypi".to_string()]),
+        &[
+            wish("https://static.crates.io/crates/syn/3.0.10/download"),
+            wish("https://index.crates.io/no/-s/no-such-crate"),
+            wish("https://github.com/someone/private-tool.git/info/refs"),
+        ],
+        &scan,
+    );
+    assert_eq!(
+        online.asked.unserved.len(),
+        1,
+        "{:?}",
+        online.asked.unserved
+    );
+    assert!(
+        online.asked.unserved[0].starts_with("https://github.com/someone/private-tool.git"),
+        "{:?}",
+        online.asked.unserved
+    );
+    let report = sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    for dropped in [
+        "the wish for no-such-crate * is dropped",
+        "the wish for markupsafe 9.9.9 is dropped",
+    ] {
+        assert!(
+            report.notes.iter().any(|note| note.contains(dropped)),
+            "{dropped}: {:?}",
+            report.notes
+        );
+    }
+    drop(upstream);
+    plan(&online, "2026-12-27T00:00:00Z").unwrap();
+    let paths = |id: &str| {
+        let root = online
+            .store
+            .snapshots(id)
+            .unwrap()
+            .unwrap()
+            .latest()
+            .unwrap()
+            .root;
+        super::serving::snapshot_paths(&online.store, root)
+    };
+    let crates = paths("crates-io");
+    for path in [
+        "static.crates.io/crates/syn/3.0.10/download",
+        "static.crates.io/crates/unicode-ident/1.0.27/download",
+    ] {
+        assert!(crates.iter().any(|at| at == path), "{path} in {crates:?}");
+    }
+    let projects = paths("pypi");
+    assert!(
+        projects
+            .iter()
+            .any(|path| path.contains("/markupsafe-3.0.3-cp313-")),
+        "{projects:?}"
+    );
+
+    // Nothing of the input is kept: the wish for a crate upstream lacks,
+    // the version PyPI does not list and the git repository leave no trace.
+    drop(online);
+    for path in files_below(&online_dir) {
+        let bytes = fs::read(&path).unwrap();
+        for trace in [&b"no-such-crate"[..], b"private-tool", b"9.9.9"] {
+            assert!(
+                !bytes.windows(trace.len()).any(|window| window == trace),
+                "{} holds {:?}",
+                path.display(),
+                String::from_utf8_lossy(trace)
+            );
+        }
+    }
+}

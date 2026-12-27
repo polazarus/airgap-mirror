@@ -26,6 +26,9 @@ pub struct Online {
     /// their own: none, but for the tests, which point git at a local
     /// upstream.
     pub git_settings: Vec<(String, String)>,
+    /// What a site's wishes and scan ask of this run's sync (I11): set by
+    /// `agm answer` for its one run, never written.
+    pub asked: crate::wishes::Asked,
 }
 
 impl Online {
@@ -52,6 +55,7 @@ impl Online {
             config,
             store,
             git_settings: Vec::new(),
+            asked: crate::wishes::Asked::default(),
         })
     }
 

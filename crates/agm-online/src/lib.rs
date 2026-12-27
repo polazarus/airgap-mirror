@@ -30,6 +30,7 @@ pub mod sync;
 pub mod upstream;
 mod uv;
 pub mod verify;
+pub mod wishes;
 
 pub use agm_fetch::Engine;
 pub use config::Config;

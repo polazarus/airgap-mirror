@@ -748,7 +748,9 @@ impl<'a> Run<'a> {
             pages: Pages::default(),
         };
         let root = self.root(&mut state).await?;
-        let mut pins = self.repository.pins.clone();
+        // What a site wished for, first: pins of this run only (I11).
+        let mut pins = self.wished(&mut state).await?;
+        pins.extend(self.repository.pins.iter().cloned());
         pins.append(&mut inputs.pins);
         let conflicts = self.drop_from(&mut inputs.wanted, &mut pins);
         let locked: BTreeSet<String> = inputs
@@ -835,6 +837,63 @@ impl<'a> Run<'a> {
             data: data.into_values().collect(),
             plans,
         })
+    }
+
+    /// The projects this run's wishes and scan ask of the repository (I11,
+    /// protocol §10), as pins: a project the index does not list, or a
+    /// version its page does not, is dropped with a note instead of
+    /// failing the view.
+    async fn wished(&mut self, state: &mut State) -> Result<Vec<Requirement>, Error> {
+        let Some(asked) = self.online.asked.pypi.get(&self.repository.id) else {
+            return Ok(Vec::new());
+        };
+        let mut kept = Vec::new();
+        for (project, version) in asked {
+            if state.serial(project).is_some() {
+                kept.push((project.clone(), version.clone()));
+            } else {
+                self.notes.push(format!(
+                    "{}: the wish for {project} is dropped: not a project of PyPI",
+                    self.repository.id
+                ));
+            }
+        }
+        let projects: BTreeSet<String> = kept
+            .iter()
+            .filter(|(_, version)| version.is_some())
+            .map(|(project, _)| project.clone())
+            .collect();
+        self.pages(state, &projects).await?;
+        let mut pins = Vec::new();
+        for (project, version) in kept {
+            let text = match &version {
+                Some(version) => {
+                    let page = &state.pages.pages[&project];
+                    let listed = page.versions.iter().any(|listed| listed == version)
+                        || page.files.iter().any(|file| {
+                            file_version(&file.filename, &project)
+                                .is_some_and(|found| found.to_string() == *version)
+                        });
+                    if !listed {
+                        self.notes.push(format!(
+                            "{}: the wish for {project} {version} is dropped: no such version",
+                            self.repository.id
+                        ));
+                        continue;
+                    }
+                    format!("{project}=={version}")
+                }
+                None => project.clone(),
+            };
+            match text.parse::<Requirement>() {
+                Ok(pin) => pins.push(pin),
+                Err(error) => self.notes.push(format!(
+                    "{}: the wish for {text} is dropped: {error}",
+                    self.repository.id
+                )),
+            }
+        }
+        Ok(pins)
     }
 
     /// The live snapshot's versions, which may stay (H16), with their
