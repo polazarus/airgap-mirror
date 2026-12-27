@@ -380,6 +380,11 @@ enum OfflineSubcommands {
         /// holes (with --repairs), wishlist and the --scan.
         #[arg(long, value_name = "FILE", requires = "repositories")]
         report: Option<PathBuf>,
+        /// Show FILE, a report or paper lines (state and repair lines),
+        /// in readable form, each repaired file with its paths, for
+        /// approval before it leaves (protocol §11.1).
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["repositories", "repairs", "report", "scan"])]
+        review: Option<PathBuf>,
         /// Print what the projects below each DIR pin (Cargo.lock,
         /// uv.lock, requirements*.txt, rust-toolchain.toml,
         /// .python-version), keeping only public names (protocol §11.2).
@@ -1336,12 +1341,19 @@ fn run_status_command(command: &OfflineSubcommands) -> ExitCode {
         repositories,
         repairs,
         report,
+        review,
         scan,
         store,
     } = command
     else {
         unreachable!("only a status command is passed");
     };
+    if let Some(file) = review {
+        return match agm_site::review::review(store, file) {
+            Ok(lines) => finish(lines.iter().all(|line| write_stdout(line))),
+            Err(error) => fail(&error),
+        };
+    }
     match (report, repairs) {
         (Some(file), _) => run_report(repositories, repairs.as_deref(), scan, file, store),
         (None, Some(_)) if !scan.is_empty() => {
@@ -2339,6 +2351,22 @@ mod tests {
         assert!(
             Cli::try_parse_from(["agm", "status", "--report", "r.json"]).is_err(),
             "a report names its repositories"
+        );
+        assert!(
+            matches!(
+                Cli::try_parse_from(["agm", "status", "--review", "lines.txt"]),
+                Ok(Cli {
+                    offline: OfflineCommands {
+                        command: Some(OfflineSubcommands::Status { review: Some(file), .. }),
+                    },
+                    ..
+                }) if file == std::path::Path::new("lines.txt")
+            ),
+            "`agm status --review FILE` should parse"
+        );
+        assert!(
+            Cli::try_parse_from(["agm", "status", "--review", "r.json", "--repairs", "retry"])
+                .is_err()
         );
     }
 

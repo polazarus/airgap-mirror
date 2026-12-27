@@ -26,6 +26,7 @@ pub mod import;
 pub mod imports;
 pub mod media;
 pub mod report;
+pub mod review;
 pub mod scan;
 pub mod site;
 pub mod state;

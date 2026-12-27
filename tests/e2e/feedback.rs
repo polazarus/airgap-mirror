@@ -257,6 +257,7 @@ fn a_site_names_its_holes_in_repair_lines() {
         (agm_core::lines::Request::Alternatives, line.indices)
     );
 
+    review_of_holes(&dir, &site, &lines[0], &missing);
     report_of_holes(&dir, &site, &missing);
 
     // The intact carry volume, late, fills the holes on its own.
@@ -265,6 +266,35 @@ fn a_site_names_its_holes_in_repair_lines() {
     let (lines, _) =
         agm_site::state::repairs(&site, Some("misc"), agm_core::lines::Request::Retry).unwrap();
     assert_eq!(lines, Vec::<String>::new());
+}
+
+/// The review of the paper lines (I9): the state line matches the site,
+/// and the repair line's files are shown by index, each missing hash with
+/// its path below the upstream host.
+fn review_of_holes(dir: &Path, site: &Path, repair: &str, missing: &BTreeSet<Hash>) {
+    let state = feedback_lines(site);
+    let state = state.lines().next().unwrap();
+    let file = dir.join("lines.txt");
+    fs::write(&file, format!("{state}\n\n{repair}\n")).unwrap();
+    let review = agm_site::review::review(site, &file).unwrap();
+    assert_eq!(
+        review[0],
+        format!("state line {state}: misc is at snapshot 1 (this site's latest snapshot)")
+    );
+    assert!(
+        review[1].starts_with("repair line: misc, transition 1 ")
+            && review[1].ends_with(&format!(": send again {} files", missing.len())),
+        "{review:?}"
+    );
+    assert_eq!(review.len(), 2 + missing.len(), "{review:?}");
+    for hash in missing {
+        assert!(
+            review[2..].iter().any(|line| line.starts_with("  file ")
+                && line.contains(&format!("misc:{HOST}/"))
+                && line.ends_with(&format!(" ({hash})"))),
+            "{hash} with its path in {review:?}"
+        );
+    }
 }
 
 /// The report about `misc` (I8): its snapshot, the two volumes imported
@@ -333,9 +363,48 @@ fn report_of_holes(dir: &Path, site: &Path, missing: &BTreeSet<Hash>) {
         "{:?}",
         report.imports
     );
+    report_review(site, &file, &state.root.unwrap(), missing);
     assert_eq!(agm_site::imports::read(site).unwrap(), Vec::new());
     let again = agm_site::report::build(site, &request).unwrap();
     assert_eq!(again.report.imports, Vec::new());
+}
+
+/// The review of the report (I9): every section, each retried hash with
+/// its path.
+fn report_review(site: &Path, file: &Path, root: &Hash, missing: &BTreeSet<Hash>) {
+    let review = agm_site::review::review(site, file).unwrap();
+    let text = review.join("\n");
+    for title in [
+        "formats: volume [1], archive zip, tar, tree [1], snapshot [1]",
+        "repositories (1):",
+        "imports (2):",
+        "pending (0):",
+        "held (0):",
+        "repair, find alternatives for (0):",
+        "wishlist (0):",
+        "scan, cargo (0):",
+        "scan, cargo-git (0):",
+        "scan, pypi (0):",
+        "scan, rust-toolchain (0):",
+        "scan, python (0):",
+    ] {
+        assert!(review.iter().any(|line| line == title), "{title} in {text}");
+    }
+    assert!(review[0].starts_with("report written 2026-12-09T08:00:00Z by agm "));
+    assert!(text.contains(&format!(", root {root}")), "{text}");
+    assert!(
+        text.contains(&format!("repair, send again ({}):", missing.len())),
+        "{text}"
+    );
+    for hash in missing {
+        assert!(
+            review
+                .iter()
+                .any(|line| line.starts_with(&format!("  misc:{HOST}/"))
+                    && line.ends_with(&format!(" ({hash})"))),
+            "{hash} in {text}"
+        );
+    }
 }
 
 /// Retries (I5): a site at the latest snapshot whose copy lost its
