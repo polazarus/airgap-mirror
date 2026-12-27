@@ -842,14 +842,17 @@ async fn resolve_repo(
     let mut matched_files = BTreeSet::new();
     let mut releases = Vec::new();
     for (_, mut release) in by_tag {
+        // Every pattern is tried, not only up to the first that matches:
+        // two patterns that match one asset have both matched something.
         release.assets.retain(|asset| {
-            assets.files.iter().enumerate().any(|(at, pattern)| {
-                let matches = crate::glob::matches(pattern, &asset.name);
-                if matches {
+            let mut kept = false;
+            for (at, pattern) in assets.files.iter().enumerate() {
+                if crate::glob::matches(pattern, &asset.name) {
                     matched_files.insert(at);
+                    kept = true;
                 }
-                matches
-            })
+            }
+            kept
         });
         releases.push(release);
     }
@@ -1325,6 +1328,53 @@ mod tests {
             crate::release::plan(&online, "2026-12-19T00:00:01Z").unwrap(),
             ["assets: unchanged at #1"]
         );
+    }
+
+    /// I12: a wish for an asset of a listed repository widens its `tags`
+    /// and `files` for the run, so the sync selects that asset; the
+    /// configuration file is not touched.
+    #[test]
+    fn a_wished_asset_is_selected_for_the_run() {
+        let (dir, mut online) = make_online(
+            "ghrel-wish",
+            &recorded_config("*aarch64-apple-darwin.tar.gz.sha256", "11.0.0"),
+        );
+        let config_before = fs::read(dir.join("agm.toml")).unwrap();
+        let named = BTreeSet::from(["assets".to_string()]);
+        let wish = agm_core::report::Wish {
+            url: ASSET.to_string(),
+            hits: 1,
+        };
+        let asked = crate::wishes::asked(
+            &online.config,
+            &named,
+            &[wish],
+            &agm_core::report::Scan::default(),
+        );
+        let lines = online.take_asked(asked).unwrap();
+        // The configured tag alone has no such asset; the wished tag does.
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let api11 = "https://api.github.com/repos/BurntSushi/ripgrep/releases/tags/11.0.0";
+        let mock = Mock::new(vec![
+            Answer::new(200, FIXTURE11.as_bytes().to_vec()),
+            Answer::new(200, FIXTURE16.as_bytes().to_vec()),
+            Answer::new(200, ASSET_BYTES.to_vec()),
+        ]);
+        let report = sync_with_github_token(
+            &online,
+            now(),
+            &agm_fetch::Engine::new(&mock).unwrap(),
+            None,
+        )
+        .expect("sync succeeds");
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(mock.urls(), [api11, API16, ASSET]);
+        let selection = fs::read_to_string(online.selection_path("assets")).unwrap();
+        assert!(
+            selection.contains("ripgrep-16.0.0-aarch64-apple-darwin.tar.gz.sha256"),
+            "{selection}"
+        );
+        assert_eq!(fs::read(dir.join("agm.toml")).unwrap(), config_before);
     }
 
     #[test]

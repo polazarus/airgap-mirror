@@ -59,6 +59,22 @@ impl Online {
         })
     }
 
+    /// Take what a site's wishes and scan ask of this run (I11, I12): the
+    /// requests the syncs read, and the settings widened in the
+    /// configuration, in memory only. Returns one line per setting
+    /// widened.
+    ///
+    /// # Errors
+    /// Returns [`Error::Config`] for a widened value that does not parse
+    /// as its setting; nothing is taken then.
+    pub fn take_asked(&mut self, asked: crate::wishes::Asked) -> Result<Vec<String>, Error> {
+        let mut config = self.config.clone();
+        let lines = crate::widen::apply(&asked.widen, &mut config).map_err(Error::Config)?;
+        self.config = config;
+        self.asked = asked;
+        Ok(lines)
+    }
+
     /// The directory for downloads in progress.
     #[must_use]
     pub fn tmp(&self) -> PathBuf {

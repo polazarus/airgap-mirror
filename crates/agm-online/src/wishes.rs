@@ -6,9 +6,12 @@
 //! version to each cargo repository, a project and its version to each
 //! `PyPI` repository. The sync takes them as pins of that run only, before
 //! the popularity roots, so they are first within the budget; a name
-//! upstream does not have is dropped there, with a note. What no named
-//! repository serves is listed for the operator, never added. Nothing of
-//! it is written: [`Asked`] lives in memory for the one run.
+//! upstream does not have is dropped there, with a note. An apt package
+//! of a subset repository is a pin of the run too, and the kinds whose
+//! scope the configuration sets are widened for the run
+//! ([`crate::widen`]). What no named repository serves is listed for the
+//! operator, never added. Nothing of it is written: [`Asked`] lives in
+//! memory for the one run.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,6 +37,9 @@ pub struct Asked {
     pub pypi: BTreeMap<String, BTreeSet<Request>>,
     /// The packages each apt repository in subset mode is asked for (I12).
     pub apt: BTreeMap<String, BTreeSet<String>>,
+    /// The settings of rustup, uv, `github-release` and git repositories
+    /// widened for the run (I12), applied with [`crate::widen::apply`].
+    pub widen: crate::widen::Widening,
     /// What no repository of the input serves, one line each, for the
     /// operator to approve into a repository or leave.
     pub unserved: Vec<String>,
@@ -43,7 +49,10 @@ impl Asked {
     /// Whether nothing is asked of any repository.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.cargo.is_empty() && self.pypi.is_empty() && self.apt.is_empty()
+        self.cargo.is_empty()
+            && self.pypi.is_empty()
+            && self.apt.is_empty()
+            && self.widen.is_empty()
     }
 
     /// The repositories something is asked of.
@@ -53,6 +62,7 @@ impl Asked {
             .keys()
             .chain(self.pypi.keys())
             .chain(self.apt.keys())
+            .chain(self.widen.keys())
             .cloned()
             .collect()
     }
@@ -123,22 +133,25 @@ pub fn asked(
         );
     }
     for [url, commit] in &scan.cargo_git {
-        asked.unserved.push(format!(
-            "git {url} at {commit}: a git source is mirrored only once approved into a git \
-             repository"
-        ));
+        let repo = url.trim_start_matches("https://").trim_end_matches(".git");
+        if let Err(line) = crate::widen::git(config, repositories, &mut asked.widen, repo) {
+            asked
+                .unserved
+                .push(format!("git {url} at {commit}: {line}"));
+        }
     }
     for version in &scan.rust_toolchain {
-        asked.unserved.push(format!(
-            "rust toolchain {version}: {}",
-            configured(config, repositories, "rustup", "add it to `toolchains`")
-        ));
+        if let Err(line) = crate::widen::toolchain(config, repositories, &mut asked.widen, version)
+        {
+            asked
+                .unserved
+                .push(format!("rust toolchain {version}: {line}"));
+        }
     }
     for version in &scan.python {
-        asked.unserved.push(format!(
-            "python {version}: {}",
-            configured(config, repositories, "uv", "add it to `pythons`")
-        ));
+        if let Err(line) = crate::widen::python(config, repositories, &mut asked.widen, version) {
+            asked.unserved.push(format!("python {version}: {line}"));
+        }
     }
     asked
 }
@@ -153,35 +166,10 @@ fn kinds<'a>(
         .filter_map(|id| Some((id.as_str(), config.repositories.get(id)?)))
 }
 
-/// What to do about a request of a kind whose scope the configuration
-/// sets: the setting of each named repository of `kind` to change, or that
-/// none serves it.
-fn configured(
-    config: &Config,
-    repositories: &BTreeSet<String>,
-    kind: &str,
-    change: &str,
-) -> String {
-    let ids: Vec<String> = kinds(config, repositories)
-        .filter(|(_, repository)| repository.kind_name() == kind)
-        .map(|(id, _)| format!("[repository.{id}]"))
-        .collect();
-    if ids.is_empty() {
-        format!("no {kind} repository of the input serves it")
-    } else {
-        format!(
-            "not selected by {}: {change} to mirror it, if approved",
-            ids.join(", ")
-        )
-    }
-}
-
 /// A wish of a kind other than cargo and `PyPI` (I12, protocol §10): an
-/// apt package of a subset repository is added to `asked`, and `None`
-/// returned; anything else is a line for the operator. Only the selecting
-/// kinds take a wish into a run: a rustup toolchain, a uv Python, a
-/// release's tag or asset and a git repository are what the configuration
-/// lists, so a wish for one names the setting to change.
+/// apt package of a subset repository, or a setting widened for the run,
+/// is added to `asked`, and `None` returned; anything else is a line for
+/// the operator.
 fn other_kind(
     config: &Config,
     repositories: &BTreeSet<String>,
@@ -193,76 +181,11 @@ fn other_kind(
     if let Some(package) = deb_package(path) {
         return apt_wish(config, repositories, asked, &url, &package);
     }
-    let segments: Vec<&str> = path.split('/').collect();
-    Some(match (host, segments.as_slice()) {
-        ("static.rust-lang.org", _) => configured(
-            config,
-            repositories,
-            "rustup",
-            "add its toolchain to `toolchains`, its target to `targets` or its component to \
-             `components`",
-        ),
-        ("releases.astral.sh" | "astral.sh", _)
-        | (
-            "github.com",
-            [
-                "astral-sh",
-                "python-build-standalone" | "uv",
-                "releases",
-                ..,
-            ],
-        ) => configured(
-            config,
-            repositories,
-            "uv",
-            "add the version to `versions`, its Python to `pythons` or its triple to \
-                 `triples`",
-        ),
-        ("github.com", [owner, name, "releases", "download", ..]) => {
-            let repo = format!("{owner}/{name}");
-            let listing: Vec<String> = kinds(config, repositories)
-                .filter_map(|(id, repository)| {
-                    let assets = &repository.github_release()?.assets;
-                    assets
-                        .iter()
-                        .find(|(_, assets)| {
-                            format!("{}/{}", assets.repo.owner, assets.repo.name) == repo
-                        })
-                        .map(|(key, _)| format!("[repository.{id}] assets.{key}"))
-                })
-                .collect();
-            if listing.is_empty() {
-                format!(
-                    "a release of {repo}, which no repository of the input mirrors: approve \
-                     it into a github-release repository"
-                )
-            } else {
-                format!(
-                    "not selected by {}: widen its `tags` or `files` to mirror it, if approved",
-                    listing.join(", ")
-                )
-            }
-        }
-        ("github.com" | "gitlab.com" | "codeberg.org", [owner, name, ..]) => {
-            let repo = format!("{host}/{owner}/{}", name.trim_end_matches(".git"));
-            let mirrored = kinds(config, repositories).find_map(|(id, repository)| {
-                repository
-                    .git()
-                    .filter(|git| git.repos.contains(&repo))
-                    .map(|_| id)
-            });
-            match mirrored {
-                Some(id) => format!(
-                    "{repo} is mirrored by [repository.{id}]: the miss is a ref or an LFS \
-                     object it does not carry; check its `lfs` policy"
-                ),
-                None => format!(
-                    "git repository {repo} is not mirrored: approve it into a git repository"
-                ),
-            }
-        }
-        _ => "not a request of any kind this side maps (protocol §10)".to_string(),
-    })
+    match crate::widen::wish(config, repositories, &mut asked.widen, host, path) {
+        Some(Ok(())) => None,
+        Some(Err(line)) => Some(line),
+        None => Some("not a request of any kind this side maps (protocol §10)".to_string()),
+    }
 }
 
 /// A wish for the apt package `package` at `url`: added to each apt
@@ -451,6 +374,7 @@ mod tests {
 #[cfg(test)]
 mod other_kinds {
     use super::*;
+    use crate::git_lfs::LfsPolicy;
 
     const CONFIG: &str = "[repository.deb]\nkind = \"apt\"\nmode = \"subset\"\npins = [\"curl\"]\n\
         archives = [{ url = \"https://deb.example.org/debian\", suites = [\"trixie\"] }]\n\
@@ -478,24 +402,30 @@ mod other_kinds {
     }
 
     /// A test per kind (I12): an apt package of a subset repository is a
-    /// request of the run; the others are lines for the operator naming
-    /// the setting to change, or that nothing mirrors them.
+    /// request of the run; a rustup file, a uv Python build, a release
+    /// asset of a listed repository and a mirrored git repository widen
+    /// their repository's settings, applied to the configuration for the
+    /// run; a full apt repository's miss, a release of an unlisted
+    /// repository and an unmirrored git repository are lines for the
+    /// operator.
     #[test]
     fn each_kind_turns_a_wish_into_a_request_or_a_line() {
         let asked = lines(
             &[
                 "https://deb.example.org/debian/pool/main/w/wget/wget_1.25-1_amd64.deb",
                 "https://vendor.example.org/apt/pool/main/t/tool/tool_2.0_amd64.deb",
-                "https://static.rust-lang.org/dist/2026-12-01/rust-src-1.84.0.tar.xz",
-                "https://github.com/astral-sh/python-build-standalone/releases/download/1/x.tar.gz",
+                "https://static.rust-lang.org/dist/2026-12-01/rust-std-1.84.0-aarch64-unknown-linux-gnu.tar.xz",
+                "https://static.rust-lang.org/dist/2026-12-01/rust-src-nightly.tar.xz",
+                "https://github.com/astral-sh/python-build-standalone/releases/download/20250106/\
+                 cpython-3.13.1+20250106-aarch64-unknown-linux-gnu-install_only.tar.gz",
                 "https://github.com/cli/cli/releases/download/v1.0/cli_1.0_linux_arm64.tar.gz",
                 "https://github.com/other/tool/releases/download/v1/tool.tar.gz",
                 "https://github.com/rust-lang/regex.git/info/lfs/objects/batch",
                 "https://github.com/someone/private.git/info/refs",
             ],
             &Scan {
-                rust_toolchain: vec!["1.84.0".into()],
-                python: vec!["3.13".into()],
+                rust_toolchain: vec!["1.83.0".into()],
+                python: vec!["3.11".into()],
                 ..Scan::default()
             },
         );
@@ -503,21 +433,44 @@ mod other_kinds {
             asked.apt,
             BTreeMap::from([("deb".to_string(), BTreeSet::from(["wget".to_string()]))])
         );
+        let widened = |id: &str| -> Vec<String> {
+            asked.widen[id]
+                .iter()
+                .map(|(setting, value)| format!("{setting}={value}"))
+                .collect()
+        };
+        assert_eq!(
+            widened("rust"),
+            [
+                "components=rust-src",
+                "targets=aarch64-unknown-linux-gnu",
+                "toolchains=1.83.0",
+                "toolchains=1.84.0",
+                "toolchains=nightly-2026-12-01",
+            ]
+        );
+        assert_eq!(
+            widened("uv"),
+            [
+                "pythons=3.11",
+                "pythons=3.13.1",
+                "triples=aarch64-unknown-linux-gnu"
+            ]
+        );
+        assert_eq!(
+            widened("tools"),
+            [
+                "assets.cli/cli.files=cli_1.0_linux_arm64.tar.gz",
+                "assets.cli/cli.tags=v1.0"
+            ]
+        );
+        assert_eq!(widened("src"), ["lfs=github.com/rust-lang/regex"]);
         let expected = [
             "vendor.example.org/apt/pool/main/t/tool/tool_2.0_amd64.deb: [repository.vendor] \
              carries every package",
-            "static.rust-lang.org/dist/2026-12-01/rust-src-1.84.0.tar.xz: not selected by \
-             [repository.rust]: add its toolchain",
-            "python-build-standalone/releases/download/1/x.tar.gz: not selected by \
-             [repository.uv]",
-            "cli_1.0_linux_arm64.tar.gz: not selected by [repository.tools] assets.cli/cli: widen",
             "github.com/other/tool/releases/download/v1/tool.tar.gz: a release of other/tool, \
              which no repository of the input mirrors",
-            "github.com/rust-lang/regex is mirrored by [repository.src]: the miss is a ref or an \
-             LFS object",
             "git repository github.com/someone/private is not mirrored",
-            "rust toolchain 1.84.0: not selected by [repository.rust]",
-            "python 3.13: not selected by [repository.uv]",
         ];
         assert_eq!(
             asked.unserved.len(),
@@ -528,5 +481,35 @@ mod other_kinds {
         for (line, expected) in asked.unserved.iter().zip(expected) {
             assert!(line.contains(expected), "{line}\n  should hold: {expected}");
         }
+
+        // Applied for the run: each setting widened in memory, once.
+        let mut config = Config::parse(CONFIG).unwrap();
+        let applied = crate::widen::apply(&asked.widen, &mut config).unwrap();
+        assert_eq!(applied.len(), 11, "{applied:#?}");
+        let rust = config.repositories["rust"].rustup().unwrap();
+        assert_eq!(rust.toolchains.len(), 4);
+        assert_eq!(rust.targets, ["aarch64-unknown-linux-gnu"]);
+        let uv = config.repositories["uv"].uv().unwrap();
+        assert_eq!(
+            uv.pythons
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["3.11", "3.12", "3.13.1"]
+        );
+        let tools = &config.repositories["tools"]
+            .github_release()
+            .unwrap()
+            .assets["cli/cli"];
+        assert_eq!(tools.files, ["*.tar.gz", "cli_1.0_linux_arm64.tar.gz"]);
+        let src = config.repositories["src"].git().unwrap();
+        assert_eq!(
+            src.lfs.repos.get("github.com/rust-lang/regex"),
+            Some(&LfsPolicy::All)
+        );
+        assert_eq!(
+            crate::widen::apply(&asked.widen, &mut config).unwrap(),
+            Vec::<String>::new()
+        );
     }
 }
