@@ -61,6 +61,42 @@ impl Asked {
             && self.unavailable.is_empty()
     }
 
+    /// What this run takes besides the widened settings, one line each
+    /// (I18): every pin, as `<repository>: pin <name>` with `@=<version>`
+    /// for a crate or `==<version>` for a project when one is named, and
+    /// the files of each repository its alternatives do without. The
+    /// versions those leave out are the sync's notes.
+    #[must_use]
+    pub fn pinned(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for (id, requests) in &self.cargo {
+            for (name, version) in requests {
+                let version = version.as_ref().map_or(String::new(), |v| format!("@={v}"));
+                lines.push(format!("{id}: pin {name}{version}"));
+            }
+        }
+        for (id, requests) in &self.pypi {
+            for (name, version) in requests {
+                let version = version.as_ref().map_or(String::new(), |v| format!("=={v}"));
+                lines.push(format!("{id}: pin {name}{version}"));
+            }
+        }
+        for (id, packages) in &self.apt {
+            lines.extend(
+                packages
+                    .iter()
+                    .map(|package| format!("{id}: pin {package}")),
+            );
+        }
+        for (id, hashes) in &self.unavailable {
+            lines.push(format!(
+                "{id}: without the {} files named for alternatives",
+                hashes.len()
+            ));
+        }
+        lines
+    }
+
     /// The repositories something is asked of.
     #[must_use]
     pub fn repositories(&self) -> BTreeSet<String> {

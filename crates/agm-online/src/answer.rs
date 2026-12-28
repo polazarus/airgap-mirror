@@ -38,6 +38,8 @@ use crate::sync::SyncReport;
 pub struct Answered {
     /// What to look at before the volumes leave (protocol §4.5).
     pub warnings: Vec<String>,
+    /// The pins and alternatives taken for the run, one line each (I18).
+    pub pinned: Vec<String>,
     /// The settings widened for the run, one line each.
     pub widened: Vec<String>,
     /// What no repository serves, or needs approval: one line each.
@@ -88,6 +90,7 @@ pub fn answer(
     asked.unavailable = unavailable;
     answered.touched = asked.repositories();
     answered.unserved = std::mem::take(&mut asked.unserved);
+    answered.pinned = asked.pinned();
     answered.widened = online.take_asked(asked)?;
     if !answered.touched.is_empty() {
         // Only the touched repositories are synced and planned: the others

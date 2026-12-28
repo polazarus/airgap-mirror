@@ -1370,7 +1370,7 @@ Current evidence, rerun on 2026-12-19: **40 `agm-src-rustup` tests passed** with
 - **Mode 1:** the configuration gained `packaging` (#2); the site's state line, typed lowercase on paper, `status --review`ed, went to `agm export --catch-up`; the catch-up applied, and pip installed `packaging` from the site; its miss on `certifi` went to the wishlist.
 - **Mode 2:** `agm status --report report.json pypi --repairs retry --scan proj` (a `requirements.txt` pinning `idna==3.10`) held the retry of six's wheel, the wish for certifi and the scan entry, as `--review` showed. `agm answer report.json` synced and planned #3 with certifi and idna 3.10 for that run, and exported the catch-up with six's wheel again; imported, `missing=0`, and pip installed six, idna 3.10 and certifi. `agm.toml` named neither.
 - **Again:** `scripts/round-feedback.sh` runs the round (`AGM`, `AGM_PIP`, `AGM_CA_FILE`); it passed a second time, unchanged.
-- **Found:** `agm answer` does not say which pins it took for the run (I18); `status --review` did not show a report's recovery, now fixed.
+- **Found:** `agm answer` did not say which pins it took for the run (I18, now done); `status --review` did not show a report's recovery, now fixed.
 
 **Not built or not checked:** the round used PyPI only, on one host: cargo against real crates.io needs its 2.5 GB dump, and cargo, apt and git rounds ran in the e2e tests only (fake upstreams, real cargo); recovery and alternatives were checked by e2e tests, not by the round. No deployment has used feedback mode. A git repository recovers with whole bundles (a have list holds the store's blobs, not git's objects). `agm answer` takes no `--reference-time`.
 

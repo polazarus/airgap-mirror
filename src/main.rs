@@ -2051,7 +2051,7 @@ fn run_answer(
         Ok(answered) => answered,
         Err(error) => return fail(&error),
     };
-    for line in &answered.widened {
+    for line in answered.pinned.iter().chain(&answered.widened) {
         write_stdout(&format!("for this run: {line}"));
     }
     let mut failed = false;

@@ -18,7 +18,6 @@ G1 studied it (`docs/refs/git.md`), decisions 56–58 set the scope; G2 syncs it
 
 I1 studied it; I16 closed the phase (DESIGN §11.3).
 
-- [ ] **I18. `agm answer` names what it took.** The I16 round found that `agm answer` prints the settings it widened but not the pins it took for the run (crates, projects, apt packages) nor the versions alternatives left out, so the operator cannot see what the site's wishes caused before the snapshot is shared (decision 66, protocol §10). Print them, one line each, as `for this run:`. *Done when* the answer of a report with a wish and a scan entry prints each pin it took, in the I15 e2e test.
 
 
 ### Before the first deployment (DESIGN §11.3)
@@ -53,6 +52,7 @@ Each line is one commit; `git log` has the details.
 - **I14** recovery with a have list: `agm status --report FILE --have FILE REPO` writes `have.sha256` (`ImportStore::have`) and the report's `recovery` (repository, count, digest, keep); `export --catch-up` takes several files, told apart by their first bytes (`catch_up::parse_files`); `agm_online::recovery` refuses a malformed or mismatched list, a hash no tree of the repository's roots (history and retired) names, a kept root not the repository's or not listed; the transition has a null base, the latest root as `keep`, and carries the payload the list lacks (`agm_export::carried_files_beside`) (protocol §4.3–§4.5).
 - **I15** `agm answer FILE... --to DIR` (`agm_online::answer`): the whole input checked first; the report's wishlist and scan mapped to the repositories it names, alternatives added, taken for the run (`Online::take_asked`); only the repositories they touch synced and planned (the configuration narrowed in memory); the catch-ups exported; widenings, plan, unserved lines printed; `docs/operator.md` §7.1 the round for modes 1 and 2.
 - **I16** phase 6 closed: the docs read against the code (a report's recovery now shown by `status --review`, stale notes on the scan and the report's wishlist fixed); a round of modes 1 and 2 by the guide with the `agm` binary, live pypi.org and real pip in a namespace with no route out (DESIGN §11.3); I18 opened.
+- **I18** `agm answer` prints each pin it took for the run and each repository's alternatives as `for this run:` lines (`Asked::pinned`), before the widenings.
 
 ### Store at scale (R40)
 

@@ -1061,6 +1061,32 @@ fn cargo_site(dir: &Path, volume: &Path) -> PathBuf {
     site
 }
 
+/// The report of `site` about `crates-io`: its state, a wish for `syn`,
+/// a scanned crate and a git repository nobody mirrors.
+fn answer_report(site: &Path, syn: &str) -> agm_core::report::Report {
+    let request = agm_site::report::Request {
+        repositories: vec!["crates-io".to_string()],
+        repairs: None,
+        scan: Vec::new(),
+        created: "2026-12-28T00:00:00Z".parse().unwrap(),
+        have: false,
+    };
+    let mut report = agm_site::report::build(site, &request).unwrap().report;
+    report.wishlist.push(agm_core::report::Wish {
+        url: format!("https://{syn}"),
+        hits: 4,
+    });
+    report
+        .scan
+        .cargo
+        .push(["quote".to_string(), "1.0.47".to_string()]);
+    report.scan.cargo_git.push([
+        "https://github.com/someone/private-tool".to_string(),
+        "a".repeat(40),
+    ]);
+    report
+}
+
 /// `agm answer` (I15, decision 66): a site at #1 of `crates-io` sends its
 /// report, with a wish for syn, a scan naming a git repository nobody
 /// mirrors, and its state. One call syncs and plans `crates-io` with syn
@@ -1100,23 +1126,7 @@ fn one_answer_takes_a_report_end_to_end() {
     };
     assert!(!has(syn));
 
-    // The site's report: its state, a wish and a scan.
-    let request = agm_site::report::Request {
-        repositories: vec!["crates-io".to_string()],
-        repairs: None,
-        scan: Vec::new(),
-        created: "2026-12-28T00:00:00Z".parse().unwrap(),
-        have: false,
-    };
-    let mut report = agm_site::report::build(&site, &request).unwrap().report;
-    report.wishlist.push(agm_core::report::Wish {
-        url: format!("https://{syn}"),
-        hits: 4,
-    });
-    report.scan.cargo_git.push([
-        "https://github.com/someone/private-tool".to_string(),
-        "a".repeat(40),
-    ]);
+    let report = answer_report(&site, syn);
     let text = report.to_cjson().unwrap();
     let input =
         agm_online::catch_up::parse_files(&[("report.json".to_string(), text.into_bytes())])
@@ -1133,6 +1143,10 @@ fn one_answer_takes_a_report_end_to_end() {
     .unwrap();
     drop(upstream);
     assert_eq!(answered.touched, BTreeSet::from(["crates-io".to_string()]));
+    assert_eq!(
+        answered.pinned,
+        ["crates-io: pin quote@=1.0.47", "crates-io: pin syn@=3.0.10"]
+    );
     assert_eq!(answered.sync.as_ref().unwrap().failed, Vec::<String>::new());
     assert_eq!(answered.unserved.len(), 1, "{:?}", answered.unserved);
     assert!(answered.unserved[0].contains("private-tool"));
