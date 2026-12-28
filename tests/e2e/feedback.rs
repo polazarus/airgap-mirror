@@ -309,9 +309,10 @@ fn report_of_holes(dir: &Path, site: &Path, missing: &BTreeSet<Hash>) {
         repairs: Some(agm_core::lines::Request::Retry),
         scan: Vec::new(),
         created: "2026-12-09T08:00:00.25Z".parse().unwrap(),
+        have: false,
     };
     let file = dir.join("report.json");
-    agm_site::report::write(site, &file, &request).unwrap();
+    agm_site::report::write(site, &file, None, &request).unwrap();
     let text = fs::read_to_string(&file).unwrap();
     let report = agm_core::report::Report::from_cjson(&text).unwrap();
     let state = ImportStore::open(site)
@@ -515,6 +516,7 @@ fn report_gives_the_same(
         repairs: Some(agm_core::lines::Request::Retry),
         scan: Vec::new(),
         created: "2026-12-15T00:00:00Z".parse().unwrap(),
+        have: false,
     };
     let report = agm_site::report::build(site, &request).unwrap().report;
     let catch_up = |report: &agm_core::report::Report| {
@@ -604,6 +606,7 @@ fn refusals(online: &Online, dir: &Path, lines: &str) {
             states: Vec::new(),
             repairs: vec![line],
             report: None,
+            have: None,
         }),
         &dir.join("media-bad"),
         "2026-12-22T00:00:00Z",
@@ -764,6 +767,7 @@ fn alternatives_report(seq: u64, root: Hash, named: Hash) -> agm_online::catch_u
             )]),
             retry: Vec::new(),
             alternatives: vec![named],
+            recovery: None,
         }),
         ..agm_online::catch_up::Input::default()
     }
@@ -871,4 +875,168 @@ fn alternatives_replace_a_named_version() {
     )
     .unwrap();
     assert_eq!(built.len(), 1);
+}
+
+/// The input of a recovery: the report and the have list, as files.
+fn recovery_files(report: &str, have: &[u8]) -> agm_online::catch_up::Input {
+    agm_online::catch_up::parse_files(&[
+        ("report.json".to_string(), report.as_bytes().to_vec()),
+        ("have.sha256".to_string(), have.to_vec()),
+    ])
+    .unwrap()
+}
+
+/// `report` with the have list `hashes` written as `have.sha256` would be
+/// (sorted or not), its summary in the report to match.
+fn tampered(report: &str, hashes: &[Hash]) -> (String, Vec<u8>) {
+    let mut bytes = b"AGMH\x01\0\0\0".to_vec();
+    bytes.extend((hashes.len() as u64).to_be_bytes());
+    for hash in hashes {
+        bytes.extend(hash.as_bytes());
+    }
+    let digest = Hash::of(&bytes);
+    bytes.extend(digest.as_bytes());
+    let mut parsed = agm_core::report::Report::from_cjson(report).unwrap();
+    let recovery = parsed.recovery.as_mut().unwrap();
+    recovery.have.count = hashes.len() as u64;
+    recovery.have.digest = Hash::of(&bytes);
+    (parsed.to_cjson().unwrap(), bytes)
+}
+
+/// The have lists recovery refuses (protocol §4.5): one with a hash no
+/// snapshot accounts for, an unsorted one, and one that lacks a kept root.
+/// Nothing is exported.
+fn have_lists_refused(online: &Online, dir: &Path, report: &str, have: &[u8]) {
+    let list = agm_core::have::Have::from_bytes(have).unwrap().hashes;
+    let keep = agm_core::report::Report::from_cjson(report)
+        .unwrap()
+        .recovery
+        .unwrap()
+        .keep;
+
+    let unknown = [list.clone(), vec![Hash::of(b"not of misc")]].concat();
+    let mut sorted = unknown.clone();
+    sorted.sort();
+    let mut unsorted = list.clone();
+    unsorted.reverse();
+    let without_root: Vec<Hash> = list.iter().copied().filter(|h| *h != keep[0]).collect();
+    for (hashes, expected) in [
+        (sorted, "no snapshot of misc accounts for"),
+        (unsorted, "is malformed"),
+        (without_root, "does not list it"),
+    ] {
+        let (text, bytes) = tampered(report, &hashes);
+        let error = export(
+            online,
+            &ExportKind::CatchUp(recovery_files(&text, &bytes)),
+            &dir.join("media-bad"),
+            "2026-12-22T00:00:00Z",
+            0,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains(expected), "{expected}: {error}");
+    }
+}
+
+/// Recovery (I14, protocol §4.4, §4.5): a site at #1, which the history
+/// no longer holds, cannot catch up by its state line; its report and
+/// have list bring it to the latest snapshot, carrying only what it
+/// lacks. A list with a hash no snapshot accounts for, an unsorted list
+/// and a `keep` root the list lacks are refused.
+#[test]
+fn a_site_older_than_the_history_recovers_with_a_have_list() {
+    let dir = agm_testutil::TestDir::new("e2e-recovery");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        format!(
+            "[repository.misc]\nkind = \"http\"\nurls = [\"https://{HOST}/a.txt\", \"https://{HOST}/big.bin\"]\n\n\
+             [history]\nretention = \"7d\"\nmetadata_retention = \"60d\"\n"
+        ),
+    )
+    .unwrap();
+    let online = Online::open(&online_dir).unwrap();
+    let week = |n: u64, text: &str| {
+        let upstream = Upstream::start(
+            &dir,
+            n,
+            &[("a.txt", text.as_bytes().to_vec()), ("big.bin", big(0))],
+        );
+        sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
+        drop(upstream);
+        plan(&online, &format!("2026-12-{:02}T00:00:00Z", 7 * n)).unwrap();
+    };
+    week(1, "one");
+    let seed = export(
+        &online,
+        &ExportKind::Seed,
+        &dir.join("seed"),
+        "2026-12-07T00:00:01Z",
+        0,
+    )
+    .unwrap();
+    agm_site::testing::sign(&seed[0].path);
+    let site = site(&dir, "a");
+    import(&seed[0].path, &site);
+    week(2, "two");
+    week(3, "three");
+    agm_online::gc::gc(&online, "2026-12-21T00:00:01Z".parse().unwrap()).unwrap();
+    let history = online.store.snapshots("misc").unwrap().unwrap();
+    assert!(history.snapshots.iter().all(|snapshot| snapshot.seq > 1));
+
+    // Its state line names a snapshot older than the history.
+    let status =
+        agm_site::state::status(&site, Some("misc"), "2026-12-22T00:00:00Z".parse().unwrap())
+            .unwrap();
+    let state = status
+        .iter()
+        .find_map(|line| line.strip_prefix("  state line: "))
+        .expect("a state line");
+    let error = refused(&online, &dir, &format!("{state}\n"));
+    assert!(error.contains("older than the history"), "{error}");
+
+    let report_file = dir.join("report.json");
+    let have_file = dir.join("have.sha256");
+    let request = agm_site::report::Request {
+        repositories: vec!["misc".to_string()],
+        repairs: None,
+        scan: Vec::new(),
+        created: "2026-12-22T00:00:00Z".parse().unwrap(),
+        have: true,
+    };
+    agm_site::report::write(&site, &report_file, Some(&have_file), &request).unwrap();
+    let report = fs::read_to_string(&report_file).unwrap();
+    let have = fs::read(&have_file).unwrap();
+    have_lists_refused(&online, &dir, &report, &have);
+
+    // Accepted: from nothing to #3, carrying only what the site lacks.
+    let built = export(
+        &online,
+        &ExportKind::CatchUp(recovery_files(&report, &have)),
+        &dir.join("media"),
+        "2026-12-22T00:00:00Z",
+        0,
+    )
+    .unwrap();
+    let transition = &built[0].manifest.transitions[0];
+    assert_eq!(
+        (transition.bases.as_slice(), transition.result.seq),
+        (&[None][..], 3)
+    );
+    assert_eq!(transition.keep, [transition.result.root]);
+    assert!(
+        transition
+            .files
+            .iter()
+            .all(|file| !file.path.contains("big.bin")),
+        "{:?}",
+        transition.files
+    );
+    agm_site::testing::sign(&built[0].path);
+    import(&built[0].path, &site);
+    assert_eq!((seq(&site), super::missing(&site)), (3, 0));
+    assert_eq!(get(&site, "a.txt").unwrap(), b"three");
+    assert_eq!(get(&site, "big.bin").unwrap(), big(0));
 }

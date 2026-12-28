@@ -59,6 +59,15 @@ impl VerifyReport {
     }
 }
 
+/// What a site holds of one repository, for its have list (protocol §4.4).
+#[derive(Debug, PartialEq, Eq)]
+pub struct HaveList {
+    /// The blobs, sorted.
+    pub hashes: Vec<Hash>,
+    /// Its kept roots, sorted.
+    pub keep: Vec<Hash>,
+}
+
 impl ImportStore {
     /// Remove every blob that no kept root reaches (protocol §7.4).
     ///
@@ -108,6 +117,60 @@ impl ImportStore {
         txn.commit()?;
         self.settle(None, true)?;
         Ok(report)
+    }
+
+    /// The have list of `repository` (protocol §4.4, I14): every blob in
+    /// the main store its kept roots reach, roots and tree nodes included,
+    /// minus its missing set, sorted; and its kept roots, sorted. The
+    /// overlay is not in it: the site derives it, the online side never
+    /// built it.
+    ///
+    /// # Errors
+    /// Returns `None` for a repository with no state, and
+    /// [`Error::State`] when a kept root or node cannot be read: a damaged
+    /// store has no have list until `agm verify` settles it.
+    pub fn have(&self, repository: &str) -> Result<Option<HaveList>, Error> {
+        let Some(state) = self.state(repository)? else {
+            return Ok(None);
+        };
+        let blobs = self.store().reader()?;
+        let missing: BTreeSet<Hash> = state.missing.iter().copied().collect();
+        let mut marked = BTreeSet::new();
+        let mut absent = Vec::new();
+        let mut files = BTreeSet::new();
+        let mut damaged = false;
+        let mut mark = Mark {
+            blobs: &blobs,
+            missing: &missing,
+            marked: &mut marked,
+            absent: &mut absent,
+            files: &mut files,
+            damaged: &mut damaged,
+        };
+        for root in &state.keep {
+            mark.root(root)?;
+        }
+        if damaged {
+            return Err(Error::State {
+                repository: repository.to_string(),
+                message: "a kept root or node cannot be read; run `agm verify` first".to_string(),
+            });
+        }
+        drop(blobs);
+        // A file the store lacks and the missing set does not name is not
+        // held: it is left out, as a hole would be.
+        let present = self.store().list()?;
+        let lacking: BTreeSet<Hash> = absent_files(&files, &present).into_iter().collect();
+        let mut keep = state.keep.clone();
+        keep.sort_unstable();
+        keep.dedup();
+        Ok(Some(HaveList {
+            hashes: marked
+                .into_iter()
+                .filter(|hash| !lacking.contains(hash))
+                .collect(),
+            keep,
+        }))
     }
 
     /// Check the store invariant (protocol §2, §7.4).

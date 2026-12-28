@@ -31,7 +31,8 @@ mod write;
 mod tests;
 
 pub use carried::{
-    carried_files, declared_structural, leaves, present_in_bases, reachable, structure,
+    account, carried_files, carried_files_beside, declared_structural, leaves, present_in_bases,
+    reachable, structure,
 };
 pub use error::Error;
 pub use readback::{ReadBack, read_back};

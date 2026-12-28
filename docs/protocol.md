@@ -328,6 +328,7 @@ It leaves the air gap only on outbound media, preferably write-once, as the only
   "repositories": {
     "crates-top5000": { "seq": 41, "root": "<hex>" }
   },
+  "recovery": { "repository": "crates-top5000", "have": { "count": 1048576, "digest": "<hex>" }, "keep": ["<hex>"] },
   "imports": [
     { "bundle": "20261205T1010Z-3f2a9c1e", "volume": 1, "result": "applied", "errors": [] }
   ],
@@ -348,13 +349,14 @@ It leaves the air gap only on outbound media, preferably write-once, as the only
 }
 ```
 
-The fields come in the example's order (§1), and so do those of each entry: an import's `bundle`, `volume`, `result`, `errors`; a pending volume's `bundle`, `volume`, `reason`; a held repository's `repository`, `reason`; a wish's `url`, `hits`. `repositories` is a map, by repository id, of `seq`, `root`; `formats`, `repair` and `scan` are objects whose fields are as shown.
+The fields come in the example's order (§1), and so do those of each entry: an import's `bundle`, `volume`, `result`, `errors`; a pending volume's `bundle`, `volume`, `reason`; a held repository's `repository`, `reason`; a wish's `url`, `hits`. `repositories` is a map, by repository id, of `seq`, `root`; `formats`, `repair` and `scan` are objects whose fields are as shown. `recovery` is present only in a report that asks recovery (§4.4), with its fields as shown.
 
 | Field | Rules |
 |---|---|
 | `created` | offline clock. Informative only. |
 | `formats` | the formats the offline `agm` can read. The export for this run MUST use only these. |
 | `repositories` | the repositories this report is about. Include only those concerned: a report about one repository says nothing about the others. |
+| `recovery` | optional: the one repository of `repositories` whose `have.sha256` travels beside the report (§4.4), that list's `count` and `digest`, and its kept roots, sorted and unique, 1 to 64. A report with a recovery asks no repair: the recovery carries every hole again. |
 | `imports` | volumes processed since the previous report. `result` is `applied`, `pending` or `rejected`. `errors` holds codes from §6.5 only (at most 32 per volume); any other string is a parse error. |
 | `pending` | verified volumes waiting in staging (§6.3). |
 | `held` | repositories whose new root could not go live, so their previous root stays live (§6.3). |
@@ -368,11 +370,12 @@ The fields come in the example's order (§1), and so do those of each entry: an 
 - `pending`: the staged volumes with a transition of one of them, `waiting-for-base`; `held`: those whose live root is not their latest, `repository-held`;
 - `repair`: their holes, in the list `--repairs` names; without it, none, and a note says how many were left out;
 - `wishlist`: the lines of `<store>/logs/wishlist.log` on a host they serve that §11.2's filters still admit, counted, most hits first, then by URL;
-- `scan`: that of `--scan` (§11.2), or empty.
+- `scan`: that of `--scan` (§11.2), or empty;
+- `recovery`: with `--have FILE` and one repository (§4.4), which writes its have list to `FILE`; refused with `--repairs`.
 
 ### 4.4 Have list (tier 2, recovery, per repository)
 
-`agm status --have <repository>` writes `have.sha256` for **one repository**: the blobs in the main store reachable from that repository's kept roots, minus `M`.
+`agm status --report report.json --have have.sha256 <repository>` writes `have.sha256` for **one repository**: the blobs in the main store reachable from that repository's kept roots (roots, tree nodes and leaves), minus `M`; a leaf the store lacks that `M` does not name is left out too. The overlay is not in it. A store whose kept root or node cannot be read has no have list: run `agm verify` first.
 
 ```
 "AGMH"  u8 version=1  [3] reserved=0
@@ -381,9 +384,11 @@ count × [32] hash        sorted ascending, unique
 [32] H(all preceding bytes)
 ```
 
-`report.json` then carries, for that repository only:
+`report.json` then carries, in `recovery`, for that repository only (§4.3):
 - `"have": { "count": …, "digest": "<hex H(have.sha256)>" }`;
 - `"keep": [ <root ids> ]`, its actual kept roots.
+
+Both files go online together; `agm export --catch-up report.json have.sha256` (or `agm answer`) tells them apart by their first bytes.
 
 Recovery is needed when the online side doesn't recognise the repository state: it is older than the history, or the offline store was changed by hand.
 
@@ -408,10 +413,10 @@ Recovery is needed when the online side doesn't recognise the repository state: 
 
 **Recovery (tier 2).** The online side MUST reject the have list if any of these holds:
 1. `have.sha256` is malformed, unsorted, or doesn't match `have`;
-2. it contains a hash that this repository's global knowledge doesn't account for: not a leaf named by upstream metadata for this repository, not in the fetch index, not a snapshot node or root built for it. An unknown hash means corruption or an exfiltration attempt;
+2. it contains a hash that this repository's global knowledge doesn't account for: not a leaf named by upstream metadata for this repository, not in the fetch index, not a snapshot node or root built for it. An unknown hash means corruption or an exfiltration attempt. `agm` accounts for a hash by the trees of the repository's roots, in its history and among its retired snapshots (kept for `metadata_retention`, DESIGN §3.5): they name every root, node and leaf a site of the repository can hold. A site whose roots were forgotten too needs a seed;
 3. a root in `keep` is not a root of this repository, or is not in `have.sha256`.
 
-If it passes, the planner builds a transition from that actual state: blobs the site lacks are shipped, and `keep` makes the offline GC remove extra blobs.
+If it passes, the planner builds a transition from that actual state: blobs the site lacks are shipped, and `keep` makes the offline GC remove extra blobs. It has a `null` base, which any state matches (§6.3), the latest snapshot as its result, and that root alone in `keep`; its files are the payload leaves the latest root reaches that the list lacks, a hole included (`M` is not in the list), and a git repository's bundles whole. Nothing of the list is kept.
 
 **Repairs:** both apply to this one run only.
 - **Alternatives:** the answer's sync treats the named blobs as unavailable (decision 68). It leaves out every version one of whose files is named, as if upstream had not published it: a cargo index line whose `cksum` is named, a PyPI version with a named file among its files. The selection then picks other versions so that whatever depended on them is satisfied again, notes each version left out, and reports a pin or root that can no longer be satisfied as dropped. Only cargo and PyPI repositories take alternatives, as their selection closes over dependencies; for any other kind the line or report is refused, with a retry as the way out. The named files count toward `[feedback] max_repair` with the retries. The snapshot it plans is shared: the next run without the request may select those versions again. `agm export --catch-up` refuses alternatives: they need that sync first, which `agm answer` runs (decision 66).

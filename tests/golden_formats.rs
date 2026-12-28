@@ -591,6 +591,7 @@ fn report_protocol_4_3_roundtrips() {
         },
     );
     let report = Report {
+        recovery: None,
         created: "2026-12-09T08:00:00Z".to_string(),
         agm_version: "0.1.0".to_string(),
         formats: Formats {

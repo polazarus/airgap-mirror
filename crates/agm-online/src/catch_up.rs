@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use agm_core::lines::{RepairLine, Request, StateLine};
-use agm_core::report::{ArchiveName, Formats, Report};
+use agm_core::report::{ArchiveName, Formats, Recovery, Report};
 use agm_core::store::Hash;
 use agm_core::volume::{Base, File};
 
@@ -54,6 +54,9 @@ pub struct Input {
     pub repairs: Vec<RepairLine>,
     /// Its report, when it sent one instead.
     pub report: Option<Reported>,
+    /// The `have.sha256` that came with a report's recovery (protocol
+    /// §4.4), as read.
+    pub have: Option<Vec<u8>>,
 }
 
 /// What a report asks of a catch-up (protocol §4.5).
@@ -65,6 +68,8 @@ pub struct Reported {
     pub retry: Vec<Hash>,
     /// The blobs to find alternatives for.
     pub alternatives: Vec<Hash>,
+    /// The repository it asks recovery for, with a have list (I14).
+    pub recovery: Option<Recovery>,
 }
 
 /// Parse a file of typed lines: a state line or a repair line (which ends
@@ -137,14 +142,67 @@ fn parse_report(text: &str) -> Result<Input, Error> {
     if report.repositories.is_empty() {
         return Err(Error::Export("the report names no repository".to_string()));
     }
+    if report.recovery.is_some()
+        && !(report.repair.retry.is_empty() && report.repair.alternatives.is_empty())
+    {
+        return Err(Error::Export(
+            "the report asks recovery and repairs: a recovery carries every hole again, \
+             so it comes alone"
+                .to_string(),
+        ));
+    }
     Ok(Input {
         report: Some(Reported {
             repositories: report.repositories,
             retry: report.repair.retry,
             alternatives: report.repair.alternatives,
+            recovery: report.recovery,
         }),
         ..Input::default()
     })
+}
+
+/// The input of several files (I14, I15): each a file of state and repair
+/// lines, a report, or a `have.sha256`, told apart by its first bytes. At
+/// most one report and one have list, which goes with the report's
+/// recovery and nothing else.
+///
+/// # Errors
+/// As [`parse`], and for a second report or have list, a file that is not
+/// UTF-8 text, or a have list without a recovery to go with.
+pub fn parse_files(files: &[(String, Vec<u8>)]) -> Result<Input, Error> {
+    let mut input = Input::default();
+    for (name, bytes) in files {
+        if bytes.starts_with(agm_core::have::MAGIC) {
+            if input.have.replace(bytes.clone()).is_some() {
+                return Err(Error::Export(format!("{name}: a second have list")));
+            }
+            continue;
+        }
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| Error::Export(format!("{name}: neither text nor a have list")))?;
+        let parsed = parse(text).map_err(|error| Error::Export(format!("{name}: {error}")))?;
+        if parsed.report.is_some() && input.report.is_some() {
+            return Err(Error::Export(format!("{name}: a second report")));
+        }
+        input.states.extend(parsed.states);
+        input.repairs.extend(parsed.repairs);
+        input.report = input.report.or(parsed.report);
+    }
+    let recovery = input
+        .report
+        .as_ref()
+        .and_then(|report| report.recovery.as_ref());
+    match (recovery, &input.have) {
+        (Some(recovery), None) => Err(Error::Export(format!(
+            "the report asks recovery of {} without its have list",
+            recovery.repository
+        ))),
+        (None, Some(_)) => Err(Error::Export(
+            "a have list without a report that asks recovery".to_string(),
+        )),
+        _ => Ok(input),
+    }
 }
 
 /// Whether a site that reads `formats` reads what an export writes.
@@ -184,6 +242,9 @@ pub(crate) struct CatchUp {
     pub latest: ReleaseSnapshot,
     /// The files its repair lines ask to retry, by path.
     pub retry: Vec<File>,
+    /// For a recovery (I14), the blobs the site holds: the transition
+    /// goes from nothing and carries what they lack.
+    pub have: Option<BTreeSet<Hash>>,
 }
 
 /// Resolve each line against its repository's history (protocol §4.5):
@@ -259,7 +320,11 @@ pub(crate) fn resolve_all(
         }
     }
     let reported = input.report.as_ref();
+    let mut recovered = recovered(online, input, current, &mut bases, &mut problems)?;
     for (id, base) in reported.iter().flat_map(|report| &report.repositories) {
+        if recovered.contains_key(id) {
+            continue;
+        }
         match base_by_root(online, id, *base, current)? {
             Ok(base) => {
                 bases.insert(id.clone(), base);
@@ -267,20 +332,7 @@ pub(crate) fn resolve_all(
             Err(problem) => problems.push(problem),
         }
     }
-    let asked: u64 = input
-        .repairs
-        .iter()
-        .map(RepairLine::index_count)
-        .sum::<u64>()
-        + reported.map_or(0, |report| {
-            (report.retry.len() + report.alternatives.len()) as u64
-        });
-    if asked > online.config.max_repair {
-        problems.push(format!(
-            "the repair lines ask for {asked} files, more than feedback.max_repair ({})",
-            online.config.max_repair
-        ));
-    }
+    problems.extend(over_cap(online, input));
     let mut retries: BTreeMap<String, BTreeMap<String, File>> = BTreeMap::new();
     let mut alternatives: BTreeMap<String, BTreeSet<Hash>> = BTreeMap::new();
     for line in &input.repairs {
@@ -331,12 +383,14 @@ pub(crate) fn resolve_all(
         let retry: Vec<File> = retries
             .remove(&repository)
             .map_or_else(Vec::new, |files| files.into_values().collect());
-        if base.seq < latest.seq || !retry.is_empty() {
+        let have = recovered.remove(&repository);
+        if base.seq < latest.seq || !retry.is_empty() || have.is_some() {
             catch_ups.push(CatchUp {
                 repository,
                 base,
                 latest,
                 retry,
+                have,
             });
         }
     }
@@ -415,6 +469,60 @@ fn base_of(
 
 /// The snapshot a report names by full root and the latest one, or why
 /// it is refused.
+/// Why `input` asks for more files than `[feedback] max_repair`, if it
+/// does: retries and alternatives, by line or by report.
+fn over_cap(online: &Online, input: &Input) -> Option<String> {
+    let asked: u64 = input
+        .repairs
+        .iter()
+        .map(RepairLine::index_count)
+        .sum::<u64>()
+        + input.report.as_ref().map_or(0, |report| {
+            (report.retry.len() + report.alternatives.len()) as u64
+        });
+    (asked > online.config.max_repair).then(|| {
+        format!(
+            "the repair lines ask for {asked} files, more than feedback.max_repair ({})",
+            online.config.max_repair
+        )
+    })
+}
+
+/// The recovery of `input`, checked (protocol §4.5, I14): the blobs the
+/// site holds, by repository, with its reported snapshot as its base, or a
+/// problem.
+fn recovered(
+    online: &Online,
+    input: &Input,
+    current: &BTreeMap<String, ReleaseSnapshot>,
+    bases: &mut BTreeMap<String, (Base, ReleaseSnapshot)>,
+    problems: &mut Vec<String>,
+) -> Result<BTreeMap<String, BTreeSet<Hash>>, Error> {
+    let mut recovered = BTreeMap::new();
+    let report = input.report.as_ref();
+    let (Some(recovery), Some(have)) = (report.and_then(|r| r.recovery.as_ref()), &input.have)
+    else {
+        return Ok(recovered);
+    };
+    let id = &recovery.repository;
+    let Some(latest) = current.get(id) else {
+        problems.push(format!("{id}: no snapshot to recover to"));
+        return Ok(recovered);
+    };
+    match crate::recovery::check(online, recovery, have)? {
+        Ok(held) => {
+            let base = report
+                .and_then(|report| report.repositories.get(id))
+                .copied()
+                .ok_or_else(|| Error::Export(format!("{id}: not in the report")))?;
+            bases.insert(id.clone(), (base, *latest));
+            recovered.insert(id.clone(), held);
+        }
+        Err(problem) => problems.push(problem),
+    }
+    Ok(recovered)
+}
+
 fn base_by_root(
     online: &Online,
     id: &str,

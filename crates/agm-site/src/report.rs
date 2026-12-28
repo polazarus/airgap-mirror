@@ -14,10 +14,11 @@ use std::path::{Path, PathBuf};
 
 use agm_core::lines::Request as Repairs;
 use agm_core::report::{
-    ArchiveName, Formats, Held, Import, MAX_REPAIR_HASHES, MAX_WISHLIST, Pending, Repair, Report,
-    Scan, Wish,
+    ArchiveName, Formats, HaveSummary, Held, Import, MAX_REPAIR_HASHES, MAX_WISHLIST, Pending,
+    Recovery, Repair, Report, Scan, Wish,
 };
 use agm_core::root::Kind;
+use agm_core::store::Hash;
 use agm_core::volume::Base;
 use agm_import::ImportStore;
 use jiff::Timestamp;
@@ -45,6 +46,10 @@ pub struct Request {
     pub scan: Vec<PathBuf>,
     /// When the report is written, from the offline clock.
     pub created: Timestamp,
+    /// Recovery (protocol §4.4, I14): the report's one repository's have
+    /// list is written beside it, and its summary and kept roots go in the
+    /// report.
+    pub have: bool,
 }
 
 /// A report built, with what writing it takes off the imports log.
@@ -56,6 +61,8 @@ pub struct Built {
     pub taken: Vec<crate::imports::Entry>,
     /// Lines for stderr: what was left out.
     pub notes: Vec<String>,
+    /// The `have.sha256` bytes, for a recovery.
+    pub have: Option<Vec<u8>>,
 }
 
 /// Build the report `request` asks for, from the store at `store_dir`.
@@ -70,37 +77,25 @@ pub fn build(store_dir: &Path, request: &Request) -> Result<Built, Error> {
             "name the repositories the report is about".to_string(),
         ));
     }
+    if request.have && request.repairs.is_some() {
+        return Err(Error::Report(
+            "a have list asks recovery, which carries every hole again: leave out --repairs"
+                .to_string(),
+        ));
+    }
     let named: BTreeSet<&str> = request.repositories.iter().map(String::as_str).collect();
     let mut notes = Vec::new();
-    let mut report = Report {
-        created: request
-            .created
-            .round(jiff::Unit::Second)
-            .map_err(|error| Error::Report(error.to_string()))?
-            .to_string(),
-        agm_version: env!("CARGO_PKG_VERSION").to_string(),
-        formats: Formats {
-            volume: vec![1],
-            archive: vec![ArchiveName::Zip, ArchiveName::Tar],
-            tree: vec![1],
-            snapshot: vec![1],
-        },
-        repositories: BTreeMap::new(),
-        imports: Vec::new(),
-        pending: Vec::new(),
-        held: Vec::new(),
-        repair: Repair {
-            alternatives: Vec::new(),
-            retry: Vec::new(),
-        },
-        wishlist: Vec::new(),
-        scan: Scan::default(),
-    };
-    let holes = {
+    let mut report = empty(request.created)?;
+    let (holes, have) = {
         let store = ImportStore::open(store_dir)?;
         let holes = states(&store, &named, request.repairs, &mut report)?;
         pending(&store, &named, &mut report)?;
-        holes
+        let have = if request.have {
+            Some(recovery(&store, &request.repositories, &mut report)?)
+        } else {
+            None
+        };
+        (holes, have)
     };
     if holes > 0 {
         notes.push(format!(
@@ -152,6 +147,65 @@ pub fn build(store_dir: &Path, request: &Request) -> Result<Built, Error> {
         report,
         taken,
         notes,
+        have,
+    })
+}
+
+/// The have list of the report's one repository, and its recovery entry
+/// (protocol §4.4).
+fn recovery(
+    store: &ImportStore,
+    repositories: &[String],
+    report: &mut Report,
+) -> Result<Vec<u8>, Error> {
+    let [repository] = repositories else {
+        return Err(Error::Report(
+            "a have list is for one repository: name only that one".to_string(),
+        ));
+    };
+    let Some(agm_import::gc::HaveList { hashes, keep }) = store.have(repository)? else {
+        return Err(Error::NoState(repository.clone()));
+    };
+    let count = hashes.len() as u64;
+    let bytes = agm_core::have::Have { hashes }
+        .to_bytes()
+        .map_err(|error| Error::Report(format!("the have list: {error}")))?;
+    report.recovery = Some(Recovery {
+        repository: repository.clone(),
+        have: HaveSummary {
+            count,
+            digest: Hash::of(&bytes),
+        },
+        keep,
+    });
+    Ok(bytes)
+}
+
+/// A report of this `agm` at `created`, with nothing in it yet.
+fn empty(created: Timestamp) -> Result<Report, Error> {
+    Ok(Report {
+        created: created
+            .round(jiff::Unit::Second)
+            .map_err(|error| Error::Report(error.to_string()))?
+            .to_string(),
+        agm_version: env!("CARGO_PKG_VERSION").to_string(),
+        formats: Formats {
+            volume: vec![1],
+            archive: vec![ArchiveName::Zip, ArchiveName::Tar],
+            tree: vec![1],
+            snapshot: vec![1],
+        },
+        repositories: BTreeMap::new(),
+        recovery: None,
+        imports: Vec::new(),
+        pending: Vec::new(),
+        held: Vec::new(),
+        repair: Repair {
+            alternatives: Vec::new(),
+            retry: Vec::new(),
+        },
+        wishlist: Vec::new(),
+        scan: Scan::default(),
     })
 }
 
@@ -161,8 +215,17 @@ pub fn build(store_dir: &Path, request: &Request) -> Result<Built, Error> {
 /// # Errors
 /// As [`build`], and [`Error::Report`] when the file or the log cannot be
 /// written.
-pub fn write(store_dir: &Path, file: &Path, request: &Request) -> Result<Built, Error> {
+pub fn write(
+    store_dir: &Path,
+    file: &Path,
+    have: Option<&Path>,
+    request: &Request,
+) -> Result<Built, Error> {
     let built = build(store_dir, request)?;
+    if let (Some(path), Some(bytes)) = (have, &built.have) {
+        agm_core::fsio::write_atomic(path, bytes)
+            .map_err(|error| Error::Report(format!("{}: {error}", path.display())))?;
+    }
     let text = built
         .report
         .to_cjson()

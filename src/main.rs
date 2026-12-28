@@ -109,11 +109,13 @@ enum OnlineSubcommands {
         /// Export a seed instead of a channel release.
         #[arg(long, conflicts_with_all = ["channel", "catch_up"])]
         seed: bool,
-        /// Export catch-ups for the state lines in FILE, as a site's
-        /// `agm status` printed them: each repository from the snapshot
-        /// its line names to the latest. The file is read, not kept.
-        #[arg(long, value_name = "FILE", conflicts_with_all = ["channel", "seed"])]
-        catch_up: Option<PathBuf>,
+        /// Export catch-ups for what a site sent: files of state and
+        /// repair lines as its `agm status` printed them, or its report,
+        /// with its have list for a recovery. Each repository goes from
+        /// the snapshot it names to the latest. The files are read, not
+        /// kept.
+        #[arg(long, value_name = "FILE", num_args = 1.., conflicts_with_all = ["channel", "seed"])]
+        catch_up: Vec<PathBuf>,
         /// Destination medium or directory.
         #[arg(long, value_name = "DIR")]
         to: PathBuf,
@@ -380,10 +382,15 @@ enum OfflineSubcommands {
         /// holes (with --repairs), wishlist and the --scan.
         #[arg(long, value_name = "FILE", requires = "repositories")]
         report: Option<PathBuf>,
+        /// With --report, for recovery (protocol §4.4): write the have
+        /// list of the one REPOSITORY to FILE, and its summary and kept
+        /// roots into the report. Both go online together.
+        #[arg(long, value_name = "FILE", requires = "report")]
+        have: Option<PathBuf>,
         /// Show FILE, a report or paper lines (state and repair lines),
         /// in readable form, each repaired file with its paths, for
         /// approval before it leaves (protocol §11.1).
-        #[arg(long, value_name = "FILE", conflicts_with_all = ["repositories", "repairs", "report", "scan"])]
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["repositories", "repairs", "report", "have", "scan"])]
         review: Option<PathBuf>,
         /// Print what the projects below each DIR pin (Cargo.lock,
         /// uv.lock, requirements*.txt, rust-toolchain.toml,
@@ -736,11 +743,11 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
         } => {
             let kind = match (channel, catch_up) {
                 (Some(name), _) => agm_online::release::ExportKind::Channel(name.clone()),
-                (None, Some(file)) => match read_feedback(file, online) {
+                (None, files) if !files.is_empty() => match read_feedback(files, online) {
                     Ok(input) => agm_online::release::ExportKind::CatchUp(input),
                     Err(error) => return fail(&error),
                 },
-                (None, None) => agm_online::release::ExportKind::Seed,
+                (None, _) => agm_online::release::ExportKind::Seed,
             };
             run_export(
                 online,
@@ -1341,6 +1348,7 @@ fn run_status_command(command: &OfflineSubcommands) -> ExitCode {
         repositories,
         repairs,
         report,
+        have,
         review,
         scan,
         store,
@@ -1355,7 +1363,16 @@ fn run_status_command(command: &OfflineSubcommands) -> ExitCode {
         };
     }
     match (report, repairs) {
-        (Some(file), _) => run_report(repositories, repairs.as_deref(), scan, file, store),
+        (Some(file), _) => {
+            let request = agm_site::report::Request {
+                repositories: repositories.clone(),
+                repairs: repairs.as_deref().map(repair_request),
+                scan: scan.clone(),
+                created: jiff::Timestamp::now(),
+                have: have.is_some(),
+            };
+            run_report(&request, file, have.as_deref(), store)
+        }
         (None, Some(_)) if !scan.is_empty() => {
             fail(&"--repairs and --scan go together only with --report")
         }
@@ -1376,19 +1393,12 @@ fn repair_request(request: &str) -> agm_core::lines::Request {
 /// `agm status --report`: write the report, and say on stderr what it left
 /// out.
 fn run_report(
-    repositories: &[String],
-    repairs: Option<&str>,
-    scan: &[PathBuf],
+    request: &agm_site::report::Request,
     file: &Path,
+    have: Option<&Path>,
     store_dir: &Path,
 ) -> ExitCode {
-    let request = agm_site::report::Request {
-        repositories: repositories.to_vec(),
-        repairs: repairs.map(repair_request),
-        scan: scan.to_vec(),
-        created: jiff::Timestamp::now(),
-    };
-    match agm_site::report::write(store_dir, file, &request) {
+    match agm_site::report::write(store_dir, file, have, request) {
         Ok(built) => {
             for note in &built.notes {
                 write_stderr(&format!("note: {note}"));
@@ -1923,14 +1933,19 @@ fn run_dry_run(dir: &Path, package: Option<&str>) -> ExitCode {
     }
 }
 
-/// The state and repair lines of `file`, read with a bound (protocol
-/// §4.2), and what the operator should look at in them on stderr.
-fn read_feedback(file: &Path, online: &Path) -> Result<agm_online::catch_up::Input, String> {
-    let bytes = agm_core::fsio::read_bounded(file, agm_online::catch_up::MAX_INPUT)
+/// What a site sent, from `files`, each read with a bound (protocol §4.2,
+/// §4.4), and what the operator should look at in it on stderr.
+fn read_feedback(files: &[PathBuf], online: &Path) -> Result<agm_online::catch_up::Input, String> {
+    let mut read = Vec::new();
+    for file in files {
+        let bytes = agm_core::fsio::read_bounded(
+            file,
+            agm_online::catch_up::MAX_INPUT.max(agm_online::recovery::MAX_HAVE),
+        )
         .map_err(|error| format!("reading {}: {error}", file.display()))?;
-    let text =
-        String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8 text", file.display()))?;
-    let input = agm_online::catch_up::parse(&text).map_err(|error| error.to_string())?;
+        read.push((file.display().to_string(), bytes));
+    }
+    let input = agm_online::catch_up::parse_files(&read).map_err(|error| error.to_string())?;
     let retries = input
         .report
         .as_ref()
@@ -2114,12 +2129,12 @@ mod tests {
                         command: Some(OnlineSubcommands::Export {
                             channel: None,
                             seed: false,
-                            catch_up: Some(file),
+                            catch_up: files,
                             ..
                         }),
                     },
                     ..
-                }) if file == Path::new("lines.txt")
+                }) if files == [Path::new("lines.txt")]
             ),
             "`agm export --catch-up lines.txt --to x` should parse"
         );

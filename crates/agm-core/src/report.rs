@@ -104,6 +104,10 @@ pub fn is_version_text(text: &str) -> bool {
 /// The longest scan, in entries in total (protocol §4.3).
 pub const MAX_SCAN_ENTRIES: usize = 50_000;
 
+/// The most kept roots a recovery names (protocol §4.4): a site keeps its
+/// live root, its fallback and the roots of the overlap window.
+pub const MAX_RECOVERY_KEEP: usize = 64;
+
 /// A report error.
 #[derive(Debug)]
 pub enum Error {
@@ -353,6 +357,30 @@ pub struct Scan {
     pub python: Vec<String>,
 }
 
+/// A have list's summary in a report (protocol §4.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HaveSummary {
+    /// How many hashes `have.sha256` lists.
+    #[serde(deserialize_with = "cjson::int53")]
+    pub count: u64,
+    /// The hash of the whole `have.sha256` file.
+    pub digest: Hash,
+}
+
+/// What a report says of the one repository it asks recovery for
+/// (protocol §4.4): its have list's summary and its actual kept roots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recovery {
+    /// The repository, one of the report's `repositories`.
+    pub repository: String,
+    /// The summary of its `have.sha256`.
+    pub have: HaveSummary,
+    /// Its kept roots, sorted and unique.
+    pub keep: Vec<Hash>,
+}
+
 /// A report document (protocol §4.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
@@ -364,6 +392,9 @@ pub struct Report {
     pub formats: Formats,
     /// The repositories this report is about, by repository id.
     pub repositories: BTreeMap<String, Base>,
+    /// The repository whose have list travels beside the report, for
+    /// recovery (protocol §4.4); absent otherwise.
+    pub recovery: Option<Recovery>,
     /// The volumes imported since the previous report.
     pub imports: Vec<Import>,
     /// The verified volumes waiting in staging.
@@ -388,6 +419,8 @@ struct ReportIn {
     formats: Formats,
     #[serde(deserialize_with = "cjson::unique_map")]
     repositories: BTreeMap<String, Base>,
+    #[serde(default)]
+    recovery: Option<Recovery>,
     imports: Vec<Import>,
     pending: Vec<Pending>,
     held: Vec<Held>,
@@ -406,6 +439,9 @@ impl Serialize for Report {
         out.serialize_field("agm_version", &self.agm_version)?;
         out.serialize_field("formats", &self.formats)?;
         out.serialize_field("repositories", &self.repositories)?;
+        if let Some(recovery) = &self.recovery {
+            out.serialize_field("recovery", recovery)?;
+        }
         out.serialize_field("imports", &self.imports)?;
         out.serialize_field("pending", &self.pending)?;
         out.serialize_field("held", &self.held)?;
@@ -450,6 +486,7 @@ impl Report {
             agm_version: input.agm_version,
             formats: input.formats,
             repositories: input.repositories,
+            recovery: input.recovery,
             imports: input.imports,
             pending: input.pending,
             held: input.held,
@@ -524,6 +561,20 @@ impl Report {
         for (i, held) in self.held.iter().enumerate() {
             if !is_repository_id(&held.repository) {
                 return Err(invalid(&format!("held[{i}].repository"), &held.repository));
+            }
+        }
+        if let Some(recovery) = &self.recovery {
+            if !self.repositories.contains_key(&recovery.repository) {
+                return Err(invalid("recovery.repository", &recovery.repository));
+            }
+            if recovery.keep.is_empty() || !recovery.keep.windows(2).all(|pair| pair[0] < pair[1]) {
+                return Err(Error::Field {
+                    path: "recovery.keep".to_string(),
+                    what: "not a sorted, unique, non-empty list",
+                });
+            }
+            if recovery.keep.len() > MAX_RECOVERY_KEEP {
+                return Err(too_many("recovery.keep", MAX_RECOVERY_KEEP));
             }
         }
         Ok(())
@@ -653,6 +704,7 @@ mod tests {
     /// A report with every collection empty but the header and formats.
     fn empty() -> Report {
         Report {
+            recovery: None,
             created: "2026-12-09T08:00:00Z".to_string(),
             agm_version: "0.1.0".to_string(),
             formats: Formats {
@@ -741,6 +793,51 @@ mod tests {
             .map(|i| format!(r#"{{"url":"https://mirror.example.com/{i}","hits":{i}}}"#))
             .collect::<Vec<_>>()
             .join(",")
+    }
+
+    /// I14: a recovery is written after `repositories` only when there is
+    /// one, read back as written; it must name a repository of the report
+    /// and keep a sorted, unique, non-empty list of roots.
+    #[test]
+    fn a_recovery_follows_the_repositories() {
+        let mut report = sample();
+        let plain = report.to_cjson().unwrap();
+        assert!(!plain.contains("recovery"));
+        report.recovery = Some(Recovery {
+            repository: "crates-top5000".to_string(),
+            have: HaveSummary {
+                count: 3,
+                digest: hash(7),
+            },
+            keep: vec![hash(1), hash(0xab)],
+        });
+        let text = report.to_cjson().unwrap();
+        let expected = format!(
+            r#"}}}},"recovery":{{"repository":"crates-top5000","have":{{"count":3,"digest":"{}"}},"keep":["{}","{}"]}},"imports":"#,
+            hash(7),
+            hash(1),
+            hash(0xab)
+        );
+        assert!(text.contains(&expected), "{text}");
+        assert_eq!(Report::from_cjson(&text).unwrap(), report);
+        for bad in [
+            text.replace(
+                r#""repository":"crates-top5000","have""#,
+                r#""repository":"other","have""#,
+            ),
+            text.replace(
+                &format!(r#""keep":["{}","{}"]"#, hash(1), hash(0xab)),
+                r#""keep":[]"#,
+            ),
+            text.replace(
+                &format!(r#""keep":["{}","{}"]"#, hash(1), hash(0xab)),
+                &format!(r#""keep":["{}","{}"]"#, hash(0xab), hash(1)),
+            ),
+            text.replace(r#""count":3,"#, r#""count":3,"more":1,"#),
+        ] {
+            assert_ne!(bad, text);
+            assert!(Report::from_cjson(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

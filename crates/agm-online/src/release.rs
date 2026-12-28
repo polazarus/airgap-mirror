@@ -290,6 +290,10 @@ pub(crate) fn root_of(online: &Online, root: Hash) -> Result<Root, Error> {
 
 /// What `agm export` writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one value per export: boxing the catch-up input saves nothing"
+)]
 pub enum ExportKind {
     /// The next release of this channel (protocol §5.6).
     Channel(String),
@@ -496,7 +500,11 @@ fn catch_up_transition(
         base,
         latest,
         retry,
+        have,
     } = catch_up;
+    if let Some(have) = have {
+        return recovery_transition(online, &repository, &have, latest, declared);
+    }
     let mut transition = if base.seq < latest.seq {
         transition(online, &repository, vec![Some(base)], latest, declared)?
     } else {
@@ -523,6 +531,41 @@ fn catch_up_transition(
         .files
         .sort_by(|left, right| left.path.cmp(&right.path));
     Ok(transition)
+}
+
+/// The transition of a recovery (protocol §4.5, I14): from nothing to
+/// the latest snapshot, a `null` base any state matches, carrying the
+/// payload `have` lacks; its `keep`, the latest root alone, lets the
+/// site's GC remove what is extra. A git repository's bundles are whole.
+fn recovery_transition(
+    online: &Online,
+    id: &str,
+    have: &BTreeSet<Hash>,
+    latest: ReleaseSnapshot,
+    declared: &mut BTreeSet<Hash>,
+) -> Result<Transition, Error> {
+    let keep = vec![latest.root];
+    let own = declared_structural(&online.store, latest.root)
+        .map_err(|error| Error::Export(format!("{id}: {error}")))?;
+    let mut files = agm_export::carried_files_beside(&online.store, &keep, have, &own)
+        .map_err(|error| Error::Export(format!("{id}: {error}")))?;
+    let bases = vec![None];
+    if root_of(online, latest.root)?.kind == Kind::Git {
+        files.extend(crate::git_bundle::bundles(online, &keep, &bases)?);
+        files.sort_by(|left, right| left.path.cmp(&right.path));
+    }
+    declared.extend(own);
+    Ok(Transition {
+        repository: id.to_string(),
+        bases,
+        result: Base {
+            seq: latest.seq,
+            root: latest.root,
+        },
+        keep,
+        needs: Vec::new(),
+        files,
+    })
 }
 
 /// The latest snapshot of each configured repository that has one.

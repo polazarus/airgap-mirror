@@ -176,6 +176,85 @@ pub fn carried_files(
     declared: &BTreeSet<Hash>,
 ) -> Result<Vec<File>, Error> {
     let present = present_in_bases(source, bases)?;
+    carried(source, keep, &present, &present, declared)
+}
+
+/// The payload files a recovery transition carries (protocol §4.5, I14):
+/// every leaf reachable from `keep` that is not a `declared` structural
+/// blob and that the site's have list does not hold. Every node is walked,
+/// held or not: a site holding a node may lack its leaves (its holes), and
+/// those are carried again.
+///
+/// # Errors
+/// As [`carried_files`].
+pub fn carried_files_beside(
+    source: &dyn BlobSource,
+    keep: &[Hash],
+    have: &BTreeSet<Hash>,
+    declared: &BTreeSet<Hash>,
+) -> Result<Vec<File>, Error> {
+    carried(source, keep, &BTreeSet::new(), have, declared)
+}
+
+/// Strike from `unknown` every hash the trees of `roots` reach: the roots,
+/// their nodes and the leaves they name, read or not (protocol §4.5,
+/// I14). A root or node the source cannot read is passed over: what only
+/// it reaches stays unknown. Stops once `unknown` is empty.
+///
+/// # Errors
+/// Returns an error when the source cannot be read.
+pub fn account(
+    source: &dyn BlobSource,
+    roots: &[Hash],
+    unknown: &mut BTreeSet<Hash>,
+) -> Result<(), Error> {
+    let mut seen = BTreeSet::new();
+    for root in roots {
+        if unknown.is_empty() {
+            break;
+        }
+        if !seen.insert(*root) {
+            continue;
+        }
+        let tree = match read_root(source, *root) {
+            Ok(document) => document.tree,
+            Err(Error::MissingBlob(_) | Error::Root { .. } | Error::RootNotUtf8(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        unknown.remove(root);
+        let mut stack = vec![tree];
+        while let Some(hash) = stack.pop() {
+            if !seen.insert(hash) {
+                continue;
+            }
+            let children = match children(source, hash) {
+                Ok(children) => children,
+                Err(Error::MissingBlob(_) | Error::Tree { .. }) => continue,
+                Err(error) => return Err(error),
+            };
+            unknown.remove(&hash);
+            for child in children {
+                match child {
+                    Child::Dir { hash, .. } | Child::Bucket(hash) => stack.push(hash),
+                    Child::Leaf { hash, .. } => {
+                        unknown.remove(&hash);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`carried_files`] with the nodes whose subtree is skipped and the
+/// leaves that are not carried given apart.
+fn carried(
+    source: &dyn BlobSource,
+    keep: &[Hash],
+    present: &BTreeSet<Hash>,
+    held: &BTreeSet<Hash>,
+    declared: &BTreeSet<Hash>,
+) -> Result<Vec<File>, Error> {
     // hash -> (served path, size, source type), keeping the smallest path.
     let mut leaves: BTreeMap<Hash, (String, u64, Kind)> = BTreeMap::new();
     let mut roots = keep.to_vec();
@@ -198,7 +277,7 @@ pub fn carried_files(
                     Child::Bucket(hash) => stack.push((hash, prefix.clone())),
                     Child::Dir { hash, name } => stack.push((hash, format!("{prefix}/{name}"))),
                     Child::Leaf { hash, name, size } => {
-                        if present.contains(&hash) || declared.contains(&hash) {
+                        if held.contains(&hash) || declared.contains(&hash) {
                             continue;
                         }
                         let path = format!("{prefix}/{name}");
