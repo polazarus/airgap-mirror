@@ -5,12 +5,15 @@
 //! written from the parsed page, so what `agm` does not read is not
 //! served; every form is deterministic.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use serde_json::{Map, Value, json};
 
 use crate::lock::file_version;
+use crate::marker::Environment;
+use crate::name::normalize_name;
+use crate::requirement::{Requirement, VersionOrUrl};
 use crate::simple::{MetadataFile, SimpleFile, SimplePage, Yanked};
 use crate::version::Version;
 
@@ -59,6 +62,97 @@ pub fn filter_page(
         versions,
         files,
     }
+}
+
+/// `pages`, each project's cut page by its normalized name, without
+/// every file one of whose required dependencies no file left meets,
+/// repeated until nothing changes (I17, protocol §7.1.1), as the cargo
+/// index drops a version whose dependency is a hole: a client then
+/// resolves around the hole to another version instead of failing to
+/// install. `requires` gives the requirements of a file by its URL; a file
+/// it does not name has none known, and stays.
+///
+/// A requirement counts when it applies with no extra asked for, whatever
+/// the platform and Python (markers on them hold for some client, and a
+/// universal lock needs them all), on a project of `pages`, by version
+/// specifiers. One only an extra asks for, one on a project `pages` does
+/// not hold (the snapshot never carried it) and a URL do not. `versions`
+/// keeps the versions of the files kept. Returns each project's versions
+/// left out, as `(project, version)`.
+pub fn drop_unmet(
+    pages: &mut BTreeMap<String, SimplePage>,
+    requires: &BTreeMap<String, Vec<Requirement>>,
+) -> BTreeSet<(String, Version)> {
+    let anywhere = Environment::default();
+    // Each file's counted requirements, by project and version clause.
+    let counted: BTreeMap<&str, Vec<(String, &crate::specifier::Specifiers)>> = requires
+        .iter()
+        .map(|(url, list)| {
+            let list = list
+                .iter()
+                .filter(|requirement| requirement.applies(&anywhere))
+                .filter_map(|requirement| match &requirement.version_or_url {
+                    VersionOrUrl::Specifiers(specifiers) => normalize_name(&requirement.name)
+                        .ok()
+                        .filter(|name| pages.contains_key(name))
+                        .map(|name| (name, specifiers)),
+                    VersionOrUrl::Url(_) => None,
+                })
+                .collect();
+            (url.as_str(), list)
+        })
+        .collect();
+    let before = page_versions(pages);
+    loop {
+        let kept = page_versions(pages);
+        let met = |file: &SimpleFile| {
+            counted.get(file.url.as_str()).is_none_or(|list| {
+                list.iter().all(|(name, specifiers)| {
+                    !specifiers
+                        .filter(kept.get(name).into_iter().flatten())
+                        .is_empty()
+                })
+            })
+        };
+        let mut changed = false;
+        for page in pages.values_mut() {
+            let count = page.files.len();
+            page.files.retain(&met);
+            changed |= page.files.len() != count;
+        }
+        if !changed {
+            break;
+        }
+    }
+    let after = page_versions(pages);
+    let mut gone = BTreeSet::new();
+    for (project, page) in pages.iter_mut() {
+        let kept = &after[project];
+        page.versions.retain(|version| {
+            version
+                .parse::<Version>()
+                .map_or(true, |version| kept.contains(&version))
+        });
+        for version in before[project].difference(kept) {
+            gone.insert((project.clone(), version.clone()));
+        }
+    }
+    gone
+}
+
+/// The versions of each page's files.
+fn page_versions(pages: &BTreeMap<String, SimplePage>) -> BTreeMap<String, BTreeSet<Version>> {
+    pages
+        .iter()
+        .map(|(project, page)| {
+            let versions = page
+                .files
+                .iter()
+                .filter_map(|file| file_version(&file.filename, project))
+                .collect();
+            (project.clone(), versions)
+        })
+        .collect()
 }
 
 /// The PEP 691 JSON form of `page`, the page of `project`.
@@ -232,6 +326,79 @@ mod tests {
     use super::*;
     use crate::html::parse_simple_html;
     use crate::simple::parse_simple_json;
+
+    /// I17: `app` 2.0 needs `lib>=2`, whose only file is a hole; `app` 1.0
+    /// needs `lib<2`, kept. `top` needs any `app`, so it stays; `tool`
+    /// needs `lib>=2` only on Windows, which counts too; `extra` needs
+    /// `lib>=2` only with an extra, and `ext` a project the snapshot never
+    /// carried: both stay. The pages left say so in `versions` too.
+    #[test]
+    fn a_file_whose_dependency_is_a_hole_goes_with_what_needs_it() {
+        let page = |project: &str, versions: &[&str]| SimplePage {
+            name: Some(project.to_string()),
+            api_minor: 1,
+            last_serial: None,
+            status: None,
+            versions: versions.iter().map(|v| (*v).to_string()).collect(),
+            files: versions
+                .iter()
+                .map(|v| {
+                    file(
+                        &format!("{project}-{v}-py3-none-any.whl"),
+                        Yanked::No,
+                        MetadataFile::Absent,
+                    )
+                })
+                .collect(),
+        };
+        let url = |project: &str, version: &str| {
+            format!(
+                "https://files.pythonhosted.org/packages/aa/{project}-{version}-py3-none-any.whl"
+            )
+        };
+        let mut lib = page("lib", &["1.0", "2.0"]);
+        lib.files
+            .retain(|file| file.filename.starts_with("lib-1.0"));
+        let mut pages = BTreeMap::from([
+            ("lib".to_string(), lib),
+            ("app".to_string(), page("app", &["1.0", "2.0"])),
+            ("top".to_string(), page("top", &["1.0"])),
+            ("tool".to_string(), page("tool", &["1.0"])),
+            ("extra".to_string(), page("extra", &["1.0"])),
+        ]);
+        let requires = |list: &[&str]| -> Vec<Requirement> {
+            list.iter().map(|text| text.parse().unwrap()).collect()
+        };
+        let needs = BTreeMap::from([
+            (url("app", "1.0"), requires(&["lib<2"])),
+            (url("app", "2.0"), requires(&["LIB>=2"])),
+            (url("top", "1.0"), requires(&["app"])),
+            (
+                url("tool", "1.0"),
+                requires(&["lib>=2; sys_platform == 'win32'"]),
+            ),
+            (
+                url("extra", "1.0"),
+                requires(&["lib>=2; extra == 'fast'", "ext>=1"]),
+            ),
+        ]);
+        let gone = drop_unmet(&mut pages, &needs);
+        let gone: Vec<String> = gone
+            .iter()
+            .map(|(project, version)| format!("{project} {version}"))
+            .collect();
+        assert_eq!(gone, ["app 2.0", "tool 1.0"]);
+        assert_eq!(pages["lib"].versions, ["1.0"]);
+        assert_eq!(pages["app"].versions, ["1.0"]);
+        assert_eq!(pages["top"].files.len(), 1);
+        assert_eq!(pages["extra"].files.len(), 1);
+        assert!(pages["tool"].files.is_empty() && pages["tool"].versions.is_empty());
+
+        // Without app 1.0, top goes too: the drop is repeated.
+        pages.get_mut("app").unwrap().files.clear();
+        let gone = drop_unmet(&mut pages, &needs);
+        assert!(gone.contains(&("top".to_string(), "1.0".parse().unwrap())));
+    }
 
     fn file(filename: &str, yanked: Yanked, metadata: MetadataFile) -> SimpleFile {
         SimpleFile {

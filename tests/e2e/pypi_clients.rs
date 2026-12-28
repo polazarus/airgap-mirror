@@ -36,7 +36,7 @@ fn volume(dir: &Path) -> PathBuf {
 
 /// The text of the file the site answers at `path` of `pypi.org` in
 /// `form`, with its content type; `None` for any other answer.
-fn page(site: &Path, path: &str, form: Form) -> Option<(String, String)> {
+pub(super) fn page(site: &Path, path: &str, form: Form) -> Option<(String, String)> {
     let (view, _, _) = agm_site::site::open_site(site).unwrap();
     match view.lookup_form(PYPI_HOST, path, form).unwrap() {
         Response::File {
@@ -56,7 +56,7 @@ fn page(site: &Path, path: &str, form: Form) -> Option<(String, String)> {
 
 /// A client named by `variable`, or `default` on the `PATH`; `None`, the
 /// part skipped, when it does not run.
-fn client(variable: &str, default: Option<&str>, args: &[&str]) -> Option<OsString> {
+pub(super) fn client(variable: &str, default: Option<&str>, args: &[&str]) -> Option<OsString> {
     let program = std::env::var_os(variable).or_else(|| default.map(OsString::from))?;
     match Command::new(&program).args(args).output() {
         Ok(output) if output.status.success() => Some(program),
@@ -71,7 +71,7 @@ fn run(program: &OsString, args: &[&str], dir: &Path, ca: &Path, proxy: SocketAd
 }
 
 /// [`run`] of a command already made, with variables of its own.
-fn run_command(
+pub(super) fn run_command(
     mut command: Command,
     args: &[&str],
     dir: &Path,
@@ -121,7 +121,7 @@ fn run_command(
 }
 
 /// The output's text, both streams.
-fn text(output: &Output) -> String {
+pub(super) fn text(output: &Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

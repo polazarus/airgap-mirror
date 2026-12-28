@@ -45,6 +45,7 @@ mod landing;
 mod popularity;
 mod pypi;
 mod pypi_clients;
+mod pypi_holes;
 mod releases;
 mod rustup;
 mod rustup_clients;

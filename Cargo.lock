@@ -366,6 +366,7 @@ dependencies = [
  "tar",
  "tokio",
  "tokio-rustls",
+ "zip",
 ]
 
 [[package]]

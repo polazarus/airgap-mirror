@@ -18,8 +18,10 @@
 //! [`agm_core::served::PYPI_JSON_ENTRY`], which `agm serve` answers by
 //! `Accept`; the root `pypi.org/simple/` listing the projects served, in
 //! both forms; and the JSON API page of each version served, its `urls`
-//! cut the same way. A project with no file left is not served. Other
-//! source types have no overlay yet.
+//! cut the same way. After a hole, a file whose required dependency no
+//! file left meets goes too ([`agm_src_pypi::drop_unmet`], I17). A project
+//! with no file left is not served. Other source types have no overlay
+//! yet.
 //!
 //! The walk keeps only each index file's path and hash; the filter reads
 //! one file at a time and holds compact line metadata (E13), and a second
@@ -163,8 +165,8 @@ mod pypi {
     use agm_core::store::{Hash, Store};
     use agm_core::tree::{EntryKind, Node};
     use agm_src_pypi::{
-        Version, filter_page, filter_release_json, page_html, page_json, parse_simple_json,
-        root_html, root_json,
+        Requirement, SimplePage, Version, drop_unmet, filter_page, filter_release_json, page_html,
+        page_json, parse_core_metadata, parse_simple_json, root_html, root_json,
     };
 
     use crate::error::Error;
@@ -188,10 +190,8 @@ mod pypi {
                 present.insert(path.as_str());
             }
         }
-        let mut files = Vec::new();
-        let mut projects = Vec::new();
-        let mut served = BTreeMap::new();
         let pages = format!("{PYPI_HOST}/simple/");
+        let mut cuts: BTreeMap<String, SimplePage> = BTreeMap::new();
         for (path, hash) in &leaves {
             let Some(project) = path
                 .strip_prefix(&pages)
@@ -212,18 +212,30 @@ mod pypi {
                     .contains(path)
                     .then(|| present.contains(format!("{path}.metadata").as_str()))
             });
+            cuts.insert(project.to_string(), cut);
+        }
+        // A hole: what needs it goes too, so a client resolves around it
+        // (I17). A complete snapshot is served as its closure chose.
+        if present.len() < leaves.len() {
+            let requires = requirements(store, &cuts, &present, &leaves).map_err(&fail)?;
+            drop_unmet(&mut cuts, &requires);
+        }
+        let mut files = Vec::new();
+        let mut projects = Vec::new();
+        let mut served = BTreeMap::new();
+        for (project, cut) in &cuts {
             if cut.files.is_empty() {
                 continue;
             }
             files.push(derived(
                 store,
                 format!("{pages}{project}/."),
-                &page_html(&cut, project),
+                &page_html(cut, project),
             )?);
             files.push(derived(
                 store,
                 format!("{pages}{project}/{PYPI_JSON_ENTRY}"),
-                &page_json(&cut, project),
+                &page_json(cut, project),
             )?);
             let versions: BTreeSet<Version> = cut
                 .versions
@@ -231,8 +243,8 @@ mod pypi {
                 .filter_map(|version| version.parse().ok())
                 .collect();
             let urls: BTreeSet<String> = cut.files.iter().map(|file| file.url.clone()).collect();
-            served.insert(project.to_string(), (versions, urls));
-            projects.push(project.to_string());
+            served.insert(project.clone(), (versions, urls));
+            projects.push(project.clone());
         }
         files.push(derived(store, format!("{pages}."), &root_html(&projects))?);
         files.push(derived(
@@ -268,6 +280,40 @@ mod pypi {
         }
         files.sort_by(|left, right| left.path.cmp(&right.path));
         build_tree(store, &files).map_err(|error| fail(error.to_string()))
+    }
+
+    /// The requirements of each file of `cuts` by its URL, from its
+    /// `.metadata` file when the site holds it: a file without one has
+    /// none known. A requirement that does not parse is not counted.
+    fn requirements(
+        store: &Store,
+        cuts: &BTreeMap<String, SimplePage>,
+        present: &BTreeSet<&str>,
+        leaves: &BTreeMap<String, Hash>,
+    ) -> Result<BTreeMap<String, Vec<Requirement>>, String> {
+        let mut requires = BTreeMap::new();
+        for file in cuts.values().flat_map(|cut| &cut.files) {
+            let Ok(path) = agm_core::url::served_path(&file.url) else {
+                continue;
+            };
+            let metadata = format!("{path}.metadata");
+            if !present.contains(metadata.as_str()) {
+                continue;
+            }
+            let Some(text) = text(store, &leaves[&metadata])? else {
+                continue;
+            };
+            let Ok(core) = parse_core_metadata(&text) else {
+                continue;
+            };
+            let list = core
+                .requires_dist
+                .iter()
+                .filter_map(|line| line.parse().ok())
+                .collect();
+            requires.insert(file.url.clone(), list);
+        }
+        Ok(requires)
     }
 
     /// Store `bytes`, the derived file at `path`.

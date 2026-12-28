@@ -50,7 +50,9 @@ mod tags;
 mod version;
 
 pub use closure::{Closed, Closure, ExtrasPolicy, NeededMetadata, NeededSdist, Outcome};
-pub use derived::{filter_page, filter_release_json, page_html, page_json, root_html, root_json};
+pub use derived::{
+    drop_unmet, filter_page, filter_release_json, page_html, page_json, root_html, root_json,
+};
 pub use html::parse_simple_html;
 pub use lock::{
     Inputs, LockedFile, Wanted, WantedFiles, file_projects, file_version, fits, is_sdist, is_wheel,

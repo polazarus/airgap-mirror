@@ -84,6 +84,9 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # E6's fake crates.io dumps; already in the tree through agm-archive.
 tar = { version = "0.4", default-features = false }
+# I17's wheels and a scanner's payload; already in the tree through
+# agm-archive.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 agm-plan = { path = "crates/agm-plan" }
 agm-src-cargo = { path = "crates/agm-src-cargo" }
 agm-src-git = { path = "crates/agm-src-git" }
