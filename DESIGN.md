@@ -1312,8 +1312,8 @@ Whichever phase first brings content a site wants (2a or 2b). These were done fo
 
 - **Live checks (F7), by hand, 2026-12-19:** `scripts/refcheck-rustup.sh` installed rustup 1.29.4 and Rust 1.100.1 from a site with the real `sh.rustup.rs` script and compiled for two targets: 172.6 MB synced, 174.9 MB to the client, within 200 and 180 MiB. `scripts/refcheck-github-release.sh` used 1 API call, within 3. The lines are in §9 of each reference page.
 - **CI** stays offline (R81): these budgets are the scripts' own, and the ceilings R81 proposes for CI are still proposals.
-- **Not yet:** `uv`, its Python builds and check C3 come after the MVP, with PyPI. `/archive/` tarballs are an open proposal (§8.2), and `rust-toolchain.toml` pins wait for feedback mode (phase 6). A Windows host's files are mirrored and checked, but no Windows client has used them.
-- **Next (decision 32):** phase 5 (git, G1–G11), D5 and phase 4 (PyPI and `uv`, H1–H20) are done.
+- **Not yet:** `uv`, its Python builds and check C3 come after the MVP, with PyPI. `/archive/` tarballs are an open proposal (§8.2), and a site's `rust-toolchain.toml` reaches a rustup repository through feedback mode, as a toolchain widened for one run (decision 67). A Windows host's files are mirrored and checked, but no Windows client has used them.
+- **Next (decision 32):** phase 5 (git, G1–G11), D5 and phase 4 (PyPI and `uv`, H1–H20) and phase 6 (feedback mode, I1–I17) are done; phase 7 (hardening) is next.
 
 **F3 status (2026-12-19): implemented and verified.** The one-repository rustup configuration, strict typed manifest/config/selection parsing and bounds, explicit/dated/tracking/latest-N alias resolution, alias-aware version checks, sidecar-first verification and per-alias coherence, profile/target/component and compression selection (including gzip fallback and zst refusal), current plus archive installers with real Linux/Windows sidecar forms, authoritative online-only selection commit/planning/GC/verify, distinct-root overlap and adapter-level local-versus-view error propagation are implemented. Independent review corrections cover sidecar ordering, strict served paths, local error propagation, preserving intact blobs on size-only metadata mismatches, and the export walk's leading slash before `sh.rustup.rs/`. R82, done after it, types the local errors of the shared fetch path; L3 passed (F7).
 
@@ -1340,7 +1340,7 @@ Current evidence, rerun on 2026-12-19: **40 `agm-src-rustup` tests passed** with
 - **Checked:** pip 26.3.1 and 22.0.2, `uv pip install`, `uv sync --frozen`, Poetry 2.5.3 and `uv python install` against a site in the e2e tests (`tests/e2e/pypi.rs`, `uv.rs`); live by hand from pypi.org and GitHub (H11, `scripts/refcheck-pypi.sh`, `scripts/refcheck-uv.sh`); and by the guide alone on fresh systems with no route out (H13, above), which found that uv ignores the system's trust store without `UV_SYSTEM_CERTS=1`.
 - **Not done:**
   - `.zip`, `.tar.bz2` and `.tar.xz` sdists are notes, not read (§7.3);
-  - PyPy and GraalPy builds, other indexes than PyPI, and feedback mode's `status --scan` of `.python-version` and `uv.lock` (phase 6), or a deployment that asks;
+  - PyPy and GraalPy builds, and other indexes than PyPI, until a deployment asks;
   - `uv self update` from a site is not measured (`docs/refs/uv.md` §3); the static tree is checked behind nginx by CI only, as this machine has none.
 
 #### Phase 5: git
@@ -1362,7 +1362,17 @@ Current evidence, rerun on 2026-12-19: **40 `agm-src-rustup` tests passed** with
 
 #### Phase 6: feedback mode
 
-- state lines → catch-up transitions, repair lines (`A`, `R`), `report.json` with strict online parsing, wishlist filling, `status --review`, `status --scan` (Cargo.lock, `rust-toolchain.toml`, requirements, `uv.lock`), recovery with `status --have`, `keep_catchups`, `redact` patterns (protocol §11.2).
+- state lines → catch-up transitions, repair lines (`A`, `R`), `report.json` with strict online parsing, wishlist filling, `status --review`, `status --scan` (Cargo.lock, `rust-toolchain.toml`, requirements, `uv.lock`), recovery with `status --report --have`, `keep_catchups`, `redact` patterns (protocol §11.2).
+
+**Phase 6 is done** (2026-12-28, I16). Built: state and repair lines (I2, I4), the catch-up export and its retries (I3, I5), the wishlist and scan filters (I6, I7), the import log, `report.json` and its review (I8, I9), the report online (I10), wishes and scans in every kind's selection (I11, I12, decision 67), alternatives for cargo and PyPI (I13, decision 68), recovery with a have list (I14), `agm answer` (I15, decision 66), and PyPI pages that drop what a hole breaks (I17). Each with its e2e test in `tests/e2e/feedback.rs` (and `pypi_holes.rs`).
+
+**The round by the guide (I16, 2026-12-28).** The `agm` binary on this host, a `pypi` repository of live pypi.org (`six` pinned, Python 3.13 on `manylinux_2_41_x86_64`), a key from `agm keygen`; the site (`agm init`, `trust add`, `import`, `serve --wishlist`) and pip 26.3.1 on Python 3.13.5 in a user and network namespace with only loopback, `/etc/hosts` pointing pypi.org and files.pythonhosted.org at `agm serve`; a scanner that removed six's wheel from the seed's payload on the way in (`missing=1`).
+- **Mode 1:** the configuration gained `packaging` (#2); the site's state line, typed lowercase on paper, `status --review`ed, went to `agm export --catch-up`; the catch-up applied, and pip installed `packaging` from the site; its miss on `certifi` went to the wishlist.
+- **Mode 2:** `agm status --report report.json pypi --repairs retry --scan proj` (a `requirements.txt` pinning `idna==3.10`) held the retry of six's wheel, the wish for certifi and the scan entry, as `--review` showed. `agm answer report.json` synced and planned #3 with certifi and idna 3.10 for that run, and exported the catch-up with six's wheel again; imported, `missing=0`, and pip installed six, idna 3.10 and certifi. `agm.toml` named neither.
+- **Again:** `scripts/round-feedback.sh` runs the round (`AGM`, `AGM_PIP`, `AGM_CA_FILE`); it passed a second time, unchanged.
+- **Found:** `agm answer` does not say which pins it took for the run (I18); `status --review` did not show a report's recovery, now fixed.
+
+**Not built or not checked:** the round used PyPI only, on one host: cargo against real crates.io needs its 2.5 GB dump, and cargo, apt and git rounds ran in the e2e tests only (fake upstreams, real cargo); recovery and alternatives were checked by e2e tests, not by the round. No deployment has used feedback mode. A git repository recovers with whole bundles (a have list holds the store's blobs, not git's objects). `agm answer` takes no `--reference-time`.
 
 **Study (I1, 2026-12-25).** What phase 6 starts from:
 

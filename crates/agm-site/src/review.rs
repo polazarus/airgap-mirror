@@ -218,6 +218,18 @@ fn report_lines(store: &ImportStore, report: &Report) -> Result<Vec<String>, Err
             )
         },
     );
+    if let Some(recovery) = &report.recovery {
+        // The have list beside it is not readable, only its size is: it
+        // can name nothing the online side did not send (protocol §11.1).
+        out.push(format!(
+            "recovery of {}: a have list of {} blobs (digest {}), keeping {} roots:",
+            recovery.repository,
+            recovery.have.count,
+            recovery.have.digest,
+            recovery.keep.len()
+        ));
+        out.extend(recovery.keep.iter().map(|root| format!("  {root}")));
+    }
     section(&mut out, "imports", report.imports.iter(), |import| {
         let errors = if import.errors.is_empty() {
             String::new()

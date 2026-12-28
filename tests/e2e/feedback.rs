@@ -1009,6 +1009,13 @@ fn a_site_older_than_the_history_recovers_with_a_have_list() {
     agm_site::report::write(&site, &report_file, Some(&have_file), &request).unwrap();
     let report = fs::read_to_string(&report_file).unwrap();
     let have = fs::read(&have_file).unwrap();
+    let reviewed = agm_site::review::review(&site, &report_file).unwrap();
+    assert!(
+        reviewed
+            .iter()
+            .any(|line| line.starts_with("recovery of misc: a have list of ")),
+        "{reviewed:?}"
+    );
     have_lists_refused(&online, &dir, &report, &have);
 
     // Accepted: from nothing to #3, carrying only what the site lacks.

@@ -1061,7 +1061,7 @@ Any other request, such as a miss on an `http` repository's host, is not recorde
 - A state line reveals only that some site is at snapshot `#n` of a shared repository history. Sending one repository per sheet avoids revealing even which repositories go together.
 - A repair list is shown with file names, so the operator can see exactly what it reveals: which files were removed in transit.
 - **Running it:** `agm status --review FILE`, FILE a report or a text file of the lines copied for paper. A state line is shown with whether it names the site's latest snapshot; a repair line with each file it names, by index, and that file's paths in the repository's kept snapshots (`<repository>:<host>/<path>`); a report section by section, empty ones as `(none)`, each repair hash with its paths.
-- `have.sha256` is not human-reviewable, but it can only contain hashes of blobs that came *from* the online side. The online side rejects anything else (§4.5).
+- `have.sha256` is not human-reviewable, but it can only contain hashes of blobs that came *from* the online side. The online side rejects anything else (§4.5). The review shows a report's `recovery`: the repository, the list's size and digest, and the roots it keeps.
 
 ### 11.2 Filters applied offline
 
