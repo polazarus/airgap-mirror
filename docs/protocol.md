@@ -414,7 +414,8 @@ Recovery is needed when the online side doesn't recognise the repository state: 
 If it passes, the planner builds a transition from that actual state: blobs the site lacks are shipped, and `keep` makes the offline GC remove extra blobs.
 
 **Repairs:** both apply to this one run only.
-- **Alternatives:** the planner treats the named blobs as unavailable. It picks other versions so that whatever depended on them is satisfied again, and reports roots that can no longer be satisfied.
+- **Alternatives:** the answer's sync treats the named blobs as unavailable (decision 68). It leaves out every version one of whose files is named, as if upstream had not published it: a cargo index line whose `cksum` is named, a PyPI version with a named file among its files. The selection then picks other versions so that whatever depended on them is satisfied again, notes each version left out, and reports a pin or root that can no longer be satisfied as dropped. Only cargo and PyPI repositories take alternatives, as their selection closes over dependencies; for any other kind the line or report is refused, with a retry as the way out. The named files count toward `[feedback] max_repair` with the retries. The snapshot it plans is shared: the next run without the request may select those versions again. `agm export --catch-up` refuses alternatives: they need that sync first, which `agm answer` runs (decision 66).
+- **Offline, meanwhile:** a site does not wait for the answer. Its holes are served as §7.1.1 says, and a cargo client resolves around them by itself.
 - **Retry:** the named blobs are shipped again: in the repository's catch-up, or, for a site already at the latest snapshot, in a carry transition at it (§5.3), which only a site at that snapshot takes.
 
 **Afterwards:** every planning input (state lines, repair lines, report, have list) is deleted. Only the exported transitions enter their repositories' histories.

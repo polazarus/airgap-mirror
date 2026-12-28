@@ -690,6 +690,39 @@ struct Run<'a> {
     notes: Vec<String>,
 }
 
+/// `page` without every version one of whose files is in `unavailable`
+/// (I13): none of its files and not in `versions`, so the closure picks
+/// another version on every target, as if upstream had none. Returns the
+/// versions left out.
+fn without_named(
+    mut page: SimplePage,
+    project: &str,
+    unavailable: &BTreeSet<Hash>,
+) -> (SimplePage, BTreeSet<agm_src_pypi::Version>) {
+    let gone: BTreeSet<agm_src_pypi::Version> = page
+        .files
+        .iter()
+        .filter(|file| {
+            file.sha256
+                .as_deref()
+                .and_then(|hex| Hash::from_hex(hex).ok())
+                .is_some_and(|hash| unavailable.contains(&hash))
+        })
+        .filter_map(|file| file_version(&file.filename, project))
+        .collect();
+    if !gone.is_empty() {
+        page.files.retain(|file| {
+            file_version(&file.filename, project).is_none_or(|version| !gone.contains(&version))
+        });
+        page.versions.retain(|version| {
+            version
+                .parse::<agm_src_pypi::Version>()
+                .map_or(true, |version| !gone.contains(&version))
+        });
+    }
+    (page, gone)
+}
+
 /// The pages read, by project.
 #[derive(Default)]
 struct Pages {
@@ -1203,9 +1236,30 @@ impl<'a> Run<'a> {
             if page.name.as_deref().is_some_and(|name| name != project) {
                 return Err(self.fail(format!("{}: the page of another project", leaf.url)));
             }
+            let page = self.available(&project, page);
             state.pages.pages.insert(project, page);
         }
         Ok(())
+    }
+
+    /// `page` without the versions an alternatives repair named a file of
+    /// (I13), with a note when there are some.
+    fn available(&mut self, project: &str, page: SimplePage) -> SimplePage {
+        let Some(unavailable) = self.online.asked.unavailable.get(&self.repository.id) else {
+            return page;
+        };
+        let (page, gone) = without_named(page, project, unavailable);
+        if !gone.is_empty() {
+            self.notes.push(format!(
+                "{}: {project} {} left out for this run, a file named for alternatives",
+                self.repository.id,
+                gone.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        page
     }
 
     /// The closure of `roots` (H5): rounds of pages and metadata files
@@ -1808,6 +1862,39 @@ pub(crate) fn read_blob(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// I13: naming one file of a version leaves out the version, all its
+    /// files and its entry in `versions`; the other versions stay as read.
+    #[test]
+    fn a_named_file_leaves_out_its_version() {
+        let named = Hash::of(b"wheel");
+        let page = parse_simple_json(&format!(
+            r#"{{"meta":{{"api-version":"1.1"}},"name":"idna","versions":["3.9","3.10"],"files":[
+              {{"filename":"idna-3.9-py3-none-any.whl","url":"https://f/a","hashes":{{"sha256":"{}"}},"size":1}},
+              {{"filename":"idna-3.10-py3-none-any.whl","url":"https://f/b","hashes":{{"sha256":"{}"}},"size":1}},
+              {{"filename":"idna-3.10.tar.gz","url":"https://f/c","hashes":{{"sha256":"{}"}},"size":1}}]}}"#,
+            Hash::of(b"old").to_hex(),
+            named.to_hex(),
+            Hash::of(b"sdist").to_hex(),
+        ))
+        .unwrap();
+        let (kept, gone) = without_named(page.clone(), "idna", &BTreeSet::from([named]));
+        assert_eq!(
+            gone.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["3.10"]
+        );
+        assert_eq!(kept.versions, ["3.9"]);
+        assert_eq!(
+            kept.files
+                .iter()
+                .map(|f| f.filename.as_str())
+                .collect::<Vec<_>>(),
+            ["idna-3.9-py3-none-any.whl"]
+        );
+        let (same, gone) = without_named(page.clone(), "idna", &BTreeSet::new());
+        assert!(gone.is_empty());
+        assert_eq!(same, page);
+    }
 
     #[test]
     fn a_page_is_asked_in_json_and_kept_at_its_path() {

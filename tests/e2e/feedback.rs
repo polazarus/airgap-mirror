@@ -410,7 +410,8 @@ fn report_review(site: &Path, file: &Path, root: &Hash, missing: &BTreeSet<Hash>
 /// Retries (I5): a site at the latest snapshot whose copy lost its
 /// payload gets those files back in a carry at that snapshot; a site
 /// behind gets them inside its catch-up. A repair line asking for
-/// alternatives, naming an unknown transition or a file outside one, or
+/// alternatives of an `http` repository, naming an unknown transition or
+/// a file outside one, or
 /// sent without its repository's state line, is refused.
 #[test]
 fn retried_files_fill_the_holes_they_name() {
@@ -588,7 +589,7 @@ fn refusals(online: &Online, dir: &Path, lines: &str) {
     for (text, expected) in [
         (
             rendered(&line.tid, agm_core::lines::Request::Alternatives, 0),
-            "alternatives are not built yet",
+            "alternatives are found for cargo and PyPI repositories only",
         ),
         (rendered("00000000", retry, 0), "no such transition"),
         (rendered(&line.tid, retry, 99), "is not in the transition"),
@@ -725,4 +726,149 @@ fn wishes_and_scans_enter_the_cargo_and_pypi_selections() {
             );
         }
     }
+}
+
+/// The cargo upstream of the tests, with unicode-ident 1.0.26's index line
+/// naming `stand_in`, which it serves as that version's `.crate`.
+fn stand_in_upstream(stand_in: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut files = super::cargo::cargo_upstream_files();
+    let index = files
+        .iter_mut()
+        .find(|(path, _)| path == "index.crates.io/un/ic/unicode-ident")
+        .unwrap();
+    let text = String::from_utf8(index.1.clone()).unwrap();
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let mut entry: serde_json::Value = serde_json::from_str(line).unwrap();
+        if entry["vers"] == "1.0.26" {
+            entry["cksum"] = Hash::of(stand_in).to_hex().into();
+        }
+        lines.push(entry.to_string());
+    }
+    index.1 = (lines.join("\n") + "\n").into_bytes();
+    files.push((
+        "static.crates.io/crates/unicode-ident/1.0.26/download".to_string(),
+        stand_in.to_vec(),
+    ));
+    files
+}
+
+/// A report of `crates-io` at `seq` and `root` asking alternatives for
+/// `named`.
+fn alternatives_report(seq: u64, root: Hash, named: Hash) -> agm_online::catch_up::Input {
+    agm_online::catch_up::Input {
+        report: Some(agm_online::catch_up::Reported {
+            repositories: BTreeMap::from([(
+                "crates-io".to_string(),
+                agm_core::volume::Base { seq, root },
+            )]),
+            retry: Vec::new(),
+            alternatives: vec![named],
+        }),
+        ..agm_online::catch_up::Input::default()
+    }
+}
+
+/// Alternatives (I13, protocol §4.5): a report naming the `.crate` of
+/// unicode-ident 1.0.27 cannot be exported until a run takes it; the run
+/// that does syncs without that version, so the next snapshot carries
+/// 1.0.26, which proc-macro2's `^1.0` accepts, and the catch-up to it is
+/// exported.
+#[test]
+fn alternatives_replace_a_named_version() {
+    const STAND_IN: &[u8] = b"a stand-in for unicode-ident 1.0.26";
+    let dir = agm_testutil::TestDir::new("e2e-alternatives");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.crates-io]\nkind = \"cargo\"\npins = [\"proc-macro2@1\"]\n\n\
+         [channel.weekly]\ncadence = \"weekly\"\noverlap = 1\nseed = \"quarterly\"\n",
+    )
+    .unwrap();
+    let files = stand_in_upstream(STAND_IN);
+    let named = Hash::of(&super::cargo::cargo_fixture("unicode-ident-1.0.27.crate"));
+    let upstream = Upstream::start_paths(&dir, 1, &files);
+    let mut online = Online::open(&online_dir).unwrap();
+    let report = sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    plan(&online, "2026-12-27T00:00:00Z").unwrap();
+    let latest = |online: &Online| {
+        online
+            .store
+            .snapshots("crates-io")
+            .unwrap()
+            .unwrap()
+            .latest()
+            .unwrap()
+            .clone()
+    };
+    let first = latest(&online);
+    let ident = |online: &Online, root| {
+        super::serving::snapshot_paths(&online.store, root)
+            .into_iter()
+            .filter(|path| path.contains("/unicode-ident/"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ident(&online, first.root),
+        ["static.crates.io/crates/unicode-ident/1.0.27/download"]
+    );
+
+    let input = alternatives_report(first.seq, first.root, named);
+    let error = export(
+        &online,
+        &ExportKind::CatchUp(input.clone()),
+        &dir.join("refused"),
+        "2026-12-27T00:00:01Z",
+        0,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("`agm answer`"), "{error}");
+
+    // The run takes them: unicode-ident 1.0.27 is not there for it.
+    let unavailable = agm_online::catch_up::alternatives(&online, &input).unwrap();
+    assert_eq!(
+        unavailable,
+        BTreeMap::from([("crates-io".to_string(), BTreeSet::from([named]))])
+    );
+    online
+        .take_asked(agm_online::wishes::Asked {
+            unavailable,
+            ..agm_online::wishes::Asked::default()
+        })
+        .unwrap();
+    let report = sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("unicode-ident: 1 version(s) left out for this run")),
+        "{:?}",
+        report.notes
+    );
+    drop(upstream);
+    plan(&online, "2026-12-28T00:00:00Z").unwrap();
+    let second = latest(&online);
+    assert_eq!(second.seq, first.seq + 1);
+    assert_eq!(
+        ident(&online, second.root),
+        ["static.crates.io/crates/unicode-ident/1.0.26/download"]
+    );
+    assert!(
+        super::serving::snapshot_paths(&online.store, second.root)
+            .iter()
+            .any(|path| path == "static.crates.io/crates/proc-macro2/1.0.107/download")
+    );
+    let built = export(
+        &online,
+        &ExportKind::CatchUp(input),
+        &dir.join("media"),
+        "2026-12-28T00:00:01Z",
+        0,
+    )
+    .unwrap();
+    assert_eq!(built.len(), 1);
 }

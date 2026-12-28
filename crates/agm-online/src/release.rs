@@ -446,7 +446,34 @@ fn transitions_of(
             releases = Some(list);
         }
         ExportKind::CatchUp(input) => {
-            for catch_up in crate::catch_up::resolve(online, input, current)? {
+            let resolved = crate::catch_up::resolve_all(online, input, current)?;
+            // Alternatives need a sync without the named files first: only
+            // a run that took them (`Online::take_asked`) exports them.
+            let untaken: Vec<&String> = resolved
+                .alternatives
+                .iter()
+                .filter(|(id, hashes)| {
+                    online
+                        .asked
+                        .unavailable
+                        .get(*id)
+                        .is_none_or(|taken| !hashes.is_subset(taken))
+                })
+                .map(|(id, _)| id)
+                .collect();
+            if !untaken.is_empty() {
+                return Err(Error::Export(format!(
+                    "alternatives for {}: they need a sync without the named files, which \
+                     `agm answer` runs (decision 66); `agm export --catch-up` takes retries \
+                     only",
+                    untaken
+                        .iter()
+                        .map(|id| id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+            for catch_up in resolved.catch_ups {
                 transitions.push(catch_up_transition(online, catch_up, declared)?);
             }
         }

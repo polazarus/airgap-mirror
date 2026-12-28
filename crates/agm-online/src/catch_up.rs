@@ -202,6 +202,52 @@ pub(crate) fn resolve(
     input: &Input,
     current: &BTreeMap<String, ReleaseSnapshot>,
 ) -> Result<Vec<CatchUp>, Error> {
+    resolve_all(online, input, current).map(|resolved| resolved.catch_ups)
+}
+
+/// What an input resolves to: its catch-ups, and the blobs it asks
+/// alternatives for, by repository (I13).
+pub(crate) struct Resolved {
+    /// The catch-ups to export.
+    pub catch_ups: Vec<CatchUp>,
+    /// The blobs each cargo or `PyPI` repository is to do without for
+    /// this run.
+    pub alternatives: BTreeMap<String, BTreeSet<Hash>>,
+}
+
+/// The blobs `input` asks alternatives for, by repository (protocol §4.5,
+/// I13): each named file resolved as a retry's is, on a cargo or `PyPI`
+/// repository only. The answer's sync does without them for its one run
+/// (`Asked::unavailable`).
+///
+/// # Errors
+/// As [`resolve`].
+pub fn alternatives(
+    online: &Online,
+    input: &Input,
+) -> Result<BTreeMap<String, BTreeSet<Hash>>, Error> {
+    let current = crate::release::latest_snapshots(online)?;
+    resolve_all(online, input, &current).map(|resolved| resolved.alternatives)
+}
+
+/// Whether alternatives can be found in `id`: a cargo or `PyPI`
+/// repository, whose selection closes over dependencies; or why not.
+fn alternatives_served(online: &Online, id: &str) -> Result<(), String> {
+    match online.config.repositories.get(id) {
+        Some(repository) if repository.cargo().is_some() || repository.pypi().is_some() => Ok(()),
+        _ => Err(format!(
+            "{id}: alternatives are found for cargo and PyPI repositories only, whose \
+             selection closes over dependencies; ask for a retry (R)"
+        )),
+    }
+}
+
+/// [`resolve`], with the alternatives.
+pub(crate) fn resolve_all(
+    online: &Online,
+    input: &Input,
+    current: &BTreeMap<String, ReleaseSnapshot>,
+) -> Result<Resolved, Error> {
     let mut problems = Vec::new();
     let mut bases = BTreeMap::new();
     for line in &input.states {
@@ -226,7 +272,9 @@ pub(crate) fn resolve(
         .iter()
         .map(RepairLine::index_count)
         .sum::<u64>()
-        + reported.map_or(0, |report| report.retry.len() as u64);
+        + reported.map_or(0, |report| {
+            (report.retry.len() + report.alternatives.len()) as u64
+        });
     if asked > online.config.max_repair {
         problems.push(format!(
             "the repair lines ask for {asked} files, more than feedback.max_repair ({})",
@@ -234,8 +282,13 @@ pub(crate) fn resolve(
         ));
     }
     let mut retries: BTreeMap<String, BTreeMap<String, File>> = BTreeMap::new();
+    let mut alternatives: BTreeMap<String, BTreeSet<Hash>> = BTreeMap::new();
     for line in &input.repairs {
         match retried(online, line, bases.get(&line.repository))? {
+            Ok(files) if line.request == Request::Alternatives => alternatives
+                .entry(line.repository.clone())
+                .or_default()
+                .extend(files.iter().map(|file| file.sha256)),
             Ok(files) => retries
                 .entry(line.repository.clone())
                 .or_default()
@@ -244,11 +297,19 @@ pub(crate) fn resolve(
         }
     }
     if let Some(report) = reported {
-        if !report.alternatives.is_empty() {
-            problems.push(format!(
-                "the report asks for alternatives for {} blobs: not built yet (I13)",
-                report.alternatives.len()
-            ));
+        match reported_retries(online, &report.alternatives, &bases)? {
+            Ok(found) => {
+                for (id, files) in found {
+                    match alternatives_served(online, &id) {
+                        Ok(()) => alternatives
+                            .entry(id)
+                            .or_default()
+                            .extend(files.iter().map(|file| file.sha256)),
+                        Err(problem) => problems.push(problem),
+                    }
+                }
+            }
+            Err(problem) => problems.push(problem),
         }
         match reported_retries(online, &report.retry, &bases)? {
             Ok(found) => {
@@ -279,7 +340,10 @@ pub(crate) fn resolve(
             });
         }
     }
-    Ok(catch_ups)
+    Ok(Resolved {
+        catch_ups,
+        alternatives,
+    })
 }
 
 /// What the operator should look at before the answer leaves (protocol
@@ -438,8 +502,10 @@ fn retried(
 ) -> Result<Result<Vec<File>, String>, Error> {
     let id = &line.repository;
     let refuse = |what: &str| Ok(Err(format!("{id} {} {}: {what}", line.seq, line.tid)));
-    if line.request == Request::Alternatives {
-        return refuse("alternatives are not built yet (I13); ask for a retry (R)");
+    if line.request == Request::Alternatives
+        && let Err(problem) = alternatives_served(online, id)
+    {
+        return refuse(&problem);
     }
     let Some((base, _)) = state else {
         return refuse("send the repository's state line with its repair lines");

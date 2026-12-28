@@ -37,6 +37,11 @@ pub struct Asked {
     pub pypi: BTreeMap<String, BTreeSet<Request>>,
     /// The packages each apt repository in subset mode is asked for (I12).
     pub apt: BTreeMap<String, BTreeSet<String>>,
+    /// The blobs each cargo or `PyPI` repository does without for this run
+    /// (I13, protocol §4.5): an alternatives repair's files. The sync
+    /// leaves out the versions they belong to, so the selection picks
+    /// others for what depended on them.
+    pub unavailable: BTreeMap<String, BTreeSet<agm_core::store::Hash>>,
     /// The settings of rustup, uv, `github-release` and git repositories
     /// widened for the run (I12), applied with [`crate::widen::apply`].
     pub widen: crate::widen::Widening,
@@ -53,6 +58,7 @@ impl Asked {
             && self.pypi.is_empty()
             && self.apt.is_empty()
             && self.widen.is_empty()
+            && self.unavailable.is_empty()
     }
 
     /// The repositories something is asked of.
@@ -63,6 +69,7 @@ impl Asked {
             .chain(self.pypi.keys())
             .chain(self.apt.keys())
             .chain(self.widen.keys())
+            .chain(self.unavailable.keys())
             .cloned()
             .collect()
     }

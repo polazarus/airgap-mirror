@@ -1044,7 +1044,17 @@ async fn follow_one(
             let parsed = parse_index_file(&text).map_err(|error| Error::upstream(&url, error))?;
             run.entries.insert(name.clone(), parsed);
         }
-        entries.insert(name.clone(), run.entries[&name].clone());
+        let listed = &run.entries[&name];
+        let kept = available(online, &repository.id, listed);
+        if kept.len() < listed.len() {
+            report.notes.push(format!(
+                "{}: {name}: {} version(s) left out for this run, their .crate named for \
+                 alternatives",
+                repository.id,
+                listed.len() - kept.len()
+            ));
+        }
+        entries.insert(name.clone(), kept);
     }
     // The dependencies of the version this requirement resolves to,
     // under the repository's own rules (drop and holds included).
@@ -1991,13 +2001,29 @@ async fn wished(
             continue;
         };
         let hold = repository.hold.iter().find(|hold| hold.name == *name);
-        if resolve(&run.entries[name], &req_parsed, hold, &repository.drop).is_none() {
+        let listed = available(online, &repository.id, &run.entries[name]);
+        if resolve(&listed, &req_parsed, hold, &repository.drop).is_none() {
             report.notes.push(dropped("no version matches"));
             continue;
         }
         pins.push(Dep::new(name.clone(), req_parsed));
     }
     Ok(pins)
+}
+
+/// The entries of `listed` the repository `id` may select in this run:
+/// those whose `.crate` an alternatives repair named are left out (I13).
+fn available(online: &Online, id: &str, listed: &[CrateEntry]) -> Vec<CrateEntry> {
+    let Some(unavailable) = online.asked.unavailable.get(id) else {
+        return listed.to_vec();
+    };
+    listed
+        .iter()
+        .filter(|entry| {
+            !Hash::from_hex(&entry.checksum).is_ok_and(|hash| unavailable.contains(&hash))
+        })
+        .cloned()
+        .collect()
 }
 
 /// The pins and lockfile entries of a repository (A2, A3). A lockfile that
