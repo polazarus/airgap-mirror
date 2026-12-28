@@ -70,6 +70,10 @@ pub struct Reported {
     pub alternatives: Vec<Hash>,
     /// The repository it asks recovery for, with a have list (I14).
     pub recovery: Option<Recovery>,
+    /// Its wishlist, which `agm answer` takes into the run (I15).
+    pub wishlist: Vec<agm_core::report::Wish>,
+    /// Its scan, likewise.
+    pub scan: agm_core::report::Scan,
 }
 
 /// Parse a file of typed lines: a state line or a repair line (which ends
@@ -157,6 +161,8 @@ fn parse_report(text: &str) -> Result<Input, Error> {
             retry: report.repair.retry,
             alternatives: report.repair.alternatives,
             recovery: report.recovery,
+            wishlist: report.wishlist,
+            scan: report.scan,
         }),
         ..Input::default()
     })

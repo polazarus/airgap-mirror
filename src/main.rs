@@ -137,6 +137,35 @@ enum OnlineSubcommands {
         #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
         online: PathBuf,
     },
+    /// Answer one site (decision 66): sync and plan the repositories its
+    /// wishes, scan and alternatives touch, with those requests for this
+    /// run only, then export its catch-ups, ready for `agm sign`. Prints
+    /// the settings widened, the plan, and what it could not serve or
+    /// needs approval. Nothing of the input is kept.
+    Answer {
+        /// What the site sent: files of state and repair lines, its
+        /// report, its have list.
+        #[arg(value_name = "FILE", required = true)]
+        files: Vec<PathBuf>,
+        /// Destination medium or directory.
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
+        /// Most bytes per volume, such as 4GB or 700MiB.
+        #[arg(long, value_name = "SIZE", value_parser = agm_online::config::parse_size)]
+        volume_size: Option<u64>,
+        /// The transfer medium, as for `agm export`.
+        #[arg(long, value_name = "PROFILE", value_parser = parse_media)]
+        media: Option<agm_export::media::Media>,
+        /// Online directory that holds agm.toml.
+        #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
+        online: PathBuf,
+        /// Extra PEM root certificates to trust, for example a proxy's.
+        #[arg(long, value_name = "PATH")]
+        ca_file: Option<PathBuf>,
+        /// Connect to this address for every host (tests).
+        #[arg(long, value_name = "ADDR")]
+        connect_to: Option<std::net::SocketAddr>,
+    },
     /// Write the bootstrap directory of a first medium: agm binaries, the
     /// signer's certificate, and their signed SHA256SUMS.
     Bootstrap {
@@ -758,6 +787,20 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
                 reference_time.as_deref(),
             )
         }
+        OnlineSubcommands::Answer {
+            files,
+            to,
+            volume_size,
+            media,
+            online,
+            ca_file,
+            connect_to,
+        } => run_answer(
+            files,
+            online,
+            (to, volume_size.unwrap_or(0), *media),
+            (ca_file.as_deref(), *connect_to),
+        ),
         OnlineSubcommands::Sign { volumes, key, at } => run_sign(volumes, key, at, false),
         OnlineSubcommands::Cosign { volumes, key, at } => run_sign(volumes, key, at, true),
         OnlineSubcommands::Statement(command) => run_statement(command),
@@ -1976,29 +2019,84 @@ fn run_export(
     });
     match result {
         Ok(volumes) => {
-            for built in &volumes {
-                for transition in &built.manifest.transitions {
-                    let what = if transition.is_carry() {
-                        "carry for"
-                    } else {
-                        "to"
-                    };
-                    writeln!(
-                        io::stdout(),
-                        "{} {what} #{}: {} files",
-                        transition.repository,
-                        transition.result.seq,
-                        transition.files.len()
-                    )
-                    .ok();
-                }
-                writeln!(io::stdout(), "wrote {}", built.path.display()).ok();
-            }
-            writeln!(io::stdout(), "sign each volume with `agm sign`").ok();
+            print_volumes(&volumes);
             ExitCode::SUCCESS
         }
         Err(error) => fail(&error),
     }
+}
+
+/// `agm answer` (decision 66): the answer's lines, then its volumes. Fails
+/// when a part of the sync failed, after writing what it could.
+fn run_answer(
+    files: &[PathBuf],
+    dir: &Path,
+    (to, volume_size, media): (&Path, u64, Option<agm_export::media::Media>),
+    (ca_file, connect_to): (Option<&Path>, Option<std::net::SocketAddr>),
+) -> ExitCode {
+    let result = read_feedback(files, dir).and_then(|input| {
+        let mut online = message(agm_online::dir::Online::open(dir))?;
+        let engine = fetch_engine(ca_file, connect_to)?;
+        message(agm_online::answer::answer(
+            &mut online,
+            input,
+            &engine,
+            jiff::Timestamp::now(),
+            to,
+            volume_size,
+            media,
+        ))
+    });
+    let answered = match result {
+        Ok(answered) => answered,
+        Err(error) => return fail(&error),
+    };
+    for line in &answered.widened {
+        write_stdout(&format!("for this run: {line}"));
+    }
+    let mut failed = false;
+    if let Some(report) = &answered.sync {
+        for failure in &report.failed {
+            write_stderr(&format!("agm: {failure}"));
+        }
+        for note in &report.notes {
+            write_stdout(note);
+        }
+        failed = !report.failed.is_empty();
+    }
+    for line in &answered.planned {
+        write_stdout(line);
+    }
+    print_volumes(&answered.volumes);
+    for line in &answered.unserved {
+        write_stdout(&format!("for the operator: {line}"));
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// What each volume holds, where it is, and the next step.
+fn print_volumes(volumes: &[agm_export::BuiltVolume]) {
+    for built in volumes {
+        for transition in &built.manifest.transitions {
+            let what = if transition.is_carry() {
+                "carry for"
+            } else {
+                "to"
+            };
+            write_stdout(&format!(
+                "{} {what} #{}: {} files",
+                transition.repository,
+                transition.result.seq,
+                transition.files.len()
+            ));
+        }
+        write_stdout(&format!("wrote {}", built.path.display()));
+    }
+    write_stdout("sign each volume with `agm sign`");
 }
 
 #[allow(clippy::missing_panics_doc, reason = "tests assert, which fail loudly")]

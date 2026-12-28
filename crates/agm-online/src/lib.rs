@@ -6,6 +6,7 @@
 //! The `agm` binary parses arguments, calls this library and prints what it
 //! returns; errors are typed ([`Error`]) and become messages there.
 
+pub mod answer;
 pub mod apt;
 pub mod cargo;
 pub mod catch_up;

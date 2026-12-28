@@ -18,7 +18,6 @@ G1 studied it (`docs/refs/git.md`), decisions 56–58 set the scope; G2 syncs it
 
 I1 studied it (DESIGN §11.3, phase 6): the formats are built, nothing writes or reads them. A site's inputs enter `agm sync` when they change a repository and a catch-up export when they change what one site receives.
 
-- [ ] **I15. `agm answer`.** `agm answer FILE... --to DIR` (decision 66): the sync of the repositories the input's wishes, scan entries and alternatives touch, their plan and the catch-ups, at one reference time; what it could not serve and what needs the operator's approval printed; `docs/operator.md` gains the round for modes 1 and 2. *Done when* one command answers a report end to end in a test, the online directory keeps nothing of the input, and `docs/operator.md` describes the round.
 - [ ] **I16. Close phase 6.** Read DESIGN, the protocol, `docs/modes.md` and `docs/operator.md` against the code; a real-client round in mode 1 (state lines on paper, a catch-up to a real client) and mode 2 (a report with a wish, a scan and a retry); record the status in §11.3 and `docs/modes.md`'s "What is built". *Done when* §11.3 says phase 6 is done, with what was checked and what is not built.
 
 
@@ -52,6 +51,7 @@ Each line is one commit; `git log` has the details.
 - **I13** alternatives repairs for cargo and PyPI (decision 68): an `A` line or a report's `alternatives` resolved to blobs as a retry's are, counted with the retries in `max_repair`, refused for other kinds; `Asked::unavailable` makes the answer's sync leave out each version a named file belongs to, with a note, so the closure picks another; `agm export --catch-up` refuses alternatives no run took (protocol §4.5).
 - **I17** PyPI pages after holes: the overlay drops a file whose required dependency (its `.metadata`'s `Requires-Dist`, unless only an extra asks for it) no file left meets, until nothing changes (`agm_src_pypi::drop_unmet`), when the snapshot has a hole; real pip installs the older version around a removed wheel (protocol §7.1.1).
 - **I14** recovery with a have list: `agm status --report FILE --have FILE REPO` writes `have.sha256` (`ImportStore::have`) and the report's `recovery` (repository, count, digest, keep); `export --catch-up` takes several files, told apart by their first bytes (`catch_up::parse_files`); `agm_online::recovery` refuses a malformed or mismatched list, a hash no tree of the repository's roots (history and retired) names, a kept root not the repository's or not listed; the transition has a null base, the latest root as `keep`, and carries the payload the list lacks (`agm_export::carried_files_beside`) (protocol §4.3–§4.5).
+- **I15** `agm answer FILE... --to DIR` (`agm_online::answer`): the whole input checked first; the report's wishlist and scan mapped to the repositories it names, alternatives added, taken for the run (`Online::take_asked`); only the repositories they touch synced and planned (the configuration narrowed in memory); the catch-ups exported; widenings, plan, unserved lines printed; `docs/operator.md` §7.1 the round for modes 1 and 2.
 
 ### Store at scale (R40)
 

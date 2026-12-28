@@ -767,7 +767,7 @@ fn alternatives_report(seq: u64, root: Hash, named: Hash) -> agm_online::catch_u
             )]),
             retry: Vec::new(),
             alternatives: vec![named],
-            recovery: None,
+            ..agm_online::catch_up::Reported::default()
         }),
         ..agm_online::catch_up::Input::default()
     }
@@ -1039,4 +1039,132 @@ fn a_site_older_than_the_history_recovers_with_a_have_list() {
     assert_eq!((seq(&site), super::missing(&site)), (3, 0));
     assert_eq!(get(&site, "a.txt").unwrap(), b"three");
     assert_eq!(get(&site, "big.bin").unwrap(), big(0));
+}
+
+/// A site of `crates-io`, the seed `volume` imported.
+fn cargo_site(dir: &Path, volume: &Path) -> PathBuf {
+    let site = dir.join("site");
+    agm_site::site::init(&site, "site").unwrap();
+    agm_site::testing::trust(&site);
+    ImportStore::open(&site)
+        .unwrap()
+        .set_structural_missing("crates-io", &[])
+        .unwrap();
+    import(volume, &site);
+    site
+}
+
+/// `agm answer` (I15, decision 66): a site at #1 of `crates-io` sends its
+/// report, with a wish for syn, a scan naming a git repository nobody
+/// mirrors, and its state. One call syncs and plans `crates-io` with syn
+/// pinned for the run, exports the catch-up to #2, which brings it, and
+/// lists the git repository for the operator. The online directory keeps
+/// nothing of the input, and the next plan, without it, is as configured.
+#[test]
+fn one_answer_takes_a_report_end_to_end() {
+    let dir = agm_testutil::TestDir::new("e2e-answer");
+    let online_dir = dir.join("online");
+    fs::create_dir_all(&online_dir).unwrap();
+    fs::write(
+        online_dir.join(CONFIG_FILE),
+        "[repository.crates-io]\nkind = \"cargo\"\npins = [\"proc-macro2@1\"]\n",
+    )
+    .unwrap();
+    let files = super::cargo::cargo_upstream_files();
+    let upstream = Upstream::start_paths(&dir, 1, &files);
+    let mut online = Online::open(&online_dir).unwrap();
+    sync(&online, SYNC_TIME.parse().unwrap(), &upstream.fetcher()).unwrap();
+    plan(&online, "2026-12-27T00:00:00Z").unwrap();
+    let seed = export(
+        &online,
+        &ExportKind::Seed,
+        &dir.join("seed"),
+        "2026-12-27T00:00:01Z",
+        0,
+    )
+    .unwrap();
+    agm_site::testing::sign(&seed[0].path);
+    let site = cargo_site(&dir, &seed[0].path);
+    let syn = "static.crates.io/crates/syn/3.0.10/download";
+    let has = |path: &str| {
+        let (view, _, _) = agm_site::site::open_site(&site).unwrap();
+        let (host, rest) = path.split_once('/').unwrap();
+        matches!(view.lookup(host, rest).unwrap(), Response::File { .. })
+    };
+    assert!(!has(syn));
+
+    // The site's report: its state, a wish and a scan.
+    let request = agm_site::report::Request {
+        repositories: vec!["crates-io".to_string()],
+        repairs: None,
+        scan: Vec::new(),
+        created: "2026-12-28T00:00:00Z".parse().unwrap(),
+        have: false,
+    };
+    let mut report = agm_site::report::build(&site, &request).unwrap().report;
+    report.wishlist.push(agm_core::report::Wish {
+        url: format!("https://{syn}"),
+        hits: 4,
+    });
+    report.scan.cargo_git.push([
+        "https://github.com/someone/private-tool".to_string(),
+        "a".repeat(40),
+    ]);
+    let text = report.to_cjson().unwrap();
+    let input =
+        agm_online::catch_up::parse_files(&[("report.json".to_string(), text.into_bytes())])
+            .unwrap();
+    let answered = agm_online::answer::answer(
+        &mut online,
+        input,
+        &upstream.fetcher(),
+        "2026-12-28T00:00:00Z".parse().unwrap(),
+        &dir.join("answer"),
+        0,
+        None,
+    )
+    .unwrap();
+    drop(upstream);
+    assert_eq!(answered.touched, BTreeSet::from(["crates-io".to_string()]));
+    assert_eq!(answered.sync.as_ref().unwrap().failed, Vec::<String>::new());
+    assert_eq!(answered.unserved.len(), 1, "{:?}", answered.unserved);
+    assert!(answered.unserved[0].contains("private-tool"));
+    assert!(
+        answered
+            .planned
+            .iter()
+            .any(|line| line.starts_with("crates-io: #2")),
+        "{:?}",
+        answered.planned
+    );
+    let transition = &answered.volumes[0].manifest.transitions[0];
+    assert_eq!(
+        (transition.bases[0].unwrap().seq, transition.result.seq),
+        (1, 2)
+    );
+    agm_site::testing::sign(&answered.volumes[0].path);
+    import(&answered.volumes[0].path, &site);
+    assert!(has(syn));
+
+    // Nothing of the input is kept: not the scan, not the wish's count.
+    drop(online);
+    for path in files_below(&online_dir) {
+        let bytes = fs::read(&path).unwrap();
+        assert!(
+            !bytes.windows(12).any(|window| window == b"private-tool"),
+            "{} holds the scan",
+            path.display()
+        );
+    }
+    // And the next plan, without the wish, plans as configured.
+    let online = Online::open(&online_dir).unwrap();
+    assert!(online.asked.is_empty());
+    assert_eq!(
+        online.config.repositories["crates-io"]
+            .cargo()
+            .unwrap()
+            .pins
+            .len(),
+        1
+    );
 }
