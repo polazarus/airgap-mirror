@@ -182,7 +182,7 @@ mod pypi {
             root: *root,
             message,
         };
-        let leaves = leaves(store, tree).map_err(&fail)?;
+        let leaves = leaves(store, tree).map_err(fail)?;
         // The leaves a client can fetch: neither holes nor missing blobs.
         let mut present = BTreeSet::new();
         for (path, hash) in &leaves {
@@ -200,7 +200,7 @@ mod pypi {
             else {
                 continue;
             };
-            let Some(text) = text(store, hash).map_err(&fail)? else {
+            let Some(text) = text(store, hash).map_err(fail)? else {
                 // A page is structural: one the store lacks serves nothing.
                 continue;
             };
@@ -217,7 +217,7 @@ mod pypi {
         // A hole: what needs it goes too, so a client resolves around it
         // (I17). A complete snapshot is served as its closure chose.
         if present.len() < leaves.len() {
-            let requires = requirements(store, &cuts, &present, &leaves).map_err(&fail)?;
+            let requires = requirements(store, &cuts, &present, &leaves).map_err(fail)?;
             drop_unmet(&mut cuts, &requires);
         }
         let mut files = Vec::new();
@@ -271,7 +271,7 @@ mod pypi {
             {
                 continue;
             }
-            let Some(text) = text(store, hash).map_err(&fail)? else {
+            let Some(text) = text(store, hash).map_err(fail)? else {
                 continue;
             };
             let cut = filter_release_json(&text, |url| urls.contains(url))
