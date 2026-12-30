@@ -8,6 +8,7 @@ Each page here says what an upstream publishes and what its clients fetch, with 
 
 | Kind | Page | Status | Last verified |
 |---|---|---|---|
+| `apk` | [apk.md](apk.md) | studied (R98); not used, no phase plans it (DESIGN §13) | 2026-12-30: Alpine 3.25 and `edge` read live; apk 3.0.15 and 3.0.12 run against a logging proxy and a TLS test server (R98) |
 | `apt` | [apt.md](apt.md) | studied (B1); in use, phase 2b and the setup page (R52) | 2026-12-19: R81 tiny artificial real-client smoke (3 loopback requests); 2026-12-18: L3 with apt 3.0.4 (R54) and the stale-lists grace check (R79); upstream read live (B1), L1 and L2 with apt itself (B3, B5), snapshots served (B7); setup page `.sources`/keyring (R52) |
 | `cargo` | [cargo.md](cargo.md) | in use, phases 2a and 2c (cargo part done); setup page (R52) | 2026-12-19: R81 made the live L3 script explicitly heavy/opt-in (not rerun); 2026-12-18: L3 with cargo 1.100.1 (R54, E9); L1 and L3 (D4); setup page and a cargo client set up from it (R52) |
 | `http` | [http.md](http.md) | in use, phase 1a; every kind fetches through it | 2026-12-14, L3 through cargo (D4) |

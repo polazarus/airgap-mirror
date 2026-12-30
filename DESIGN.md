@@ -1513,6 +1513,10 @@ Decided 2026-12-14:
 
 **Feedback mode (I1, 2026-12-25):** of its two questions, the first is decided (decision 66: one command, `agm answer`); one is open.
 
+**Alpine (R98, 2026-12-30), the owner's to decide:** whether `apk` becomes a kind, and in which phase. [`docs/refs/apk.md`](docs/refs/apk.md) found it close to `apt`: signed indexes served unchanged, a `full` or `subset` mode, packages checked through the index's `C:` and their own `datahash`, no new crate. Two questions would come with it.
+- **Holes:** apk installs around a missing file and leaves the system half-installed (§3.2 there), and the signed index cannot be cut on the site. Re-sign a filtered index with a site key, or leave holes to the hole list and a retry? *Recommendation:* leave the index as it is at first, as apt does, and list re-signing under "When a deployment asks".
+- **`Packages.adb`:** carry the v3 index, which no client fetches yet, once its signature is understood? *Recommendation:* carry `APKINDEX.tar.gz` only, until a client fetches the other (§7 there).
+
 
 No design decision is open for F2: owner decisions 44–47 are implemented and its former implementation choices are resolved in §9.4 and `docs/refs/github-release.md` §8. F3 implements owner decisions 48–55 and its former implementation choices are resolved in §9.2/§10 and `docs/refs/rustup.md` §5/§8; independent-review corrections are applied. **F3 is done.** R82, the one F3 follow-up, is done. The `/archive/` on-demand path and uv's `releases.astral.sh` first URL remain deferred proposals, excluded from F2. R81 records the proposed CI size/RAM/scratch/request budgets without measuring the heavyweight ones, and validates the artificial rustup fixture feasibility and small-client ceilings; those budgets are proposals, not owner decisions. Five checks are listed, each scheduled in a phase (§11.3) with a fallback if it fails; C1 and C2 are done, and C5 is done at the full small-file count and the reduced large-blob size allowed by decision 28, with the combined 100 GB case extrapolated rather than run (R31a, R36, R40):
 
