@@ -18,6 +18,9 @@ permissions:
 jobs:
   apt-l2:
     runs-on: ubuntu-latest
+    # Debian 13's apt verifies with sqv, as B9-B29 were checked; Ubuntu's
+    # runner apt verifies with gpgv, which does not read the v6 test keys (R65).
+    container: debian:trixie
     timeout-minutes: 60
     env:
       AGM_APT_FIXTURES: ${{ github.workspace }}/apt-fixtures
@@ -31,23 +34,22 @@ jobs:
       # whose size/hash is correct. actions/cache saves only after a successful
       # job: a fresh hosted rerun is empty unless a complete cache was restored.
     steps:
+      - name: Install test tools (not test fixtures)
+        run: >-
+          apt-get update && apt-get install -y --no-install-recommends
+          ca-certificates curl git build-essential xorriso nginx musl-tools file binutils procps
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-      - name: Install test tools (not test fixtures)
-        run: sudo apt-get update && sudo apt-get install -y xorriso nginx musl-tools
-      - name: Runner image
-        id: image
-        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
       - name: Cache sqv 1.6
         id: sqv-cache
         uses: actions/cache@v4
         with:
           path: ~/sqv
-          key: sqv-1.6.0-crypto-rust-${{ steps.image.outputs.os }}-${{ runner.arch }}
+          key: sqv-1.6.0-crypto-rust-debian-trixie-${{ runner.arch }}
       - name: Build sqv 1.6
         if: steps.sqv-cache.outputs.cache-hit != 'true'
         run: >-
@@ -71,9 +73,12 @@ jobs:
           cargo build --release --locked --bin agm --target x86_64-unknown-linux-musl
           file "$AGM_STATIC_BIN" | grep -q 'statically linked'
           readelf -d "$AGM_STATIC_BIN" | grep -q 'There is no dynamic section in this file'
-      - name: Run offline tests and non-ignored real apt metadata/client tests
+      # The rest of the workspace runs in ci.yml, with the clients it needs.
+      - name: Run the non-ignored real apt metadata and client tests
         timeout-minutes: 20
-        run: cargo test --workspace -- --test-threads=1
+        run: |
+          cargo test -p agm-src-apt -- --test-threads=1
+          cargo test --test e2e apt_clients:: -- --test-threads=1
       - name: B9 shrunk suites at the real package count
         timeout-minutes: 20
         run: cargo test --release --test e2e the_shrunk_suites -- --ignored --nocapture --test-threads=1

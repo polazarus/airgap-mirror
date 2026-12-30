@@ -69,7 +69,8 @@ jobs:
           file target/x86_64-unknown-linux-musl/release/agm
           file target/x86_64-unknown-linux-musl/release/agm | grep -q 'statically linked'
           readelf -d target/x86_64-unknown-linux-musl/release/agm | grep -q 'There is no dynamic section in this file'
-      - run: cargo test --workspace
+      # The apt client tests run in the apt-clients job below (R65).
+      - run: "cargo test --workspace -- --skip apt_clients::"
         env:
           AGM_REQUIRE_INTEROP: "1"
           AGM_STATIC_BIN: ${{ github.workspace }}/target/x86_64-unknown-linux-musl/release/agm
@@ -77,3 +78,21 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo fmt --all --check
       - uses: EmbarkStudios/cargo-deny-action@v2
+
+  # The apt client tests, on Debian 13's apt, which verifies with sqv as
+  # the B tests were checked (R65): Ubuntu's runner apt verifies with gpgv,
+  # which does not read their v6 test keys.
+  apt-clients:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install apt's companions and the build tools
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git build-essential
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Which apt and verifier
+        run: apt-get --version | head -1 && sqv --version
+      - run: "cargo test --test e2e apt_clients::"
+        env:
+          AGM_REQUIRE_INTEROP: "1"
