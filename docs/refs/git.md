@@ -101,6 +101,7 @@ A clone is never served during an activation, since only one process opens the s
 
 ## 9. Verification log
 
+- 2026-12-30, L1 (R35): cargo 1.100.1 takes a git dependency from `agm serve` with its own git and with `CARGO_NET_GIT_FETCH_WITH_CLI=true`, which GitHub's runner image sets; `git` there reads the proxy and CA from git's settings, not cargo's (`tests/e2e/git.rs`).
 - 2026-12-19, L3 (G11, scripts/refcheck-git.sh): git-lfs 3.6.1 cloned github.com/Kitware/VTK-m from `agm serve` and pulled its 208 LFS files through gitlab.kitware.com, the server its `.lfsconfig` names, answered by the site, with a clean `git lfs fsck`; the checks of G6 to G9 passed again.
 - 2026-12-19, L3 (G9, scripts/refcheck-git.sh): 17 raw URLs of the four repositories, on `raw.githubusercontent.com`, `media.githubusercontent.com`, `github.com/…/raw/` and GitLab's `/-/raw/`, gave the status and the bytes of the forges from `agm serve`, and on the raw host the same content type.
 - 2026-12-19, cgit 1.2.3 (Debian 13's package) behind nginx 1.26.3 and fcgiwrap, over the bare repositories of that site, with the configuration of `docs/operator.md` §6.3: the list, log, tree, file and refs pages work, for a user who does not own the repositories too (`GIT_TEST_ASSUME_DIFFERENT_OWNER`); no page names a ref of `refs/agm/`, and the clone URLs are the forges'.

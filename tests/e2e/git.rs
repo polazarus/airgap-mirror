@@ -686,7 +686,17 @@ fn cargo_builds_a_git_dependency_from_a_site() {
         interop_skipped("cargo is not at hand ($CARGO is unset): the git dependency is skipped");
         return;
     };
-    let mut setup = Setup::new("cargo");
+    // cargo's own git (libgit2) takes the proxy and the CA from cargo's
+    // configuration; `git` on the command line, which GitHub's runner
+    // images choose through CARGO_NET_GIT_FETCH_WITH_CLI, from git's.
+    cargo_git_dependency(&cargo, false);
+    cargo_git_dependency(&cargo, true);
+}
+
+/// The run of [`cargo_builds_a_git_dependency_from_a_site`] with cargo's
+/// own git, or with `git` on the command line when `cli`.
+fn cargo_git_dependency(cargo: &std::ffi::OsStr, cli: bool) {
+    let mut setup = Setup::new(if cli { "cargo-cli" } else { "cargo" });
     let manifest = "[package]\nname = \"one\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
     let library = |n: u32| format!("pub fn n() -> u32 {{ {n} }}\n");
     let release = |setup: &mut Setup, site: &Site, n: u32, parents: &[&str]| {
@@ -726,21 +736,31 @@ fn cargo_builds_a_git_dependency_from_a_site() {
             ),
         )
         .unwrap();
-        let mut command = Command::new(&cargo);
+        let mut command = Command::new(cargo);
         command
             .args(args)
             .current_dir(&work)
-            .env("CARGO_HOME", &home);
+            .env("CARGO_HOME", &home)
+            .env("CARGO_NET_GIT_FETCH_WITH_CLI", cli.to_string())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
         for name in [
             "CARGO_NET_OFFLINE",
             "CARGO_HTTP_PROXY",
             "CARGO_TARGET_DIR",
             "RUSTFLAGS",
+            "GIT_SSL_CAINFO",
         ] {
             command.env_remove(name);
         }
-        for name in ["https_proxy", "http_proxy", "all_proxy"] {
+        for name in ["https_proxy", "http_proxy", "all_proxy", "no_proxy"] {
             command.env_remove(name).env_remove(name.to_uppercase());
+        }
+        if cli {
+            command.env("https_proxy", format!("http://{proxy}")).env(
+                "GIT_SSL_CAINFO",
+                site.path.join(agm_site::site::CA_DIR).join("ca.pem"),
+            );
         }
         let output = command.output().unwrap();
         let error = String::from_utf8_lossy(&output.stderr).into_owned();

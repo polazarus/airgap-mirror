@@ -95,6 +95,10 @@ pub(super) fn run_command(
         .env("POETRY_CONFIG_DIR", dir.join("home/poetry-config"))
         .env("POETRY_VIRTUALENVS_IN_PROJECT", "true")
         .env("POETRY_NO_INTERACTION", "1")
+        // The project's venv on the Python Poetry runs on, the target's,
+        // not the first `python3` on the PATH: the site carries wheels
+        // for the target only (Ubuntu 26.04's is newer, R35).
+        .env("POETRY_VIRTUALENVS_USE_POETRY_PYTHON", "true")
         .env("SSL_CERT_FILE", ca)
         .env("REQUESTS_CA_BUNDLE", ca)
         .env("NO_PROXY", "")
