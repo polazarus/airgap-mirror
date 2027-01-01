@@ -1400,6 +1400,40 @@ What a site sends never enters the online directory. Each input is read from the
 
 Its tasks are J1–J12 in `docs/tasks.md` (2027-01-01): the split hosts' study first, the key of the pinned-versions repository and the new kinds wait for the owner's decisions.
 
+**The study of split hosts (J1, 2027-01-01).** Protocol §9.5 read against the code. Signing, co-signing and quorums exist; nothing builds or checks a candidate.
+
+- **One fetch path, so record and replay.** Every kind but git fetches through one trait, `agm_src_http::Fetcher::get` (`crates/agm-src-http/src/downloads.rs`), and tests already script it. So the sign host need not rewrite any kind's selection as a function of stored inputs. It reruns the same `agm sync` against a replaying `Fetcher`:
+  - **The fetch host records** each request the sync made: its URL, with what changes the answer (`Accept`, `?format=`), and its outcome. The outcome is the hash of the body used, which is stored as a blob, or a status (`404`) or a transport error, since fallbacks and failed views must replay too.
+    - A `304` records the stored body it reused, so a replay always answers `200`, and conditional headers are ignored.
+    - A redirect's target is never recorded: GitHub's and LFS's are signed URLs (`docs/refs/git.md`).
+    - Much of this exists: the fetch index already maps each URL to its body's hash.
+  - **The sign host** answers each request from that record and the candidate's bodies, after checking each body's hash. Any request the record lacks fails its view, which the fetch host's run would then have shown as failed too.
+  - **Git** is the exception: system `git`, not the trait. The sign host fetches from the candidate's bundles into its own bare repositories, checks them (`git bundle verify`, `git fsck`), and selects from their refs. LFS objects go through the trait, checked by their SHA-256 oid.
+- **Payload is present by reference.** The sign host holds the roots and nodes it signed, not their payload. But a sync writes a view's selection only when its files are in the store (apt's `pool/`, cargo's `.crate` files, …), and skips fetching what the store holds. On the sign host, a payload blob counts as present if a root it signed reaches it, or if the candidate's `blobs/` holds it with the right hash. Replay never serves payload.
+- **State flows from the sign host to the fetch host.** Several syncs read the previous state:
+  - PyPI asks a page again only if its serial changed;
+  - the ages of cargo and PyPI come from the live snapshot (decision 40);
+  - `github-release` keeps its previous selection when a selector matches nothing;
+  - plans take their bases from the channel history.
+
+  The sign host's copy is authoritative: it is what it rebuilt and signed. The candidate names the digest of the state it started from, and the sign host refuses one that differs from its own ("state diverged"). After each signed run, the sign host writes its state (selections, ages, histories, fetch-index entries), and the fetch host takes it back. That state is global, not site state; both hosts are on the online side.
+- **By kind:**
+
+  | Kind | Inputs a sync reads | Upstream signature | What the sign host checks beyond the replay | Notes |
+  |---|---|---|---|---|
+  | `apt` | `InRelease` (`Release`, `Release.gpg`), the indexes, `pool/` files | `InRelease`, against the archive keyring | the whole chain, as the sync does: signature, then index hashes, then file hashes | a variant's `404` and its fallback are recorded |
+  | `cargo` | `config.json`, index files, the operator's lockfiles, the crates.io dump for popularity | none | each `.crate` against its index `cksum` | the dump (2.5 GB gzipped, `docs/refs/cargo.md` §2) is streamed and never stored today: see §13 |
+  | `pypi` | the simple API's root (serials), project pages, JSON API pages, `.metadata` files, the operator's inputs | none | each file against its page's SHA-256 | pages skipped by serial come from the previous selection (the state rule) |
+  | `git` | bundles of the fetch host's bare repositories | none; objects are named by SHA-1 with collision detection | `git bundle verify`, `git fsck`; refs only as given | the sign host packs its own bundles, reproducible for one git version only (decision 57): see §13 |
+  | `github-release`, `uv` | GitHub API answers, assets, uv's `download-metadata.json` at each tag | none | each asset against the API's `digest` where given; each Python build against uv's list | the token stays on the fetch host |
+  | `rustup` | `manifests.txt`, manifests, `.sha256` sidecars, installers, components | `.asc` carried, not checked (decision 37) | sidecar, then manifest, then component hashes | its selection already records every online input |
+  | `http` | its URLs | none | nothing: only an independent fetch helps | |
+  | feedback | a report or paper lines, for one run | none | as `agm answer` checks them | carried in `inputs/`, deleted after the run (decision 8) |
+
+- **Unsigned sources** (all but apt) are checked for consistency only: each file against the hash its index gives. A fetch host that forges an index and its files together passes. Only independent fetches (J6) catch that, or the quorum of sign hosts if each also fetches.
+- **The reference time** is the candidate's. A sign host reads no clock. It refuses a time earlier than the last one it signed; anything further is the operator's to confirm (§13).
+- **Consequences for the tasks:** J2 becomes the record and replay of the fetch path, done once for every kind, and the payload-by-reference rule goes into J4. The state's return is a new task, J13. The cargo dump and the git version wait for the owner (§13).
+
 #### When a deployment asks (decisions 24 and 26)
 
 Built when a deployment needs them, not before:
@@ -1525,6 +1559,17 @@ Decided 2026-12-14:
 
 **Arch Linux and the AUR (R100, 2026-12-30), the owner's to decide:** whether an `arch` kind is built, and what to do about the AUR. [`docs/refs/arch.md`](docs/refs/arch.md) found the official repositories the simplest yet (whole-file SHA-256 and the packager's signature in the database, unsigned databases, pacman fails cleanly on a hole, a rolling release that `agm`'s whole-snapshot model fits). The AUR is recipes, not packages: each build fetches its sources from arbitrary hosts (14 hosts for the top 30) and often from crates.io or npm, with nothing signed.
 - **The AUR:** mirror its git and RPC and every source by its checksum, or build chosen AUR packages online and carry them, signed by the operator, as a pacman repository of the operator's? *Recommendation:* the second, as a later kind; a mirror of the AUR alone installs nothing offline.
+
+**Split hosts (J1, 2027-01-01), the owner's to decide** (§11.3, phase 7):
+- **Cargo's popularity on the sign host.** The selection ranks crates by the crates.io dump, 2.5 GB gzipped, streamed and not stored. Three ways:
+  1. carry the dump in each candidate, about 2.5 GB a run;
+  2. carry a derived ranking (a few MB), so the sign host trusts the fetch host for the ranking alone, while every crate is still checked against its index;
+  3. carry the dump at a slower cadence and rank from the last one.
+
+  *Recommendation:* the second. Ranking decides which genuine crates enter, and the index is unsigned either way, so trusting the fetch host for it adds little.
+- **Git's version across co-signers.** Bundles are reproducible for one git version only (decision 57). Either every sign host runs the same git, or a co-signer compares each bundle's refs and object ids instead of its bytes. *Recommendation:* compare refs and object ids, so sign hosts can differ in build, as `docs/modes.md` §3.2 intends.
+- **The state's way back.** After each signed run, the sign host's selections, ages and histories return to the fetch host, by media or an isolated link. *Recommendation:* the same media as the candidate, in the other direction; the state is global, never site state.
+- **The reference time.** A sign host reads no clock, and refuses a time earlier than its last. Should its operator also confirm the time, or should the sign host bound it by its own clock, as the one exception to "no clock reads online"? *Recommendation:* the operator confirms it on the command line (`--at`, as `agm sign` takes today).
 
 **Open VSX (R101, 2026-12-30), the owner's to decide:** whether an `openvsx` kind is built, for VSCodium, code-server, Theia and the other editors that use Open VSX, and whether Microsoft's Visual Studio Marketplace is offered as a second upstream for VS Code. [`docs/refs/openvsx.md`](docs/refs/openvsx.md) found:
 - **Open VSX** publishes each `.vsix` with its SHA-256 and a registry signature, through a REST API a mirror can read.
