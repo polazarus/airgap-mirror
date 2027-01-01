@@ -1439,6 +1439,10 @@ Its tasks are J1–J12 in `docs/tasks.md` (2027-01-01): the split hosts' study f
   - Signed URLs, LFS and the dump's bytes are never recorded.
   - A test per kind (`http`, `cargo` with and without popularity, `apt`, `pypi`, `github-release`, `rustup`, `uv`) replays a recorded sync on a second online directory, and checks that every file it writes is byte for byte the same; a `304` replays against the replay's own state.
   - In these tests the replay holds every body, payload included. A sign host holding only what a candidate carries needs J4's payload by reference.
+- **Built (J3, 2027-01-01):** `agm candidate` (`agm_online::candidate`) writes `candidate-<id>/`, `candidate/1` in protocol §9.5.
+  - One `blobs/` holds everything by hash: the bodies the run's requests used and the transitions' payload files, git bundles included. The study's `inputs/` and `git/` are folded into it: both are blobs, and a sign host looks them up by hash.
+  - The state is named by digest: the state files by their bytes, each history and snapshot record by its CJSON, each fetch index by its entries in URL order. J4 compares the list with its own; J13 carries the state itself.
+  - The fetch host records its snapshots when it plans, and no transition or release.
 - **Consequences for the tasks:** J2 becomes the record and replay of the fetch path, done once for every kind, and the payload-by-reference rule goes into J4. The state's return is a new task, J13. The owner decided the four questions the study raised (decisions 69–72).
 
 #### When a deployment asks (decisions 24 and 26)

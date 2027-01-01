@@ -77,7 +77,7 @@ pub fn sync_with_github_token(
 }
 
 /// Read `GITHUB_TOKEN` once at sync time. It is never printed or persisted.
-fn github_token_from_environment() -> Option<String> {
+pub(crate) fn github_token_from_environment() -> Option<String> {
     std::env::var("GITHUB_TOKEN")
         .ok()
         .filter(|token| !token.is_empty())
@@ -1338,6 +1338,74 @@ mod tests {
                 .contains_key("https://index.crates.io/2/bb")
         );
         assert!(written(&fetch_dir).contains_key("selection/ab.json"));
+    }
+
+    /// `agm candidate` writes the recorded sync, the configuration and
+    /// starting state, the seed's transitions, and each blob they need by
+    /// its hash; it records no transition (protocol §9.5, J3).
+    #[test]
+    fn a_candidate_holds_the_run_and_its_blobs() {
+        use crate::candidate::{self, Export};
+        let (fetch_dir, out) = (TestDir::new("sync-cand-a"), TestDir::new("sync-cand-b"));
+        let (fetch_host, fetcher) = two_phases(&fetch_dir, &["1.0.0"], false);
+        let engine = Engine::new(&fetcher).unwrap();
+        let state = candidate::state_digests(&fetch_host).unwrap();
+        let written = candidate::write(
+            &fetch_host,
+            &Export::Seed,
+            "2026-12-01T00:00:00Z",
+            &engine,
+            &out,
+        )
+        .unwrap();
+        assert!(
+            written.report.failed.is_empty(),
+            "{:?}",
+            written.report.failed
+        );
+        let bytes = fs::read(written.path.join(candidate::CANDIDATE_FILE)).unwrap();
+        let id = &agm_core::store::Hash::of(&bytes).to_hex()[..16];
+        assert_eq!(written.path, out.join(format!("candidate-{id}")));
+        let read = candidate::read(bytes.as_slice()).unwrap();
+        assert_eq!(read, written.candidate);
+        assert_eq!(read.state, state, "the state before the sync");
+        assert_eq!(
+            read.config
+                .iter()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
+            ["agm.toml"]
+        );
+        let repositories: Vec<&str> = read
+            .transitions
+            .iter()
+            .map(|t| t.repository.as_str())
+            .collect();
+        assert_eq!(repositories, ["ab", "tools", "zz"]);
+        assert!(
+            read.record
+                .requests()
+                .contains_key("https://index.crates.io/2/bb")
+        );
+        let mut count = 0;
+        for entry in fs::read_dir(written.path.join("blobs")).unwrap() {
+            for blob in fs::read_dir(entry.unwrap().path()).unwrap() {
+                let blob = blob.unwrap();
+                let name = blob.file_name().into_string().unwrap();
+                assert_eq!(
+                    agm_core::store::Hash::of(&fs::read(blob.path()).unwrap()).to_hex(),
+                    name
+                );
+                count += 1;
+            }
+        }
+        assert_eq!(count, written.blobs.0);
+        assert!(count > 3, "{count}");
+        // A candidate records no transition and no release.
+        for repository in repositories {
+            let history = fetch_host.store.history(repository).unwrap().unwrap();
+            assert!(history.transitions.is_empty(), "{repository}");
+        }
     }
 
     #[test]

@@ -7,12 +7,13 @@ How to run `agm`: what to run on which machine, and in what order. It covers wha
 | Machine | Network | Runs |
 |---|---|---|
 | **Online host** | internet | `sync`, `plan`, `export`, `sign`, `bootstrap`, `gc --online`, `verify --online` |
+| **Fetch host** (split layout) | internet | `candidate`: no key |
 | **Media station** | none, or the online side's LAN | `copy`, `iso`, `join`: writing and checking transfer media |
 | **Site** | air-gapped | `init`, `trust`, `import`, `status`, `holes`, `verify`, `gc`, `backup`, `static` |
 | **Server** | air-gapped, near the clients | `agm serve`, or a web server over the static tree |
 
 - **Small deployment:** one online host, which also signs and writes media, and one offline machine that is the site and the server. `agm` is the site's CA.
-- **Larger deployment:** the server is its own machine, run by whoever runs web servers, serving the static tree (§6.2). A media station and a scanner can sit between the media and the site (`docs/modes.md` §3.3). Splitting signing from fetching (protocol §9.5) comes in phase 7.
+- **Larger deployment:** the server is its own machine, run by whoever runs web servers, serving the static tree (§6.2). A media station and a scanner can sit between the media and the site (`docs/modes.md` §3.3). Splitting signing from fetching (protocol §9.5, §2.5 here) is being built in phase 7: the fetch host's part is done (J3), the sign host's comes with J4.
 
 Every machine runs the same `agm` binary: one static file for x86_64 Linux, with no dynamic libraries, so it runs on any Linux distribution, including RHEL 9 and Debian 12. Nothing else is installed, apart from `git` (2.29 or later) where git repositories are mirrored, on the online host, the site and the server (§3.2), and, for ISO images, `xorriso`. Every command below runs as root, or as the user that owns `/srv/agm-*`.
 
@@ -262,6 +263,22 @@ In mode 0, media travel one way: a medium that comes back is an outbound channel
 - `agm gc --online /srv/agm-online` applies the `[history]` retention and removes what nothing needs. For rustup it roots every leaf and online input of the authoritative selection planning would use, including the old selection left by a crash before replacement; a newer fetch index alone does not retain rustup blobs. An unreadable selection stops GC before anything is removed.
 - `agm debug fetch-index <upstream> --online /srv/agm-online` prints what the online side knows of each URL of an upstream, or of an `http` repository: one CJSON line per URL, with its hash, size and validators. The fetch index lives in the store, so this is the way to read it.
 - Back up the online directory and the key. The online side keeps no site state, but its history numbers the snapshots every site follows, and a site ignores a snapshot numbered below its own: an online directory started afresh would begin again at #1, which no existing site applies.
+
+### 2.5 A fetch host (split layout)
+
+In the split layout (`docs/modes.md` §3.2), the internet-connected **fetch host** holds no key. It has an online directory like the online host's, with the same `agm.toml`, keyrings and lockfiles, and it writes a **candidate** for the sign hosts instead of volumes:
+
+```
+agm candidate --online /srv/agm-online --channel weekly --to /media/out
+agm candidate --online /srv/agm-online --seed --to /media/out
+```
+
+It syncs, recording what each request gave, plans, and writes `candidate-<id>/` in `--to`: `candidate.json`, with the reference time, the digests of the configuration and of the state it started from, the requests and the proposed transitions, and `blobs/` with each body and payload file they need, by hash (protocol §9.5). It prints the sync's failures and notes, the plan, one `proposed <repository> -> <seq>` line per transition, and the candidate's path, request count, blob count and bytes. It fails when part of the sync failed, after writing the candidate: the sign host sees the same failures.
+
+- **Time:** `--reference-time` fixes the time; now when absent. The sign host's operator confirms it (decision 72).
+- **What it keeps:** the fetch host records its own snapshots when it plans, but no transition and no release: the sign host exports, and its state comes back to the fetch host (J13).
+- **Size:** a candidate holds the indexes and payload of the run, so it is about the size of the volumes it proposes, plus the upstream indexes; a cargo popularity list is there as its derived lists, never the 2.5 GB dump (decision 69).
+- **Secrets:** it holds no credential: a GitHub token is read from the environment and never written, and no signed URL is recorded.
 
 ## 3. A new site
 

@@ -33,7 +33,7 @@ use crate::sync::{Fetching, UrlJob, UrlResult};
 
 /// The response headers a sync reads besides the validators: GitHub's
 /// pagination and rate limits. Only these are recorded.
-const RECORDED_HEADERS: [&str; 4] = [
+pub(crate) const RECORDED_HEADERS: [&str; 4] = [
     "link",
     "retry-after",
     "x-ratelimit-remaining",
@@ -92,6 +92,12 @@ impl Record {
     #[must_use]
     pub fn requests(&self) -> &BTreeMap<String, Outcome> {
         &self.requests
+    }
+
+    /// A record of `requests`, as a candidate gives them back.
+    #[must_use]
+    pub fn from_requests(requests: BTreeMap<String, Outcome>) -> Self {
+        Self { requests }
     }
 
     /// This record without `url`, for tests of a record that lacks one.

@@ -977,18 +977,41 @@ Nothing is laid out by path. All content is served from sha256-named blobs (§12
 
 In the split layout (`modes.md` §3.2), the **fetch host** is internet-connected and untrusted beyond availability. **Sign hosts** have no internet access and hold the signing keys. A sign host signs only what it has rebuilt and checked itself; it never signs the fetch host's output as is.
 
-**What the fetch host hands over:** a **candidate** directory, by one-way media or an isolated link:
+**What the fetch host hands over:** a **candidate** directory, by one-way media or an isolated link, written by `agm candidate` (J3):
 
 ```
 candidate-<id>/
-  candidate.json     the planning run: config digest, reference time, inputs, proposed transitions
-  inputs/            planning inputs as blobs: raw upstream indexes and their signatures,
-                     popularity data (db-dumps, popcon), feedback-mode inputs if any
-  blobs/             every blob the proposed transitions would carry, named by hash
-  git/               proposed git bundles
+  candidate.json     the run: reference time, configuration, starting state, requests, transitions
+  blobs/<hh>/<hex>   each blob named below, once, by its SHA-256
 ```
 
-`candidate.json` is a proposal, not a trusted document.
+`<id>` is the first 16 hex digits of the SHA-256 of `candidate.json`. `candidate.json` is a proposal, not a trusted document: a sign host reads it strictly and bounded, and checks every part of it against its own rebuild. **`blobs/`** holds the body of each `body` and `response` request, the lists of a `crates-dump` one, and each payload file of the transitions (their `files`, §5.3), git bundles included. Nothing else: not an `unchanged` body, which the state's fetch index already names, and no root, tree node or structural leaf, which a sign host builds or has as a request's body. Git itself is not replayed from requests: a sign host fetches from those bundles (J4).
+
+**`candidate.json`** is CJSON (§1), `candidate/1`, with these fields in this order:
+
+- **`agm`:** `"candidate/1"`.
+- **`at`:** the reference time, RFC 3339 UTC: the sync's and the plan's.
+- **`export`:** `"seed"`, or `{"channel": "<name>"}`: which export the transitions are those of.
+- **`config`:** the configuration the run read, sorted by `path`, each `{"path", "sha256"}` of the file's bytes, paths relative to the online directory:
+  - `agm.toml`;
+  - each apt repository's `keyring`;
+  - each file a cargo `lockfiles` or PyPI `requirements` pattern matches.
+- **`state`:** the state the run started from, sorted by `name`, each `{"name", "sha256"}`:
+  - the files `selection/*.json`, `ages/*.json`, `names/*.json`, `releases/*.json`, `retired.json`, `github-api-budget.json` and `trust-statements.json` present, named by their path and hashed as bytes;
+  - `history/<repository>` and `snapshots/<repository>` of each repository the store has a history of: the SHA-256 of the record's CJSON;
+  - `fetch-index/<upstream>` of each upstream and `http` repository of the configuration whose fetch index has an entry: the SHA-256 of the concatenation, in URL order, of each entry's URL, a LF, its stored CJSON value and a LF.
+- **`requests`:** the record of the run's requests (J2; DESIGN §11.3, the study of split hosts), sorted by `url`, each with `outcome`, then `url`, then the outcome's fields:
+  - `"body"`: `sha256`, `size`, then `etag` and `last_modified` when there are: a body the sync used;
+  - `"unchanged"`: `sha256`, `size`: a `304`, the sync keeping the body its fetch index names;
+  - `"status"`: `status`: a response with a failed status;
+  - `"failed"`: `message`: a transfer or a body that failed;
+  - `"response"`: `status`, then `etag`, `last_modified` when there are, `headers` (an object of `link`, `retry-after`, `x-ratelimit-remaining`, `x-ratelimit-reset`, the ones present), and `sha256`, `size` when it had a body: a GitHub API answer;
+  - `"crates-dump"`: `names` and `popularity` when there is one, each `{"sha256", "size"}`, then `crates` and `left_out` when there is a popularity list: what cargo derived from the crates.io dump (decision 69).
+
+  No URL is signed, and none carries a credential (DESIGN §11.3).
+- **`transitions`:** the transitions an export of `export` would write after the run's plan (§5.1), in repository order, each `{"repository", "bases", "result"}`: `bases` as in `volume.json` (§5.3), `result` `{"seq", "root"}`.
+
+**Bounds:** `candidate.json` is at most 256 MiB, `requests` at most 4,000,000 entries, a URL at most 2,048 bytes, a message at most 4,096 bytes. Unknown fields are refused.
 
 **What a sign host keeps:**
 - **its own copy of the configuration:** repositories, selections, channels, retention;
@@ -1002,7 +1025,7 @@ candidate-<id>/
    - apt: `InRelease` signature against the archive keyring, then `Release` → index hashes → package hashes;
    - rustup: **sidecar first, separately for every required manifest alias**. Fetch/read the alias's `.sha256` before its manifest, require the exact two-space `<64hex>  <alias filename>` form (with at most one trailing LF), verify the manifest bytes against that hash, then require and carry the alias's `.asc` unchanged and unchecked, since Rust's key has only SHA-1 self-signatures (decision 37). Every decision-48 alias and both of its sidecars are mandatory (decision 55); aliases of one release must have identical manifest bytes/hash, and explicit/dated/channel/version compatibility must hold. Component archives must match the exact URL/hash pair chosen from that manifest. Selected zst fails closed (decision 54); xz is preferred, `["xz", "gz"]` carries xz and also gzip when advertised (both when both exist), gz-only with xz is refused, and gzip's `else url` fallback applies when xz is absent (decision 49). For **every configured host**, both the current `rustup/dist/<host>/rustup-init[.exe]` and the `release-stable.toml`-named `rustup/archive/<version>/<host>/rustup-init[.exe]` are always carried with their sidecars, which are read before the binaries. Linux's real sidecar is named `<64hex> *./rustup-init\n`; the real current and archive Windows `.exe.sha256` responses read on 2026-12-19 are identical 65-byte bare `<64hex>\n` values, accepted only for the exact `.exe` sidecar URL. A missing alias/sidecar/installer or any hash/name/size mismatch refuses the candidate; `release-stable.toml` and `sh.rustup.rs/` remain required, with the script at the significant trailing-slash URL (DESIGN decisions 50, 55; `docs/refs/rustup.md` §2.4, §5);
    - other sources (crates.io index, PyPI JSON, git refs, release assets) carry no upstream signature. For them, check **consistency**: every file matches the hash its own index states. Optionally, add **independent fetches** below.
-3. **Rebuild the selection:** run the planner itself on `inputs/`. Planning is deterministic: the same inputs and configuration give the same snapshots, with sorted iteration, no clock, no randomness. It must produce exactly the proposed `result` roots, byte for byte.
+3. **Rebuild the selection:** replay the run's requests (J2) and run the planner on what they give. Planning is deterministic: the same inputs and configuration give the same snapshots, with sorted iteration, no clock, no randomness. It must produce exactly the proposed `result` roots, byte for byte.
 4. **Rebuild every transition:** check that each `bases` root is one it signed before, and compute the carried set (§5.1) itself.
    - The candidate's `blobs/` must contain exactly that set, every blob matching its hash.
    - An unreferenced extra blob is a failure: it is either a bug or a smuggling attempt.
@@ -1013,7 +1036,7 @@ candidate-<id>/
 
 **Several sign hosts:** run by different people, possibly with different builds of `agm`, and combined with a two-signer policy (§9.2). No single host or operator can then authorise a volume.
 
-**Feedback-mode inputs** (state lines, repairs, wishlists) reach the sign hosts in `inputs/` as well, and are deleted with the candidate after signing.
+**Feedback-mode inputs** (state lines, repairs, wishlists) are not in `candidate/1`, which carries channel releases and seeds: `agm answer` runs on one host. A later format may carry them, to be deleted with the candidate after signing.
 
 ## 10. Wishlist
 

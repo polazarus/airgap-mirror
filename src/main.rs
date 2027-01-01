@@ -166,6 +166,34 @@ enum OnlineSubcommands {
         #[arg(long, value_name = "ADDR")]
         connect_to: Option<std::net::SocketAddr>,
     },
+    /// On a fetch host (protocol §9.5): sync, recording every request, plan,
+    /// and write candidate-<id>/ for the sign hosts, with the transitions
+    /// a channel release or a seed would carry. Records no transition and
+    /// no release: a sign host rebuilds, checks and exports.
+    Candidate {
+        /// Channel whose release the candidate proposes.
+        #[arg(long, conflicts_with = "seed", required_unless_present = "seed")]
+        channel: Option<String>,
+        /// Propose a seed instead.
+        #[arg(long)]
+        seed: bool,
+        /// Directory in which candidate-<id>/ is made.
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
+        /// Reference time, RFC 3339 UTC; now when absent. The sign host's
+        /// operator confirms it (decision 72).
+        #[arg(long, value_name = "TIME")]
+        reference_time: Option<String>,
+        /// Online directory that holds agm.toml.
+        #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
+        online: PathBuf,
+        /// Extra PEM root certificates to trust, for example a proxy's.
+        #[arg(long, value_name = "PATH")]
+        ca_file: Option<PathBuf>,
+        /// Connect to this address for every host (tests).
+        #[arg(long, value_name = "ADDR")]
+        connect_to: Option<std::net::SocketAddr>,
+    },
     /// Write the bootstrap directory of a first medium: agm binaries, the
     /// signer's certificate, and their signed SHA256SUMS.
     Bootstrap {
@@ -801,6 +829,26 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
             (to, volume_size.unwrap_or(0), *media),
             (ca_file.as_deref(), *connect_to),
         ),
+        OnlineSubcommands::Candidate {
+            channel,
+            seed: _,
+            to,
+            reference_time,
+            online,
+            ca_file,
+            connect_to,
+        } => {
+            let export = channel.clone().map_or(
+                agm_online::candidate::Export::Seed,
+                agm_online::candidate::Export::Channel,
+            );
+            run_candidate(
+                online,
+                &export,
+                (to, reference_time.as_deref()),
+                (ca_file.as_deref(), *connect_to),
+            )
+        }
         OnlineSubcommands::Sign { volumes, key, at } => run_sign(volumes, key, at, false),
         OnlineSubcommands::Cosign { volumes, key, at } => run_sign(volumes, key, at, true),
         OnlineSubcommands::Statement(command) => run_statement(command),
@@ -2026,6 +2074,60 @@ fn run_export(
     }
 }
 
+/// `agm candidate` (protocol §9.5): the sync's failures and notes, the
+/// plan, the proposed transitions and the directory. Fails when a part of
+/// the sync failed, after writing the candidate: a sign host replays the
+/// same failures.
+fn run_candidate(
+    dir: &Path,
+    export: &agm_online::candidate::Export,
+    (to, given): (&Path, Option<&str>),
+    (ca_file, connect_to): (Option<&Path>, Option<std::net::SocketAddr>),
+) -> ExitCode {
+    let result = reference_time(given).and_then(|time| {
+        let online = message(agm_online::dir::Online::open(dir))?;
+        let engine = fetch_engine(ca_file, connect_to)?;
+        message(agm_online::candidate::write(
+            &online, export, &time, &engine, to,
+        ))
+    });
+    match result {
+        Ok(written) => {
+            for failure in &written.report.failed {
+                writeln!(io::stderr(), "agm: {failure}").ok();
+            }
+            let mut out = io::stdout().lock();
+            for line in written.report.notes.iter().chain(&written.plan) {
+                writeln!(out, "{line}").ok();
+            }
+            for proposed in &written.candidate.transitions {
+                writeln!(
+                    out,
+                    "proposed {} -> {}",
+                    proposed.repository, proposed.result.seq
+                )
+                .ok();
+            }
+            writeln!(
+                out,
+                "{}: {} requests, {} blobs, {} bytes, at {}",
+                written.path.display(),
+                written.candidate.record.requests().len(),
+                written.blobs.0,
+                written.blobs.1,
+                written.candidate.at
+            )
+            .ok();
+            if written.report.failed.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => fail(&error),
+    }
+}
+
 /// `agm answer` (decision 66): the answer's lines, then its volumes. Fails
 /// when a part of the sync failed, after writing what it could.
 fn run_answer(
@@ -2215,6 +2317,39 @@ mod tests {
             ),
             "`agm export --channel weekly --to /media/x` should parse"
         );
+    }
+
+    #[test]
+    fn parses_candidate_with_a_channel_or_a_seed() {
+        assert!(matches!(
+            Cli::try_parse_from(["agm", "candidate", "--channel", "weekly", "--to", "x"]),
+            Ok(Cli {
+                online: OnlineCommands {
+                    command: Some(OnlineSubcommands::Candidate {
+                        channel: Some(channel),
+                        seed: false,
+                        ..
+                    }),
+                },
+                ..
+            }) if channel == "weekly"
+        ));
+        assert!(Cli::try_parse_from(["agm", "candidate", "--seed", "--to", "x"]).is_ok());
+        for refused in [
+            vec!["agm", "candidate", "--to", "x"],
+            vec![
+                "agm",
+                "candidate",
+                "--seed",
+                "--channel",
+                "weekly",
+                "--to",
+                "x",
+            ],
+            vec!["agm", "candidate", "--seed"],
+        ] {
+            assert!(Cli::try_parse_from(&refused).is_err(), "{refused:?}");
+        }
     }
 
     #[test]

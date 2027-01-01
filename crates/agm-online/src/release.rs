@@ -402,7 +402,7 @@ pub fn export_to(
 /// The transitions an export of `kind` writes, from the latest snapshots
 /// `current`, and the channel's release list when it is a release; the
 /// leaves their sources declare structural go into `declared`.
-fn transitions_of(
+pub(crate) fn transitions_of(
     online: &Online,
     kind: &ExportKind,
     current: &BTreeMap<String, ReleaseSnapshot>,
