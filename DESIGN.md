@@ -1398,6 +1398,8 @@ What a site sends never enters the online directory. Each input is read from the
 - pass-through for huge one-off items, streamed from upstream to the medium without storing (§3.5);
 - more ecosystems.
 
+Its tasks are J1–J12 in `docs/tasks.md` (2027-01-01): the split hosts' study first, the key of the pinned-versions repository and the new kinds wait for the owner's decisions.
+
 #### When a deployment asks (decisions 24 and 26)
 
 Built when a deployment needs them, not before:

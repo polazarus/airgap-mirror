@@ -20,6 +20,37 @@ I1 studied it; I16 closed the phase (DESIGN §11.3).
 
 
 
+### Phase 7, hardening (DESIGN §11.3, protocol §9.5, `docs/modes.md` §3.2)
+
+Signing, co-signing and quorums are built (protocol §9.1, §9.2); the sign hosts' rebuild-and-check is not. Check C4 passed in phase 2b. The last task closes the phase.
+
+**Split fetch and sign hosts**
+
+- [ ] **J1. The study of split hosts.** Read protocol §9.5 against the code, kind by kind. Which planning inputs a sync reads: signed indexes, index files, pages, GitHub API answers, git refs, popularity. Which of them its selection documents record. Whether the selection, and not only `agm plan`, can be rerun offline from recorded inputs alone: each kind's sync mixes fetching and choosing today. What `candidate.json` holds. What a sign host keeps between runs (protocol §9.5, "the roots and nodes of every snapshot it has signed"). List the questions for the owner in DESIGN §13. *Done when* DESIGN has a per-kind table of inputs and rebuildability, and the tasks below are edited to match.
+- [ ] **J2. Selection from recorded inputs.** Each kind chooses from a set of stored input blobs through one function, with no network, which `agm sync` calls after fetching them (protocol §9.5 step 3; DESIGN §3.5). The output is unchanged: the existing golden and end-to-end tests still pass, and a test reruns each kind's selection from its inputs alone, byte for byte. May split by kind, as J1 finds. *Done when* `cargo test --workspace` passes with a rerun test per kind.
+- [ ] **J3. `agm candidate` on the fetch host.** Writes `candidate-<id>/`: `candidate.json` (the config digest, reference time, inputs and proposed transitions), `inputs/`, `blobs/` and `git/` (protocol §9.5). The format is specified in the protocol and covered by golden tests; strict and bounded when read. *Done when* a golden test of `candidate.json` passes and `docs/operator.md` describes the fetch host.
+- [ ] **J4. Rebuild and check on the sign host.** `agm check-candidate` (name decided in J1) runs steps 1–4: the same configuration digest; upstream signatures where there are some and consistency elsewhere; the selection and plan rebuilt from `inputs/` to the same roots; each transition's bases signed before by this host; the carried set recomputed, with a missing or extra blob refused. Each refusal has a test. *Done when* an end-to-end test accepts an honest candidate and refuses one with an extra blob, a changed input and a foreign base.
+- [ ] **J5. Volumes written by the sign host, and co-signing a rebuild.** Step 5: the sign host writes archives, `volume.json` and the signature from the blobs it checked, never reusing the candidate's bytes. Step 6: `agm cosign` on another sign host checks the volume's transitions and file lists against its own rebuild of the same candidate. *Done when* an end-to-end round goes fetch host → two sign hosts → a site with a two-signer policy, and a volume differing from the co-signer's rebuild is refused.
+- [ ] **J6. Independent fetches.** For sources without upstream signatures, a second fetch host on another path: the sign host compares the two candidates' inputs and refuses on any hash that differs (`docs/modes.md` §3.2, "two paths"). *Done when* a test with two candidates that differ in one file's bytes is refused and names the file.
+
+**apt**
+
+- [ ] **J7. Debian popcon as a planning input.** Study and fetch popcon's `by_inst` and `by_vote` rankings: their URLs, format, size and update cadence, and how they are signed if at all, recorded in `docs/refs/apt.md`. Then fetch them as a recorded input (DESIGN §4's table; Ubuntu takes Debian's, since Ubuntu popcon is dead). *Done when* the reference records a live check with its date and a strict parser has golden tests.
+- [ ] **J8. apt subset roots.** `roots = [{ component = "main" }, { rank = "popcon-inst", top = N }]` in a subset repository (DESIGN §7.3, the example in §10), closed over dependencies as `pins` are (B5). The planner ranks apt by popularity, as it ranks cargo. *Done when* an end-to-end test over the fixture suites selects the top N and their closure, and `docs/operator.md` documents `roots`.
+- [ ] **J9. Pinned old apt versions.** A `.deb` of a named version fetched from `snapshot.debian.org` (or `snapshot.ubuntu.com`) and shipped as payload. On the site, a small extra repository (`Packages`, `Release`) generated as an overlay and signed with an offline key that clients trust (DESIGN §9.1). *Needs the owner's decision* on that key: its holder, and how clients get it (the setup page, the CA's modes). *Done when* apt on a site installs the pinned version from the extra repository.
+
+**Pass-through**
+
+- [ ] **J10. Pass-through items.** Opt-in per item, a huge one-off file streams from upstream to the medium without entering the online store (DESIGN §3.5); resending it means fetching it again. First a design in DESIGN §3.5 and the protocol: how such a blob appears in trees, transitions, GC, `agm verify --online` and recovery, when the store does not hold it. Then the code. *Done when* an end-to-end test exports a pass-through file whose blob is not in the online store afterwards, and the site imports and serves it.
+
+**More ecosystems**
+
+- [ ] **J11. New kinds.** Alpine (`apk`), RPM, Arch Linux and the AUR, and Open VSX are studied (R98–R101). *Needs the owner's decision* (DESIGN §13) on which to build; each chosen kind then gets its own tasks here.
+
+**Closing**
+
+- [ ] **J12. Close phase 7.** Read the docs against the code and record the status in DESIGN §11.3; what waits for a deployment goes to "When a deployment asks". *Done when* §11.3 says phase 7 is done and lists what was left out.
+
 ### Before the first deployment (DESIGN §11.3)
 
 
