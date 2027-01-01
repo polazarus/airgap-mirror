@@ -9,6 +9,11 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# The record-and-replay check (`agm_online::testing`), for the tests of
+# other crates; never in the binary.
+testing = []
+
 [dependencies]
 agm-archive = { path = "../agm-archive" }
 agm-core = { path = "../agm-core" }

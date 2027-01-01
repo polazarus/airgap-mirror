@@ -10,23 +10,23 @@ use super::*;
 
 /// One crate of the fake registry: its name, versions, and recent
 /// downloads in the dump.
-struct Fake {
-    name: &'static str,
-    versions: &'static [&'static str],
-    size: u64,
-    downloads: u64,
+pub(super) struct Fake {
+    pub(super) name: &'static str,
+    pub(super) versions: &'static [&'static str],
+    pub(super) size: u64,
+    pub(super) downloads: u64,
     /// Its yanked versions.
-    yanked: &'static [&'static str],
+    pub(super) yanked: &'static [&'static str],
 }
 
 /// The `.crate` bytes of a fake version.
-fn krate(name: &str, version: &str) -> Vec<u8> {
+pub(super) fn krate(name: &str, version: &str) -> Vec<u8> {
     format!("{name} {version} crate").into_bytes()
 }
 
 /// A gzipped crates.io dump of `crates`, made at `day` (`YYYY-MM-DD`), with
 /// the tables the popularity list reads, in crates.io's order.
-fn dump(day: &str, crates: &[Fake]) -> Vec<u8> {
+pub(super) fn dump(day: &str, crates: &[Fake]) -> Vec<u8> {
     let mut crates_csv = "id,name\n".to_string();
     let mut versions_csv = "crate_id,crate_size,id,num\n".to_string();
     let mut daily_csv = "date,downloads,version_id\n".to_string();
@@ -65,7 +65,7 @@ fn dump(day: &str, crates: &[Fake]) -> Vec<u8> {
 
 /// The upstream of `crates`: `config.json`, one index file per crate, every
 /// `.crate` file, and the dump.
-fn registry(crates: &[Fake], dump: Vec<u8>) -> Vec<(String, Vec<u8>)> {
+pub(super) fn registry(crates: &[Fake], dump: Vec<u8>) -> Vec<(String, Vec<u8>)> {
     let mut files = vec![
         (
             "index.crates.io/config.json".to_string(),

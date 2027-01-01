@@ -74,6 +74,8 @@ nix = { version = "0.32", default-features = false, features = ["fs"] }
 [dev-dependencies]
 # The test signing key of the end-to-end tests.
 agm-site = { path = "crates/agm-site", features = ["testing"] }
+# The record-and-replay check of the end-to-end tests (J2).
+agm-online = { path = "crates/agm-online", features = ["testing"] }
 # The serving benchmark's client and the end-to-end tests' TLS checks:
 # the stack agm-fetch and agm-serve already bring.
 hyper = { version = "1", features = ["client", "http1"] }

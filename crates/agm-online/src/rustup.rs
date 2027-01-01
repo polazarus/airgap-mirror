@@ -1783,6 +1783,20 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_sync_replays_to_the_same_selection() {
+        let (_fetch_dir, fetch_host) = online("rustup-replay-a", "[\"stable\"]", "[\"xz\"]");
+        let (_sign_dir, sign_host) = online("rustup-replay-b", "[\"stable\"]", "[\"xz\"]");
+        let mock = Mock::pipeline();
+        let engine = agm_fetch::Engine::new(&mock).unwrap();
+        let record = crate::testing::assert_replays(&fetch_host, &sign_host, &engine, now());
+        assert!(
+            record.requests().len() > 3,
+            "{:?}",
+            record.requests().keys()
+        );
+    }
+
+    #[test]
     fn explicit_dated_tracking_and_latest_n_select_exact_aliases() {
         assert_selector("rustup-explicit", "[\"1.0.0\"]", &[OLD_VERSIONED], false);
         assert_selector(

@@ -55,6 +55,7 @@ use crate::config::{CargoRepository, PopularityView, Rank};
 use crate::dir::Online;
 use crate::error::{Error, FetchFailure};
 use crate::kind::{Local, Missing, UpstreamSync};
+use crate::record::CratesDump;
 use crate::sync::{Fetch, SyncReport, UrlJob, session};
 
 // The sparse index's host, where the index files and `config.json` live,
@@ -2222,6 +2223,10 @@ async fn refresh_names(
             return Ok(());
         }
     }
+    // A replay takes what the fetch host derived from the dump (decision 69).
+    if let Some(dump) = fetch.crates_dump() {
+        return save_dump(online, repository, now, &dump, report);
+    }
     let spec = FetchSpec {
         url: crate::db_dump::DUMP_URL.to_string(),
         etag: None,
@@ -2254,7 +2259,7 @@ async fn refresh_names(
         .await
         .map_err(|error| Error::upstream(crate::db_dump::DUMP_URL, error))?;
     let names = dump.names;
-    let crates = names.len();
+    let crates = u64::try_from(names.len()).unwrap_or(u64::MAX);
     let popularity = match &dump.popularity {
         Some(list) => {
             let bytes = list
@@ -2269,32 +2274,68 @@ async fn refresh_names(
                 repository.id,
                 list.crates.len()
             ));
-            Some(PopularityState {
-                sha256: hash.to_hex(),
-                size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            Some((
+                (hash, u64::try_from(bytes.len()).unwrap_or(u64::MAX)),
                 left_out,
-            })
+            ))
         }
         None => None,
     };
     let bytes = agm_src_cargo::names_bytes(&names);
     let hash = Hash::of(&bytes);
     online.store.insert(&hash, &bytes)?;
+    let derived = CratesDump {
+        names: (hash, u64::try_from(bytes.len()).unwrap_or(u64::MAX)),
+        crates,
+        popularity,
+    };
+    fetch.note_crates_dump(crate::db_dump::DUMP_URL, &derived);
+    save_dump(online, repository, now, &derived, report)
+}
+
+/// Save the names document for what was derived from the dump, read at
+/// `now` here or on the fetch host whose sync is replayed (J2).
+///
+/// # Errors
+/// Returns an error when a derived list is not in the store, or the
+/// document cannot be written.
+fn save_dump(
+    online: &Online,
+    repository: &CargoRepository,
+    now: jiff::Timestamp,
+    dump: &CratesDump,
+    report: &mut Report,
+) -> Result<(), Error> {
+    let blobs = std::iter::once(&dump.names).chain(dump.popularity.iter().map(|(list, _)| list));
+    for (hash, size) in blobs {
+        if online.store.size(hash)? != Some(*size) {
+            return Err(Error::upstream(
+                crate::db_dump::DUMP_URL,
+                format!("the list {hash} derived from the dump is not held"),
+            ));
+        }
+    }
     save_names_state(
         online,
         &NamesState {
-            sha256: hash.to_hex(),
-            size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-            crates: u64::try_from(crates).unwrap_or(u64::MAX),
+            sha256: dump.names.0.to_hex(),
+            size: dump.names.1,
+            crates: dump.crates,
             read_at: now.to_string(),
-            popularity,
+            popularity: dump
+                .popularity
+                .map(|((hash, size), left_out)| PopularityState {
+                    sha256: hash.to_hex(),
+                    size,
+                    left_out,
+                }),
         },
         &repository.upstream,
     )?;
     report.names = true;
     report.notes.push(format!(
-        "{}: {crates} names from the db dump",
-        repository.id
+        "{}: {} names from the db dump",
+        repository.id, dump.crates
     ));
     Ok(())
 }

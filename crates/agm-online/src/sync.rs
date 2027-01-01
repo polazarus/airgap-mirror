@@ -10,11 +10,13 @@ use agm_core::store::Hash;
 use agm_fetch::Engine;
 use agm_src_http::{
     BoxBody, FetchError, FetchSpec, Fetcher, Headers, IndexEntry, LfsRequest, fetch_resumable,
+    read_body,
 };
 
 use crate::dir::Online;
 use crate::error::{Error, FetchFailure};
 use crate::kind::{Local, Missing, Upstreams};
+use crate::record::{CratesDump, NoNetwork, Record, Recording, Replay};
 
 /// What `agm sync` did.
 #[derive(Debug, Default)]
@@ -203,6 +205,17 @@ pub(crate) fn session<F: Fetcher, T>(
     github_token: Option<String>,
     work: impl AsyncFnOnce(&Fetch<'_>) -> T,
 ) -> T {
+    session_recorded(online, engine, github_token, false, work).0
+}
+
+/// [`session`], recording each request when `record` is set (J2).
+fn session_recorded<F: Fetcher, T>(
+    online: &Online,
+    engine: &Engine<F>,
+    github_token: Option<String>,
+    record: bool,
+    work: impl AsyncFnOnce(&Fetch<'_>) -> T,
+) -> (T, Option<Record>) {
     std::thread::scope(|scope| {
         let (sender, receiver) = std::sync::mpsc::channel::<Write<'_>>();
         scope.spawn(move || {
@@ -216,11 +229,71 @@ pub(crate) fn session<F: Fetcher, T>(
             writer: Writer(sender),
         };
         // The writer thread ends with the session, which holds its channel.
-        engine.block_on(work(&Fetch {
-            via: &session,
+        if !record {
+            let done = engine.block_on(work(&Fetch {
+                via: &session,
+                github_token,
+            }));
+            return (done, None);
+        }
+        let recording = Recording {
+            inner: &session,
+            online,
+            record: std::sync::Mutex::default(),
+        };
+        let done = engine.block_on(work(&Fetch {
+            via: &recording,
             github_token,
-        }))
+        }));
+        (done, Some(recording.into_record()))
     })
+}
+
+/// [`sync_with_github_token`], recording every request the sync makes
+/// (J2): the fetch host's run. The record names the bodies it used, which
+/// the store holds.
+///
+/// # Errors
+/// As [`sync`].
+pub fn sync_recording(
+    online: &Online,
+    now: jiff::Timestamp,
+    engine: &Engine<impl Fetcher>,
+    github_token: Option<String>,
+) -> Result<(SyncReport, Record), Error> {
+    let upstreams = Upstreams::of(&online.config);
+    let (report, record) = session_recorded(online, engine, github_token, true, async |fetch| {
+        run(online, fetch, now, upstreams, crate::release::free_space).await
+    });
+    Ok((report?, record.unwrap_or_default()))
+}
+
+/// [`sync`] with no network, each request answered from `record` and the
+/// bodies `online`'s store holds (J2): the sign host's run. The same
+/// state, configuration and `now` as the recorded run give the same
+/// selections; a request the record lacks fails its view.
+///
+/// # Errors
+/// As [`sync`], and an error when the runtime cannot start.
+pub fn sync_replay(
+    online: &Online,
+    now: jiff::Timestamp,
+    record: &Record,
+) -> Result<SyncReport, Error> {
+    let engine = Engine::new(NoNetwork)
+        .map_err(|error| Error::io("starting the replay's runtime", error))?;
+    let replay = Replay { online, record };
+    let upstreams = Upstreams::of(&online.config);
+    engine.block_on(run(
+        online,
+        &Fetch {
+            via: &replay,
+            github_token: None,
+        },
+        now,
+        upstreams,
+        crate::release::free_space,
+    ))
 }
 
 /// Fetch one URL into the store outside a sync, as [`Fetch::url`]: `agm
@@ -362,7 +435,9 @@ impl Fetch<'_> {
     }
 
     /// One request outside the fetch path, its body read by the caller:
-    /// the crates.io dump, which is streamed and never stored.
+    /// the crates.io dump, which is streamed and never stored, and the LFS
+    /// batch API. Neither is recorded, and a replay refuses it
+    /// (`crate::record`).
     ///
     /// # Errors
     /// Returns the error of the fetcher.
@@ -372,10 +447,36 @@ impl Fetch<'_> {
     ) -> Result<(Headers, BoxBody<'s>), FetchError> {
         self.via.get(spec).await
     }
+
+    /// One request outside the fetch path, its body read whole, up to
+    /// `max_size` bytes, and recorded with its status and the headers a
+    /// sync reads: a GitHub API answer.
+    ///
+    /// # Errors
+    /// Returns the error of the fetcher, or `InvalidData` past `max_size`.
+    pub(crate) async fn get_recorded(
+        &self,
+        spec: &FetchSpec,
+        max_size: usize,
+    ) -> Result<(Headers, Vec<u8>), FetchError> {
+        self.via.get_recorded(spec, max_size).await
+    }
+
+    /// In a replay, what cargo derived from the crates.io dump on the
+    /// fetch host (decision 69); `None` otherwise.
+    pub(crate) fn crates_dump(&self) -> Option<CratesDump> {
+        self.via.crates_dump()
+    }
+
+    /// Record what cargo derived from the dump at `url`.
+    pub(crate) fn note_crates_dump(&self, url: &str, dump: &CratesDump) {
+        self.via.note_crates_dump(url, dump);
+    }
 }
 
-/// What [`Fetch`] calls, without the fetcher's type.
-trait Fetching {
+/// What [`Fetch`] calls, without the fetcher's type: a live session, or
+/// the recording and the replay of `crate::record`.
+pub(crate) trait Fetching {
     /// [`Fetch::urls`] and [`Fetch::urls_within`].
     fn urls<'s>(&'s self, jobs: &'s [UrlJob], max_size: Option<u64>) -> Local<'s, Vec<UrlResult>>;
     /// [`Fetch::url_bounded`].
@@ -392,6 +493,16 @@ trait Fetching {
         &'s self,
         spec: &'s FetchSpec,
     ) -> Local<'s, Result<(Headers, BoxBody<'s>), FetchError>>;
+    /// [`Fetch::get_recorded`].
+    fn get_recorded<'s>(
+        &'s self,
+        spec: &'s FetchSpec,
+        max_size: usize,
+    ) -> Local<'s, Result<(Headers, Vec<u8>), FetchError>>;
+    /// [`Fetch::crates_dump`].
+    fn crates_dump(&self) -> Option<CratesDump>;
+    /// [`Fetch::note_crates_dump`].
+    fn note_crates_dump(&self, url: &str, dump: &CratesDump);
 }
 
 /// One sync's engine and store writer.
@@ -448,6 +559,37 @@ impl<F: Fetcher> Fetching for Session<'_, F> {
     ) -> Local<'s, Result<(Headers, BoxBody<'s>), FetchError>> {
         Box::pin(self.engine.fetcher().get(spec))
     }
+
+    fn get_recorded<'s>(
+        &'s self,
+        spec: &'s FetchSpec,
+        max_size: usize,
+    ) -> Local<'s, Result<(Headers, Vec<u8>), FetchError>> {
+        Box::pin(async move {
+            let (headers, mut body) = self.engine.fetcher().get(spec).await?;
+            let mut bytes = Vec::new();
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                let count = read_body(&mut body, &mut buf)
+                    .await
+                    .map_err(|error| FetchError::Io(error.kind()))?;
+                if count == 0 {
+                    break;
+                }
+                if bytes.len() + count > max_size {
+                    return Err(FetchError::Io(std::io::ErrorKind::InvalidData));
+                }
+                bytes.extend_from_slice(&buf[..count]);
+            }
+            Ok((headers, bytes))
+        })
+    }
+
+    fn crates_dump(&self) -> Option<CratesDump> {
+        None
+    }
+
+    fn note_crates_dump(&self, _url: &str, _dump: &CratesDump) {}
 }
 
 /// One store write, for the writer thread.
@@ -1179,6 +1321,75 @@ mod tests {
             calls: RefCell::new(Vec::new()),
         };
         (online, fetcher)
+    }
+
+    use crate::testing::{carry, written};
+
+    #[test]
+    fn a_recorded_sync_replays_to_the_same_selections() {
+        let (fetch_dir, sign_dir) = (TestDir::new("sync-rec-a"), TestDir::new("sync-rec-b"));
+        let (fetch_host, fetcher) = two_phases(&fetch_dir, &["1.0.0"], false);
+        let (sign_host, _) = two_phases(&sign_dir, &["1.0.0"], false);
+        let engine = Engine::new(&fetcher).unwrap();
+        let record = crate::testing::assert_replays(&fetch_host, &sign_host, &engine, now());
+        assert!(
+            record
+                .requests()
+                .contains_key("https://index.crates.io/2/bb")
+        );
+        assert!(written(&fetch_dir).contains_key("selection/ab.json"));
+    }
+
+    #[test]
+    fn a_304_replays_against_the_state_the_replay_left() {
+        let (fetch_dir, fetch_host) = online("rec-304-a");
+        let (sign_dir, sign_host) = online("rec-304-b");
+        let fetcher = Scripted::new(vec![
+            answer(200, Some("\"v1\""), None, &body()),
+            answer(304, Some("\"v1\""), None, b""),
+        ]);
+        let engine = Engine::new(&fetcher).unwrap();
+        for round in 0..2 {
+            let (report, record) = sync_recording(&fetch_host, now(), &engine, None).unwrap();
+            assert!(report.failed.is_empty(), "{round}: {:?}", report.failed);
+            let outcome = &record.requests()[URL];
+            assert_eq!(
+                matches!(outcome, crate::record::Outcome::Unchanged { .. }),
+                round == 1,
+                "{outcome:?}"
+            );
+            carry(&record, &fetch_host, &sign_host);
+            let report = sync_replay(&sign_host, now(), &record).unwrap();
+            assert!(report.failed.is_empty(), "{round}: {:?}", report.failed);
+            assert_eq!(written(&fetch_dir), written(&sign_dir), "round {round}");
+        }
+        // The second request sent the first answer's validator.
+        assert_eq!(fetcher.calls.borrow()[1].etag.as_deref(), Some("\"v1\""));
+    }
+
+    #[test]
+    fn a_request_missing_from_the_record_fails_its_view_only() {
+        let (fetch_dir, sign_dir) = (TestDir::new("sync-rec-c"), TestDir::new("sync-rec-d"));
+        let (fetch_host, fetcher) = two_phases(&fetch_dir, &["1.0.0"], false);
+        let engine = Engine::new(&fetcher).unwrap();
+        let (_, record) = sync_recording(&fetch_host, now(), &engine, None).unwrap();
+        let (gone, _, _) = crate_file("bb", "1.0.0");
+        let record = record.without(&gone);
+        let (sign_host, _) = two_phases(&sign_dir, &["1.0.0"], false);
+        carry(&record, &fetch_host, &sign_host);
+        let report = sync_replay(&sign_host, now(), &record).unwrap();
+        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+        assert!(
+            report.failed[0].starts_with("ab: ") && report.failed[0].contains("not in the record"),
+            "{:?}",
+            report.failed
+        );
+        let replayed = written(&sign_dir);
+        assert!(!replayed.contains_key("selection/ab.json"));
+        assert_eq!(
+            replayed.get("selection/zz.json"),
+            written(&fetch_dir).get("selection/zz.json")
+        );
     }
 
     #[test]

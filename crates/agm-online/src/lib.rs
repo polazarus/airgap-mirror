@@ -24,11 +24,14 @@ mod http;
 mod kind;
 mod pypi;
 mod pypi_plan;
+pub mod record;
 pub mod recovery;
 pub mod release;
 mod rustup;
 pub mod statements;
 pub mod sync;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod upstream;
 mod uv;
 pub mod verify;

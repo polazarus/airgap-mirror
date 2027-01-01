@@ -1432,6 +1432,13 @@ Its tasks are J1–J12 in `docs/tasks.md` (2027-01-01): the split hosts' study f
 
 - **Unsigned sources** (all but apt) are checked for consistency only: each file against the hash its index gives. A fetch host that forges an index and its files together passes. Only independent fetches (J6) catch that, or the quorum of sign hosts if each also fetches.
 - **The reference time** is the candidate's. A sign host reads no clock: its operator confirms the time with `--at`, and it refuses a time earlier than the last one it signed (decision 72).
+- **Built (J2, 2027-01-01):** `agm_online::record`, used through `sync::sync_recording` and `sync::sync_replay`.
+  - The record is in memory; J3 gives it a format inside `candidate.json`.
+  - GitHub's API answers are read whole and recorded (`Fetch::get_recorded`).
+  - Cargo records the name and popularity lists it derived from the dump, as `CratesDump`, and a replay takes them instead of the dump (decision 69).
+  - Signed URLs, LFS and the dump's bytes are never recorded.
+  - A test per kind (`http`, `cargo` with and without popularity, `apt`, `pypi`, `github-release`, `rustup`, `uv`) replays a recorded sync on a second online directory, and checks that every file it writes is byte for byte the same; a `304` replays against the replay's own state.
+  - In these tests the replay holds every body, payload included. A sign host holding only what a candidate carries needs J4's payload by reference.
 - **Consequences for the tasks:** J2 becomes the record and replay of the fetch path, done once for every kind, and the payload-by-reference rule goes into J4. The state's return is a new task, J13. The owner decided the four questions the study raised (decisions 69–72).
 
 #### When a deployment asks (decisions 24 and 26)

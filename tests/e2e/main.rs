@@ -47,6 +47,7 @@ mod pypi;
 mod pypi_clients;
 mod pypi_holes;
 mod releases;
+mod replay;
 mod rustup;
 mod rustup_clients;
 mod scale;

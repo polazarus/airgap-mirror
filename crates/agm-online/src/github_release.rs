@@ -17,7 +17,7 @@ use agm_core::cjson;
 use agm_core::root::Kind;
 use agm_core::store::Hash;
 use agm_src_ghrel::{Asset, Release, Repo, parse_release, parse_release_list, plan_snapshot};
-use agm_src_http::{FetchIndex, FetchSpec, GithubRequest, Headers, IndexEntry, read_body};
+use agm_src_http::{FetchError, FetchIndex, FetchSpec, GithubRequest, Headers, IndexEntry};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{GithubAssets, GithubReleaseRepository, TagSelector};
@@ -298,13 +298,24 @@ impl Api<'_> {
             }),
             ..FetchSpec::default()
         };
-        let (headers, mut body) = self.fetch.get(&spec).await.map_err(|error| {
-            Error::Fetch(FetchFailure {
-                url: url.to_string(),
-                status: None,
-                message: error.to_string(),
-            })
-        })?;
+        // Read whole and recorded (J2): a replay gives back the same answer.
+        let (headers, bytes) =
+            self.fetch
+                .get_recorded(&spec, MAX_API_BODY)
+                .await
+                .map_err(|error| {
+                    let message = match error {
+                        FetchError::Io(std::io::ErrorKind::InvalidData) => {
+                            format!("API response exceeds {MAX_API_BODY} bytes")
+                        }
+                        error => error.to_string(),
+                    };
+                    Error::Fetch(FetchFailure {
+                        url: url.to_string(),
+                        status: None,
+                        message,
+                    })
+                })?;
         // A metadata redirect is refused before its headers can be recorded
         // or its body parsed. In particular, a non-API target cannot turn a
         // second core call into one allowance or misclassify its auth state.
@@ -335,31 +346,14 @@ impl Api<'_> {
                 ),
             ));
         }
-        let mut bytes = Vec::new();
-        let mut buf = [0u8; 16 * 1024];
-        loop {
-            let count = read_body(&mut body, &mut buf)
-                .await
-                .map_err(|error| Error::upstream(url, error.to_string()))?;
-            if count == 0 {
-                break;
-            }
-            if bytes.len() + count > MAX_API_BODY {
-                return Err(Error::upstream(
-                    url,
-                    format!("API response exceeds {MAX_API_BODY} bytes"),
-                ));
-            }
-            let received = self.received.get() + count;
-            if received > MAX_SELECTION {
-                return Err(Error::upstream(
-                    url,
-                    format!("API metadata for this view exceeds {MAX_SELECTION} bytes"),
-                ));
-            }
-            self.received.set(received);
-            bytes.extend_from_slice(&buf[..count]);
+        let received = self.received.get() + bytes.len();
+        if received > MAX_SELECTION {
+            return Err(Error::upstream(
+                url,
+                format!("API metadata for this view exceeds {MAX_SELECTION} bytes"),
+            ));
         }
+        self.received.set(received);
         let text = std::str::from_utf8(&bytes)
             .map_err(|error| Error::upstream(url, format!("API JSON is not UTF-8: {error}")))?;
         let releases = if list {
@@ -1281,6 +1275,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_recorded_sync_replays_with_its_api_answers_and_headers() {
+        let (_fetch_dir, fetch_host) = recorded_online("ghrel-replay-a");
+        let (_sign_dir, sign_host) = recorded_online("ghrel-replay-b");
+        let mock = Mock::new(vec![
+            Answer::new(200, FIXTURE16.as_bytes().to_vec()).etag("\"api16\""),
+            Answer::new(200, ASSET_BYTES.to_vec()).etag("\"asset16\""),
+        ]);
+        let engine = agm_fetch::Engine::new(&mock).unwrap();
+        let record = crate::testing::assert_replays(&fetch_host, &sign_host, &engine, now());
+        let Some(crate::record::Outcome::Response { status, etag, .. }) =
+            record.requests().get(API16)
+        else {
+            panic!("{:?}", record.requests().get(API16));
+        };
+        assert_eq!((*status, etag.as_deref()), (200, Some("\"api16\"")));
     }
 
     #[test]

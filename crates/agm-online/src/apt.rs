@@ -2400,6 +2400,41 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_sync_replays_with_the_signature_checked_again() {
+        let (fetch_dir, fetch_host) = open("replay-a", "");
+        let (sign_dir, sign_host) = open("replay-b", "");
+        let packages = packages_gz();
+        let mut files = FILES.to_vec();
+        files.retain(|(path, _, _)| !path.contains("/Packages"));
+        files.push(("main/binary-amd64/Packages.gz", &packages, true));
+        let mut archive = suite(&fetch_dir, &files);
+        serve_pool(&mut archive, &PACKAGES);
+        // The sign host has its own copy of the archive's keyring.
+        fs::copy(fetch_dir.join("keyring.asc"), sign_dir.join("keyring.asc")).unwrap();
+        let record = with_engine(&mut archive, |engine| {
+            crate::testing::assert_replays(
+                &fetch_host,
+                &sign_host,
+                engine,
+                "2026-12-15T00:00:00Z".parse().unwrap(),
+            )
+        });
+        assert!(
+            record
+                .requests()
+                .contains_key(&format!("{BASE}/dists/stable/InRelease"))
+        );
+        // Another keyring: the replayed InRelease no longer verifies.
+        let (other_dir, other) = open("replay-c", "");
+        let _ = suite(&other_dir, &files);
+        crate::testing::carry(&record, &fetch_host, &other);
+        let report =
+            crate::sync::sync_replay(&other, "2026-12-15T00:00:00Z".parse().unwrap(), &record)
+                .unwrap();
+        assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+    }
+
+    #[test]
     fn two_views_of_one_upstream_sync_once_and_select_the_same_files() {
         let (dir, online) = open(
             "views",

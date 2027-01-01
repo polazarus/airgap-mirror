@@ -17,19 +17,19 @@ use super::serving::connect_proxy;
 use super::*;
 
 const TAG: &str = "0.13.9";
-const API: &str = "https://api.github.com/repos/astral-sh/uv/releases/tags/0.13.9";
-const RELEASES: &str = "https://github.com/astral-sh/uv/releases/download/0.13.9";
+pub(super) const API: &str = "https://api.github.com/repos/astral-sh/uv/releases/tags/0.13.9";
+pub(super) const RELEASES: &str = "https://github.com/astral-sh/uv/releases/download/0.13.9";
 const LIST_NEW: &str = "https://raw.githubusercontent.com/astral-sh/uv/0.13.9/crates/uv-python-managed/download-metadata.json";
-const LIST_OLD: &str =
+pub(super) const LIST_OLD: &str =
     "https://raw.githubusercontent.com/astral-sh/uv/0.13.9/crates/uv-python/download-metadata.json";
-const BUILD: &str = "astral-sh/python-build-standalone/releases/download/20261110/cpython-3.12.16+20261110-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz";
-const ARCHIVE: &str = "uv-x86_64-unknown-linux-gnu.tar.gz";
+pub(super) const BUILD: &str = "astral-sh/python-build-standalone/releases/download/20261110/cpython-3.12.16+20261110-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz";
+pub(super) const ARCHIVE: &str = "uv-x86_64-unknown-linux-gnu.tar.gz";
 
-const CONFIG: &str = "[repository.uv]\nkind = \"uv\"\nversions = \"0.13.9\"\n\
+pub(super) const CONFIG: &str = "[repository.uv]\nkind = \"uv\"\nversions = \"0.13.9\"\n\
     pythons = [\"3.12\"]\ntriples = [\"x86_64-unknown-linux-gnu\"]\n";
 
 /// A release's API answer naming `assets`, each with its digest and size.
-fn release_json(assets: &[(&str, &[u8])]) -> Vec<u8> {
+pub(super) fn release_json(assets: &[(&str, &[u8])]) -> Vec<u8> {
     let assets: Vec<serde_json::Value> = assets
         .iter()
         .map(|(name, bytes)| {
@@ -52,7 +52,7 @@ fn release_json(assets: &[(&str, &[u8])]) -> Vec<u8> {
 
 /// A list of builds: the one the repository takes, as upstream writes its
 /// URL (`%2B`), and one of another platform.
-fn list_json(build: &[u8]) -> Vec<u8> {
+pub(super) fn list_json(build: &[u8]) -> Vec<u8> {
     let entry = |os: &str, sha256: String| {
         serde_json::json!({
             "name": "cpython",
