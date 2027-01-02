@@ -78,6 +78,9 @@ pub enum Error {
     Export(String),
     /// A trust statement cannot be added or signed (protocol §9.3).
     Statement(String),
+    /// A sign host refuses a candidate (protocol §9.5): what differs from
+    /// its own rebuild, or breaks a rule.
+    Refused(String),
 }
 
 /// Why fetching one URL failed.
@@ -166,6 +169,7 @@ impl fmt::Display for Error {
             Self::Config(message) | Self::Export(message) | Self::Statement(message) => {
                 f.write_str(message)
             }
+            Self::Refused(message) => write!(f, "candidate refused: {message}"),
             Self::Io { what, source } => write!(f, "{what}: {source}"),
             Self::Store(error) => write!(f, "{error}"),
             Self::State { file, message } => write!(f, "{file}: {message}"),

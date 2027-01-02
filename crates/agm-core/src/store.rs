@@ -456,6 +456,44 @@ impl Store {
         self.backend.space()
     }
 
+    /// Keep the database as of now, across commits and restarts, until
+    /// [`Store::restore`] or [`Store::release`]: its id. Files under
+    /// `objects/` are not kept: one written after it stays, unreferenced,
+    /// for `gc` (a sign host's refused candidate, protocol §9.5).
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be written.
+    pub fn savepoint(&self) -> Result<u64, Error> {
+        self.backend.savepoint()
+    }
+
+    /// Whether the savepoint `id` exists.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be read.
+    pub fn has_savepoint(&self, id: u64) -> Result<bool, Error> {
+        self.backend.has_savepoint(id)
+    }
+
+    /// Put the database back as it was at the savepoint `id`, and forget
+    /// it: every history, record, fetch entry and inline blob written
+    /// since is gone.
+    ///
+    /// # Errors
+    /// Returns an error if the savepoint does not exist or the database
+    /// cannot be written.
+    pub fn restore(&self, id: u64) -> Result<(), Error> {
+        self.backend.restore(id)
+    }
+
+    /// Forget the savepoint `id`, keeping what was written since.
+    ///
+    /// # Errors
+    /// Returns an error if the database cannot be written.
+    pub fn release(&self, id: u64) -> Result<(), Error> {
+        self.backend.release(id)
+    }
+
     /// A reader over one read transaction, for walks that look up many
     /// blobs: each lookup through [`Store::get`] or [`Store::contains`]
     /// opens a transaction of its own, which costs more than the lookup
@@ -2110,6 +2148,50 @@ mod tests {
             error.to_string().contains("is not in the history"),
             "{error}"
         );
+    }
+
+    /// A savepoint survives reopening; restoring it undoes a history, an
+    /// inline blob and a fetch entry written since, and forgets it.
+    #[test]
+    fn a_restored_savepoint_undoes_what_was_written_since() {
+        use crate::history::History;
+        let root = temp_root("savepoint");
+        let store = Store::open(&root).unwrap();
+        let kept = Hash::of(b"kept");
+        store.insert(&kept, b"kept").unwrap();
+        let id = store.savepoint().unwrap();
+        let added = Hash::of(b"added");
+        store.insert(&added, b"added").unwrap();
+        {
+            let mut txn = store.begin_write().unwrap();
+            txn.put_history(&History::new("tools")).unwrap();
+            txn.commit().unwrap();
+        }
+        store
+            .fetch_table("tools")
+            .put([("https://example.org/a", b"v".as_slice())])
+            .unwrap();
+        drop(store);
+        let store = Store::open(&root).unwrap();
+        assert!(store.has_savepoint(id).unwrap());
+        store.restore(id).unwrap();
+        assert!(!store.has_savepoint(id).unwrap());
+        assert!(store.contains(&kept).unwrap());
+        assert!(!store.contains(&added).unwrap());
+        assert_eq!(store.histories().unwrap(), Vec::<String>::new());
+        assert_eq!(
+            store
+                .fetch_table("tools")
+                .get("https://example.org/a")
+                .unwrap(),
+            None
+        );
+        // A released savepoint keeps what was written.
+        let id = store.savepoint().unwrap();
+        store.insert(&added, b"added").unwrap();
+        store.release(id).unwrap();
+        assert!(!store.has_savepoint(id).unwrap());
+        assert!(store.contains(&added).unwrap());
     }
 
     #[test]

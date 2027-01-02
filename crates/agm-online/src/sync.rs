@@ -1408,6 +1408,197 @@ mod tests {
         }
     }
 
+    /// A copy of the candidate `from` at `to`, changed by `edit`.
+    fn variant(from: &Path, to: &Path, edit: impl FnOnce(&Path)) -> PathBuf {
+        fn copy(from: &Path, to: &Path) {
+            fs::create_dir_all(to).unwrap();
+            for entry in fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.path().is_dir() {
+                    copy(&entry.path(), &target);
+                } else {
+                    fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
+        copy(from, to);
+        edit(to);
+        to.to_path_buf()
+    }
+
+    /// Rewrite the candidate.json of `dir` through `edit`.
+    fn edit_candidate(dir: &Path, edit: impl FnOnce(&mut crate::candidate::Candidate)) {
+        let path = dir.join(crate::candidate::CANDIDATE_FILE);
+        let mut candidate = crate::candidate::read(fs::File::open(&path).unwrap()).unwrap();
+        edit(&mut candidate);
+        fs::write(&path, crate::candidate::to_bytes(&candidate).unwrap()).unwrap();
+    }
+
+    /// Put `bytes` in the candidate `dir`'s `blobs/`.
+    fn add_blob(dir: &Path, bytes: &[u8]) -> agm_core::store::Hash {
+        let hash = agm_core::store::Hash::of(bytes);
+        let hex = hash.to_hex();
+        fs::create_dir_all(dir.join("blobs").join(&hex[..2])).unwrap();
+        fs::write(dir.join("blobs").join(&hex[..2]).join(&hex), bytes).unwrap();
+        hash
+    }
+
+    /// Changed copies of the candidate `honest` in `out`: what each
+    /// changes, its directory, and what its refusal says.
+    fn refused_variants(honest: &Path, out: &Path) -> Vec<(&'static str, PathBuf, &'static str)> {
+        vec![
+            (
+                "an extra blob",
+                variant(honest, &out.join("extra"), |dir| {
+                    add_blob(dir, b"smuggled");
+                }),
+                "which nothing carries",
+            ),
+            (
+                "a changed input",
+                variant(honest, &out.join("input"), |dir| {
+                    let forged = b"{\"name\":\"bb\"}\n";
+                    let hash = add_blob(dir, forged);
+                    edit_candidate(dir, |candidate| {
+                        let mut requests = candidate.record.requests().clone();
+                        let old = requests.insert(
+                            "https://index.crates.io/2/bb".to_string(),
+                            crate::record::Outcome::Body {
+                                sha256: hash,
+                                size: forged.len() as u64,
+                                etag: None,
+                                last_modified: None,
+                            },
+                        );
+                        let Some(crate::record::Outcome::Body { sha256, .. }) = old else {
+                            panic!("{old:?}");
+                        };
+                        let hex = sha256.to_hex();
+                        fs::remove_file(dir.join("blobs").join(&hex[..2]).join(&hex)).unwrap();
+                        candidate.record = crate::record::Record::from_requests(requests);
+                    });
+                }),
+                "ab: the rebuild gives",
+            ),
+            (
+                "a foreign base",
+                variant(honest, &out.join("base"), |dir| {
+                    edit_candidate(dir, |candidate| {
+                        candidate.transitions[0].bases = vec![Some(agm_core::volume::Base {
+                            seq: 1,
+                            root: agm_core::store::Hash::of(b"elsewhere"),
+                        })];
+                    });
+                }),
+                "is not one this host signed",
+            ),
+            (
+                "a blob not its name",
+                variant(honest, &out.join("tampered"), |dir| {
+                    let prefix = fs::read_dir(dir.join("blobs"))
+                        .unwrap()
+                        .next()
+                        .unwrap()
+                        .unwrap();
+                    let blob = fs::read_dir(prefix.path())
+                        .unwrap()
+                        .next()
+                        .unwrap()
+                        .unwrap();
+                    fs::write(blob.path(), b"tampered").unwrap();
+                }),
+                "hash",
+            ),
+        ]
+    }
+
+    /// The sign host rebuilds a candidate (J4): an honest one is accepted
+    /// and leaves it in the fetch host's state; each refusal names what
+    /// differs and leaves its state as it was.
+    #[test]
+    fn a_sign_host_accepts_an_honest_candidate_and_refuses_a_changed_one() {
+        use crate::candidate::{self, Export};
+        use crate::check::check;
+        let (fetch_dir, sign_dir) = (TestDir::new("check-a"), TestDir::new("check-b"));
+        let out = TestDir::new("check-out");
+        let (fetch_host, fetcher) = two_phases(&fetch_dir, &["1.0.0"], false);
+        let (sign_host, _) = two_phases(&sign_dir, &["1.0.0"], false);
+        let engine = Engine::new(&fetcher).unwrap();
+        let at = "2026-12-01T00:00:00Z";
+        let honest = candidate::write(&fetch_host, &Export::Seed, at, &engine, &out)
+            .unwrap()
+            .path;
+        let before = candidate::state_digests(&sign_host).unwrap();
+        let refusals = refused_variants(&honest, &out);
+        for (what, dir, expected) in refusals {
+            let error = check(&sign_host, &dir, at).expect_err(what).to_string();
+            assert!(error.contains(expected), "{what}: {error}");
+            assert_eq!(
+                candidate::state_digests(&sign_host).unwrap(),
+                before,
+                "{what}"
+            );
+            assert!(!sign_dir.join("check").exists(), "{what}");
+        }
+        let error = check(&sign_host, &honest, "2026-12-02T00:00:00Z").unwrap_err();
+        assert!(
+            error.to_string().contains("not 2026-12-02T00:00:00Z"),
+            "{error}"
+        );
+        fs::write(sign_dir.join("selection/stray.json"), b"{}").unwrap();
+        let error = check(&sign_host, &honest, at).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("state diverged: selection/stray.json differ"),
+            "{error}"
+        );
+        fs::remove_file(sign_dir.join("selection/stray.json")).unwrap();
+        let config = sign_dir.join(crate::config::CONFIG_FILE);
+        let text = fs::read(&config).unwrap();
+        fs::write(&config, [text.as_slice(), b"# changed\n"].concat()).unwrap();
+        let error = check(&sign_host, &honest, at).unwrap_err();
+        assert!(
+            error.to_string().contains("configuration agm.toml differ"),
+            "{error}"
+        );
+        fs::write(&config, text).unwrap();
+        // The honest candidate: the sign host ends in the fetch host's state.
+        let checked = check(&sign_host, &honest, at).unwrap();
+        assert!(
+            checked.report.failed.is_empty(),
+            "{:?}",
+            checked.report.failed
+        );
+        assert_eq!(
+            candidate::state_digests(&sign_host).unwrap(),
+            candidate::state_digests(&fetch_host).unwrap()
+        );
+        assert!(!sign_dir.join("check").exists());
+        // A candidate from before this host's last run is refused.
+        let early = "2026-11-01T00:00:00Z";
+        let earlier = candidate::write(
+            &fetch_host,
+            &Export::Seed,
+            early,
+            &engine,
+            &out.join("early"),
+        );
+        let error = earlier.map_or_else(
+            |error| error.to_string(),
+            |written| {
+                check(&sign_host, &written.path, early)
+                    .unwrap_err()
+                    .to_string()
+            },
+        );
+        assert!(
+            error.contains("earlier than this host's last run"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn a_304_replays_against_the_state_the_replay_left() {
         let (fetch_dir, fetch_host) = online("rec-304-a");

@@ -11,6 +11,7 @@ pub mod apt;
 pub mod candidate;
 pub mod cargo;
 pub mod catch_up;
+pub mod check;
 pub mod config;
 mod db_dump;
 pub mod dir;

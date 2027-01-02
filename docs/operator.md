@@ -8,12 +8,13 @@ How to run `agm`: what to run on which machine, and in what order. It covers wha
 |---|---|---|
 | **Online host** | internet | `sync`, `plan`, `export`, `sign`, `bootstrap`, `gc --online`, `verify --online` |
 | **Fetch host** (split layout) | internet | `candidate`: no key |
+| **Sign host** (split layout) | none | `check-candidate`, `export`, `sign`: the key |
 | **Media station** | none, or the online side's LAN | `copy`, `iso`, `join`: writing and checking transfer media |
 | **Site** | air-gapped | `init`, `trust`, `import`, `status`, `holes`, `verify`, `gc`, `backup`, `static` |
 | **Server** | air-gapped, near the clients | `agm serve`, or a web server over the static tree |
 
 - **Small deployment:** one online host, which also signs and writes media, and one offline machine that is the site and the server. `agm` is the site's CA.
-- **Larger deployment:** the server is its own machine, run by whoever runs web servers, serving the static tree (§6.2). A media station and a scanner can sit between the media and the site (`docs/modes.md` §3.3). Splitting signing from fetching (protocol §9.5, §2.5 here) is being built in phase 7: the fetch host's part is done (J3), the sign host's comes with J4.
+- **Larger deployment:** the server is its own machine, run by whoever runs web servers, serving the static tree (§6.2). A media station and a scanner can sit between the media and the site (`docs/modes.md` §3.3). Splitting signing from fetching (protocol §9.5, §2.5 here) is being built in phase 7: the fetch host's candidate (J3, §2.5) and the sign host's check (J4, §2.6) are done; volumes written from the check come with J5.
 
 Every machine runs the same `agm` binary: one static file for x86_64 Linux, with no dynamic libraries, so it runs on any Linux distribution, including RHEL 9 and Debian 12. Nothing else is installed, apart from `git` (2.29 or later) where git repositories are mirrored, on the online host, the site and the server (§3.2), and, for ISO images, `xorriso`. Every command below runs as root, or as the user that owns `/srv/agm-*`.
 
@@ -279,6 +280,20 @@ It syncs, recording what each request gave, plans, and writes `candidate-<id>/` 
 - **What it keeps:** the fetch host records its own snapshots when it plans, but no transition and no release: the sign host exports, and its state comes back to the fetch host (J13).
 - **Size:** a candidate holds the indexes and payload of the run, so it is about the size of the volumes it proposes, plus the upstream indexes; a cargo popularity list is there as its derived lists, never the 2.5 GB dump (decision 69).
 - **Secrets:** it holds no credential: a GitHub token is read from the environment and never written, and no signed URL is recorded.
+
+### 2.6 A sign host (split layout)
+
+A **sign host** has no internet access and holds the key. Its online directory has the same `agm.toml`, keyrings and lockfiles as the fetch host's, and its own state, which is the reference. When a candidate arrives:
+
+```
+agm check-candidate /media/in/candidate-<id> --at 2027-01-08T06:00:00Z --online /srv/agm-online
+```
+
+- **`--at`** is the candidate's reference time, which the operator reads from the fetch host's output and confirms: a different time is refused, and so is one earlier than this host's last run (decision 72).
+- **What it checks** (protocol §9.5 steps 1–4): the same configuration and the same starting state, by digest; each base one it exported before; each blob its own hash; then it replays the fetch host's sync from the recorded requests, with the upstream signatures and hashes checked again, plans, and requires the same transitions, and exactly the blobs they and the requests need.
+- **Refused:** it prints `candidate refused:` and what differs, and leaves its state as it was. `state diverged: … differ` means the fetch host did not start from this host's state: it takes it back first (J13). A check cut short is undone by the next one.
+- **Accepted:** it prints the plan and `accepted: <n> transitions, …`, and keeps the rebuild: its snapshots are now the candidate's. The volumes are written from them with `agm export` on this host, then signed; J5 makes that one step.
+- **Not yet:** a configuration with a `git` repository is refused (J14).
 
 ## 3. A new site
 

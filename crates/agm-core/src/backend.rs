@@ -118,6 +118,16 @@ pub(crate) trait Backend: Send + Sync {
 
     /// How the database's space is used.
     fn space(&self) -> Result<Space, Error>;
+    /// Keep the database's state as of now, across commits and restarts,
+    /// until [`Backend::restore`] or [`Backend::release`]: its id.
+    fn savepoint(&self) -> Result<u64, Error>;
+    /// Whether the savepoint `id` exists.
+    fn has_savepoint(&self, id: u64) -> Result<bool, Error>;
+    /// Put the database back as it was at the savepoint `id`, and release
+    /// it.
+    fn restore(&self, id: u64) -> Result<(), Error>;
+    /// Forget the savepoint `id`.
+    fn release(&self, id: u64) -> Result<(), Error>;
 }
 
 /// Reads from one consistent view of the database.

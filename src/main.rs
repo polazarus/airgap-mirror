@@ -194,6 +194,22 @@ enum OnlineSubcommands {
         #[arg(long, value_name = "ADDR")]
         connect_to: Option<std::net::SocketAddr>,
     },
+    /// On a sign host (protocol §9.5 steps 1–4): rebuild a fetch host's
+    /// candidate from this host's own configuration and state, and refuse
+    /// it on any difference. A refused candidate leaves the state as it
+    /// was; an accepted one leaves the rebuild, to export and sign.
+    CheckCandidate {
+        /// The candidate-<id> directory.
+        #[arg(value_name = "CANDIDATE-DIR")]
+        candidate: PathBuf,
+        /// The reference time, RFC 3339 UTC, which must be the
+        /// candidate's: the operator confirms it (decision 72).
+        #[arg(long, value_name = "TIME")]
+        at: String,
+        /// Online directory that holds agm.toml.
+        #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
+        online: PathBuf,
+    },
     /// Write the bootstrap directory of a first medium: agm binaries, the
     /// signer's certificate, and their signed SHA256SUMS.
     Bootstrap {
@@ -829,26 +845,12 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
             (to, volume_size.unwrap_or(0), *media),
             (ca_file.as_deref(), *connect_to),
         ),
-        OnlineSubcommands::Candidate {
-            channel,
-            seed: _,
-            to,
-            reference_time,
+        OnlineSubcommands::Candidate { .. } => run_candidate(commands),
+        OnlineSubcommands::CheckCandidate {
+            candidate,
+            at,
             online,
-            ca_file,
-            connect_to,
-        } => {
-            let export = channel.clone().map_or(
-                agm_online::candidate::Export::Seed,
-                agm_online::candidate::Export::Channel,
-            );
-            run_candidate(
-                online,
-                &export,
-                (to, reference_time.as_deref()),
-                (ca_file.as_deref(), *connect_to),
-            )
-        }
+        } => run_check_candidate(online, candidate, at),
         OnlineSubcommands::Sign { volumes, key, at } => run_sign(volumes, key, at, false),
         OnlineSubcommands::Cosign { volumes, key, at } => run_sign(volumes, key, at, true),
         OnlineSubcommands::Statement(command) => run_statement(command),
@@ -2078,15 +2080,27 @@ fn run_export(
 /// plan, the proposed transitions and the directory. Fails when a part of
 /// the sync failed, after writing the candidate: a sign host replays the
 /// same failures.
-fn run_candidate(
-    dir: &Path,
-    export: &agm_online::candidate::Export,
-    (to, given): (&Path, Option<&str>),
-    (ca_file, connect_to): (Option<&Path>, Option<std::net::SocketAddr>),
-) -> ExitCode {
-    let result = reference_time(given).and_then(|time| {
+fn run_candidate(command: &OnlineSubcommands) -> ExitCode {
+    let OnlineSubcommands::Candidate {
+        channel,
+        seed: _,
+        to,
+        reference_time: given,
+        online: dir,
+        ca_file,
+        connect_to,
+    } = command
+    else {
+        unreachable!("run_candidate takes `agm candidate`")
+    };
+    let export = channel.clone().map_or(
+        agm_online::candidate::Export::Seed,
+        agm_online::candidate::Export::Channel,
+    );
+    let (export, ca_file) = (&export, ca_file.as_deref());
+    let result = reference_time(given.as_deref()).and_then(|time| {
         let online = message(agm_online::dir::Online::open(dir))?;
-        let engine = fetch_engine(ca_file, connect_to)?;
+        let engine = fetch_engine(ca_file, *connect_to)?;
         message(agm_online::candidate::write(
             &online, export, &time, &engine, to,
         ))
@@ -2123,6 +2137,39 @@ fn run_candidate(
             } else {
                 ExitCode::FAILURE
             }
+        }
+        Err(error) => fail(&error),
+    }
+}
+
+/// `agm check-candidate` (protocol §9.5): the replay's failures, which
+/// the fetch host had too, the plan, and the verdict.
+fn run_check_candidate(dir: &Path, candidate: &Path, at: &str) -> ExitCode {
+    let result = reference_time(Some(at)).and_then(|time| {
+        message(
+            agm_online::dir::Online::open(dir)
+                .and_then(|online| agm_online::check::check(&online, candidate, &time)),
+        )
+    });
+    match result {
+        Ok(checked) => {
+            for failure in &checked.report.failed {
+                writeln!(io::stderr(), "agm: {failure} (as on the fetch host)").ok();
+            }
+            let mut out = io::stdout().lock();
+            for line in &checked.plan {
+                writeln!(out, "{line}").ok();
+            }
+            writeln!(
+                out,
+                "accepted: {} transitions, {} requests, {} blobs, at {}",
+                checked.candidate.transitions.len(),
+                checked.candidate.record.requests().len(),
+                checked.blobs,
+                checked.candidate.at
+            )
+            .ok();
+            ExitCode::SUCCESS
         }
         Err(error) => fail(&error),
     }
@@ -2350,6 +2397,26 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(&refused).is_err(), "{refused:?}");
         }
+    }
+
+    #[test]
+    fn parses_check_candidate_with_its_time() {
+        assert!(matches!(
+            Cli::try_parse_from([
+                "agm",
+                "check-candidate",
+                "c",
+                "--at",
+                "2027-01-01T00:00:00Z"
+            ]),
+            Ok(Cli {
+                online: OnlineCommands {
+                    command: Some(OnlineSubcommands::CheckCandidate { .. }),
+                },
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from(["agm", "check-candidate", "c"]).is_err());
     }
 
     #[test]

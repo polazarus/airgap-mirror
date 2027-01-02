@@ -1020,15 +1020,23 @@ candidate-<id>/
 
 **Procedure:** a sign host MUST do all of the following, and refuse to sign on any failure:
 
-1. **Same configuration:** the candidate's config digest equals the sign host's own.
+1. **Same configuration, state and time:**
+   - the candidate's `config` equals the sign host's own, computed the same way;
+   - its `state` equals the sign host's own: otherwise the state diverged, and the fetch host must take back the sign host's (J13);
+   - its `at` is the time the sign host's operator gives (`agm check-candidate --at`), and is not earlier than the latest snapshot the sign host made (decision 72).
 2. **Upstream authenticity,** wherever upstream signs:
    - apt: `InRelease` signature against the archive keyring, then `Release` → index hashes → package hashes;
    - rustup: **sidecar first, separately for every required manifest alias**. Fetch/read the alias's `.sha256` before its manifest, require the exact two-space `<64hex>  <alias filename>` form (with at most one trailing LF), verify the manifest bytes against that hash, then require and carry the alias's `.asc` unchanged and unchecked, since Rust's key has only SHA-1 self-signatures (decision 37). Every decision-48 alias and both of its sidecars are mandatory (decision 55); aliases of one release must have identical manifest bytes/hash, and explicit/dated/channel/version compatibility must hold. Component archives must match the exact URL/hash pair chosen from that manifest. Selected zst fails closed (decision 54); xz is preferred, `["xz", "gz"]` carries xz and also gzip when advertised (both when both exist), gz-only with xz is refused, and gzip's `else url` fallback applies when xz is absent (decision 49). For **every configured host**, both the current `rustup/dist/<host>/rustup-init[.exe]` and the `release-stable.toml`-named `rustup/archive/<version>/<host>/rustup-init[.exe]` are always carried with their sidecars, which are read before the binaries. Linux's real sidecar is named `<64hex> *./rustup-init\n`; the real current and archive Windows `.exe.sha256` responses read on 2026-12-19 are identical 65-byte bare `<64hex>\n` values, accepted only for the exact `.exe` sidecar URL. A missing alias/sidecar/installer or any hash/name/size mismatch refuses the candidate; `release-stable.toml` and `sh.rustup.rs/` remain required, with the script at the significant trailing-slash URL (DESIGN decisions 50, 55; `docs/refs/rustup.md` §2.4, §5);
    - other sources (crates.io index, PyPI JSON, git refs, release assets) carry no upstream signature. For them, check **consistency**: every file matches the hash its own index states. Optionally, add **independent fetches** below.
 3. **Rebuild the selection:** replay the run's requests (J2) and run the planner on what they give. Planning is deterministic: the same inputs and configuration give the same snapshots, with sorted iteration, no clock, no randomness. It must produce exactly the proposed `result` roots, byte for byte.
-4. **Rebuild every transition:** check that each `bases` root is one it signed before, and compute the carried set (§5.1) itself.
-   - The candidate's `blobs/` must contain exactly that set, every blob matching its hash.
+4. **Rebuild every transition:** check that each `bases` root is the result of a transition it exported before, and compute the transitions and the carried set (§5.1) itself. The rebuilt transitions must be the proposed ones, in order.
+   - The candidate's `blobs/` must contain exactly that set's payload files and the bodies of its requests, as `blobs/` is defined above, every blob matching its hash.
    - An unreferenced extra blob is a failure: it is either a bug or a smuggling attempt.
+   - A `blobs/` entry not at `<hh>/<hex>` of its own hash is a failure.
+
+   The rebuild writes the sign host's state: its replayed sync, its plan. It runs between a savepoint of the store and a copy of the state files, so that a refusal, or a check that stopped half way, leaves the state as it was; the next check undoes an interrupted one first. An accepted candidate leaves the rebuild, from which the sign host writes the volumes.
+
+   Until J14, a sign host whose configuration has a `git` repository refuses every candidate: it does not yet fetch from the candidate's bundles.
 5. **Write the volumes itself:** archives, `volume.json` and the signature. Only blobs it has checked go in. The candidate's archive bytes are never reused.
 6. **Sign** (`agm sign`), or **co-sign** (`agm cosign`) a volume written by another sign host. A co-signer runs steps 1–4 on the same candidate and checks that the volume's transitions and file lists match its own rebuild.
 

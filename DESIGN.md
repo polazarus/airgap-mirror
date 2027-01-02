@@ -1443,6 +1443,11 @@ Its tasks are J1–J12 in `docs/tasks.md` (2027-01-01): the split hosts' study f
   - One `blobs/` holds everything by hash: the bodies the run's requests used and the transitions' payload files, git bundles included. The study's `inputs/` and `git/` are folded into it: both are blobs, and a sign host looks them up by hash.
   - The state is named by digest: the state files by their bytes, each history and snapshot record by its CJSON, each fetch index by its entries in URL order. J4 compares the list with its own; J13 carries the state itself.
   - The fetch host records its snapshots when it plans, and no transition or release.
+- **Built (J4, 2027-01-02):** `agm check-candidate` (`agm_online::check`), protocol §9.5 steps 1–4.
+  - The rebuild runs on the sign host's own directory, since its state is the reference. A redb persistent savepoint and a copy of the state files undo it when the candidate is refused or the check stops half way (`check/` in the online directory). Blobs written to `objects/` since the savepoint stay, unreferenced, for `gc`.
+  - A foreign base is refused before the rebuild, by the results of the transitions the sign host exported; the rebuild's own bases come from its release lists.
+  - The test round: a candidate with an extra blob, a forged index body, a foreign base or a blob not its hash is refused, and the state is unchanged after each; the honest one is accepted, and the sign host then has the fetch host's state digests.
+  - Split out: git (J14), refused until then; payload by reference (J15), since a sign host's store holds the payload it exported, and `gc` keeps what kept roots reach.
 - **Consequences for the tasks:** J2 becomes the record and replay of the fetch path, done once for every kind, and the payload-by-reference rule goes into J4. The state's return is a new task, J13. The owner decided the four questions the study raised (decisions 69–72).
 
 #### When a deployment asks (decisions 24 and 26)

@@ -143,8 +143,8 @@ pub fn config_digests(online: &Online) -> Result<Vec<Digest>, Error> {
 
 /// The directories of state files, and the single state files (protocol
 /// §9.5, `state`).
-const STATE_DIRS: [&str; 4] = ["selection", "ages", "names", "releases"];
-const STATE_FILES: [&str; 3] = [
+pub(crate) const STATE_DIRS: [&str; 4] = ["selection", "ages", "names", "releases"];
+pub(crate) const STATE_FILES: [&str; 3] = [
     "retired.json",
     "github-api-budget.json",
     "trust-statements.json",
@@ -232,7 +232,7 @@ pub fn state_digests(online: &Online) -> Result<Vec<Digest>, Error> {
 
 /// The blobs a candidate carries (protocol §9.5, `blobs/`): the bodies of
 /// its requests but the unchanged ones, and its transitions' payload files.
-fn carried(record: &Record, files: impl IntoIterator<Item = Hash>) -> BTreeSet<Hash> {
+pub(crate) fn carried(record: &Record, files: impl IntoIterator<Item = Hash>) -> BTreeSet<Hash> {
     let mut blobs: BTreeSet<Hash> = record
         .requests()
         .values()

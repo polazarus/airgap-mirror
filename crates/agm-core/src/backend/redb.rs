@@ -191,6 +191,38 @@ impl Backend for Redb {
             fragmented_bytes: stats.fragmented_bytes(),
         })
     }
+
+    fn savepoint(&self) -> Result<u64, Error> {
+        let txn = self.db.begin_write().map_err(err)?;
+        let id = txn.persistent_savepoint().map_err(err)?;
+        txn.commit().map_err(err)?;
+        Ok(id)
+    }
+
+    fn has_savepoint(&self, id: u64) -> Result<bool, Error> {
+        let txn = self.db.begin_write().map_err(err)?;
+        let found = txn
+            .list_persistent_savepoints()
+            .map_err(err)?
+            .any(|saved| saved == id);
+        txn.abort().map_err(err)?;
+        Ok(found)
+    }
+
+    fn restore(&self, id: u64) -> Result<(), Error> {
+        let mut txn = self.db.begin_write().map_err(err)?;
+        let savepoint = txn.get_persistent_savepoint(id).map_err(err)?;
+        txn.restore_savepoint(&savepoint).map_err(err)?;
+        drop(savepoint);
+        txn.delete_persistent_savepoint(id).map_err(err)?;
+        txn.commit().map_err(err)
+    }
+
+    fn release(&self, id: u64) -> Result<(), Error> {
+        let txn = self.db.begin_write().map_err(err)?;
+        txn.delete_persistent_savepoint(id).map_err(err)?;
+        txn.commit().map_err(err)
+    }
 }
 
 /// The reads of one view, over a read transaction or a write one.
