@@ -54,6 +54,7 @@ mod scale;
 mod serving;
 mod setup;
 mod shrunk;
+mod split;
 mod uv;
 
 /// The time every sync in these tests runs at (A7's refresh window is

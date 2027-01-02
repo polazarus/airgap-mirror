@@ -9,7 +9,7 @@ use agm_core::build::{SnapshotSpec, build_snapshot};
 use agm_core::history::{History, RecordRef, Snapshot};
 use agm_core::root::{Kind, Root};
 use agm_core::store::Hash;
-use agm_core::volume::{Base, Transition, bundle_id};
+use agm_core::volume::{Base, Transition, Volume, bundle_id};
 use agm_export::media::Media;
 use agm_export::{
     BuiltVolume, WriteOptions, carried_files, declared_structural, plan_volumes, read_back,
@@ -378,6 +378,30 @@ pub fn export_to(
         plan.trust.clone_from(&trust);
     }
     let built = write_volumes(online, plans, to, volume_size, media)?;
+    let manifests: Vec<&Volume> = built.iter().map(|volume| &volume.manifest).collect();
+    record_export(
+        online,
+        kind,
+        &manifests,
+        releases,
+        (reference_time, bundle),
+        current,
+    )?;
+    Ok(built)
+}
+
+/// Record what an export of `kind` carried in `manifests`: its
+/// transitions in their histories, and for a channel the release in
+/// `releases`, made at `reference_time` as `bundle` with the snapshots
+/// `current`. A co-signer records the signer's volumes the same way (J5).
+pub(crate) fn record_export(
+    online: &Online,
+    kind: &ExportKind,
+    manifests: &[&Volume],
+    releases: Option<crate::dir::ReleaseList>,
+    (reference_time, bundle): (&str, String),
+    current: BTreeMap<String, ReleaseSnapshot>,
+) -> Result<(), Error> {
     // The history records each transition whole: carries are only how it
     // travels (protocol §5.3). The records are written from the volumes
     // that were just built, so the file list is never held twice.
@@ -385,7 +409,7 @@ pub fn export_to(
     // is kept only when the configuration asks (protocol §4.0).
     if !matches!(kind, ExportKind::CatchUp(_)) || online.config.history.keep_catchups == Some(true)
     {
-        record_transitions(online, &built)?;
+        record_transitions(online, manifests)?;
     }
     if let Some(mut list) = releases {
         list.releases.push(Release {
@@ -396,7 +420,7 @@ pub fn export_to(
         });
         online.save_releases(&list)?;
     }
-    Ok(built)
+    Ok(())
 }
 
 /// The transitions an export of `kind` writes, from the latest snapshots
@@ -736,47 +760,33 @@ fn transition(
     })
 }
 
-/// Record the export's transitions in their histories (protocol §4.0).
-fn record_transitions(online: &Online, volumes: &[BuiltVolume]) -> Result<(), Error> {
+/// The transitions of `manifests` whole (protocol §5.3): the pieces of a
+/// split transition joined, the carries' files first in volume order,
+/// then the main piece's; in repository and result order.
+///
+/// # Errors
+/// Returns an error when a split transition has no main piece.
+pub(crate) fn whole_transitions(manifests: &[&Volume]) -> Result<Vec<Transition>, Error> {
     // The transitions of one repository and one result snapshot travel
     // together: an export writes one transition per repository, and one too
     // big for a volume is split into carries, which are only how its files
     // travel (protocol §5.3). The pieces of each are collected in the order
     // they were written, carries first.
     let mut groups: BTreeMap<(String, u64), Vec<&Transition>> = BTreeMap::new();
-    for volume in volumes {
-        for transition in &volume.manifest.transitions {
+    for manifest in manifests {
+        for transition in &manifest.transitions {
             groups
                 .entry((transition.repository.clone(), transition.result.seq))
                 .or_default()
                 .push(transition);
         }
     }
-    let mut txn = online.store.begin_write()?;
+    let mut whole = Vec::new();
     for ((repository, _), pieces) in groups {
-        if pieces.len() == 1 {
-            let transition = pieces[0];
-            let tid = transition
-                .tid()
-                .map_err(|error| Error::Export(error.to_string()))?;
-            if online.store.has_transition(&repository, &tid)? {
-                continue;
-            }
-            txn.put_transition(
-                &repository,
-                RecordRef {
-                    bases: &transition.bases,
-                    result: transition.result,
-                    keep: &transition.keep,
-                    tid: &tid,
-                    files: &transition.files,
-                },
-            )
-            .map_err(|error| Error::Export(format!("{repository}: {error}")))?;
+        if let [transition] = pieces.as_slice() {
+            whole.push((*transition).clone());
             continue;
         }
-        // A split transition: its files are the carries' in volume order,
-        // then its own, which a main transition has none of.
         let main = pieces
             .iter()
             .find(|transition| !transition.needs.is_empty())
@@ -790,28 +800,37 @@ fn record_transitions(online: &Online, volumes: &[BuiltVolume]) -> Result<(), Er
             files.extend(piece.files.iter().cloned());
         }
         files.extend(main.files.iter().cloned());
-        let whole = Transition {
+        whole.push(Transition {
             repository: main.repository.clone(),
             bases: main.bases.clone(),
             result: main.result,
             keep: main.keep.clone(),
             needs: Vec::new(),
             files,
-        };
-        let tid = whole
+        });
+    }
+    Ok(whole)
+}
+
+/// Record the export's transitions in their histories (protocol §4.0).
+fn record_transitions(online: &Online, manifests: &[&Volume]) -> Result<(), Error> {
+    let mut txn = online.store.begin_write()?;
+    for transition in whole_transitions(manifests)? {
+        let repository = &transition.repository;
+        let tid = transition
             .tid()
             .map_err(|error| Error::Export(error.to_string()))?;
-        if online.store.has_transition(&repository, &tid)? {
+        if online.store.has_transition(repository, &tid)? {
             continue;
         }
         txn.put_transition(
-            &repository,
+            repository,
             RecordRef {
-                bases: &whole.bases,
-                result: whole.result,
-                keep: &whole.keep,
+                bases: &transition.bases,
+                result: transition.result,
+                keep: &transition.keep,
                 tid: &tid,
-                files: &whole.files,
+                files: &transition.files,
             },
         )
         .map_err(|error| Error::Export(format!("{repository}: {error}")))?;

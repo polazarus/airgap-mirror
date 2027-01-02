@@ -1038,7 +1038,15 @@ candidate-<id>/
 
    Until J14, a sign host whose configuration has a `git` repository refuses every candidate: it does not yet fetch from the candidate's bundles.
 5. **Write the volumes itself:** archives, `volume.json` and the signature. Only blobs it has checked go in. The candidate's archive bytes are never reused.
-6. **Sign** (`agm sign`), or **co-sign** (`agm cosign`) a volume written by another sign host. A co-signer runs steps 1–4 on the same candidate and checks that the volume's transitions and file lists match its own rebuild.
+   `agm check-candidate --to` writes them after the check, as `agm export` would at the candidate's reference time, from the sign host's store, which holds only blobs it checked. Writing them is part of the check: if it fails, the state is as it was.
+6. **Sign** (`agm sign`), or **co-sign** (`agm cosign`) a volume written by another sign host. A co-signer runs steps 1–4 on the same candidate (`agm cosign --candidate`) and checks that the volumes are its own rebuild:
+   - it is given every volume of the bundle, numbered 1 to `volumes`;
+   - each has the bundle id (§5.1) and `created` of its rebuild, and its own trust statements (§9.3);
+   - joined whole (the carries' files first, as in the history, §4.0), the transitions are its rebuilt ones: the same `bases`, `result` and `keep`, and the same files by path, hash and size. Git bundles are compared by their refs and object ids (decision 70) once sign hosts rebuild git (J14); until then no candidate has git.
+
+   The files the site reads are named in `volume.json` by hash, and its structural blobs are reached from `keep`; the archives' bytes are not authenticated (§5.5). So the co-signer need not compare them.
+
+   It then records the volumes' transitions, and a channel's release, as its own export would: its state stays the signer's. All this is part of its check, and a refusal leaves its state as it was.
 
 **Independent fetches (optional):** for sources without upstream signatures, a **second fetch host**, on a different network path, fetches the same indexes and files. The sign host requires the two candidates to agree on every hash. A targeted man-in-the-middle would then have to control both paths.
 

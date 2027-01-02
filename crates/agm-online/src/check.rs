@@ -18,7 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use agm_core::store::Hash;
-use agm_core::volume::Base;
+use agm_core::volume::{Base, Transition, Volume};
 
 use crate::candidate::{self, Candidate, Digest, Export, Proposed};
 use crate::dir::Online;
@@ -57,21 +57,103 @@ fn refused(message: impl Into<String>) -> Error {
 /// a rule of protocol §9.5, and another error when the online directory
 /// cannot be read or written. Either way, the state is as it was.
 pub fn check(online: &Online, dir: &Path, at: &str) -> Result<Checked, Error> {
+    check_then(online, dir, at, |_, _| Ok(())).map(|(checked, ())| checked)
+}
+
+/// [`check`], then step 5 (J5): the volumes of the accepted candidate,
+/// exported at its reference time to `to` as `agm export` writes them,
+/// from the blobs this host checked, for `agm sign`.
+///
+/// # Errors
+/// As [`check`], and as [`crate::release::export_to`]; the state is as it
+/// was when the export fails.
+pub fn check_and_export(
+    online: &Online,
+    dir: &Path,
+    at: &str,
+    (to, volume_size, media): (&Path, u64, Option<agm_export::media::Media>),
+) -> Result<(Checked, Vec<agm_export::BuiltVolume>), Error> {
+    check_then(online, dir, at, |candidate, _| {
+        crate::release::export_to(online, &kind_of(candidate), to, at, volume_size, media)
+    })
+}
+
+/// [`check`], then step 6 (J5): the volumes in `volume_dirs`, all of one
+/// bundle, must be this host's rebuild: the same bundle id and time, the
+/// same trust statements, and whole, the same transitions with the same
+/// files. This host then records them as its own export would, so that
+/// its state stays the signer's; the caller co-signs.
+///
+/// # Errors
+/// As [`check`], and [`Error::Refused`] when a volume is not this host's
+/// rebuild; the state is as it was.
+pub fn check_and_compare(
+    online: &Online,
+    dir: &Path,
+    at: &str,
+    volume_dirs: &[PathBuf],
+) -> Result<Checked, Error> {
+    let manifests = read_volumes(volume_dirs)?;
+    check_then(online, dir, at, |candidate, rebuild| {
+        compare_volumes(online, candidate, &rebuild, &manifests)?;
+        let manifests: Vec<&Volume> = manifests.iter().collect();
+        crate::release::record_export(
+            online,
+            &kind_of(candidate),
+            &manifests,
+            rebuild.releases,
+            (at, manifests[0].bundle.clone()),
+            rebuild.current,
+        )
+    })
+    .map(|(checked, ())| checked)
+}
+
+/// The export a candidate proposes.
+fn kind_of(candidate: &Candidate) -> ExportKind {
+    match &candidate.export {
+        Export::Seed => ExportKind::Seed,
+        Export::Channel(name) => ExportKind::Channel(name.clone()),
+    }
+}
+
+/// What the rebuild made, for what runs after it.
+struct Rebuild {
+    transitions: Vec<Transition>,
+    releases: Option<crate::dir::ReleaseList>,
+    current: BTreeMap<String, crate::dir::ReleaseSnapshot>,
+}
+
+/// [`check`], with `after` run on the accepted candidate and its rebuild
+/// before the state is kept: when `after` fails, the state is as it was.
+fn check_then<T>(
+    online: &Online,
+    dir: &Path,
+    at: &str,
+    after: impl FnOnce(&Candidate, Rebuild) -> Result<T, Error>,
+) -> Result<(Checked, T), Error> {
     undo_interrupted(online)?;
     let candidate = read_candidate(dir)?;
     before_the_rebuild(online, &candidate, at)?;
     let listed = list_blobs(dir)?;
     let savepoint = begin(online)?;
-    match rebuild(online, &candidate, dir, &listed) {
-        Ok((report, plan)) => {
+    let rebuilt = rebuild(online, &candidate, dir, &listed).and_then(|rebuild| {
+        let (report, plan, rebuild) = rebuild;
+        after(&candidate, rebuild).map(|value| (report, plan, value))
+    });
+    match rebuilt {
+        Ok((report, plan, value)) => {
             online.store.release(savepoint)?;
             remove_check_dir(online)?;
-            Ok(Checked {
-                candidate,
-                report,
-                plan,
-                blobs: listed.len(),
-            })
+            Ok((
+                Checked {
+                    candidate,
+                    report,
+                    plan,
+                    blobs: listed.len(),
+                },
+                value,
+            ))
         }
         Err(error) => match undo(online) {
             Ok(()) => Err(error),
@@ -352,7 +434,7 @@ fn rebuild(
     candidate: &Candidate,
     dir: &Path,
     listed: &BTreeMap<Hash, PathBuf>,
-) -> Result<(SyncReport, Vec<String>), Error> {
+) -> Result<(SyncReport, Vec<String>, Rebuild), Error> {
     for (hash, path) in listed {
         let file = fs::File::open(path)
             .map_err(|error| Error::io(format!("reading {}", path.display()), error))?;
@@ -373,23 +455,21 @@ fn rebuild(
     let report =
         crate::sync::sync_replay(online, now, &candidate.record).map_err(rebuild_failed)?;
     let plan = crate::release::plan(online, &candidate.at).map_err(rebuild_failed)?;
-    let kind = match &candidate.export {
-        Export::Seed => ExportKind::Seed,
-        Export::Channel(name) => ExportKind::Channel(name.clone()),
-    };
+    let kind = kind_of(candidate);
     let current = crate::release::latest_snapshots(online)?;
     let mut declared = BTreeSet::new();
-    let (transitions, _) = crate::release::transitions_of(online, &kind, &current, &mut declared)
-        .map_err(rebuild_failed)?;
+    let (transitions, releases) =
+        crate::release::transitions_of(online, &kind, &current, &mut declared)
+            .map_err(rebuild_failed)?;
     let files: Vec<Hash> = transitions
         .iter()
         .flat_map(|transition| transition.files.iter().map(|file| file.sha256))
         .collect();
     let rebuilt: Vec<Proposed> = transitions
-        .into_iter()
+        .iter()
         .map(|transition| Proposed {
-            repository: transition.repository,
-            bases: transition.bases,
+            repository: transition.repository.clone(),
+            bases: transition.bases.clone(),
             result: transition.result,
         })
         .collect();
@@ -408,7 +488,128 @@ fn rebuild(
             extra.to_hex()
         )));
     }
-    Ok((report, plan))
+    Ok((
+        report,
+        plan,
+        Rebuild {
+            transitions,
+            releases,
+            current,
+        },
+    ))
+}
+
+/// The most bytes a `volume.json` read here may have, as a site's import
+/// reads it.
+const MAX_MANIFEST: u64 = 4 << 30;
+
+/// The manifests of `volume_dirs`, read bounded and strictly.
+fn read_volumes(volume_dirs: &[PathBuf]) -> Result<Vec<Volume>, Error> {
+    use std::io::Read as _;
+    let mut manifests = Vec::new();
+    for dir in volume_dirs {
+        let path = dir.join("volume.json");
+        let file = fs::File::open(&path)
+            .map_err(|error| Error::io(format!("reading {}", path.display()), error))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_MANIFEST + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| Error::io(format!("reading {}", path.display()), error))?;
+        if bytes.len() as u64 > MAX_MANIFEST {
+            return Err(refused(format!(
+                "{}: more than {MAX_MANIFEST} bytes",
+                path.display()
+            )));
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|error| refused(format!("{}: {error}", path.display())))?;
+        manifests.push(
+            Volume::from_cjson(&text)
+                .map_err(|error| refused(format!("{}: {error}", path.display())))?,
+        );
+    }
+    manifests.sort_by_key(|manifest| manifest.volume);
+    Ok(manifests)
+}
+
+/// Refuse unless `manifests` are every volume of the bundle this host's
+/// `rebuild` of `candidate` makes (protocol §9.5 step 6).
+fn compare_volumes(
+    online: &Online,
+    candidate: &Candidate,
+    rebuild: &Rebuild,
+    manifests: &[Volume],
+) -> Result<(), Error> {
+    let bundle = agm_core::volume::bundle_id(&candidate.at, &rebuild.transitions)
+        .map_err(|error| Error::Export(error.to_string()))?;
+    let trust = crate::statements::carried(&online.dir)?;
+    let numbers: Vec<u32> = manifests.iter().map(|manifest| manifest.volume).collect();
+    let all: Vec<u32> = (1..=u32::try_from(manifests.len()).unwrap_or(u32::MAX)).collect();
+    if numbers != all
+        || manifests
+            .iter()
+            .any(|m| m.volumes as usize != manifests.len())
+    {
+        return Err(refused(format!(
+            "the volumes given are {numbers:?}: a co-signer needs every volume of the bundle"
+        )));
+    }
+    for manifest in manifests {
+        let volume = manifest.volume;
+        if manifest.bundle != bundle {
+            return Err(refused(format!(
+                "volume {volume} is of bundle {}, this host's rebuild is {bundle}",
+                manifest.bundle
+            )));
+        }
+        if manifest.created != candidate.at {
+            return Err(refused(format!(
+                "volume {volume} was created at {}, not {}",
+                manifest.created, candidate.at
+            )));
+        }
+        if manifest.trust != trust {
+            return Err(refused(format!(
+                "volume {volume} carries other trust statements than this host's"
+            )));
+        }
+    }
+    let whole = crate::release::whole_transitions(&manifests.iter().collect::<Vec<_>>())?;
+    let sorted = |transition: &Transition| {
+        let mut files = transition.files.clone();
+        files.sort_by(|left, right| left.path.cmp(&right.path));
+        files
+    };
+    let theirs: BTreeMap<&str, &Transition> =
+        whole.iter().map(|t| (t.repository.as_str(), t)).collect();
+    let ours: BTreeMap<&str, &Transition> = rebuild
+        .transitions
+        .iter()
+        .map(|t| (t.repository.as_str(), t))
+        .collect();
+    for repository in ours.keys().chain(theirs.keys()).collect::<BTreeSet<_>>() {
+        let (Some(mine), Some(given)) = (ours.get(repository), theirs.get(repository)) else {
+            return Err(refused(format!(
+                "{repository}: a transition in only one of the volumes and this host's rebuild"
+            )));
+        };
+        let differs =
+            if (mine.bases.as_slice(), mine.result) != (given.bases.as_slice(), given.result) {
+                Some("its bases or result")
+            } else if mine.keep != given.keep {
+                Some("its kept roots")
+            } else if sorted(mine) != sorted(given) {
+                Some("its files")
+            } else {
+                None
+            };
+        if let Some(what) = differs {
+            return Err(refused(format!(
+                "{repository}: the volumes differ from this host's rebuild in {what}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A rebuild that fails on what the candidate gave is a refusal; one

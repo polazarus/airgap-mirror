@@ -292,7 +292,16 @@ agm check-candidate /media/in/candidate-<id> --at 2027-01-08T06:00:00Z --online 
 - **`--at`** is the candidate's reference time, which the operator reads from the fetch host's output and confirms: a different time is refused, and so is one earlier than this host's last run (decision 72).
 - **What it checks** (protocol §9.5 steps 1–4): the same configuration and the same starting state, by digest; each base one it exported before; each blob its own hash; then it replays the fetch host's sync from the recorded requests, with the upstream signatures and hashes checked again, plans, and requires the same transitions, and exactly the blobs they and the requests need.
 - **Refused:** it prints `candidate refused:` and what differs, and leaves its state as it was. `state diverged: … differ` means the fetch host did not start from this host's state: it takes it back first (J13). A check cut short is undone by the next one.
-- **Accepted:** it prints the plan and `accepted: <n> transitions, …`, and keeps the rebuild: its snapshots are now the candidate's. The volumes are written from them with `agm export` on this host, then signed; J5 makes that one step.
+- **Accepted:** it prints the plan and `accepted: <n> transitions, …`, and keeps the rebuild: its snapshots are now the candidate's.
+- **Volumes:** with `--to` (and `--volume-size` or `--media`, as for `agm export`), it also writes the volumes of the accepted candidate, from the blobs it checked, and records them as an export does. Then sign them: `agm sign <volume-dir> --key … --at …`.
+- **A second signer** (a two-signer policy, protocol §9.2) runs its own sign host, with the same configuration and state, and gets the candidate and the volumes:
+
+  ```
+  agm cosign /media/in/agm-<bundle>-v1 --key b.pgp --at 2027-01-08T09:00:00Z \
+    --candidate /media/in/candidate-<id> --reference-time 2027-01-08T06:00:00Z --online /srv/agm-online
+  ```
+
+  It rebuilds the candidate as `check-candidate` does, requires every volume of the bundle to be its own rebuild (the same transitions, kept roots and files), records them as its own, and only then adds its signature. It prints `rebuilt: …` before signing. Without `--candidate`, `agm cosign` signs as it always did, with no rebuild: for two keys on one online host.
 - **Not yet:** a configuration with a `git` repository is refused (J14).
 
 ## 3. A new site

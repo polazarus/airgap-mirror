@@ -206,6 +206,16 @@ enum OnlineSubcommands {
         /// candidate's: the operator confirms it (decision 72).
         #[arg(long, value_name = "TIME")]
         at: String,
+        /// Write the volumes of an accepted candidate here (step 5), as
+        /// `agm export` would, for `agm sign`.
+        #[arg(long, value_name = "DIR")]
+        to: Option<PathBuf>,
+        /// Most bytes per volume, with --to, as for `agm export`.
+        #[arg(long, value_name = "SIZE", value_parser = agm_online::config::parse_size, requires = "to")]
+        volume_size: Option<u64>,
+        /// The transfer medium, with --to, as for `agm export`.
+        #[arg(long, value_name = "PROFILE", value_parser = parse_media, requires = "to")]
+        media: Option<agm_export::media::Media>,
         /// Online directory that holds agm.toml.
         #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
         online: PathBuf,
@@ -260,6 +270,18 @@ enum OnlineSubcommands {
         /// Signing time, RFC 3339 UTC.
         #[arg(long, value_name = "TIME")]
         at: String,
+        /// On a sign host (protocol §9.5 step 6): rebuild this
+        /// candidate-<id> directory first, and co-sign only if the volumes
+        /// are that rebuild. This host then records them as its own.
+        #[arg(long, value_name = "CANDIDATE-DIR", requires = "reference_time")]
+        candidate: Option<PathBuf>,
+        /// The candidate's reference time, which the operator confirms
+        /// (decision 72).
+        #[arg(long, value_name = "TIME", requires = "candidate")]
+        reference_time: Option<String>,
+        /// Online directory that holds agm.toml, with --candidate.
+        #[arg(long, value_name = "DIR", default_value = agm_online::config::DEFAULT_ONLINE)]
+        online: PathBuf,
     },
     /// Sign exported volumes, each with the same signing time.
     Sign {
@@ -846,13 +868,27 @@ fn run_online(commands: &OnlineSubcommands) -> ExitCode {
             (ca_file.as_deref(), *connect_to),
         ),
         OnlineSubcommands::Candidate { .. } => run_candidate(commands),
-        OnlineSubcommands::CheckCandidate {
-            candidate,
+        OnlineSubcommands::CheckCandidate { .. } => run_check_candidate(commands),
+        OnlineSubcommands::Sign { volumes, key, at } => run_sign(volumes, key, at, (false, None)),
+        OnlineSubcommands::Cosign {
+            volumes,
+            key,
             at,
+            candidate,
+            reference_time,
             online,
-        } => run_check_candidate(online, candidate, at),
-        OnlineSubcommands::Sign { volumes, key, at } => run_sign(volumes, key, at, false),
-        OnlineSubcommands::Cosign { volumes, key, at } => run_sign(volumes, key, at, true),
+        } => run_sign(
+            volumes,
+            key,
+            at,
+            (
+                true,
+                candidate
+                    .as_deref()
+                    .zip(reference_time.as_deref())
+                    .map(|(candidate, time)| (online.as_path(), candidate, time)),
+            ),
+        ),
         OnlineSubcommands::Statement(command) => run_statement(command),
         OnlineSubcommands::Config(ConfigCommands::Show { online }) => run_config_show(online),
         OnlineSubcommands::Debug(DebugCommands::FetchIndex { upstream, online }) => {
@@ -1807,7 +1843,15 @@ fn write_new(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
 /// Sign each volume's `volume.json`, replacing `volume.json.sig`, or with
 /// `cosign` append to it: the existing file must hold a signature, and none
 /// by this key. Stops at the first volume that fails.
-fn run_sign(paths: &[PathBuf], key: &Path, at: &str, cosign: bool) -> ExitCode {
+/// `agm sign`, or with `cosign` `agm cosign`; a co-signer given a
+/// candidate (online directory, candidate directory, reference time)
+/// rebuilds it and co-signs only volumes that are its rebuild (J5).
+fn run_sign(
+    paths: &[PathBuf],
+    key: &Path,
+    at: &str,
+    (cosign, against): (bool, Option<(&Path, &Path, &str)>),
+) -> ExitCode {
     // The signature is over the exact bytes of `volume.json`, and `rPGP`
     // stamps it with its own clock; the CLI reads none. `--at` is checked
     // here so a mistyped time fails before a signature exists.
@@ -1826,6 +1870,25 @@ fn run_sign(paths: &[PathBuf], key: &Path, at: &str, cosign: bool) -> ExitCode {
         Ok(volumes) => volumes,
         Err(error) => return fail(&error),
     };
+    if let Some((online, candidate, time)) = against {
+        let checked = reference_time(Some(time)).and_then(|time| {
+            message(agm_online::dir::Online::open(online).and_then(|online| {
+                agm_online::check::check_and_compare(&online, candidate, &time, &volumes)
+            }))
+        });
+        match checked {
+            Ok(checked) => {
+                if !write_stdout(&format!(
+                    "rebuilt: the volumes are this host's rebuild of {} transitions, at {}",
+                    checked.candidate.transitions.len(),
+                    checked.candidate.at
+                )) {
+                    return ExitCode::FAILURE;
+                }
+            }
+            Err(error) => return fail(&error),
+        }
+    }
     for volume_dir in &volumes {
         let printed = match volume::sign(volume_dir, &key, cosign) {
             // Several volumes: each one's lines under its name.
@@ -2144,15 +2207,35 @@ fn run_candidate(command: &OnlineSubcommands) -> ExitCode {
 
 /// `agm check-candidate` (protocol §9.5): the replay's failures, which
 /// the fetch host had too, the plan, and the verdict.
-fn run_check_candidate(dir: &Path, candidate: &Path, at: &str) -> ExitCode {
+fn run_check_candidate(command: &OnlineSubcommands) -> ExitCode {
+    let OnlineSubcommands::CheckCandidate {
+        candidate,
+        at,
+        to,
+        volume_size,
+        media,
+        online: dir,
+    } = command
+    else {
+        unreachable!("run_check_candidate takes `agm check-candidate`")
+    };
     let result = reference_time(Some(at)).and_then(|time| {
-        message(
-            agm_online::dir::Online::open(dir)
-                .and_then(|online| agm_online::check::check(&online, candidate, &time)),
-        )
+        message(agm_online::dir::Online::open(dir).and_then(|online| {
+            match to {
+                Some(to) => agm_online::check::check_and_export(
+                    &online,
+                    candidate,
+                    &time,
+                    (to, volume_size.unwrap_or(0), *media),
+                )
+                .map(|(checked, volumes)| (checked, Some(volumes))),
+                None => agm_online::check::check(&online, candidate, &time)
+                    .map(|checked| (checked, None)),
+            }
+        }))
     });
     match result {
-        Ok(checked) => {
+        Ok((checked, volumes)) => {
             for failure in &checked.report.failed {
                 writeln!(io::stderr(), "agm: {failure} (as on the fetch host)").ok();
             }
@@ -2169,6 +2252,10 @@ fn run_check_candidate(dir: &Path, candidate: &Path, at: &str) -> ExitCode {
                 checked.candidate.at
             )
             .ok();
+            drop(out);
+            if let Some(volumes) = volumes {
+                print_volumes(&volumes);
+            }
             ExitCode::SUCCESS
         }
         Err(error) => fail(&error),
@@ -2251,6 +2338,11 @@ fn print_volumes(volumes: &[agm_export::BuiltVolume]) {
 #[allow(clippy::missing_panics_doc, reason = "tests assert, which fail loudly")]
 #[cfg(test)]
 mod tests {
+    /// `agm sign`, or `agm cosign` with no candidate.
+    fn sign_plain(paths: &[PathBuf], key: &Path, at: &str, cosign: bool) -> ExitCode {
+        run_sign(paths, key, at, (cosign, None))
+    }
+
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
 
@@ -2417,6 +2509,44 @@ mod tests {
             })
         ));
         assert!(Cli::try_parse_from(["agm", "check-candidate", "c"]).is_err());
+        let at = "2027-01-01T00:00:00Z";
+        assert!(
+            Cli::try_parse_from(["agm", "check-candidate", "c", "--at", at, "--to", "m"]).is_ok()
+        );
+        // The volume options need --to.
+        assert!(
+            Cli::try_parse_from([
+                "agm",
+                "check-candidate",
+                "c",
+                "--at",
+                at,
+                "--media",
+                "exfat"
+            ])
+            .is_err()
+        );
+        let cosign = ["agm", "cosign", "v", "--key", "k", "--at", at];
+        assert!(matches!(
+            Cli::try_parse_from(
+                cosign
+                    .iter()
+                    .chain(&["--candidate", "c", "--reference-time", at])
+            ),
+            Ok(Cli {
+                online: OnlineCommands {
+                    command: Some(OnlineSubcommands::Cosign {
+                        candidate: Some(_),
+                        reference_time: Some(_),
+                        ..
+                    }),
+                },
+                ..
+            })
+        ));
+        // A candidate needs its reference time, and the time its candidate.
+        assert!(Cli::try_parse_from(cosign.iter().chain(&["--candidate", "c"])).is_err());
+        assert!(Cli::try_parse_from(cosign.iter().chain(&["--reference-time", at])).is_err());
     }
 
     #[test]
@@ -3270,7 +3400,7 @@ mod tests {
         fs::create_dir_all(&volume).expect("create");
         fs::write(volume.join(VOLUME_FILE), b"{}").expect("write");
         assert_eq!(
-            run_sign(std::slice::from_ref(&volume), &secret, ADDED_AT, false),
+            sign_plain(std::slice::from_ref(&volume), &secret, ADDED_AT, false),
             ExitCode::SUCCESS
         );
         let file = fs::read(volume.join(SIGNATURE_FILE)).expect("read");
@@ -3304,7 +3434,7 @@ mod tests {
             .expect("write the key");
 
         assert_eq!(
-            run_sign(std::slice::from_ref(&volume), &key_path, ADDED_AT, false),
+            sign_plain(std::slice::from_ref(&volume), &key_path, ADDED_AT, false),
             ExitCode::SUCCESS
         );
         let signature = fs::read(volume.join(SIGNATURE_FILE)).expect("read the signature");
@@ -3333,7 +3463,7 @@ mod tests {
             fs::write(other.join(VOLUME_FILE), format!("{{\"n\":{n}}}")).expect("write");
         }
         assert_eq!(
-            run_sign(&[medium], &key_path, ADDED_AT, false),
+            sign_plain(&[medium], &key_path, ADDED_AT, false),
             ExitCode::SUCCESS
         );
         for (n, other) in others.iter().enumerate() {
@@ -3351,11 +3481,11 @@ mod tests {
         // A volume that is not there and a time that is not RFC 3339 UTC are
         // refused.
         assert_eq!(
-            run_sign(&[root.join("absent")], &key_path, ADDED_AT, false),
+            sign_plain(&[root.join("absent")], &key_path, ADDED_AT, false),
             ExitCode::FAILURE
         );
         assert_eq!(
-            run_sign(std::slice::from_ref(&volume), &key_path, "tomorrow", false),
+            sign_plain(std::slice::from_ref(&volume), &key_path, "tomorrow", false),
             ExitCode::FAILURE
         );
 
@@ -3364,15 +3494,15 @@ mod tests {
         let other_path = root.join("cosigner.pgp");
         fs::write(&other_path, other.to_armored().expect("armor")).expect("write the key");
         assert_eq!(
-            run_sign(std::slice::from_ref(&volume), &key_path, ADDED_AT, true),
+            sign_plain(std::slice::from_ref(&volume), &key_path, ADDED_AT, true),
             ExitCode::FAILURE
         );
         assert_eq!(
-            run_sign(std::slice::from_ref(&volume), &other_path, ADDED_AT, true),
+            sign_plain(std::slice::from_ref(&volume), &other_path, ADDED_AT, true),
             ExitCode::SUCCESS
         );
         assert_eq!(
-            run_sign(std::slice::from_ref(&volume), &other_path, ADDED_AT, true),
+            sign_plain(std::slice::from_ref(&volume), &other_path, ADDED_AT, true),
             ExitCode::FAILURE
         );
         let file = fs::read(volume.join(SIGNATURE_FILE)).expect("read the signatures");
@@ -3383,7 +3513,7 @@ mod tests {
         // `agm cosign` needs a signature to add to.
         fs::remove_file(volume.join(SIGNATURE_FILE)).expect("remove");
         assert_eq!(
-            run_sign(std::slice::from_ref(&volume), &other_path, ADDED_AT, true),
+            sign_plain(std::slice::from_ref(&volume), &other_path, ADDED_AT, true),
             ExitCode::FAILURE
         );
     }

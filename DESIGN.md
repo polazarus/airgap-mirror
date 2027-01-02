@@ -1448,6 +1448,11 @@ Its tasks are J1–J12 in `docs/tasks.md` (2027-01-01): the split hosts' study f
   - A foreign base is refused before the rebuild, by the results of the transitions the sign host exported; the rebuild's own bases come from its release lists.
   - The test round: a candidate with an extra blob, a forged index body, a foreign base or a blob not its hash is refused, and the state is unchanged after each; the honest one is accepted, and the sign host then has the fetch host's state digests.
   - Split out: git (J14), refused until then; payload by reference (J15), since a sign host's store holds the payload it exported, and `gc` keeps what kept roots reach.
+- **Built (J5, 2027-01-02):** steps 5 and 6.
+  - What runs after the rebuild (the export, or the co-signer's comparison and record) runs before the savepoint is released: a failure there undoes the check too.
+  - A co-signer compares meaning, not bytes: `volume.json` names every file the site reads by hash, and the structural blobs by the kept roots, so the same transitions, kept roots and files, with the same bundle id, time and trust statements, are the same volumes for the site. The volume split, archives and `meta` may differ (`--volume-size`), and are not checked.
+  - The co-signer records the signer's volumes as its own export (`release::record_export`), so the two sign hosts keep the same state; the end-to-end test checks their state digests are equal.
+  - `agm cosign` without `--candidate` still signs without a rebuild, for two keys on one online host.
 - **Consequences for the tasks:** J2 becomes the record and replay of the fetch path, done once for every kind, and the payload-by-reference rule goes into J4. The state's return is a new task, J13. The owner decided the four questions the study raised (decisions 69–72).
 
 #### When a deployment asks (decisions 24 and 26)
